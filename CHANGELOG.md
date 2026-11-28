@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `diff`'s `N distinct differences in M cases` line counts every failing case, not only the 20 it
+  prints (#945, #956 by @m3lonxd).
 - `profile` says `0%` (and `"repo_pct": 0.0`) when no time is spent in the repository's code,
   instead of `-0%` (#949, #955 by @m3lonxd).
 - `analyze` reads a `package.json` that starts with a UTF-8 byte order mark, as npm does, instead
