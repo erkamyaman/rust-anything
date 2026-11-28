@@ -1443,7 +1443,7 @@ fn read_inputs(path: &Path) -> Result<Vec<(Option<String>, Case)>> {
             continue;
         }
         let input: Input = serde_json::from_str(line)
-            .with_context(|| format!("{}:{}: expected {{\"args\": [...], \"stdin\": ..., \"env\": {{...}}, \"files\": {{path: text}}}}", path.display(), n + 1))?;
+            .with_context(|| format!("{}:{}: expected {{\"name\": ..., \"args\": [...], \"stdin\": ..., \"env\": {{...}}, \"files\": {{path: text}}, \"remove\": [paths]}}; \"remove\" deletes paths from the --fresh copy before the case runs", path.display(), n + 1))?;
         let mut case = Case::new(input.args);
         case.stdin = input.stdin.map(String::into_bytes);
         case.env = input.env;
@@ -2237,8 +2237,8 @@ pub fn record(opts: &RecordOptions) -> Result<RecordOutcome> {
         }
     }
 
-    // The fallback went into an empty `planned`, so it is its first entry; read it only now
-    // that the last `push` (which borrows `planned` mutably) is done.
+    // The fallback went into an empty `planned`, so it is its first entry; read it only now that
+    // the last `push` (which borrows `planned` mutably) is done.
     let no_args_name = if no_args_fallback {
         planned.first().map(|(name, _)| name.clone())
     } else {
@@ -3117,6 +3117,11 @@ fn replay_cases(opts: &ReplayOptions) -> Result<ReplayOutcome> {
         "--timeout must be at least 1 second (saved timeout_secs in {CONFIG_FILE} is 0; pass --timeout 1 or higher)"
     );
     let timeout = Duration::from_secs(timeout_secs);
+    ensure!(
+        opts.port.is_none() || config.http.is_some(),
+        "--port is for server recordings (`app record --http`), but the recording in {} is a CLI's",
+        dir.display()
+    );
     if config.http.is_some() {
         return crate::http::replay(
             &repo, &config, &norm, &command, opts.port, opts.case, timeout,

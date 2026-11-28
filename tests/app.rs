@@ -1336,6 +1336,37 @@ fn app_record_and_replay_cli_reject_zero_timeout_without_touching_cases() {
 }
 
 #[test]
+fn app_replay_with_a_port_on_a_cli_recording_fails_before_running() {
+    let repo = one_off("port-on-cli", &[("cli.py", "print('hi')\n")]);
+    let cases_dir = repo.join("rust/app-cases");
+    std::fs::create_dir_all(&cases_dir).unwrap();
+    let cfg_path = cases_dir.join("rust-anything.json");
+    let case_path = cases_dir.join("no-args.toml");
+    let original_cfg = "{\"schema\":\"rust-anything/app@1\",\"name\":\"app\",\"run\":[\"python3\",\"cli.py\"],\"timeout_secs\":30,\"recorded\":[\"no-args\"]}\n";
+    let original_case = "stdout = \"hi\\n\"\n";
+    std::fs::write(&cfg_path, original_cfg).unwrap();
+    std::fs::write(&case_path, original_case).unwrap();
+
+    let rep = Command::new(env!("CARGO_BIN_EXE_rust-anything"))
+        .args(["app", "replay", ".", "--port", "9"])
+        .current_dir(&repo)
+        .output()
+        .unwrap();
+    assert!(!rep.status.success(), "{rep:?}");
+    let rep_err = String::from_utf8_lossy(&rep.stderr);
+    assert!(
+        rep_err.contains("--port") && rep_err.contains("server recordings (`app record --http`)"),
+        "{rep_err}"
+    );
+
+    // It failed before running: no report was written and the cases are untouched.
+    assert!(!cases_dir.join("replay-report.md").exists());
+    assert_eq!(std::fs::read_to_string(&cfg_path).unwrap(), original_cfg);
+    assert_eq!(std::fs::read_to_string(&case_path).unwrap(), original_case);
+    std::fs::remove_dir_all(&repo).unwrap();
+}
+
+#[test]
 fn drift_finds_upstream_changes_and_new_examples() {
     if !common::have("node") {
         return;

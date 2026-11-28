@@ -2,45 +2,34 @@
 
 ## Unreleased
 
-- HTTP reads behind `app record`, `app replay` and `app shadow` retry a read that a
-  signal interrupts (`Interrupted system call`). One interrupted read used to be the
-  whole answer: the case failed with `no response: Interrupted system call`, so a
-  server replay could drop a case to nothing but the machine's timing.
-- `analyze --whole-app` reads a Gemfile group written with braces (`group :test { ... }`
-  or `group(:test) { ... }`) as a group, as with `do ... end`. The closing `}` never
-  closed it before, so every gem after it was read as a development dependency and
-  dropped out of the dependency table.
-- `app record` names the run with no arguments it falls back to when a CLI has no
-  documented examples and no `--inputs`: the summary says `1 run with no arguments`
-  (and `--json` reports `no_args`), where the count appeared in the total but in no
-  part of the summary. It is counted only once that case is written, so a timed-out
-  fallback reports none.
-- `disable` lists only the functions the block it removed had switched on. After
-  `enable --only add`, it said every export in the manifest was back in the original
-  (`Off: add, greet run in the original again`), though `greet` was never on; it says
-  `Off: add runs in the original again` now, in `--json` too.
-- `enable` on a language it cannot switch in place (Go, C and the others) gives the
-  shadow-module error at once, before building or diffing. It used to build, run a full
-  diff and tell the user to make the recorded cases pass, which would not have helped.
-- `record --module` and `diff --module` refuse a crate that is not TS/JS, saying
-  `--module is for TS/JS crates`, before anything runs. The path used to reach the
-  language's own driver as an import name, or skip `diff`'s built-library check.
-- PowerShell `<# ... #>` block comments (the comment-based help in most functions) no
-  longer count as lines of code in `analyze`, `map` and `gate`'s size check. Only the
-  `<#` and `#>` lines were dropped before, and every help line between them counted.
-- Mail recorded with `--effects smtp` decodes `windows-1252` (and `cp1252`) as
-  windows-1252: the 0x80 to 0x9F range includes printable characters such as `€`, `“`
-  and `”`, where they were stored as the Latin-1 control characters of the same byte.
-  `iso-8859-1`
-  still decodes byte for byte. A header holding multibyte text (`Subject: é`, say)
-  next to an encoded word no longer panics the decoder.
-- `rules` on a folder that does not exist fails with `no folder <path>` and creates
-  nothing, as the other commands do. It used to say there were no rules yet, and
-  `--add` then created the whole tree under the mistyped path; the MCP `rules` tool
-  checks the same way.
-- `diff`, `app replay` and `app shadow` count distinct failing cases in their
-  `N distinct differences in M cases:` line. A case that differed in two ways was
-  counted in both, so one case with a status and a stdout difference said `in 2 cases`.
+- HTTP reads behind `app record`, `app replay` and `app shadow` retry a read that a signal
+  interrupts (`Interrupted system call`) until the request's deadline, where one interrupted read
+  used to fail the case with `no response: Interrupted system call` (#912 by @abiramcodes).
+- `analyze --whole-app` reads a Gemfile group written with braces (`group :test { ... }` or
+  `group(:test) { ... }`) as a group; its closing `}` never closed it before, so every later gem
+  was read as a development dependency (#875, #912 by @abiramcodes).
+- `disable` lists only the functions the removed block had switched on: after `enable --only add`
+  it said `greet` was back in the original too, though it was never on (#832, #912 by @abiramcodes).
+- `enable` on a language it cannot switch in place (Go, C and the others) gives the shadow-module
+  error at once, instead of building, diffing and asking for the cases to pass (#837, #912 by @abiramcodes).
+- `record --module` and `diff --module` refuse a crate that is not TS/JS before anything runs
+  (#833, #912 by @abiramcodes).
+- PowerShell `<# ... #>` comment-based help no longer counts as lines of code in `analyze`, `map`
+  and `gate`'s size check (#834, #912 by @abiramcodes).
+- Mail recorded with `--effects smtp` decodes `windows-1252` and `cp1252` as windows-1252, so `€`,
+  `“` and `”` are no longer stored as control characters; a header with multibyte text next to an
+  encoded word no longer panics the decoder (#836, #912 by @abiramcodes).
+- `rules` on a folder that does not exist fails with `no folder <path>` and creates nothing; the
+  MCP `rules` tool checks the same way (#831, #912 by @abiramcodes).
+- `diff`, `app replay` and `app shadow` count distinct failing cases in their `N distinct
+  differences in M cases:` line, so one case that differs in two ways is one case (#830, #912 by @abiramcodes).
+- The sandbox environment test compares variables by name and no longer prints the environment
+  when it fails, so a failing run cannot show tokens (#910, #911 by @AyhamJo7).
+- `app record` without examples or inputs names its one run in the summary ("1 run with no
+  arguments", `no_args` in `--json`); `app replay --port` on a CLI recording fails instead of being
+  ignored; `setup --remove` says "Removed rust-anything from" and its columns line up for Claude
+  Code; the `remove` field of `app record --inputs` is in the help, the docs and the error message
+  (#838, #839, #840, #851, #893 by @abiramcodes).
 - `record --sandbox` and `app record --sandbox` (MCP `record` and `app_record`: `sandbox`) run
   the original with no network, its repository read-only and CPU and memory limits:
   bubblewrap on Linux (`--unshare-net`, the file system read-only apart from the run's scratch
@@ -131,7 +120,7 @@
 - `record` on Python no longer leaves out the argument of a required parameter typed `T | None`.
   `def pick(text: str, fallback: str | None)` was called without `fallback` whenever the case's
   value was `None`, so each of those cases recorded `TypeError: pick() missing 1 required
-positional argument` and the call callers really make, `pick(text, None)`, was never recorded.
+  positional argument` and the call callers really make, `pick(text, None)`, was never recorded.
   A parameter without a default now always gets its argument; trailing `None`s are still left out
   for parameters that have a default (#809, #810 by @AyhamJo7).
 - `app record` and `app replay` pair a written file by its name with the normalizers applied,
@@ -161,7 +150,7 @@ positional argument` and the call callers really make, `pick(text, None)`, was n
 - `bridge` reads a TypeScript union that holds an arrow, such as `(() => void) | null`, as
   `Option<serde_json::Value>`, where it gave a bare `serde_json::Value`: the `>` of `=>` closed a
   bracket, so the `|` after it was never split (the same for `Map<string, () => number> |
-undefined`) (#776, #815 by @Layfate).
+  undefined`) (#776, #815 by @Layfate).
 
 ## 5.0.2 (2026-11-28)
 
@@ -365,7 +354,8 @@ undefined`) (#776, #815 by @Layfate).
   failing after the whole `--ready-timeout`. The MCP `app_record` tool checks it the same way
   (#657, #659 by @susheelg1197).
 - `app record --ready "GET /health"` waits, after the server's port opens, until that request
-  answers 2xx, so a framework that opens its port before its routes work is not recorded answering 503. The request is saved with the cases and used by `app replay`, `app shadow` and the front
+  answers 2xx, so a framework that opens its port before its routes work is not recorded answering
+  503. The request is saved with the cases and used by `app replay`, `app shadow` and the front
   door's own start of the original, within `--ready-timeout`; the MCP `app_record` tool takes it
   as `ready` (#332, #656 by @XiaoBinGan).
 - `gate`'s literals check no longer counts recorded error text. A port has to reproduce the
@@ -508,7 +498,7 @@ the Messages API to Rust.
   letters gets a valid default name (`unit-123-rs`, `unit-rs`) (#529 by @Lewandox).
 - `build`, `gate` and the other steps that run an outside tool say `` `cargo` not found on PATH ``
   with `doctor`'s install command when the program is missing, instead of the raw `No such file or
-directory (os error 2)`; `gate` no longer tells you to fix a compile error when the build never
+  directory (os error 2)`; `gate` no longer tells you to fix a compile error when the build never
   started (#498, #525 by @Lewandox).
 - `bridge --keep` refuses a name that is not an export or class of the unit, listing the ones it
   has, before writing anything: a typo used to bridge the export it meant to keep. A bare
@@ -922,7 +912,7 @@ directory (os error 2)`; `gate` no longer tells you to fix a compile error when 
   back to the names without a leading underscore rather than a partial list. Functions and
   classes a module's `__all__` leaves out are no longer bridged.
 - When `build` of a Ruby bridge fails with rb-sys's `Stable API is needed but could not find a
-candidate` and the Ruby rb-sys used (`RUBY`, else `ruby`) is older than `doctor`'s 3.0, the
+  candidate` and the Ruby rb-sys used (`RUBY`, else `ruby`) is older than `doctor`'s 3.0, the
   error now ends with that Ruby's version and `doctor`'s install command (macOS's system Ruby is
   2.6), instead of only rb-sys's hint to enable `stable-api-compiled-fallback`.
 
