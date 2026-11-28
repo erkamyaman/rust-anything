@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `log` and map's Last change column say "lifted to pure Rust (1 unit)" for one unit (#951, #973
+  by @m3lonxd).
 - The MCP tools refuse a list argument (`keep`, `batch`, `command`, `node_args`, `only`, `crates`
   and the others) that is not an array of strings, naming the key: a plain string or a number used
   to be dropped, so `"keep": "add"` bridged with nothing kept (#936, #970 by @AyhamJo7).
