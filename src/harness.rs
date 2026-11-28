@@ -2969,6 +2969,17 @@ mod verdict_tests {
     }
 
     #[test]
+    fn advice_for_one_function_says_this_function() {
+        let v = verdict(&[row("twice", 0.38)], crate::lang::Lang::Ts);
+        assert!(
+            v.advice.contains("this function together with its callers"),
+            "{}",
+            v.advice
+        );
+        assert!(!v.advice.contains("these functions"), "{}", v.advice);
+    }
+
+    #[test]
     fn speed_phrase_formats_faster_and_slower() {
         assert_eq!(speed_phrase(31.42), "31.4x faster");
         assert_eq!(speed_phrase(1.2), "1.2x faster");
