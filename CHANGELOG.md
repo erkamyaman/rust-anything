@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Ruby `=begin` ... `=end` block comments no longer count as lines of code in `analyze`, `map` and
+  `gate`'s size check (#940, #974 by @m3lonxd).
 - `log` and map's Last change column say "lifted to pure Rust (1 unit)" for one unit (#951, #973
   by @m3lonxd).
 - The MCP tools refuse a list argument (`keep`, `batch`, `command`, `node_args`, `only`, `crates`
