@@ -709,11 +709,8 @@ fn build_tools_check(found: anyhow::Result<(PathBuf, PathBuf)>) -> Check {
         status,
         required: false,
         detail,
-        fix: (status != Status::Ok).then(|| {
-            "sdkmanager \"build-tools;35.0.0\" \"platforms;android-35\"  (d8 comes from \
-             build-tools, android.jar from a platform)"
-                .to_string()
-        }),
+        fix: (status != Status::Ok)
+            .then(|| "sdkmanager \"build-tools;35.0.0\" \"platforms;android-35\"".to_string()),
     }
 }
 
@@ -1450,12 +1447,10 @@ mod tests {
         assert_eq!(check.status, Status::Missing);
         assert!(check.detail.contains("no d8"), "{}", check.detail);
         assert!(
-            check
-                .fix
-                .as_deref()
-                .is_some_and(|f| f.contains("sdkmanager")),
-            "{:?}",
-            check.fix
+            check.fix.as_deref()
+                == Some("sdkmanager \"build-tools;35.0.0\" \"platforms;android-35\""),
+            "fix command must be directly executable in Bash: {:?}",
+            check.fix,
         );
     }
 
