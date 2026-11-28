@@ -1,0 +1,121 @@
+# terser-rs
+
+A Rust port of [Terser](https://github.com/terser/terser) (BSD-2-Clause) 5.51.4, commit `bd270d0`:
+`core/` is the crate `terser-core` with a `terser` binary that is a drop-in for `bin/terser`, written
+module by module from `lib/*.js` (see `PORTING.md`). Every stage was checked against Terser itself in
+Node before it was merged; the numbers below are what was run, on Linux x86-64 (4 cores), 2026-11-28.
+
+| Stage (`lib/` file) | Checked against Terser | Result |
+| --- | --- | --- |
+| parser (`parse.js`, `unicode.js`) | 216 corpus files as script and module, 5,469 hand-written and 14,274 generated inputs under up to 8 option sets, mutation and truncation fuzzing (21,000 inputs), every code point for the identifier tests | identical trees, or the same error message, line, column and position |
+| code generator (`output.js`) | 212,466 (input, option set) pairs: 51 option sets over the corpus, 3,694 tiny parenthesization and comment inputs, 259 hand-built trees | byte-identical |
+| walker, transformer, scope, mangler, property mangler | 5,080 scope and mangle dumps, 6,600 walk/transform/clone dumps, 7,480 property-mangling dumps | identical, except 10 dumps lost by the JSON dump (fixed) |
+| `size.js`, native-object tables | 1,010,460 node sizes, 150 table dumps, 318,000 builtin-call checks | identical |
+| compressor (`compress/*.js`) | 2,606 of Terser's own `test/compress` fixtures (input and options, Rust vs Terser's output), the 216-file corpus under 17 compress option sets, 21 `-c` CLI combinations over the corpus, about 400,000 differential cases (Terser's `ufuzz` programs, random option sets, builtin calls with the `unsafe*` options) | identical; 32 inputs differ only because Terser itself crashes on a BigInt there and Rust leaves the expression alone |
+| command line and `minify()` (`cli.js`, `minify.js`, commander 2.20) | 622 argument vectors, the 633 recorded cases, the corpus under about 50 flag combinations | identical stdout and exit code; stderr identical except Node's stack-frame lines |
+
+Replay of the 633 recorded cases (`rust-anything app replay . --build core/target/release/terser`):
+389 match exactly, and the other 244 differ only in the `    at ...` stack-frame lines Node prints for
+an uncaught error (they name Node internals and the bundle's path, and cannot be reproduced).
+
+Re-run on 2026-11-28 from this repository, against an unmodified Terser, with fresh fuzz seeds: the
+17 compress option sets over the corpus, 2,607 of 2,607 fixtures (2,606 plus the regression found by
+the fresh run), 39,000 + 19,500 + 15,864 + 60,000 + 18,000 new differential cases (`ufuzz` programs,
+random options, builtin calls, wrapped fixtures: all identical, except 88 where only Terser throws on a
+BigInt), the parser corpus, 74,291 case pairs and 6,000 + 2,000 fuzzed inputs, 212,466 printer pairs,
+6,048 CLI runs, the 633 recorded cases (389 exact, 244 differing in stack-frame lines only), 622 argument
+vectors (598 identical, 17 stop at unported stages, 7 are `--timings`), and every code point of
+`unicode.js` (0 of 1,114,112 differ).
+
+Line coverage of `core/src` while running all of the above (`cargo llvm-cov`): **91.7%** of 37,441 lines,
+91.5% of regions. Least covered: `js_regex.rs` 64%, `equivalent_to.rs` 67%, `jsregex.rs` 68%,
+`js_builtins.rs` 70%, `js_math.rs` 74%, `minify.rs` 76%, `jsvalue.rs` 80%. They hold the regular-expression
+engines (only reached by `unsafe` regexp folding and `comments` regexes), the native methods and `Math`
+functions that `unsafe` evaluation can fold, and error paths of the option layer. 100% is not claimed.
+
+Speed and memory, `terser -c -m` on one file from stdin, best of 5, this machine (4 cores, Node 22.23.5):
+
+| Input | Node | Rust | Peak RSS Node / Rust | Output |
+| --- | --- | --- | --- | --- |
+| moment.js (183 KB) | 0.48 s | 0.19 s | 110 / 22 MB | identical |
+| lodash.js (546 KB) | 0.71 s | 0.29 s | 120 / 31 MB | identical |
+| d3.js (595 KB) | 1.75 s | 1.36 s | 188 / 96 MB | identical |
+
+Node's figure includes about 90 ms of start-up. The AST is a dynamic property layer that mirrors
+Terser's classes, which keeps the port line-for-line comparable and is not tuned: on d3.js the
+gain is 1.3x. Nothing was measured on a Raspberry Pi.
+
+For a Raspberry Pi 4 (or any aarch64 Linux), cross-compile a static binary with
+`rustup target add aarch64-unknown-linux-musl` and
+`RUSTFLAGS="-C linker=rust-lld -C link-self-contained=yes" cargo build --release --target aarch64-unknown-linux-musl --bin terser`
+(5.1 MB). Run under `qemu-aarch64-static`, it produced byte-identical output to Node's Terser on
+468 of 468 corpus runs (`-c -m`, `-m`, `-b`, `-c passes=2 -m --toplevel`): that checks correctness on
+aarch64, not speed. `scripts/pi-bench.sh` measures time, peak RAM and output equality on the Pi itself.
+
+Not ported: source maps (`--source-map` and the `sourceMap` option report an error), `-p acorn`,
+`-p spidermonkey` and the spidermonkey output formats, TypeScript parsing (an experimental option
+that is off). Known differences: Terser crashes on some BigInt expressions where Rust keeps them;
+`Math.pow` can differ by one ulp in about 1.7% of inexact folds; `localeCompare`, non-ASCII
+`normalize` and `matchAll` are not folded; regular expressions with named groups, look-behind,
+`\p{..}` or the `v` flag are never evaluated; Rust compresses left-leaning chains deeper than Node
+accepts; the scope graph keeps its `Rc` cycles, so a process that compresses thousands of inputs
+grows (the CLI exits after one).
+
+```sh
+cd core && cargo build --release           # core/target/release/terser
+cargo test --release                       # 129 unit tests, the 2,606 fixtures, the scope fixtures
+sh ../scripts/setup.sh /tmp/work           # the Node original and its recorded inputs, see below
+```
+
+The original is not copied here. `scripts/check-*` hold the comparison scripts for each stage and
+`PORTING.md` the conventions the modules were written under.
+
+## The earlier front door and `utils-rs`
+
+- `app/`: the front door `rust-anything app front-door` generated (a `terser` binary that hands
+  every command to `node bin/terser`). Wire a unit with `rust-anything app wire . <unit> --command terser`.
+- `scripts/gen-inputs.mjs`: writes `inputs.jsonl`, 325 cases: 160 real JS files from Terser's own
+  `node_modules` (under 40 KB, one option set each), 150 snippets of modern syntax across five
+  option sets, and 15 command-line cases (`--help`, bad options, source maps, property mangling).
+- `scripts/setup.sh <work dir>`: clones the tag, builds `dist/bundle.min.js` (`bin/terser` needs it),
+  generates the inputs and links `app/` as `rust/app`.
+
+```sh
+sh scripts/setup.sh /tmp/work && cd /tmp/work/terser
+rust-anything app record . --inputs ../inputs.jsonl --name terser -- node bin/terser
+rust-anything app replay .                                   # the original: 633/633
+(cd rust/app && RUST_ANYTHING_REPO=$PWD/../.. cargo build --release)
+rust-anything app replay . --build rust/app/target/release/terser
+```
+
+Last run (Linux x86-64): 633 cases (8 from the docs, 325 from the inputs, 300 traps); the original
+passes 633/633, the front door 633/633 with 100% fallback. `--timings` is left out because it
+prints elapsed times, which never match between two runs. The cases (8.5 MB) are not kept here;
+the order to port in is `rust-anything analyze .`: `lib/utils/`, `main.js`, then `lib/`, then `lib/compress/`.
+
+## `utils-rs`: the first unit
+
+`lib/utils/` bridged with napi-rs (`rust-anything bridge . lib/utils/ --force --keep ...`), keeping
+in JavaScript what takes AST nodes, classes or callbacks (`defaults`, `make_node`, `MAP`,
+`mergeSort`, `push_uniq`, `remove` and the rest). Six pure functions are ported in `src/port.rs`:
+`regexp_is_safe`, `characters`, `member`, `regexp_source_fix`, `sort_regexp_flags`,
+`string_template`.
+
+- `diff`: 3,985/3,985 recorded cases match (385 from the first recording, 3,600 random strings over an alphabet
+  of backslashes, line terminators, `\0`, braces, flag letters and non-BMP characters); breaking
+  the backslash-run parity in `regexp_source_fix` makes `diff` fail, as it should. `gate` passes.
+- **`member` is not switched on**: Terser calls it with AST nodes (circular objects), which cannot
+  cross a JSON bridge. The recorded cases only held JSON values, so `diff` could not show this;
+  replaying the 633 app cases with everything on crashed at `tighten-body.js:804`. `enable --only`
+  switches on the four string functions, which is what the table below is about.
+- `regexp_is_safe` is an arrow function constant, so `enable` leaves callers on the original.
+- Replaying the app cases through `node lib/cli.js` (a small ESM entry instead of the bundle) with the
+  unit on: 385/633 pass, the same 385 as with it off; the other 248 print stack traces that name
+  `file://` paths and cannot match the bundle's. So the unit is correct where it can be compared, but
+  those 248 do not check it.
+- Terser calls these functions rarely (`characters` while `lib/parse.js` loads, `string_template`
+  on two error paths); startup time with the unit on and off was the same, about 92 ms per run.
+  `lib/utils/` was never where the time goes: the next units are `lib/parse.js` and `lib/compress/`.
+- `string_template` reads `props[p]` for plain objects, the strings, arrays and numbers a caller
+  could pass, and the `Object.prototype` names; array and string methods (`props = []`, key `map`)
+  are not reproduced.

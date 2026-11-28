@@ -28,6 +28,41 @@ formatter with unported syntax) had no way to decline after reading stdin. Glue 
 `crate::original::run_with_stdin(args, input)` to pass the case and the bytes it already read;
 `lift` refuses to finish while any glue still contains `original::`.
 
+**A bridged function passed every case and crashed in the app.** Terser's `member(name, array)`
+was recorded with JSON values and matched 3,985/3,985, but the app calls it with AST nodes
+(circular objects), so `enable` made `rust-anything app replay` crash at the first compress run.
+After `enable`, replay the app's own cases (`--only` the functions that pass), and keep a
+function in the original when its callers pass objects the bridge cannot carry.
+
+**`fixed()` returned `void 0` where Terser returns `null`.** A `VarDef`'s `fixed` closure returns
+`node.value`, which is `null` once `let x = undefined` has been optimized; substituting `void 0` made
+the compressor fold `len === 123` to `"PASS"` where Terser keeps it. A ported closure that can return
+nothing returns `Option`, and every `Val`-level helper (`to_js_string`, `strict_eq`) must handle the
+BigInt held in `Val::Any`.
+
+**A fixture harness compared different inputs.** Terser's own `test/compress` runner compresses the
+parsed AST of a block input, while the Rust side was given the printed text, so 55 cases looked like
+compressor bugs. Give both sides the same text, and keep the AST-route output separate.
+
+**A Rust process that compresses many inputs keeps what it leaked.** The scope graph (`Label.thedef`,
+`SymbolDef.scope`) is `Rc` cycles, as in the JavaScript; a batch run reached 3 GB. Restart a batch
+harness every few hundred inputs; the CLI exits after one.
+
+**The reference checkout still had a switched-on unit.** After a one-off `enable` on Terser's
+`lib/utils/index.js`, the clone every comparison used as the original ran six of its helpers through
+Rust. Undo an experiment (`rust-anything disable`, or `git checkout` the file) as soon as it is over,
+and check `git status` of the original before using it as the oracle.
+
+**A fuzz run with fixed seeds said "0 mismatches" about a bug it could not reach.** `indexOf` and
+`includes` on an empty array returned after converting `fromIndex`, where the spec returns before it
+(`lastIndexOf` had the early return): `[].indexOf("-0", 1n, Infinity)` folded in Terser and not in the
+port. Port a builtin in the order of the spec's steps, early returns included, and re-run every fuzz with
+new seeds before quoting its result.
+
+**Numbers were repeated from a report before they were re-run.** Quote a figure only after running its
+script from the repository (`scripts/check-*`), and name what the original does that the port does not
+(here: Terser throws on a BigInt in `+1n`, the port leaves it alone).
+
 **Deep JSON stopped recording at 128 levels.** serde_json's recursion limit rejected Prettier's
 doc trees. Case and input lines are read with `unbounded_depth` and the limit disabled, in the
 harness and in generated `from_json`; a test reads a 200-deep line.
