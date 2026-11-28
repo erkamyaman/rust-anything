@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- `analyze --whole-app` reads a Gemfile's `group(:test) do` (the parenthesized form) as a group,
+  so the gems inside it are development dependencies, as with `group :test do`. They were listed
+  as runtime dependencies (#835, #862 by @tony88pisa).
+- `bench` on a unit with one function says `0 of 1 function at least 1.1x faster` and "this
+  function together with its callers", not "functions" and "these functions" (#856, #861 by
+  @jay23606).
+- `app record` counts a single trap in the singular: a recording with one trap said
+  `(…, 1 traps)` (#854, #860 by @XiaoBinGan).
 - Java and Kotlin: `bridge` follows calls inside the unit. A function that calls one kept in the
   original for taking or returning an object of a class (a singleton's `instance()`, say), directly
   or through others, stays too, with a reason that names the chain
