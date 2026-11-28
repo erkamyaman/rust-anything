@@ -858,8 +858,7 @@ mod tests {
 
     #[test]
     fn grouped_gems_in_parenthesized_group_go_to_dev_deps() {
-        let gemfile = <<'RUBY'
-source "https://rubygems.org"
+        let gemfile = r#"source "https://rubygems.org"
 gem "rake"
 group(:test) do
   gem "rspec"
@@ -870,40 +869,11 @@ end
 group :test do
   gem "minitest"
 end
-RUBY
-;
+gem "rack"
+"#;
         let (deps, dev) = gem_names(gemfile);
-        assert!(
-            dev.contains(&"rspec".to_string()),
-            "rspec should be in dev deps but got {:?}",
-            dev
-        );
-        assert!(
-            dev.contains(&"factory_bot".to_string()),
-            "factory_bot should be in dev deps but got {:?}",
-            dev
-        );
-        assert!(
-            dev.contains(&"minitest".to_string()),
-            "minitest should be in dev deps but got {:?}",
-            dev
-        );
-        assert!(
-            !deps.contains(&"rspec".to_string()),
-            "rspec should NOT be in deps but got {:?}",
-            deps
-        );
-        assert!(
-            !deps.contains(&"factory_bot".to_string()),
-            "factory_bot should NOT be in deps but got {:?}",
-            deps
-        );
-        assert!(
-            !deps.contains(&"minitest".to_string()),
-            "minitest should NOT be in deps but got {:?}",
-            deps
-        );
-        assert!(deps.contains(&"rake".to_string()), "rake should be in deps but got {:?}", deps);
+        assert_eq!(deps, ["rake", "rack"]);
+        assert_eq!(dev, ["rspec", "factory_bot", "minitest"]);
     }
 
     #[test]
