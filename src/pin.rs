@@ -77,8 +77,8 @@ pub fn set(crate_dir: &Path, on: bool) -> Result<Option<PathBuf>> {
     if !supported(&manifest) {
         let label = manifest.kind.label();
         let bridge = match manifest.kind {
-            Kind::Wasm => format!("the {label}"),
-            _ => label.to_owned(),
+            Kind::CAbi | Kind::Ffi => label.to_owned(),
+            Kind::Napi | Kind::Wasm | Kind::Pyo3 => format!("the {label}"),
         };
         bail!(
             "`--pin-clock` covers TS/JS units with the napi bridge and Python units; this crate is {} with {} bridge",
