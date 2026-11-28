@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+- `record --inputs` refuses a line with `"kwargs"` on a unit whose language has no keyword
+  arguments, naming the file and line and saying to pass them in `"args"`. On a TS/JS unit the
+  keyword arguments were dropped without a word and the case was recorded at the defaults
+  (#842, #868 by @jay23606).
+- `diff` and `app replay` keep the digits of a quoted key when they group mismatches by path:
+  `$["a[3]"]` was read as `$["a[]"]`, so a difference under the key `a[3]` was counted together
+  with one under `a[4]`. Unit tests now cover `first_difference`, `key_path`, `without_indices`,
+  and Python's `requirement_name` and `normalized_name` (#858, #859, #867 by @abiramcodes).
+- `map` with one changed unit says `**1 changed upstream** since it was recorded: re-record it`,
+  not "since they were recorded: re-record them" (#853, #864 by @jay23606).
+- `analyze --whole-app` reads a Gemfile's `group(:test) do` (the parenthesized form) as a group,
+  so the gems inside it are development dependencies, as with `group :test do`. They were listed
+  as runtime dependencies (#835, #862 by @tony88pisa).
+- `bench` on a unit with one function says `0 of 1 function at least 1.1x faster` and "this
+  function together with its callers", not "functions" and "these functions" (#856, #861 by
+  @jay23606).
+- `app record` counts a single trap in the singular: a recording with one trap said
+  `(…, 1 traps)` (#854, #860 by @XiaoBinGan).
 - Java and Kotlin: `bridge` follows calls inside the unit. A function that calls one kept in the
   original for taking or returning an object of a class (a singleton's `instance()`, say), directly
   or through others, stays too, with a reason that names the chain
