@@ -173,10 +173,8 @@ pub fn handle(request: &Value) -> Option<Value> {
             "serverInfo": { "name": "rust-anything", "version": env!("CARGO_PKG_VERSION") },
             "instructions": "Rewrite TypeScript/JavaScript, Python, C, Go, Ruby, Java, Kotlin, PHP, C# or \
                 PowerShell apps in Rust, one verified piece at a time. Loop per unit: analyze -> bridge -> \
-                record -> (port src/port.rs) -> build -> diff -> shadow -> gate. PHP, C# and PowerShell \
-                have no shadow step: after diff, require the generated PHP wrapper in place of the original, \
-                compile the C# wrapper and call its Rust classes, or run `rust-anything enable .` for \
-                PowerShell before gate. Never mark a port done before gate passes. Read rust/RULES.md \
+                record -> (port src/port.rs) -> \
+                build -> diff -> shadow -> gate. Never mark a port done before gate passes. Read rust/RULES.md \
                 (`rules`) before porting; when the user corrects behavior, add it with `rules`.",
         }),
         "ping" => json!({}),
@@ -1399,7 +1397,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn initialize_instructions_cover_all_languages_and_shadow_replacements() {
+    fn initialize_instructions_name_every_language_not_only_ts_js() {
         let init =
             handle(&json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} }))
                 .unwrap();
@@ -1412,14 +1410,10 @@ mod tests {
         assert!(instructions.starts_with(
             "Rewrite TypeScript/JavaScript, Python, C, Go, Ruby, Java, Kotlin, PHP, C# or PowerShell apps in Rust"
         ));
-        assert!(instructions.contains("PHP, C# and PowerShell have no shadow step"));
-        assert!(
-            instructions.contains("require the generated PHP wrapper in place of the original")
+        assert_eq!(
+            instructions,
+            "Rewrite TypeScript/JavaScript, Python, C, Go, Ruby, Java, Kotlin, PHP, C# or PowerShell apps in Rust, one verified piece at a time. Loop per unit: analyze -> bridge -> record -> (port src/port.rs) -> build -> diff -> shadow -> gate. Never mark a port done before gate passes. Read rust/RULES.md (`rules`) before porting; when the user corrects behavior, add it with `rules`."
         );
-        assert!(instructions.contains("compile the C# wrapper and call its Rust classes"));
-        assert!(instructions.contains("run `rust-anything enable .` for PowerShell"));
-        assert!(instructions.contains("before gate passes"));
-        assert!(instructions.contains("Read rust/RULES.md (`rules`) before porting"));
     }
 
     #[test]
