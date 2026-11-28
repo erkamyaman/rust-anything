@@ -298,10 +298,10 @@ pub(crate) fn generate_cases_salted(
                 )
             {
                 bail!(
-                    "{}:{}: \"kwargs\" is only for Python and Ruby; pass these arguments in \"args\" \
-                     (`{name}` is not a keyword-argument language)",
+                    "{}:{}: \"kwargs\" is only for Python and Ruby, and this unit is {}: pass these arguments in \"args\"",
                     path.display(),
-                    i + 1
+                    i + 1,
+                    manifest.language.name()
                 );
             }
             case["module"] = Value::String(module_for(&f.file)?);

@@ -791,8 +791,7 @@ fn record_inputs_rejects_kwargs_on_a_typescript_unit() {
         assert_eq!(
             message,
             format!(
-                "{}:1: \"kwargs\" is only for Python and Ruby; pass these arguments in \"args\" \
-                 (`pad` is not a keyword-argument language)",
+                "{}:1: \"kwargs\" is only for Python and Ruby, and this unit is TypeScript/JavaScript: pass these arguments in \"args\"",
                 in_file.display()
             )
         );
