@@ -41,6 +41,13 @@
 - `diff`, `app replay` and `app shadow` count distinct failing cases in their
   `N distinct differences in M cases:` line. A case that differed in two ways was
   counted in both, so one case with a status and a stdout difference said `in 2 cases`.
+- The sandbox environment test compares variables by name and no longer prints the environment
+  when it fails, so a failing run cannot show tokens (#910, #911 by @AyhamJo7).
+- `app record` without examples or inputs names its one run in the summary ("1 run with no
+  arguments", `no_args` in `--json`); `app replay --port` on a CLI recording fails instead of being
+  ignored; `setup --remove` says "Removed rust-anything from" and its columns line up for Claude
+  Code; the `remove` field of `app record --inputs` is in the help, the docs and the error message
+  (#838, #839, #840, #851, #893 by @abiramcodes).
 - `record --sandbox` and `app record --sandbox` (MCP `record` and `app_record`: `sandbox`) run
   the original with no network, its repository read-only and CPU and memory limits:
   bubblewrap on Linux (`--unshare-net`, the file system read-only apart from the run's scratch

@@ -544,7 +544,8 @@ enum AppCmd {
         /// Repository root.
         #[arg(default_value = ".")]
         repo: PathBuf,
-        /// Extra cases: JSONL of `{"name", "args": [...], "stdin", "env": {...}, "files": {path: text}}`.
+        /// Extra cases: JSONL of `{"name", "args": [...], "stdin", "env": {...}, "files": {path: text},
+        /// "remove": [paths]}`. `remove` deletes paths from the `--fresh` copy before the case runs.
         #[arg(long)]
         inputs: Option<PathBuf>,
         /// Normalizer: `timestamps`, `uuids`, `key-order`, or `name=regex` for your own. Repeatable;
