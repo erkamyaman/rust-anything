@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `analyze --whole-app` reads the `install_requires` list of a `setup.py` (#939, #975 by
+  @m3lonxd).
 - Ruby `=begin` ... `=end` block comments no longer count as lines of code in `analyze`, `map` and
   `gate`'s size check (#940, #974 by @m3lonxd).
 - `log` and map's Last change column say "lifted to pure Rust (1 unit)" for one unit (#951, #973
