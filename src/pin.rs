@@ -75,16 +75,10 @@ pub fn set(crate_dir: &Path, on: bool) -> Result<Option<PathBuf>> {
     }
     let manifest = Manifest::load(crate_dir)?;
     if !supported(&manifest) {
+        let label = manifest.kind.label();
         let bridge = match manifest.kind {
-            Kind::CAbi => "the C ABI",
-            Kind::Ffi => "a JSON dispatcher",
-            kind => {
-                bail!(
-                    "`--pin-clock` covers TS/JS units with the napi bridge and Python units; this crate is {} with the {} bridge",
-                    manifest.language.name(),
-                    kind.label()
-                )
-            }
+            Kind::Wasm => format!("the {label}"),
+            _ => label.to_owned(),
         };
         bail!(
             "`--pin-clock` covers TS/JS units with the napi bridge and Python units; this crate is {} with {} bridge",
