@@ -4,6 +4,8 @@
 mod common;
 
 use std::path::{Path, PathBuf};
+#[cfg(unix)]
+use std::process::{Child, ExitStatus};
 use std::process::Command;
 
 use rust_anything::bridge::{self, Kind};
@@ -56,6 +58,34 @@ fn record(dir: &Path, count: usize) -> harness::RecordOutcome {
         sandbox: false,
     })
     .unwrap()
+}
+
+#[cfg(unix)]
+struct ChildGuard(Option<Child>);
+
+#[cfg(unix)]
+impl ChildGuard {
+    fn child(&mut self) -> &mut Child {
+        self.0.as_mut().unwrap()
+    }
+
+    fn wait(mut self) -> std::io::Result<ExitStatus> {
+        let status = self.child().wait();
+        if status.is_ok() {
+            drop(self.0.take());
+        }
+        status
+    }
+}
+
+#[cfg(unix)]
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.0.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
 }
 
 fn diff(dir: &Path) -> harness::DiffOutcome {
@@ -680,18 +710,20 @@ fn ctrl_c_during_fuzz_leaves_the_recording_as_it_was() {
     harness::build(&dir).unwrap();
     let before = std::fs::read(dir.join(harness::CASES)).unwrap();
 
-    let mut child = Command::new(CLI)
-        .args(["fuzz", "--time", "600", "--cases", "100", "--seed", "7"])
-        .arg(&dir)
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .unwrap();
+    let mut child = ChildGuard(Some(
+        Command::new(CLI)
+            .args(["fuzz", "--time", "600", "--cases", "100", "--seed", "7"])
+            .arg(&dir)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap(),
+    ));
     let started = Instant::now();
     // Wait until a round has written its fresh cases over the recording.
     while std::fs::read(dir.join(harness::CASES)).unwrap() == before {
         assert!(
-            child.try_wait().unwrap().is_none(),
+            child.child().try_wait().unwrap().is_none(),
             "fuzz ended before a round wrote its cases"
         );
         assert!(
@@ -701,7 +733,7 @@ fn ctrl_c_during_fuzz_leaves_the_recording_as_it_was() {
         std::thread::sleep(Duration::from_millis(20));
     }
     let status = Command::new("kill")
-        .args(["-INT", &child.id().to_string()])
+        .args(["-INT", &child.child().id().to_string()])
         .status()
         .unwrap();
     assert!(status.success());

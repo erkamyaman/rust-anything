@@ -132,7 +132,9 @@ impl RestorePoint {
                 present.push(name);
             }
         }
-        std::fs::write(dir.join(RESTORE_LIST), present.join("\n"))?;
+        let list_tmp = dir.join(format!("{RESTORE_LIST}.tmp"));
+        std::fs::write(&list_tmp, present.join("\n"))?;
+        std::fs::rename(list_tmp, dir.join(RESTORE_LIST))?;
         Ok(Self(dir))
     }
 }
