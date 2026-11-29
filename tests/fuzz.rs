@@ -4,9 +4,9 @@
 mod common;
 
 use std::path::{Path, PathBuf};
+use std::process::Command;
 #[cfg(unix)]
 use std::process::{Child, ExitStatus};
-use std::process::Command;
 
 use rust_anything::bridge::{self, Kind};
 use rust_anything::harness::{self, DiffOptions, RecordOptions};
