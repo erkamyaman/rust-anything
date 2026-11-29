@@ -556,12 +556,18 @@ fn decode_charset(bytes: &[u8], charset: &str) -> String {
     } else if let Some(encoding) = Encoding::for_label_no_replacement(cs.as_bytes()) {
         // `for_label_no_replacement` leaves out WHATWG's replacement encoding, which would turn
         // every byte into U+FFFD and make two different texts compare equal again.
-        // A generic `utf-16` label has no byte order of its own: RFC 2781 takes it from the BOM,
-        // which `decode` reads (and removes) but `decode_without_bom_handling` does not.
+        // A `utf-16` label takes its byte order from the BOM (RFC 2781). Read only the UTF-16
+        // BOMs: `Encoding::decode` would also take a UTF-8 BOM and decode the rest as UTF-8.
         let utf16 = encoding == encoding_rs::UTF_16LE || encoding == encoding_rs::UTF_16BE;
         let (text, had_errors) = if utf16 {
-            let (text, _, had_errors) = encoding.decode(bytes);
-            (text, had_errors)
+            let (order, rest) = if let Some(rest) = bytes.strip_prefix(&[0xff, 0xfe]) {
+                (encoding_rs::UTF_16LE, rest)
+            } else if let Some(rest) = bytes.strip_prefix(&[0xfe, 0xff]) {
+                (encoding_rs::UTF_16BE, rest)
+            } else {
+                (encoding, bytes)
+            };
+            order.decode_without_bom_handling(rest)
         } else {
             encoding.decode_without_bom_handling(bytes)
         };
@@ -861,5 +867,10 @@ JVBERi0xLjQ=\r\n\
         assert_eq!(decode_charset(&[0xff, 0xfe, 0x41, 0x00], "utf-16"), "A");
         // A malformed unit still falls back to the bytes rather than a replacement character.
         assert_eq!(decode_charset(&[0xfe], "utf-16"), "[utf-16 bytes: fe]");
+        // A UTF-8 BOM is data under a UTF-16 label; the odd byte count is malformed.
+        assert_eq!(
+            decode_charset(&[0xef, 0xbb, 0xbf, 0x41, 0x42], "utf-16"),
+            "[utf-16 bytes: efbbbf4142]"
+        );
     }
 }
