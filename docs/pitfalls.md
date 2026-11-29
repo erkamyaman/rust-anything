@@ -164,6 +164,12 @@ a front door with `cargo`.
 on every POST, so the second recording run started from the first one's writes. Record servers
 that write files with `--fresh <path>`, and `--pace` when they do work after answering.
 
+**Ctrl-C during `fuzz` left the recording holding one round's cases.** `fuzz` writes each round's
+fresh cases over `cases.jsonl` and puts the recording back in a `Drop`, which a SIGINT or SIGTERM
+skips. A copy of the recording and its two lists now sits in `.rust-anything/fuzz-restore/` for the
+run; `recording::verify`, `diff`, `record`, `fuzz` and `held-out` put it back first and say so. A
+new file a round writes goes in `round_files` (and the copy), or an interrupted run leaves it.
+
 **Mail cases timed out on macOS CI.** Python's `smtplib` looks up the machine's full host name
 for its greeting, and on GitHub's macOS runners that lookup outlasted the 30-second case limit.
 Test apps that send mail pass `local_hostname="localhost"`; an app under test that hangs the same

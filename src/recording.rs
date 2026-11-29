@@ -414,6 +414,18 @@ fn legacy_marked(crate_dir: &Path) -> bool {
 /// `cases.jsonl` at all; the caller reports "no recorded cases" itself.
 pub fn verify(crate_dir: &Path, m: &Manifest, opts: VerifyOptions) -> Verification {
     let mut v = Verification::default();
+    // A `fuzz` or `held-out` run that was killed left its fresh cases in `cases.jsonl`; put the
+    // recording back before it is read.
+    match crate::fuzz::recover_interrupted(crate_dir) {
+        Ok(Some(msg)) => eprintln!("{msg}"),
+        Ok(None) => {}
+        Err(e) => {
+            v.problems.push(format!(
+                "the recording could not be restored from the copy an interrupted `fuzz` left: {e:#}"
+            ));
+            return v;
+        }
+    }
     let text = match std::fs::read_to_string(crate_dir.join(crate::harness::CASES)) {
         Ok(text) => text,
         // A recording that was made and whose cases are gone is not "nothing recorded": deleting

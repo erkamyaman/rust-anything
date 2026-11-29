@@ -573,6 +573,11 @@ fn refuse_recorded_secrets(cases_path: &Path) -> Result<()> {
 pub fn record(opts: &RecordOptions) -> Result<RecordOutcome> {
     check_count(opts)?;
     let crate_dir = std::path::absolute(opts.crate_dir)?;
+    // Before recording: a copy left by an interrupted `fuzz` must not be put back over the new
+    // recording later.
+    if let Some(msg) = crate::fuzz::recover_interrupted(&crate_dir)? {
+        eprintln!("{msg}");
+    }
     let opts = &RecordOptions {
         crate_dir: &crate_dir,
         ..*opts
@@ -1596,6 +1601,9 @@ fn ignores_key_order(opts: &DiffOptions) -> bool {
 const SHOWN_MISMATCHES: usize = 20;
 
 pub fn diff(opts: &DiffOptions) -> Result<DiffOutcome> {
+    if let Some(msg) = crate::fuzz::recover_interrupted(&std::path::absolute(opts.crate_dir)?)? {
+        eprintln!("{msg}");
+    }
     let mut outcome = diff_full(opts)?;
     outcome.mismatches.truncate(SHOWN_MISMATCHES);
     Ok(outcome)
