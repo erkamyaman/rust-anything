@@ -2,11 +2,6 @@
 
 ## Unreleased
 
-<<<<<<< Updated upstream
-- `bridge` keeps a Java method in Java when it reads the clock (`System.currentTimeMillis`,
-  `Instant.now`, ...) or the machine's default locale, time zone or charset, since a port would read
-  the machine it runs on (#745, #1036 by @XiaoBinGan).
-=======
 - `record` and `fuzz` reach values inside encoded string arguments. When a recorded argument is
   JSON, or base64 or base64url JSON (a token payload), `record` adds cases with each inner value
   changed (dates in the shapes JS's `Date.parse` and other runtimes accept, numbers, strings,
@@ -14,7 +9,9 @@
   cases. An ISO-only port of a date inside base64url JSON that passed 212/212 now fails 21 of
   244 recorded cases and about 100 of 310 fresh ones per `fuzz` round. Dates without a time zone
   are sent only with `--pin-clock` (#679).
->>>>>>> Stashed changes
+- `bridge` keeps a Java method in Java when it reads the clock (`System.currentTimeMillis`,
+  `Instant.now`, ...) or the machine's default locale, time zone or charset, since a port would read
+  the machine it runs on (#745, #1036 by @XiaoBinGan).
 - Steadier `--json` for scripts, CI and other tools. Every result says which JSON it is
   (`"schema": "rust-anything/gate@1"` and likewise for `map`, `diff`, `enable`, `disable`,
   `report`), and `gate`, `diff`, `report`, `enable` and `disable` say when they ran (`at`, UTC).
