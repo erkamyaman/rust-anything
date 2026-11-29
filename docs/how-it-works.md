@@ -80,8 +80,9 @@ x18n's sidebar search over 50,000 keys, typed letter by letter, with identical r
 Against TS doing the same narrowing, Rust is still 7-12x faster (wasm 5x). Turn the returned
 indexes into keys with a plain loop: `Array.from(order, i => keys[i])` cost 20x more, 0.4 ms.
 
-Every language gets batches. Below, the Rust batch runs on 4 cores and the original on one
-thread, as the original code is written. Identical results and errors (benchmarks in each demo
+Every language except C, PHP, C#, PowerShell and Swift gets batches: those five have no batch
+API, and `bridge --batch` refuses them. Below, the Rust batch runs on 4 cores and the original on
+one thread, as the original code is written. Identical results and errors (benchmarks in each demo
 folder):
 
 | Language | Workload | Original (1 thread) | Per-call port vs original | Batch (4 cores) vs original |
