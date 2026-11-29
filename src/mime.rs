@@ -357,14 +357,24 @@ pub(crate) fn decode_header_value(input: &str) -> String {
 
     while !rest.is_empty() {
         if let Some((charset, bytes, after)) = parse_encoded_word(rest) {
-            let same_cs = pending_charset
-                .as_deref()
-                .is_some_and(|c| c.eq_ignore_ascii_case(charset));
-            if !same_cs {
+            // RFC 2047 encoded words are independent. ISO-2022-JP is stateful: joining two of
+            // its words puts their escape sequences back to back, which `encoding_rs` rejects
+            // as malformed. UTF-8 stays joined so a character split across two words decodes.
+            if Encoding::for_label_no_replacement(charset.as_bytes())
+                == Some(encoding_rs::ISO_2022_JP)
+            {
                 flush(&mut out, &mut pending_charset, &mut pending_bytes);
-                pending_charset = Some(charset.to_string());
+                out.push_str(&decode_charset(&bytes, charset));
+            } else {
+                let same_cs = pending_charset
+                    .as_deref()
+                    .is_some_and(|c| c.eq_ignore_ascii_case(charset));
+                if !same_cs {
+                    flush(&mut out, &mut pending_charset, &mut pending_bytes);
+                    pending_charset = Some(charset.to_string());
+                }
+                pending_bytes.extend_from_slice(&bytes);
             }
-            pending_bytes.extend_from_slice(&bytes);
             rest = after;
             // RFC 2047 §6.2: linear whitespace between two adjacent encoded-words is ignored.
             let ws_len = rest
@@ -546,7 +556,15 @@ fn decode_charset(bytes: &[u8], charset: &str) -> String {
     } else if let Some(encoding) = Encoding::for_label_no_replacement(cs.as_bytes()) {
         // `for_label_no_replacement` leaves out WHATWG's replacement encoding, which would turn
         // every byte into U+FFFD and make two different texts compare equal again.
-        let (text, had_errors) = encoding.decode_without_bom_handling(bytes);
+        // A generic `utf-16` label has no byte order of its own: RFC 2781 takes it from the BOM,
+        // which `decode` reads (and removes) but `decode_without_bom_handling` does not.
+        let utf16 = encoding == encoding_rs::UTF_16LE || encoding == encoding_rs::UTF_16BE;
+        let (text, had_errors) = if utf16 {
+            let (text, _, had_errors) = encoding.decode(bytes);
+            (text, had_errors)
+        } else {
+            encoding.decode_without_bom_handling(bytes)
+        };
         if had_errors {
             undecoded(bytes, &cs)
         } else {
@@ -776,6 +794,18 @@ JVBERi0xLjQ=\r\n\
     }
 
     #[test]
+    fn iso_2022_jp_encoded_words_keep_their_boundaries() {
+        // Each word encodes あ and returns to ASCII; joining their bytes would put two
+        // escape sequences back to back, which the decoder rejects as malformed.
+        assert_eq!(
+            decode_header_value("=?iso-2022-jp?Q?=1B$B$\"=1B(B?= =?iso-2022-jp?Q?=1B$B$\"=1B(B?="),
+            "ああ"
+        );
+        // UTF-8 is still joined so a character split across two words decodes.
+        assert_eq!(decode_header_value("=?utf-8?q?=C3?= =?utf-8?q?=A9?="), "é");
+    }
+
+    #[test]
     fn windows_1252_decodes_its_printable_punctuation() {
         assert_eq!(
             decode_header_value("=?windows-1252?Q?=80_=93hi=94?="),
@@ -822,5 +852,14 @@ JVBERi0xLjQ=\r\n\
             decode_charset(&[0x82], "shift_jis"),
             "[shift_jis bytes: 82]"
         );
+    }
+
+    #[test]
+    fn generic_utf_16_reads_the_bom() {
+        // RFC 2781: the generic label takes its byte order from the BOM.
+        assert_eq!(decode_charset(&[0xfe, 0xff, 0x00, 0x41], "utf-16"), "A");
+        assert_eq!(decode_charset(&[0xff, 0xfe, 0x41, 0x00], "utf-16"), "A");
+        // A malformed unit still falls back to the bytes rather than a replacement character.
+        assert_eq!(decode_charset(&[0xfe], "utf-16"), "[utf-16 bytes: fe]");
     }
 }

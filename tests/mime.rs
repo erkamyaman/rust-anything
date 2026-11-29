@@ -24,6 +24,24 @@ fn latin1_header_decodes_byte_for_byte() {
 }
 
 #[test]
+fn iso_2022_jp_encoded_words_stay_separate_in_a_header() {
+    let out = format_email(
+        "Subject: =?iso-2022-jp?Q?=1B$B$\"=1B(B?= =?iso-2022-jp?Q?=1B$B$\"=1B(B?=\r\n\r\n",
+    );
+    assert!(out.contains("Subject: ああ\n"), "{out}");
+}
+
+#[test]
+fn utf_16_body_reads_the_bom() {
+    let mail = "Content-Type: text/plain; charset=\"utf-16\"\r\n\
+                Content-Transfer-Encoding: base64\r\n\
+                \r\n\
+                /v8AQQ==\r\n";
+    let out = format_email(mail);
+    assert!(out.contains("part text/plain\nA\n"), "{out}");
+}
+
+#[test]
 fn headers_with_multibyte_text_around_encoded_words_decode() {
     // Plain multibyte text, as a mailer that needs no encoding writes it.
     let out = format_email("Subject: é\r\n\r\n");
