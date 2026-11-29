@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 
+use encoding_rs::Encoding;
 use percent_encoding::percent_decode_str;
 
 const MAX_DEPTH: usize = 16;
@@ -542,9 +543,18 @@ fn decode_charset(bytes: &[u8], charset: &str) -> String {
             Ok(text) => text.to_string(),
             Err(_) => undecoded(bytes, "utf-8"),
         }
+    } else if let Some(encoding) = Encoding::for_label_no_replacement(cs.as_bytes()) {
+        // `for_label_no_replacement` leaves out WHATWG's replacement encoding, which would turn
+        // every byte into U+FFFD and make two different texts compare equal again.
+        let (text, had_errors) = encoding.decode_without_bom_handling(bytes);
+        if had_errors {
+            undecoded(bytes, &cs)
+        } else {
+            text.into_owned()
+        }
     } else {
-        // A charset this parser has no table for (windows-1251, ISO-8859-2, Shift_JIS...): the
-        // bytes themselves, so two different texts never read as the same one.
+        // A charset this parser does not know: the bytes themselves, so two different texts
+        // never read as the same one.
         undecoded(bytes, &cs)
     }
 }
@@ -785,5 +795,32 @@ JVBERi0xLjQ=\r\n\
             "\u{80}\u{93}\u{94}"
         );
         assert_eq!(decode_charset(&[0xe9], "latin1"), "é");
+    }
+
+    #[test]
+    fn other_charsets_decode_and_keep_unknown_bytes_readable() {
+        // ISO-8859-2 0xA1 is Ą, and KOI8-R "привет".
+        assert_eq!(decode_charset(&[0xa1], "iso-8859-2"), "Ą");
+        assert_eq!(
+            decode_charset(&[0xd0, 0xd2, 0xc9, 0xd7, 0xc5, 0xd4], "koi8-r"),
+            "привет"
+        );
+        // Shift_JIS "こんにちは".
+        assert_eq!(
+            decode_charset(
+                &[0x82, 0xb1, 0x82, 0xf1, 0x82, 0xc9, 0x82, 0xbf, 0x82, 0xcd],
+                "shift_jis"
+            ),
+            "こんにちは"
+        );
+        // An unknown label keeps the bytes as hex, as does a known label with malformed input.
+        assert_eq!(
+            decode_charset(b"hi", "x-no-such-charset"),
+            "[x-no-such-charset bytes: 6869]"
+        );
+        assert_eq!(
+            decode_charset(&[0x82], "shift_jis"),
+            "[shift_jis bytes: 82]"
+        );
     }
 }

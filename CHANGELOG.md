@@ -393,6 +393,10 @@
 - Mail recorded with `--effects smtp` decodes `windows-1252` and `cp1252` as windows-1252, so `€`,
   `“` and `”` are no longer stored as control characters; a header with multibyte text next to an
   encoded word no longer panics the decoder (#836, #912 by @abiramcodes).
+- Mail recorded with `--effects smtp` decodes the common charsets too (`iso-8859-2`, `koi8-r`,
+  `shift_jis`, `gb2312`, `euc-kr`, `windows-1251` and the other WHATWG labels), so a subject or
+  body is compared as its text; a label the decoder does not know is still compared by its bytes,
+  and malformed bytes fall back to them (#1055).
 - `rules` on a folder that does not exist fails with `no folder <path>` and creates nothing; the
   MCP `rules` tool checks the same way (#831, #912 by @abiramcodes).
 - `diff`, `app replay` and `app shadow` count distinct failing cases in their `N distinct
