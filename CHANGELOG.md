@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- `profile` and `go` say `<path> is a file; `profile` takes the folder of the repository` when
+  they get a file, instead of spawning the workload in it and reporting `running node: ... Not a
+  directory` as if the interpreter were missing (#950, #985 by @AyhamJo7).
+- `profile` prints one sentence instead of an empty table and an empty "What to port" heading
+  when nothing in the repository's code is hot (#961, #984 by @m3lonxd).
+- The MCP `go` tool refuses an `agent` or `function` that is not a string, and `record` and `diff`
+  a `device` or `jni_libs` that is not, naming the argument: a number used to be dropped, so `go`
+  profiled the workload and wrote a crate anyway (#937, #972 by @AyhamJo7).
 - `analyze --whole-app` reads the `install_requires` list of a `setup.py` (#939, #975 by
   @m3lonxd).
 - Ruby `=begin` ... `=end` block comments no longer count as lines of code in `analyze`, `map` and
