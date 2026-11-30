@@ -769,6 +769,21 @@ pub fn known_diffs(crate_dir: &Path) -> Result<Vec<Value>> {
     Ok(entries)
 }
 
+fn entry_shown_args(entry: &Value) -> Option<Value> {
+    let args = entry.get("args")?.as_array()?;
+    if let Some(kw) = entry
+        .get("kwargs")
+        .and_then(Value::as_object)
+        .filter(|m| !m.is_empty())
+    {
+        let mut out = args.clone();
+        out.push(Value::Object(kw.clone()));
+        Some(Value::Array(out))
+    } else {
+        Some(Value::Array(args.clone()))
+    }
+}
+
 /// Counts the mismatches a known-diffs entry explains as passed (in `accepted`), and records the
 /// entries no mismatch matched (in `stale_known`). A mismatch is explained only when the port
 /// gives exactly the entry's `actual`: a different wrong result still fails.
@@ -779,7 +794,9 @@ pub fn apply_known(mut outcome: DiffOutcome, entries: &[Value]) -> DiffOutcome {
     let mut used = vec![false; entries.len()];
     outcome.mismatches.retain(|m| {
         let hit = entries.iter().position(|e| {
-            e["fn"] == m["fn"] && e["args"] == m["args"] && e["actual"] == m["actual"]
+            e["fn"] == m["fn"]
+                && entry_shown_args(e).as_ref().unwrap_or(&e["args"]) == &m["args"]
+                && e["actual"] == m["actual"]
         });
         match hit {
             Some(i) => {
@@ -883,6 +900,30 @@ mod tests {
         assert_eq!(out.mismatches.len(), 1);
         assert_eq!(out.mismatches[0]["args"], json!([2]));
         assert_eq!(out.stale_known.len(), 2);
+
+        // Explicit `kwargs` entries match Python/Ruby `shown_args` mismatches too.
+        let kw_outcome = DiffOutcome {
+            total: 1,
+            passed: 0,
+            failed: 1,
+            mismatches: vec![json!({
+                "fn": "fmt",
+                "args": ["x", {"factor": 2}],
+                "expected": {"ok": "2x"},
+                "actual": {"ok": "x"}
+            })],
+            ..DiffOutcome::default()
+        };
+        let kw_entries = [json!({
+            "fn": "fmt",
+            "args": ["x"],
+            "kwargs": {"factor": 2},
+            "actual": {"ok": "x"},
+            "reason": "intentional"
+        })];
+        let kw_out = apply_known(kw_outcome, &kw_entries);
+        assert_eq!((kw_out.passed, kw_out.failed, kw_out.accepted), (1, 0, 1));
+        assert!(kw_out.stale_known.is_empty());
     }
 
     #[test]

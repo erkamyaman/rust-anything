@@ -1434,7 +1434,11 @@ fn call(name: &str, args: &Value) -> Result<Value> {
                         d.passed,
                         d.total,
                         if d.batches.iter().any(|b| !b.ok()) {
-                            " (custom batch index differs)"
+                            if d.batches.iter().all(|b| b.ok() || b.error.is_some()) {
+                                " (custom batch index check failed to run)"
+                            } else {
+                                " (custom batch index differs)"
+                            }
                         } else {
                             ""
                         }
