@@ -49,8 +49,8 @@ Ruby.
 `gate` replayed only `cases.jsonl`, so a port that approximated or memorised the recording passed
 (the audit's remaining structural weakness). `gate` now also runs `held-out` inputs: fresh ones
 from a clock seed and recorded arguments with one change. Keep that check in the verdict when
-changing `gate`, and never make it quiet: off (`--held-out-cases 0`), skipped (`fuzz` is only
-tested for TS/JS napi ports) and "nothing new to try" are printed as such, and inputs that were
+changing `gate`, and never make it quiet: off (`--held-out-cases 0`), skipped (a language's ports
+that `fuzz` has not been run end to end against) and "nothing new to try" are printed as such, and inputs that were
 generated but not one recorded fail. A zero-case diff reads as a pass. The check puts its cases
 into `cases.jsonl` and puts the recording back, so `fuzz` and `held-out` take a per-crate lock
 (`.rust-anything/recording.lock`); `diff` and `record` do not, so do not run them on a crate
@@ -113,6 +113,14 @@ a port that does not build is an error of the selftest, not a catch. When adding
 once against the product with the check removed and see it go red.
 
 ## Recording
+
+**An int reached a Python `float` parameter and no correct port could answer.** `record` passed
+integral `number` arguments as ints in every fourth Python case, and `fuzz`/`held-out` inherit
+the rule. `sum3(a: float, ...)` then returns an int, and a PyO3 port taking `f64` returns a
+float: `expected {"ok":15}, got {"ok":{"$float":"15.0"}}` in 7 of 100 fresh cases, and a
+correct port failed `gate` (#1094). A parameter's dialect type decides what is generated: never
+narrow a `number` to an int, because the port's `f64` cannot return one. Int-ness is only
+reproducible where the port's type is an int (`int` parameters).
 
 **Capture code tripped the project's coverage threshold.** Code `record --from-tests` appends to
 the original counted against Jest's limit. Wrap anything added to user files in

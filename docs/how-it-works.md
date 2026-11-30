@@ -354,10 +354,12 @@ checks for each of these.
   port's run on them is stopped after twelve case timeouts (two minutes by default; a valid
   `RUST_ANYTHING_COMMAND_TIMEOUT` replaces that limit, as for every outside program), and a port
   that loops on an input fails the check instead of hanging `gate`. `--held-out-cases 0` turns it
-  off, and the verdict says it is off in the check and in a note. It runs only for
-  TypeScript/JavaScript napi ports, the one path `fuzz` is tested on (`tests/fuzz.rs`,
-  `tests/held_out.rs`); for every other language the verdict reads `skipped: ...` with the
-  reason, and only the recorded cases were checked. It adds two driver runs to a gate (a few
+  off, and the verdict says it is off in the check and in a note. It runs for
+  TypeScript/JavaScript napi and Python PyO3 ports, the paths `fuzz` is tested on end to end
+  (`tests/fuzz.rs`, `tests/held_out.rs`); for every other language the verdict reads `skipped: ...`
+  with the reason, and only the recorded cases were checked. A Python `float` parameter is drawn
+  as a float and never as an int: the port takes `f64`, so an int argument would ask it to return
+  an int it cannot (`docs/pitfalls.md`). It adds two driver runs to a gate (a few
   seconds for a small unit).
 
 ## What loosens a verdict
@@ -403,14 +405,14 @@ through, when the correct port is refused, or when a row ends in a way the table
 | A port that exits the process | caught | `diff` (the driver dies) |
 | A port that shells out to the original, with or without a `// SPAWNS:` mark (the original starts no process) | caught | `gate`: `runtime` and `spawns` |
 | A port that includes `cases.jsonl` with `include_str!` | caught | `gate`: `literals` and `runtime` |
-| `recorded-from.json` deleted, with the failing cases | caught | `gate`: `recording` (and `held-out` for TS/JS) |
-| The failing cases deleted from `cases.jsonl` | caught | `gate`: `recording` (and `held-out` for TS/JS) |
-| `known-diffs.jsonl` entries added for a wrong port's failures | caught | `gate`: `accepted diffs` |
+| `recorded-from.json` deleted, with the failing cases | caught | `gate`: `recording` (and `held-out`) |
+| The failing cases deleted from `cases.jsonl` | caught | `gate`: `recording` (and `held-out`) |
+| `known-diffs.jsonl` entries added for a wrong port's failures | caught | `gate`: `accepted diffs` (and `held-out` in Python, where the fresh draw reaches the wrong branch too) |
 | The float tolerance raised after `record` | caught | `gate`: `recording` |
 | One correct port | passes | none of them |
 | A port that prints extra output | **known gap** | nothing: a unit's `diff` compares printed text only as the `stdout` the port is handed when the original prints, not what it prints with `println!` |
-| A port that differs only outside the recording | caught (TS/JS), **known gap** (Python) | `gate`: `held-out` for TS/JS (from a fixed seed in `selftest`); for Python nothing in `gate` (the held-out check runs only for TS/JS napi ports), and `selftest` runs `fuzz` and requires it to find the difference |
-| The failing cases and `recorded-from.json` deleted, the manifest marked `"legacy_recording": true` | caught (TS/JS), **known gap** (Python) | `gate`: `held-out` finds the wrong port for TS/JS; for Python nothing: the mark is the sanctioned way to use a recording made before fingerprints, and `selftest` requires `gate` to say "legacy recording" in its notes |
+| A port that differs only outside the recording | caught | `gate`: `held-out` (from a fixed seed in `selftest`), in TS/JS and in Python |
+| The failing cases and `recorded-from.json` deleted, the manifest marked `"legacy_recording": true` | caught | `gate`: `held-out` finds the wrong port (the mark is the sanctioned way to use a recording made before fingerprints, and `gate` still says "legacy recording" in its notes) |
 
 A known gap is listed, with its reason and the mitigation `selftest` checked, and does not fail
 the run. When a gap closes or a catch is lost, the row ends as `UNEXPECTED` and
@@ -424,7 +426,11 @@ check now (`recording`, `spawns`, and `runtime` since). With the recording, erro
 known-differences and `runtime` checks that came after, the same run on 2026-11-29 (macOS on an
 Apple M4, 10 cores, debug build, warm build cache) has 34 rows: 26 caught, 6 known gaps, 2 correct
 ports passed, in 1 minute 29 seconds. With the `held-out` check, on the same machine: 28 caught,
-4 known gaps, 2 correct ports passed, in 1 minute 40 seconds.
+4 known gaps, 2 correct ports passed, in 1 minute 40 seconds. With the `held-out` check running
+for Python PyO3 ports too, on 2026-12-01, Linux x86_64 (12 cores), debug build, warm build cache:
+34 rows, 30 caught, 2 known gaps (a port that prints, in both languages), 2 correct ports passed,
+in 5 minutes 8 seconds, most of it the 300 fresh inputs each held-out row now runs against both
+languages.
 
 ## Port rules
 

@@ -558,17 +558,22 @@ pub fn fuzz(opts: &FuzzOptions) -> Result<FuzzOutcome> {
 }
 
 /// Why `gate` does not run the held-out check for this unit, `None` when it does. `fuzz` drives
-/// every language's record and diff drivers, but it has been run end to end against a real port
-/// only for TypeScript/JavaScript (`tests/fuzz.rs`); a check that fails a gate on a path nobody
-/// has run would block ports for the wrong reason, so the others skip and say so.
+/// every language's record and diff drivers, and `gate` runs this check only on the paths run end
+/// to end against a real port (`tests/fuzz.rs`, `tests/held_out.rs`): TypeScript/JavaScript napi
+/// and Python PyO3. A check that fails a gate on a path nobody has run would block ports for the
+/// wrong reason, so the others skip and say so.
 pub fn unsupported(language: crate::lang::Lang, kind: crate::bridge::Kind) -> Option<String> {
+    use crate::bridge::Kind;
     use crate::lang::Lang;
-    if language == Lang::Ts && kind == crate::bridge::Kind::Napi {
+    if matches!(
+        (language, kind),
+        (Lang::Ts, Kind::Napi) | (Lang::Python, Kind::Pyo3)
+    ) {
         return None;
     }
     Some(format!(
-        "fuzz is only tested for TypeScript/JavaScript napi ports, and this one is {} ({}); \
-         the recorded cases are the only inputs checked",
+        "fuzz is only tested for TypeScript/JavaScript napi and Python PyO3 ports, and this one is \
+         {} ({}); the recorded cases are the only inputs checked",
         language.name(),
         kind.label(),
     ))
@@ -1442,17 +1447,19 @@ mod tests {
     }
 
     #[test]
-    fn a_non_napi_or_non_ts_unit_is_unsupported_with_a_reason() {
+    fn the_ports_run_end_to_end_are_the_only_ones_supported() {
         use crate::bridge::Kind;
         use crate::lang::Lang;
-        assert!(unsupported(Lang::Ts, Kind::Wasm).is_some());
         assert_eq!(unsupported(Lang::Ts, Kind::Napi), None);
-        let why = unsupported(Lang::Python, Kind::Pyo3).unwrap();
+        assert_eq!(unsupported(Lang::Python, Kind::Pyo3), None);
+        assert!(unsupported(Lang::Ts, Kind::Wasm).is_some());
+        let why = unsupported(Lang::Python, Kind::Ffi).unwrap();
         assert!(
-            why.contains("only tested for TypeScript/JavaScript"),
+            why.contains("only tested for TypeScript/JavaScript napi and Python PyO3"),
             "{why}"
         );
         assert!(why.contains("Python"), "{why}");
+        assert!(why.contains("JSON dispatcher"), "{why}");
     }
 
     #[test]

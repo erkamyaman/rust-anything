@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `gate`'s `held-out` check runs for Python PyO3 ports, not only TypeScript/JavaScript napi
+  ones: a Python port that matches every recorded case and differs on other inputs now fails
+  `gate`, and `selftest` catches its two Python rows that only `fuzz` used to find. A Python
+  `float` parameter is drawn as a float and never as an int, because the port takes `f64` and
+  cannot return the int the original returns for int arguments (#1094).
 - Python (PyO3) end-to-end tests for `fuzz` (with `kwargs`, `--keep` and `gate`) and
   `record --pin-clock` (`time.time`, `datetime.now`, `date.today`, `random.random`,
   `random.randint`), a `fuzz` and `held-out` dedup fix so fresh `kwargs` cases sharing positional
