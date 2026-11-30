@@ -740,13 +740,13 @@ fn flatten_union(s: &Shape, types: &[LocalType], depth: usize, out: &mut Vec<Sha
     }
 }
 
-fn mentions_json_value(source: &str) -> bool {
+pub(crate) fn mentions_json_value(source: &str) -> bool {
     source
         .split(|c: char| !c.is_alphanumeric() && c != '_')
         .any(|word| word == "serde_json" || word == "Value")
 }
 
-fn uses_json_value(api: &PortApi, ty: &str) -> bool {
+pub(crate) fn uses_json_value(api: &PortApi, ty: &str) -> bool {
     api.uses_json_value || mentions_json_value(ty)
 }
 

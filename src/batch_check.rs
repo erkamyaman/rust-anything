@@ -50,6 +50,8 @@ pub struct BatchDiff {
     pub mismatches: Vec<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    #[serde(default, skip_serializing)]
+    pub used_known_diffs: Vec<usize>,
 }
 
 impl BatchDiff {
@@ -80,6 +82,7 @@ struct CustomBatch<'a> {
     batch: &'a Batch,
     spec: Spec<'a>,
     export: Option<&'a ExportedFn>,
+    api_uses_json_value: bool,
 }
 
 fn custom_batches<'a>(manifest: &'a Manifest, api: &'a PortApi) -> Vec<CustomBatch<'a>> {
@@ -97,6 +100,7 @@ fn custom_batches<'a>(manifest: &'a Manifest, api: &'a PortApi) -> Vec<CustomBat
                 batch,
                 spec,
                 export,
+                api_uses_json_value: api.uses_json_value,
             })
         })
         .collect()
@@ -160,6 +164,51 @@ fn is_undefined(v: &Value) -> bool {
         .is_some_and(|o| o.len() == 1 && o.get("$undefined") == Some(&Value::Bool(true)))
 }
 
+fn unwrap_object_markers(value: Value) -> Value {
+    const MARKER_KEYS: [&str; 10] = [
+        "$undefined",
+        "$utf16",
+        "$num",
+        "$bigint",
+        "$date",
+        "$bytes",
+        "$buffer",
+        "$map",
+        "$set",
+        "$object",
+    ];
+    match value {
+        Value::Array(items) => Value::Array(items.into_iter().map(unwrap_object_markers).collect()),
+        Value::Object(mut o) => {
+            if o.len() == 1
+                && o.get("$object")
+                    .and_then(Value::as_object)
+                    .is_some_and(|inner| {
+                        inner.len() == 1
+                            && inner
+                                .keys()
+                                .next()
+                                .is_some_and(|k| MARKER_KEYS.contains(&k.as_str()))
+                    })
+                && let Some(Value::Object(inner)) = o.remove("$object")
+            {
+                return Value::Object(
+                    inner
+                        .into_iter()
+                        .map(|(k, v)| (k, unwrap_object_markers(v)))
+                        .collect(),
+                );
+            }
+            Value::Object(
+                o.into_iter()
+                    .map(|(k, v)| (k, unwrap_object_markers(v)))
+                    .collect(),
+            )
+        }
+        other => other,
+    }
+}
+
 fn decode_string(v: &Value) -> Option<String> {
     match v {
         Value::String(s) => Some(s.clone()),
@@ -211,7 +260,29 @@ fn f64_literal(f: f64) -> String {
     }
 }
 
+#[cfg(test)]
 fn rust_expr(v: &Value, ty: &str, uses_serde: &mut bool) -> Option<(String, String)> {
+    rust_expr_with(v, ty, false, uses_serde)
+}
+
+fn rust_expr_for(
+    ctx: &EmitContext<'_>,
+    cb: &CustomBatch<'_>,
+    v: &Value,
+    ty: &str,
+    uses_serde: &mut bool,
+) -> Option<(String, String)> {
+    let unwrap_markers =
+        ctx.lang == Lang::Ts && !cb.api_uses_json_value && !crate::codegen::mentions_json_value(ty);
+    rust_expr_with(v, ty, unwrap_markers, uses_serde)
+}
+
+fn rust_expr_with(
+    v: &Value,
+    ty: &str,
+    unwrap_markers: bool,
+    uses_serde: &mut bool,
+) -> Option<(String, String)> {
     let ty = ty.trim();
     match ty {
         "String" | "&str" => {
@@ -249,7 +320,7 @@ fn rust_expr(v: &Value, ty: &str, uses_serde: &mut bool) -> Option<(String, Stri
             if v.is_null() || is_undefined(v) {
                 Some(("None".into(), "O:None".into()))
             } else {
-                let (expr, key) = rust_expr(v, inner, uses_serde)?;
+                let (expr, key) = rust_expr_with(v, inner, unwrap_markers, uses_serde)?;
                 Some((format!("Some({expr})"), format!("O:Some({key})")))
             }
         }
@@ -259,7 +330,7 @@ fn rust_expr(v: &Value, ty: &str, uses_serde: &mut bool) -> Option<(String, Stri
             let mut exprs = Vec::with_capacity(arr.len());
             let mut keys = Vec::with_capacity(arr.len());
             for item in arr {
-                let (e, k) = rust_expr(item, inner, uses_serde)?;
+                let (e, k) = rust_expr_with(item, inner, unwrap_markers, uses_serde)?;
                 exprs.push(e);
                 keys.push(k);
             }
@@ -269,14 +340,22 @@ fn rust_expr(v: &Value, ty: &str, uses_serde: &mut bool) -> Option<(String, Stri
             ))
         }
         _ => {
-            let json = serde_json::to_string(v).ok()?;
             if matches!(ty, "serde_json::Value" | "Value") {
+                let json = serde_json::to_string(v).ok()?;
                 *uses_serde = true;
                 Some((
                     format!("parse_deep_json::<serde_json::Value>({json:?})"),
                     format!("J:{json}"),
                 ))
             } else if wire(ty) == Wire::Json {
+                let plain;
+                let target = if unwrap_markers {
+                    plain = unwrap_object_markers(v.clone());
+                    &plain
+                } else {
+                    v
+                };
+                let json = serde_json::to_string(target).ok()?;
                 *uses_serde = true;
                 Some((format!("from_json({json:?})"), format!("J:{json}")))
             } else {
@@ -317,7 +396,7 @@ fn extract_case_args(case: &Value, f: &PortFn, export: Option<&ExportedFn>) -> O
 struct OkCase {
     item_expr: String,
     item_display: String,
-    expected_exprs: Vec<String>,
+    expected_exprs: Vec<(String, Option<usize>)>,
     expected_display: String,
 }
 
@@ -450,8 +529,8 @@ struct SingleCase {
     item_display: String,
     fixed_exprs: Vec<String>,
     fixed_display: String,
-    expected_exprs: Vec<String>,
-    expected_errors: Vec<ExpectedError>,
+    expected_exprs: Vec<(String, Option<usize>)>,
+    expected_errors: Vec<(ExpectedError, Option<usize>)>,
     expected_display: String,
 }
 
@@ -470,8 +549,8 @@ struct EmitContext<'a> {
 
 #[derive(Default)]
 struct KnownMatch {
-    ok_exprs: Vec<(String, String)>,
-    errors: Vec<ExpectedError>,
+    ok_exprs: Vec<(String, String, usize)>,
+    errors: Vec<(ExpectedError, usize)>,
 }
 
 fn non_empty_kwargs(v: &Value) -> Option<&serde_json::Map<String, Value>> {
@@ -533,28 +612,50 @@ fn entry_matches_case(
 
 fn known_alternatives(
     ctx: &EmitContext<'_>,
+    cb: &CustomBatch<'_>,
     fn_name: &str,
     case: &Value,
     ret_ty: &str,
     uses_serde: &mut bool,
 ) -> KnownMatch {
     let mut out = KnownMatch::default();
-    for entry in ctx.known_diffs {
+    for (known_idx, entry) in ctx.known_diffs.iter().enumerate() {
         if entry_matches_case(entry, fn_name, case, ctx.cases, ctx.lang) {
             if entry["actual"].get("error").is_some() {
                 let err = recorded_error(&entry["actual"], ctx.lang);
-                if !out.errors.contains(&err) {
-                    out.errors.push(err);
+                if !out.errors.iter().any(|(e, _)| e == &err) {
+                    out.errors.push((err, known_idx));
                 }
             }
             if let Some(ok_val) = entry["actual"].get("ok")
-                && let Some((expr, _)) = rust_expr(ok_val, ret_ty, uses_serde)
+                && let Some((expr, _)) = rust_expr_for(ctx, cb, ok_val, ret_ty, uses_serde)
             {
-                out.ok_exprs.push((expr, format_display(ok_val)));
+                out.ok_exprs.push((expr, format_display(ok_val), known_idx));
             }
         }
     }
     out
+}
+
+fn emit_alt_match(
+    out: &mut String,
+    indent: &str,
+    checks: &[(String, Option<usize>)],
+    matched_var: &str,
+) {
+    let _ = writeln!(out, "{indent}let mut {matched_var} = false;");
+    for (i, (cond, known_idx)) in checks.iter().enumerate() {
+        let kw = if i == 0 { "if" } else { "else if" };
+        let _ = writeln!(out, "{indent}{kw} {cond} {{");
+        let _ = writeln!(out, "{indent}    {matched_var} = true;");
+        if let Some(k) = known_idx {
+            let _ = writeln!(
+                out,
+                "{indent}    if !used_known.contains(&{k}) {{ used_known.push({k}); }}"
+            );
+        }
+        let _ = writeln!(out, "{indent}}}");
+    }
 }
 
 fn build_batch_test_body(
@@ -586,7 +687,9 @@ fn build_batch_test_body(
         let Some(full_args) = extract_case_args(case, s.f, cb.export) else {
             continue;
         };
-        let Some((item_expr, _)) = rust_expr(&full_args[s.item], &s.item_ty, uses_serde) else {
+        let Some((item_expr, _)) =
+            rust_expr_for(ctx, cb, &full_args[s.item], &s.item_ty, uses_serde)
+        else {
             continue;
         };
         let mut fixed_exprs = Vec::with_capacity(fixed_indices.len());
@@ -594,7 +697,7 @@ fn build_batch_test_body(
         let mut fixed_disp = Vec::with_capacity(fixed_indices.len());
         let mut valid_fixed = true;
         for (idx, (_, fty)) in fixed_indices.iter().zip(&fixed_params) {
-            match rust_expr(&full_args[*idx], fty, uses_serde) {
+            match rust_expr_for(ctx, cb, &full_args[*idx], fty, uses_serde) {
                 Some((expr, key)) => {
                     fixed_exprs.push(expr);
                     fixed_keys.push(key);
@@ -611,23 +714,23 @@ fn build_batch_test_body(
         }
         let group_key = fixed_keys.join("\x1f");
         let fixed_display = fixed_disp.join(", ");
-        let alts = known_alternatives(ctx, &cb.batch.function, case, ret_ty, uses_serde);
+        let alts = known_alternatives(ctx, cb, &cb.batch.function, case, ret_ty, uses_serde);
 
         if let Some(ok_val) = case.get("ok") {
-            let Some((ok_expr, _)) = rust_expr(ok_val, ret_ty, uses_serde) else {
+            let Some((ok_expr, _)) = rust_expr_for(ctx, cb, ok_val, ret_ty, uses_serde) else {
                 continue;
             };
-            let mut expected_exprs = vec![ok_expr];
+            let mut expected_exprs = vec![(ok_expr, None)];
             let mut disp_parts = vec![format_display(ok_val)];
-            for (alt_expr, alt_disp) in alts.ok_exprs {
-                if !expected_exprs.contains(&alt_expr) {
-                    expected_exprs.push(alt_expr);
+            for (alt_expr, alt_disp, known_idx) in alts.ok_exprs {
+                if !expected_exprs.iter().any(|(e, _)| e == &alt_expr) {
+                    expected_exprs.push((alt_expr, Some(known_idx)));
                     disp_parts.push(alt_disp);
                 }
             }
             if !alts.errors.is_empty() {
                 *uses_error_check = true;
-                for err in &alts.errors {
+                for (err, _) in &alts.errors {
                     let d = err.display();
                     if !disp_parts.contains(&d) {
                         disp_parts.push(d);
@@ -639,7 +742,11 @@ fn build_batch_test_body(
                     fixed_exprs,
                     fixed_display,
                     expected_exprs,
-                    expected_errors: alts.errors,
+                    expected_errors: alts
+                        .errors
+                        .into_iter()
+                        .map(|(err, k)| (err, Some(k)))
+                        .collect(),
                     expected_display: disp_parts.join(" or "),
                 });
             } else {
@@ -658,23 +765,23 @@ fn build_batch_test_body(
         } else if case.get("error").is_some() {
             *uses_error_check = true;
             let primary_err = recorded_error(case, ctx.lang);
-            let mut expected_errors = vec![primary_err];
-            for err in alts.errors {
-                if !expected_errors.contains(&err) {
-                    expected_errors.push(err);
+            let mut expected_errors = vec![(primary_err, None)];
+            for (err, known_idx) in alts.errors {
+                if !expected_errors.iter().any(|(e, _)| e == &err) {
+                    expected_errors.push((err, Some(known_idx)));
                 }
             }
             let mut disp_parts = Vec::new();
-            for err in &expected_errors {
+            for (err, _) in &expected_errors {
                 let d = err.display();
                 if !disp_parts.contains(&d) {
                     disp_parts.push(d);
                 }
             }
             let mut expected_exprs = Vec::new();
-            for (alt_expr, alt_disp) in alts.ok_exprs {
-                if !expected_exprs.contains(&alt_expr) {
-                    expected_exprs.push(alt_expr);
+            for (alt_expr, alt_disp, known_idx) in alts.ok_exprs {
+                if !expected_exprs.iter().any(|(e, _)| e == &alt_expr) {
+                    expected_exprs.push((alt_expr, Some(known_idx)));
                     disp_parts.push(alt_disp);
                 }
             }
@@ -700,6 +807,7 @@ fn build_batch_test_body(
     let _ = writeln!(out, "    let {rank_mut}rank_passed: usize = 0;");
     let _ = writeln!(out, "    let {rank_mut}rank_failed: usize = 0;");
     let _ = writeln!(out, "    let mut mismatches: Vec<String> = Vec::new();");
+    let _ = writeln!(out, "    let mut used_known: Vec<usize> = Vec::new();");
 
     let mut total_cases = 0usize;
     let total_groups = groups.len() + usize::from(!single_cases.is_empty());
@@ -786,26 +894,31 @@ fn build_batch_test_body(
         );
         let _ = writeln!(out, "                        }} else {{");
         for (i, c) in group.cases.iter().enumerate() {
-            let cmp_checks: Vec<String> = c
+            let cmp_checks: Vec<(String, Option<usize>)> = c
                 .expected_exprs
                 .iter()
-                .map(|exp| {
-                    compare_expr(
-                        ret_ty,
-                        exp,
-                        &format!("&actual_vec[{i}]"),
-                        &tol_expr,
-                        ctx.sort_keys,
+                .map(|(exp, known_idx)| {
+                    (
+                        compare_expr(
+                            ret_ty,
+                            exp,
+                            &format!("&actual_vec[{i}]"),
+                            &tol_expr,
+                            ctx.sort_keys,
+                        ),
+                        *known_idx,
                     )
                 })
                 .collect();
             let item_lit = format!("{:?}", c.item_display);
             let exp_lit = format!("{:?}", c.expected_display);
-            let _ = writeln!(
-                out,
-                "                            if {} {{",
-                cmp_checks.join(" || ")
+            emit_alt_match(
+                &mut out,
+                "                            ",
+                &cmp_checks,
+                "item_ok",
             );
+            let _ = writeln!(out, "                            if item_ok {{");
             let _ = writeln!(out, "                                passed += 1;");
             let _ = writeln!(out, "                            }} else {{");
             let _ = writeln!(out, "                                failed += 1;");
@@ -917,10 +1030,10 @@ fn build_batch_test_body(
             call_args.join(", ")
         );
         let _ = writeln!(out, "                match ran {{");
-        let err_checks: Vec<String> = sc
+        let err_checks: Vec<(String, Option<usize>)> = sc
             .expected_errors
             .iter()
-            .map(|e| e.check_expr(ctx.lang))
+            .map(|(e, known_idx)| (e.check_expr(ctx.lang), *known_idx))
             .collect();
         let _ = writeln!(out, "                    Ok(Err(err)) => {{");
         if err_checks.is_empty() {
@@ -930,11 +1043,8 @@ fn build_batch_test_body(
                 "                        mismatches.push(json_object(&[(\"fn\", json_string({fn_lit})), (\"index\", json_string({idx_lit})), (\"error_case\", {e_idx}.to_string()), (\"item\", json_string({item_lit})), (\"other_args\", json_string({fixed_lit})), (\"expected\", json_string({exp_lit})), (\"actual\", json_string(&format!(\"Err({{err}})\")))]));"
             );
         } else {
-            let _ = writeln!(
-                out,
-                "                        if {} {{",
-                err_checks.join(" || ")
-            );
+            emit_alt_match(&mut out, "                        ", &err_checks, "err_ok");
+            let _ = writeln!(out, "                        if err_ok {{");
             let _ = writeln!(out, "                            passed += 1;");
             let _ = writeln!(out, "                        }} else {{");
             let _ = writeln!(out, "                            failed += 1;");
@@ -954,17 +1064,27 @@ fn build_batch_test_body(
             );
             let _ = writeln!(out, "                    }}");
         } else {
-            let cmp_checks: Vec<String> = sc
+            let cmp_checks: Vec<(String, Option<usize>)> = sc
                 .expected_exprs
                 .iter()
-                .map(|exp| compare_expr(ret_ty, exp, "&got[0]", &tol_expr, ctx.sort_keys))
+                .map(|(exp, known_idx)| {
+                    (
+                        format!(
+                            "got.len() == 1 && ({})",
+                            compare_expr(ret_ty, exp, "&got[0]", &tol_expr, ctx.sort_keys)
+                        ),
+                        *known_idx,
+                    )
+                })
                 .collect();
             let _ = writeln!(out, "                    Ok(Ok(got)) => {{");
-            let _ = writeln!(
-                out,
-                "                        if got.len() == 1 && ({}) {{",
-                cmp_checks.join(" || ")
+            emit_alt_match(
+                &mut out,
+                "                        ",
+                &cmp_checks,
+                "single_ok",
             );
+            let _ = writeln!(out, "                        if single_ok {{");
             let _ = writeln!(out, "                            passed += 1;");
             if has_rank {
                 let rank_args_str = sc.fixed_exprs.join(", ");
@@ -1080,6 +1200,7 @@ fn build_batch_test_body(
          \x20       (\"rank_passed\", rank_passed.to_string()),\n\
          \x20       (\"rank_failed\", rank_failed.to_string()),\n\
          \x20       (\"mismatches\", format!(\"[{{}}]\", shown.join(\",\"))),\n\
+         \x20       (\"used_known_diffs\", format!(\"[{{}}]\", used_known.iter().map(ToString::to_string).collect::<Vec<_>>().join(\",\"))),\n\
          \x20   ]);"
     );
     let _ = writeln!(
@@ -1222,13 +1343,13 @@ fn write_generated_test(test_path: &Path, source: &str) -> Result<()> {
         ".rust_anything_batch.{}.{seq}.tmp",
         std::process::id()
     ));
+    let mut f = std::fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(&tmp_path)
+        .with_context(|| format!("creating temp batch test {}", tmp_path.display()))?;
     let mut tmp_guard = TempFileGuard::new(tmp_path.clone());
     {
-        let mut f = std::fs::OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .open(&tmp_path)
-            .with_context(|| format!("creating temp batch test {}", tmp_path.display()))?;
         f.write_all(source.as_bytes())
             .with_context(|| format!("writing temp batch test {}", tmp_path.display()))?;
         f.flush()
@@ -1664,6 +1785,19 @@ pub fn diff_line(b: &BatchDiff) -> String {
     line
 }
 
+/// Summarizes batch-check failures for `enable` refusal messages, distinguishing mismatches,
+/// execution errors, and mixed results.
+pub fn failure_summary_suffix(batches: &[BatchDiff]) -> &'static str {
+    let has_diff = batches.iter().any(|b| !b.ok() && b.error.is_none());
+    let has_err = batches.iter().any(|b| b.error.is_some());
+    match (has_diff, has_err) {
+        (true, true) => " (custom batch index differs and check failed to run)",
+        (false, true) => " (custom batch index check failed to run)",
+        (true, false) => " (custom batch index differs)",
+        (false, false) => "",
+    }
+}
+
 pub fn mismatch_line(m: &Value) -> String {
     if m.get("kind").and_then(Value::as_str) == Some("rank") {
         let index = m["index"].as_str().unwrap_or("Index");
@@ -1804,7 +1938,8 @@ fn error_matches_typed(lang: &str, err: &str, want: &str) -> bool {
                     | "SyntaxError"
                     | "ReferenceError"
                     | "URIError"
-                    | "EvalError"),
+                    | "EvalError"
+                    | "AggregateError"),
                     _,
                 )) => k,
                 _ => "Error",
@@ -1948,20 +2083,26 @@ fn go_error_matches(
         }
         sentinels[idx].0
     };
+    let mut matched_sentinel_name = false;
     for (i, &(name, text, _)) in sentinels.iter().enumerate() {
         if err == name {
+            matched_sentinel_name = true;
             let text_ok = match text {
                 Some(t) => t == want_text,
                 None => want_sentinel == Some(canonical(i)),
             };
             let sent_ok = want_sentinel.is_none_or(|w| w == canonical(i));
-            return text_ok && sent_ok;
+            if text_ok && sent_ok {
+                return true;
+            }
         }
         if let Some(t) = text
             && err == t
         {
             let sent_ok = want_sentinel.is_none_or(|w| w == canonical(i));
-            return t == want_text && sent_ok;
+            if t == want_text && sent_ok {
+                return true;
+            }
         }
     }
     for (i, &(name, text, _)) in sentinels.iter().enumerate() {
@@ -1971,7 +2112,9 @@ fn go_error_matches(
                 None => rest.to_string(),
             };
             let sent_ok = want_sentinel.is_none_or(|w| w == canonical(i));
-            return got_text == want_text && sent_ok;
+            if got_text == want_text && sent_ok {
+                return true;
+            }
         }
         if let Some(t) = text
             && !t.is_empty()
@@ -1980,11 +2123,13 @@ fn go_error_matches(
                 || err.strip_suffix(t).is_some_and(|s| s.ends_with(": "));
             if matches_wrapped {
                 let sent_ok = want_sentinel.is_none_or(|w| w == canonical(i));
-                return err == want_text && sent_ok;
+                if err == want_text && sent_ok {
+                    return true;
+                }
             }
         }
     }
-    want_sentinel.is_none() && err == want_text
+    !matched_sentinel_name && want_sentinel.is_none() && err == want_text
 }
 "#;
 
@@ -2261,6 +2406,7 @@ mod tests {
             rank_failed: 0,
             mismatches: Vec::new(),
             error: None,
+            ..Default::default()
         };
         assert!(ok.ok());
         assert_eq!(
@@ -2286,6 +2432,7 @@ mod tests {
                 "actual": "2.0"
             })],
             error: None,
+            ..Default::default()
         };
         assert!(!bad.ok());
         assert_eq!(
@@ -2331,6 +2478,7 @@ mod tests {
             batch: &batch,
             spec,
             export: None,
+            api_uses_json_value: false,
         };
 
         let cases = vec![json!({"fn": "unrelated", "args": ["x"], "ok": 1.0})];
@@ -2366,6 +2514,7 @@ mod tests {
         let mut dummy_serde = false;
         let km = known_alternatives(
             &empty_ctx,
+            &cb,
             "count",
             &json!({"fn": "count", "args": ["a"]}),
             "f64",
@@ -2389,12 +2538,13 @@ mod tests {
         };
         let km_err = known_alternatives(
             &err_ctx,
+            &cb,
             "count",
             &json!({"fn": "count", "args": ["b"]}),
             "f64",
             &mut dummy_serde,
         );
-        assert_eq!(km_err.errors, vec![ExpectedError::Any]);
+        assert_eq!(km_err.errors, vec![(ExpectedError::Any, 0)]);
         assert!(km_err.ok_exprs.is_empty());
 
         let non_empty = vec![json!({"fn": "count", "args": ["hi"], "ok": 1.0})];
@@ -2449,6 +2599,7 @@ mod tests {
             batch: &batch,
             spec,
             export: None,
+            api_uses_json_value: false,
         };
 
         let cases = vec![
@@ -2553,6 +2704,7 @@ mod tests {
             batch: &batch,
             spec,
             export: None,
+            api_uses_json_value: false,
         };
 
         let pos_case = json!({"fn": "fmt", "args": ["x", {"factor": 2}], "ok": "pos"});
@@ -2649,6 +2801,7 @@ mod tests {
             batch: &batch,
             spec,
             export: None,
+            api_uses_json_value: false,
         };
 
         // Case 1: recorded ok, known diff allows typed error -> singleton branch checks rank on
@@ -2812,6 +2965,8 @@ fn main() {{\n\
 \n\
     // JS rules.\n\
     assert!(error_matches_typed(\"js\", \"RangeError: bad\", \"RangeError\"));\n\
+    assert!(error_matches_typed(\"js\", \"AggregateError: bad\", \"AggregateError\"));\n\
+    assert!(!error_matches_typed(\"js\", \"AggregateError: bad\", \"TypeError\"));\n\
     assert!(!error_matches_typed(\"js\", \"TypeError: bad\", \"RangeError\"));\n\
     assert!(!error_matches_typed(\"js\", \"RangeError: Rust panic: x\", \"RangeError\"));\n\
     assert!(error_matches_typed(\"js\", \"plain msg\", \"Error\"));\n\
@@ -2854,6 +3009,16 @@ fn main() {{\n\
     assert!(!go_error_matches(\"runtime text\", \"runtime text\", Some(\"ErrDyn\"), sentinels));\n\
     assert!(go_error_matches(\"plain err\", \"plain err\", None, sentinels));\n\
     assert!(!go_error_matches(\"Rust panic: x\", \"Rust panic: x\", None, sentinels));\n\
+\n\
+    // Overlapping Go sentinel name/message across candidate orderings.\n\
+    let overlapping: &[(&str, Option<&str>, Option<&str>)] = &[\n\
+        (\"ErrLabel\", Some(\"ErrBad\"), None),\n\
+        (\"ErrBad\", Some(\"bad input\"), None),\n\
+    ];\n\
+    assert!(go_error_matches(\"ErrBad\", \"bad input\", Some(\"ErrBad\"), overlapping));\n\
+    assert!(go_error_matches(\"ErrBad\", \"ErrBad\", Some(\"ErrLabel\"), overlapping));\n\
+    assert!(!go_error_matches(\"ErrBad\", \"other text\", None, overlapping));\n\
+    assert!(!go_error_matches(\"ErrBad\", \"ErrBad\", None, &[(\"ErrBad\", Some(\"bad input\"), None)]));\n\
 }}\n"
         );
         std::fs::write(&src, harness).unwrap();
@@ -3225,5 +3390,103 @@ fn main() {{\n\
         .unwrap();
         assert!(crate_has_unbounded_depth(&dir));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn failure_summary_suffix_distinguishes_diff_error_and_mixed() {
+        let ok = BatchDiff {
+            function: "a".into(),
+            index: "AIndex".into(),
+            cases: 1,
+            passed: 1,
+            ..Default::default()
+        };
+        let diff_fail = BatchDiff {
+            function: "b".into(),
+            index: "BIndex".into(),
+            cases: 1,
+            failed: 1,
+            ..Default::default()
+        };
+        let exec_err = BatchDiff {
+            function: "c".into(),
+            index: "CIndex".into(),
+            error: Some("aborted".into()),
+            ..Default::default()
+        };
+        assert_eq!(failure_summary_suffix(std::slice::from_ref(&ok)), "");
+        assert_eq!(
+            failure_summary_suffix(std::slice::from_ref(&diff_fail)),
+            " (custom batch index differs)"
+        );
+        assert_eq!(
+            failure_summary_suffix(std::slice::from_ref(&exec_err)),
+            " (custom batch index check failed to run)"
+        );
+        assert_eq!(
+            failure_summary_suffix(&[diff_fail, exec_err]),
+            " (custom batch index differs and check failed to run)"
+        );
+    }
+
+    #[test]
+    fn unwraps_object_markers_for_plain_typed_js_params_only() {
+        let f = PortFn {
+            js_name: "score".into(),
+            rust_name: "score".into(),
+            params: vec![
+                ("text".into(), "String".into()),
+                ("opts".into(), "MyOpts".into()),
+            ],
+            ret: "f64".into(),
+            fallible: false,
+            is_async: false,
+        };
+        let batch = Batch {
+            function: "score".into(),
+            param: "text".into(),
+        };
+        let api = PortApi {
+            functions: vec![f],
+            ..Default::default()
+        };
+        let mut spec1 = spec_with(&batch, &api, false).unwrap();
+        spec1.custom = true;
+        let mut spec2 = spec_with(&batch, &api, false).unwrap();
+        spec2.custom = true;
+        let cb_plain = CustomBatch {
+            batch: &batch,
+            spec: spec1,
+            export: None,
+            api_uses_json_value: false,
+        };
+        let cb_value = CustomBatch {
+            batch: &batch,
+            spec: spec2,
+            export: None,
+            api_uses_json_value: true,
+        };
+        let marked = json!({"$object": {"$date": "2026-11-30"}});
+        let ctx_ts = EmitContext {
+            crate_ident: "demo",
+            lang: Lang::Ts,
+            cases: &[],
+            known_diffs: &[],
+            tol: None,
+            sort_keys: false,
+        };
+        let mut uses_serde = false;
+        let (plain_expr, _) =
+            rust_expr_for(&ctx_ts, &cb_plain, &marked, "MyOpts", &mut uses_serde).unwrap();
+        assert!(
+            plain_expr.contains("from_json(") && !plain_expr.contains("$object"),
+            "plain typed JS struct param must unwrap $object marker: {plain_expr}"
+        );
+        let (value_expr, _) =
+            rust_expr_for(&ctx_ts, &cb_value, &marked, "MyOpts", &mut uses_serde).unwrap();
+        assert!(
+            value_expr.contains("$object"),
+            "crate mentioning serde_json::Value must preserve $object marker: {value_expr}"
+        );
     }
 }

@@ -1639,6 +1639,27 @@ pub fn diff_full(opts: &DiffOptions) -> Result<DiffOutcome> {
             opts.float_tolerance,
             opts.ignore_key_order,
         );
+        let batch_used: std::collections::HashSet<usize> = outcome
+            .batches
+            .iter()
+            .flat_map(|b| b.used_known_diffs.iter().copied())
+            .collect();
+        if !batch_used.is_empty()
+            && let Ok(known_entries) = crate::recording::known_diffs(opts.crate_dir)
+        {
+            for idx in batch_used {
+                if let Some(e) = known_entries.get(idx) {
+                    let needle = serde_json::json!({
+                        "fn": e["fn"],
+                        "args": e["args"],
+                        "reason": e["reason"],
+                    });
+                    if let Some(pos) = outcome.stale_known.iter().position(|s| s == &needle) {
+                        outcome.stale_known.remove(pos);
+                    }
+                }
+            }
+        }
         outcome.trend = crate::recording::track(opts.crate_dir, outcome.passed, outcome.total);
         keep_last(opts.crate_dir, &mut outcome);
     }

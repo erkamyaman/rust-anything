@@ -2923,6 +2923,16 @@ fn custom_batch_index_checks_typed_errors_singleton_rank_and_partial_abort() {
         node_args: &[],
     })
     .unwrap();
+    let alpha_ok = right_err_diff
+        .batches
+        .iter()
+        .find(|b| b.function == "alpha")
+        .expect("alpha batch report must be present");
+    assert!(
+        alpha_ok.ok(),
+        "matching RangeError must pass: {:?}",
+        right_err_diff.batches
+    );
     assert!(
         right_err_diff.batches.iter().all(|b| b.ok()),
         "matching RangeError must pass: {:?}",
@@ -2995,6 +3005,11 @@ fn custom_batch_index_checks_typed_errors_singleton_rank_and_partial_abort() {
         alpha_rank.rank_failed > 0,
         "singleton Ok([1.0]) must still check custom rank: {alpha_rank:?}"
     );
+    assert!(
+        !rank_diff.stale_known.is_empty(),
+        "known-diffs unused by both per-item and batch must stay stale: {:?}",
+        rank_diff.stale_known
+    );
 
     let singleton_accepted_err = singleton_bad_rank.replace(
         "pub fn run(&self) -> Result<Vec<f64>, String> { Ok(vec![1.0; self.0.len()]) }",
@@ -3019,6 +3034,11 @@ fn custom_batch_index_checks_typed_errors_singleton_rank_and_partial_abort() {
     assert!(
         alpha_err_ok.ok() && alpha_err_ok.rank_checks == 0,
         "accepted singleton error must pass without calling rank: {alpha_err_ok:?}"
+    );
+    assert!(
+        err_rank_diff.stale_known.is_empty(),
+        "known-diffs entry used by custom batch index must not be reported stale: {:?}",
+        err_rank_diff.stale_known
     );
     std::fs::remove_file(&known_path).unwrap();
 

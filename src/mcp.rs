@@ -1433,15 +1433,7 @@ fn call(name: &str, args: &Value) -> Result<Value> {
                         "{}/{} recorded cases match{}; switch it on once they all do, or pass partial, only, or force",
                         d.passed,
                         d.total,
-                        if d.batches.iter().any(|b| !b.ok()) {
-                            if d.batches.iter().all(|b| b.ok() || b.error.is_some()) {
-                                " (custom batch index check failed to run)"
-                            } else {
-                                " (custom batch index differs)"
-                            }
-                        } else {
-                            ""
-                        }
+                        crate::batch_check::failure_summary_suffix(&d.batches)
                     );
                     crate::enable::guard_cases(&crate_dir, d.accepted, d.total, force, &mut notes)?;
                 }
