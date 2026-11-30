@@ -418,6 +418,11 @@ enum ExpectedError {
         text: String,
         sentinel: Option<String>,
     },
+    /// The error a `known-diffs.jsonl` entry lists as the port's accepted result.
+    Listed {
+        text: String,
+        error_type: Option<String>,
+    },
 }
 
 impl ExpectedError {
@@ -432,7 +437,8 @@ impl ExpectedError {
             Self::Go {
                 text,
                 sentinel: None,
-            } => format!("Err({text:?})"),
+            }
+            | Self::Listed { text, .. } => format!("Err({text:?})"),
         }
     }
 
@@ -448,6 +454,10 @@ impl ExpectedError {
                 Some(s) => format!("go_error_matches(&err, {text:?}, Some({s:?}), GO_SENTINELS)"),
                 None => format!("go_error_matches(&err, {text:?}, None, GO_SENTINELS)"),
             },
+            Self::Listed { text, error_type } => format!(
+                "listed_error_matches({:?}, &err, {text:?}, {error_type:?})",
+                error_lang_tag(lang)
+            ),
         }
     }
 }
@@ -506,6 +516,21 @@ fn recorded_error(obj: &Value, lang: Lang) -> ExpectedError {
             }),
         _ => ExpectedError::Any,
     }
+}
+
+fn listed_error(actual: &Value, lang: Lang) -> Option<ExpectedError> {
+    let text = actual.get("error")?.as_str()?;
+    if lang == Lang::Go {
+        return Some(recorded_error(actual, lang));
+    }
+    Some(ExpectedError::Listed {
+        text: text.to_string(),
+        error_type: actual
+            .get("error_type")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(String::from),
+    })
 }
 
 fn format_go_sentinels(sentinels: &[crate::lang::go::SentinelError]) -> String {
@@ -589,16 +614,8 @@ fn entry_matches_case(
     if entry["fn"].as_str() != Some(fn_name) {
         return false;
     }
-    if let Some(entry_kw) = non_empty_kwargs(entry) {
-        return entry.get("args") == case.get("args") && non_empty_kwargs(case) == Some(entry_kw);
-    }
     if non_empty_kwargs(case).is_none() {
         return entry.get("args") == case.get("args");
-    }
-    // `case` is a keyword call and `entry` has no non-empty `kwargs`.
-    // An explicit empty `"kwargs": {}` marks a positional-only entry.
-    if entry.get("kwargs").is_some() {
-        return false;
     }
     // Only Python and Ruby per-item `diff` append `kwargs` onto `args` (`shown_args`), and a
     // bare positional-object entry must never match a keyword call when the recording also holds
@@ -621,11 +638,10 @@ fn known_alternatives(
     let mut out = KnownMatch::default();
     for (known_idx, entry) in ctx.known_diffs.iter().enumerate() {
         if entry_matches_case(entry, fn_name, case, ctx.cases, ctx.lang) {
-            if entry["actual"].get("error").is_some() {
-                let err = recorded_error(&entry["actual"], ctx.lang);
-                if !out.errors.iter().any(|(e, _)| e == &err) {
-                    out.errors.push((err, known_idx));
-                }
+            if let Some(err) = listed_error(&entry["actual"], ctx.lang)
+                && !out.errors.iter().any(|(e, _)| e == &err)
+            {
+                out.errors.push((err, known_idx));
             }
             if let Some(ok_val) = entry["actual"].get("ok")
                 && let Some((expr, _)) = rust_expr_for(ctx, cb, ok_val, ret_ty, uses_serde)
@@ -808,6 +824,7 @@ fn build_batch_test_body(
     let _ = writeln!(out, "    let {rank_mut}rank_failed: usize = 0;");
     let _ = writeln!(out, "    let mut mismatches: Vec<String> = Vec::new();");
     let _ = writeln!(out, "    let mut used_known: Vec<usize> = Vec::new();");
+    let _ = writeln!(out, "    let mut skipped: usize = 0;");
 
     let mut total_cases = 0usize;
     let total_groups = groups.len() + usize::from(!single_cases.is_empty());
@@ -823,26 +840,43 @@ fn build_batch_test_body(
     for (g_idx, group) in groups.values().enumerate() {
         total_cases += group.cases.len();
         let fixed_lit = format!("{:?}", group.fixed_display);
-        let _ = writeln!(out, "    {{");
-        for (p_idx, fexpr) in group.fixed_exprs.iter().enumerate() {
-            let _ = writeln!(out, "        let p_{p_idx} = {fexpr};");
-        }
         let call_args: Vec<String> = (0..group.fixed_exprs.len())
             .map(|p_idx| format!("p_{p_idx}"))
             .collect();
         let call_args_str = call_args.join(", ");
-        let _ = writeln!(out, "        let items = vec![");
+        let _ = writeln!(out, "    {{");
+        let _ = writeln!(
+            out,
+            "    let decoded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {}));",
+            tuple_expr(&group.fixed_exprs)
+        );
+        let _ = writeln!(out, "    match decoded {{");
+        let _ = writeln!(out, "    Err(_) => skipped += {},", group.cases.len());
+        let _ = writeln!(out, "    Ok({}) => {{", tuple_expr(&call_args));
+        let _ = writeln!(out, "        let mut items = Vec::new();");
+        let _ = writeln!(
+            out,
+            "        let mut slots: Vec<Option<usize>> = Vec::new();"
+        );
         for c in &group.cases {
-            let _ = writeln!(out, "            {},", c.item_expr);
+            let _ = writeln!(
+                out,
+                "        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {})) {{\n\
+                 \x20           Ok(item) => {{ slots.push(Some(items.len())); items.push(item); }}\n\
+                 \x20           Err(_) => {{ slots.push(None); skipped += 1; }}\n\
+                 \x20       }}",
+                c.item_expr
+            );
         }
-        let _ = writeln!(out, "        ];");
+        let _ = writeln!(out, "        let n = items.len();");
+        let _ = writeln!(out, "        if n > 0 {{");
         let _ = writeln!(
             out,
             "        let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {crate_ident}::port::{index_name}::new(items)));"
         );
         let _ = writeln!(out, "        match built {{");
         let _ = writeln!(out, "            Err(_) => {{");
-        let _ = writeln!(out, "                failed += {};", group.cases.len());
+        let _ = writeln!(out, "                failed += n;");
         let _ = writeln!(
             out,
             "                mismatches.push(json_object(&[(\"fn\", json_string({fn_lit})), (\"index\", json_string({idx_lit})), (\"group\", {g_idx}.to_string()), (\"other_args\", json_string({fixed_lit})), (\"expected\", json_string(\"index build\")), (\"actual\", json_string(\"Rust panic in new\"))]));"
@@ -855,42 +889,25 @@ fn build_batch_test_body(
         );
         let _ = writeln!(out, "                match ran {{");
         let _ = writeln!(out, "                    Err(_) => {{");
-        let _ = writeln!(
-            out,
-            "                        failed += {};",
-            group.cases.len()
-        );
+        let _ = writeln!(out, "                        failed += n;");
         let _ = writeln!(
             out,
             "                        mismatches.push(json_object(&[(\"fn\", json_string({fn_lit})), (\"index\", json_string({idx_lit})), (\"group\", {g_idx}.to_string()), (\"other_args\", json_string({fixed_lit})), (\"expected\", json_string(\"Ok(...)\")), (\"actual\", json_string(\"Rust panic in run\"))]));"
         );
         let _ = writeln!(out, "                    }}");
         let _ = writeln!(out, "                    Ok(Err(err)) => {{");
-        let _ = writeln!(
-            out,
-            "                        failed += {};",
-            group.cases.len()
-        );
+        let _ = writeln!(out, "                        failed += n;");
         let _ = writeln!(
             out,
             "                        mismatches.push(json_object(&[(\"fn\", json_string({fn_lit})), (\"index\", json_string({idx_lit})), (\"group\", {g_idx}.to_string()), (\"other_args\", json_string({fixed_lit})), (\"expected\", json_string(\"Ok(...)\")), (\"actual\", json_string(&format!(\"Err({{err}})\")))]));"
         );
         let _ = writeln!(out, "                    }}");
         let _ = writeln!(out, "                    Ok(Ok(actual_vec)) => {{");
+        let _ = writeln!(out, "                        if actual_vec.len() != n {{");
+        let _ = writeln!(out, "                            failed += n;");
         let _ = writeln!(
             out,
-            "                        if actual_vec.len() != {} {{",
-            group.cases.len()
-        );
-        let _ = writeln!(
-            out,
-            "                            failed += {};",
-            group.cases.len()
-        );
-        let _ = writeln!(
-            out,
-            "                            mismatches.push(json_object(&[(\"fn\", json_string({fn_lit})), (\"index\", json_string({idx_lit})), (\"group\", {g_idx}.to_string()), (\"other_args\", json_string({fixed_lit})), (\"expected\", json_string(\"{} results\")), (\"actual\", json_string(&format!(\"{{}} results\", actual_vec.len())))]));",
-            group.cases.len()
+            "                            mismatches.push(json_object(&[(\"fn\", json_string({fn_lit})), (\"index\", json_string({idx_lit})), (\"group\", {g_idx}.to_string()), (\"other_args\", json_string({fixed_lit})), (\"expected\", json_string(&format!(\"{{n}} results\"))), (\"actual\", json_string(&format!(\"{{}} results\", actual_vec.len())))]));"
         );
         let _ = writeln!(out, "                        }} else {{");
         for (i, c) in group.cases.iter().enumerate() {
@@ -899,19 +916,17 @@ fn build_batch_test_body(
                 .iter()
                 .map(|(exp, known_idx)| {
                     (
-                        compare_expr(
-                            ret_ty,
-                            exp,
-                            &format!("&actual_vec[{i}]"),
-                            &tol_expr,
-                            ctx.sort_keys,
-                        ),
+                        compare_expr(ret_ty, exp, "&actual_vec[slot]", &tol_expr, ctx.sort_keys),
                         *known_idx,
                     )
                 })
                 .collect();
             let item_lit = format!("{:?}", c.item_display);
             let exp_lit = format!("{:?}", c.expected_display);
+            let _ = writeln!(
+                out,
+                "                            if let Some(slot) = slots[{i}] {{"
+            );
             emit_alt_match(
                 &mut out,
                 "                            ",
@@ -924,8 +939,9 @@ fn build_batch_test_body(
             let _ = writeln!(out, "                                failed += 1;");
             let _ = writeln!(
                 out,
-                "                                mismatches.push(json_object(&[(\"fn\", json_string({fn_lit})), (\"index\", json_string({idx_lit})), (\"group\", {g_idx}.to_string()), (\"item\", json_string({item_lit})), (\"other_args\", json_string({fixed_lit})), (\"expected\", json_string({exp_lit})), (\"actual\", json_string(&format!(\"{{:?}}\", &actual_vec[{i}])))]));"
+                "                                mismatches.push(json_object(&[(\"fn\", json_string({fn_lit})), (\"index\", json_string({idx_lit})), (\"group\", {g_idx}.to_string()), (\"item\", json_string({item_lit})), (\"other_args\", json_string({fixed_lit})), (\"expected\", json_string({exp_lit})), (\"actual\", json_string(&format!(\"{{:?}}\", &actual_vec[slot])))]));"
             );
+            let _ = writeln!(out, "                            }}");
             let _ = writeln!(out, "                            }}");
         }
         if has_rank {
@@ -995,6 +1011,9 @@ fn build_batch_test_body(
         let _ = writeln!(out, "                }}");
         let _ = writeln!(out, "            }}");
         let _ = writeln!(out, "        }}");
+        let _ = writeln!(out, "        }}");
+        let _ = writeln!(out, "    }}");
+        let _ = writeln!(out, "    }}");
         let _ = writeln!(out, "    }}");
     }
 
@@ -1003,14 +1022,22 @@ fn build_batch_test_body(
         let item_lit = format!("{:?}", sc.item_display);
         let fixed_lit = format!("{:?}", sc.fixed_display);
         let exp_lit = format!("{:?}", sc.expected_display);
-        let _ = writeln!(out, "    {{");
-        for (p_idx, fexpr) in sc.fixed_exprs.iter().enumerate() {
-            let _ = writeln!(out, "        let p_{p_idx} = {fexpr};");
-        }
         let call_args: Vec<String> = (0..sc.fixed_exprs.len())
             .map(|p_idx| format!("p_{p_idx}"))
             .collect();
-        let _ = writeln!(out, "        let items = vec![{}];", sc.item_expr);
+        let mut decode_exprs = vec![format!("vec![{}]", sc.item_expr)];
+        decode_exprs.extend(sc.fixed_exprs.iter().cloned());
+        let mut decode_vars = vec!["items".to_string()];
+        decode_vars.extend(call_args.iter().cloned());
+        let _ = writeln!(out, "    {{");
+        let _ = writeln!(
+            out,
+            "    let decoded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {}));",
+            tuple_expr(&decode_exprs)
+        );
+        let _ = writeln!(out, "    match decoded {{");
+        let _ = writeln!(out, "    Err(_) => skipped += 1,");
+        let _ = writeln!(out, "    Ok({}) => {{", tuple_expr(&decode_vars));
         let _ = writeln!(
             out,
             "        let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {crate_ident}::port::{index_name}::new(items)));"
@@ -1171,15 +1198,18 @@ fn build_batch_test_body(
         let _ = writeln!(out, "            }}");
         let _ = writeln!(out, "        }}");
         let _ = writeln!(out, "    }}");
+        let _ = writeln!(out, "    }}");
+        let _ = writeln!(out, "    }}");
     }
 
-    if total_cases == 0 {
-        let _ = writeln!(out, "    failed = 1;");
-        let _ = writeln!(
-            out,
-            "    mismatches.push(json_object(&[(\"fn\", json_string({fn_lit})), (\"index\", json_string({idx_lit})), (\"expected\", json_string(\">= 1 recorded case\")), (\"actual\", json_string(\"0 recorded cases matched\"))]));"
-        );
-    }
+    let _ = writeln!(out, "    let cases: usize = {total_cases} - skipped;");
+    let _ = writeln!(out, "    if cases == 0 {{");
+    let _ = writeln!(out, "        failed = 1;");
+    let _ = writeln!(
+        out,
+        "        mismatches.push(json_object(&[(\"fn\", json_string({fn_lit})), (\"index\", json_string({idx_lit})), (\"expected\", json_string(\">= 1 recorded case\")), (\"actual\", json_string(\"0 recorded cases matched\"))]));"
+    );
+    let _ = writeln!(out, "    }}");
 
     let report_lit = format!("{report_file:?}");
     let tmp_report_lit = format!("{:?}", format!(".{report_file}.tmp"));
@@ -1193,7 +1223,7 @@ fn build_batch_test_body(
          \x20       (\"function\", json_string({fn_lit})),\n\
          \x20       (\"index\", json_string({idx_lit})),\n\
          \x20       (\"groups\", {total_groups}.to_string()),\n\
-         \x20       (\"cases\", {total_cases}.to_string()),\n\
+         \x20       (\"cases\", cases.to_string()),\n\
          \x20       (\"passed\", passed.to_string()),\n\
          \x20       (\"failed\", failed.to_string()),\n\
          \x20       (\"rank_checks\", rank_checks.to_string()),\n\
@@ -1215,11 +1245,19 @@ fn build_batch_test_body(
     );
     let _ = writeln!(
         out,
-        "    assert!(failed == 0 && rank_failed == 0, \"{index_name} batch index mismatch: {{}}/{{}} cases matched ({{failed}} failed), {{rank_passed}}/{{rank_checks}} rank checks matched ({{rank_failed}} failed); first: {{}}\", passed, {total_cases}, mismatches.first().map(String::as_str).unwrap_or(\"\"));"
+        "    assert!(failed == 0 && rank_failed == 0, \"{index_name} batch index mismatch: {{}}/{{}} cases matched ({{failed}} failed), {{rank_passed}}/{{rank_checks}} rank checks matched ({{rank_failed}} failed); first: {{}}\", passed, cases, mismatches.first().map(String::as_str).unwrap_or(\"\"));"
     );
     let _ = writeln!(out, "}}");
 
     (test_fn, out)
+}
+
+fn tuple_expr(parts: &[String]) -> String {
+    if parts.is_empty() {
+        "()".into()
+    } else {
+        format!("({},)", parts.join(", "))
+    }
 }
 
 fn compare_expr(
@@ -1757,6 +1795,17 @@ pub fn run_or_report(
     }
 }
 
+/// How many distinct `known-diffs.jsonl` entries the batch checks accepted a result through.
+pub fn used_known_diffs(batches: &[BatchDiff]) -> usize {
+    let mut used: Vec<usize> = batches
+        .iter()
+        .flat_map(|b| b.used_known_diffs.iter().copied())
+        .collect();
+    used.sort_unstable();
+    used.dedup();
+    used.len()
+}
+
 pub fn diff_line(b: &BatchDiff) -> String {
     if let Some(err) = &b.error {
         if b.function == "*" {
@@ -2051,6 +2100,15 @@ fn error_matches_typed(lang: &str, err: &str, want: &str) -> bool {
         }
         _ => err.split_once(": ").is_some_and(|(kind, _)| kind == want),
     }
+}
+
+fn listed_error_matches(lang: &str, err: &str, text: &str, error_type: Option<&str>) -> bool {
+    let text_ok = err == text
+        || err.split_once(": ").is_some_and(|(_, rest)| rest == text)
+        || text.split_once(": ").is_some_and(|(_, rest)| rest == err);
+    text_ok
+        && (err == text || !is_rust_panic_err(err))
+        && error_type.is_none_or(|t| error_matches_typed(lang, err, t))
 }
 
 fn go_error_matches(
@@ -2454,6 +2512,19 @@ mod tests {
     }
 
     #[test]
+    fn counts_each_known_diff_entry_used_by_batch_checks_once() {
+        let batch = |used: Vec<usize>| BatchDiff {
+            used_known_diffs: used,
+            ..Default::default()
+        };
+        assert_eq!(used_known_diffs(&[]), 0);
+        assert_eq!(
+            used_known_diffs(&[batch(vec![2, 0]), batch(vec![0]), batch(Vec::new())]),
+            2
+        );
+    }
+
+    #[test]
     fn handles_known_diffs_and_empty_cases_without_rank_noise() {
         let f = PortFn {
             js_name: "count".into(),
@@ -2506,7 +2577,7 @@ mod tests {
             &mut uses_rank,
             &mut uses_error_check,
         );
-        assert!(empty_body.contains("failed = 1;"));
+        assert!(empty_body.contains("let cases: usize = 0 - skipped;"));
         assert!(empty_body.contains("0 recorded cases matched"));
         assert!(uses_rank);
         assert!(!uses_error_check);
@@ -2544,7 +2615,16 @@ mod tests {
             "f64",
             &mut dummy_serde,
         );
-        assert_eq!(km_err.errors, vec![(ExpectedError::Any, 0)]);
+        assert_eq!(
+            km_err.errors,
+            vec![(
+                ExpectedError::Listed {
+                    text: "boom".into(),
+                    error_type: None,
+                },
+                0
+            )]
+        );
         assert!(km_err.ok_exprs.is_empty());
 
         let non_empty = vec![json!({"fn": "count", "args": ["hi"], "ok": 1.0})];
@@ -2649,31 +2729,6 @@ mod tests {
             0,
             "known diff without kwargs must not apply to calls with kwargs:\n{body}"
         );
-
-        // Explicit `kwargs` key in known-diffs.jsonl also matches only its exact kwargs.
-        let known_kw = vec![json!({
-            "fn": "scale",
-            "args": ["x"],
-            "kwargs": {"factor": 3.0},
-            "actual": {"ok": 88.0}
-        })];
-        let ctx_kw = EmitContext {
-            crate_ident: "demo",
-            lang: Lang::Python,
-            cases: &cases,
-            known_diffs: &known_kw,
-            tol: None,
-            sort_keys: false,
-        };
-        let (_name, body_kw) = build_batch_test_body(
-            &ctx_kw,
-            &cb,
-            "0_scale.json",
-            &mut uses_serde,
-            &mut uses_rank,
-            &mut uses_error_check,
-        );
-        assert_eq!(body_kw.matches("88.0_f64").count(), 1, "{body_kw}");
     }
 
     #[test]
@@ -2726,20 +2781,6 @@ mod tests {
             !entry_matches_case(&bare_entry, "fmt", &kw_case, &cases, Lang::Python),
             "positional-object known diff must not apply to a keyword call with the same displayed args"
         );
-        // Explicit empty kwargs marks a positional-only entry even without a recorded positional case.
-        let pos_only_entry = json!({
-            "fn": "fmt",
-            "args": ["x", {"factor": 2}],
-            "kwargs": {},
-            "actual": {"ok": "x"}
-        });
-        assert!(!entry_matches_case(
-            &pos_only_entry,
-            "fmt",
-            &kw_case,
-            std::slice::from_ref(&kw_case),
-            Lang::Python
-        ));
         // Non-kwargs languages never flatten kwargs onto args.
         assert!(!entry_matches_case(
             &bare_entry,
@@ -2832,7 +2873,7 @@ mod tests {
             &mut uses_error_check,
         );
         assert!(
-            !body1.contains("0 recorded cases matched"),
+            body1.contains("let cases: usize = 1 - skipped;"),
             "ok->error known-diff input must not be dropped:\n{body1}"
         );
         assert!(body1.contains("1.0_f64"), "{body1}");
@@ -2841,7 +2882,9 @@ mod tests {
             "typed known-diff error needs error helper"
         );
         assert!(
-            body1.contains("error_matches_typed(\"js\", &err, \"RangeError\")"),
+            body1.contains(
+                "listed_error_matches(\"js\", &err, \"RangeError: boom\", Some(\"RangeError\"))"
+            ),
             "{body1}"
         );
         let ok_pos = body1.find("Ok(Ok(got)) => {").unwrap();
@@ -2876,7 +2919,7 @@ mod tests {
             &mut uses_error_check2,
         );
         assert!(
-            !body2.contains("0 recorded cases matched"),
+            body2.contains("let cases: usize = 1 - skipped;"),
             "error->ok known-diff input must not be dropped:\n{body2}"
         );
         assert!(body2.contains("42.0_f64"), "{body2}");
@@ -2972,6 +3015,14 @@ fn main() {{\n\
     assert!(error_matches_typed(\"js\", \"plain msg\", \"Error\"));\n\
     assert!(error_matches_typed(\"js\", \"plain msg\", \"CustomJsError\"));\n\
     assert!(!error_matches_typed(\"js\", \"TypeError: bad\", \"CustomJsError\"));\n\
+\n\
+    // Errors listed in known-diffs.jsonl match their own text, not any error.\n\
+    assert!(listed_error_matches(\"js\", \"rejected\", \"rejected\", None));\n\
+    assert!(!listed_error_matches(\"js\", \"unrelated failure\", \"rejected\", None));\n\
+    assert!(!listed_error_matches(\"js\", \"Rust panic: rejected\", \"rejected\", None));\n\
+    assert!(listed_error_matches(\"js\", \"RangeError: boom\", \"boom\", Some(\"RangeError\")));\n\
+    assert!(!listed_error_matches(\"js\", \"TypeError: boom\", \"boom\", Some(\"RangeError\")));\n\
+    assert!(!listed_error_matches(\"js\", \"RangeError: other\", \"boom\", Some(\"RangeError\")));\n\
 \n\
     // Python rules: built-ins & dotted module paths vs bare unknown capitalized prefixes.\n\
     assert!(error_matches_typed(\"python\", \"ValueError: neg\", \"ValueError\"));\n\

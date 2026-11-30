@@ -2788,6 +2788,33 @@ fn custom_batch_check_preserves_handwritten_tests_and_enforces_tolerance_and_ran
         kd_err.batches[0]
     );
 
+    let unrelated_err_index = format!(
+        "{base_port}\n\
+         pub struct ScoreIndex(Vec<String>);\n\
+         impl ScoreIndex {{\n    \
+             pub fn new(items: Vec<String>) -> Self {{ Self(items) }}\n    \
+             pub fn run(&self) -> Result<Vec<f64>, String> {{\n        \
+                 Err(\"unrelated failure\".into())\n    \
+             }}\n\
+         }}\n"
+    );
+    std::fs::write(dir.join("src/port.rs"), unrelated_err_index).unwrap();
+    bridge::refresh(&dir).unwrap();
+    harness::build(&dir).unwrap();
+    let kd_unrelated = harness::diff(&DiffOptions {
+        crate_dir: &dir,
+        module: None,
+        ignore_key_order: false,
+        float_tolerance: None,
+        node_args: &[],
+    })
+    .unwrap();
+    assert_eq!(
+        kd_unrelated.batches[0].failed, 1,
+        "an error other than the listed one must fail: {:?}",
+        kd_unrelated.batches[0]
+    );
+
     let _ = std::fs::remove_dir_all(&root);
 }
 

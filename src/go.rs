@@ -791,21 +791,27 @@ fn check(crate_dir: &Path, steps: &mut Vec<String>) -> Result<CheckResult> {
     if let Some(failed) = diff_failure(&diff, crate_dir) {
         return Ok(failed);
     }
-    if diff.accepted > 0 {
+    let batch_known = crate::batch_check::used_known_diffs(&diff.batches);
+    if diff.accepted > 0 || batch_known > 0 {
         // A difference somebody accepted is a decision for a person; the port is not switched on
         // over it, and an agent that wrote the entries does not get to make it.
+        let batch_note = match batch_known {
+            0 => String::new(),
+            1 => "; the custom batch index checks also accept 1 entry from it".into(),
+            n => format!("; the custom batch index checks also accept {n} entries from it"),
+        };
         return Ok(CheckResult {
             cases: diff.total,
             matched: diff.passed - diff.accepted.min(diff.passed),
             problems: vec![format!(
-                "{} of {} cases are accepted as known differences ({}), not matches: `go` does \
-                 not switch a unit on over them. Make the port match, or read the entries and \
-                 run `rust-anything gate` with `--accept-known-diffs {}` and `enable` yourself. \
-                 Do not create or edit {}.",
+                "{} of {} cases are accepted as known differences ({}{batch_note}), not matches: \
+                 `go` does not switch a unit on over them. Make the port match, or read the \
+                 entries and run `rust-anything gate` with `--accept-known-diffs {}` and \
+                 `enable` yourself. Do not create or edit {}.",
                 diff.accepted,
                 diff.total,
                 crate::recording::KNOWN_DIFFS,
-                diff.accepted,
+                diff.accepted.max(batch_known),
                 crate::recording::KNOWN_DIFFS
             )],
             failed_stage: Some(Stage::Mismatch),

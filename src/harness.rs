@@ -159,9 +159,9 @@ fn keep_last(crate_dir: &Path, outcome: &mut DiffOutcome) {
         if let Some(m) = saved["mismatches"].as_array_mut() {
             m.truncate(SHOWN_MISMATCHES);
         }
-        if let Some(batches) = saved["batches"].as_array_mut() {
+        if let Some(batches) = saved.get_mut("batches").and_then(Value::as_array_mut) {
             for b in batches {
-                if let Some(m) = b["mismatches"].as_array_mut() {
+                if let Some(m) = b.get_mut("mismatches").and_then(Value::as_array_mut) {
                     m.truncate(SHOWN_MISMATCHES);
                 }
             }

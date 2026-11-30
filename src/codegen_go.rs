@@ -151,12 +151,12 @@ pub fn package_name(m: &Manifest) -> String {
         .unwrap_or_else(|| "port".into())
 }
 
-/// The Go sources of the unit selected for the active Go build target (excludes other-OS/arch
-/// files such as `errors_windows.go` on Linux so generated sentinel references always compile).
 pub(crate) fn sentinel_errors_for(m: &Manifest) -> Vec<crate::lang::go::SentinelError> {
     crate::lang::go::sentinel_errors(&sentinel_sources(m))
 }
 
+/// The Go sources of the unit selected for the active Go build target (excludes other-OS/arch
+/// files such as `errors_windows.go` on Linux so generated sentinel references always compile).
 fn sentinel_sources(m: &Manifest) -> Vec<String> {
     let dir = m.root.join(m.unit.trim_end_matches('/'));
     let dir = if dir.is_file() {
