@@ -13,6 +13,24 @@ use crate::lang::swift::{SwiftSig, signature};
 /// The module name the driver is compiled under, removed from recorded error type names.
 pub const DRIVER_MODULE: &str = "RustAnythingDriver";
 
+/// The port type of a Swift `UInt` or `UInt64`: the dialect calls every Swift integer `int`, which is
+/// `i64` in the port and cannot hold the upper half of their range (issue #1045).
+pub fn unsigned_port_type(swift_type: &str) -> Option<String> {
+    // `Swift.UInt64` is spelled with its module, as `swift_to_ts` already strips it.
+    let name = swift_type.trim();
+    let name = name.strip_prefix("Swift.").unwrap_or(name).trim();
+    if matches!(name, "UInt" | "UInt64") {
+        return Some("u64".to_string());
+    }
+    // `UInt64?` crosses as an optional, whose port type is `Option<i64>` unless this says otherwise.
+    if let Some(inner) = name.strip_suffix('?') {
+        return unsigned_port_type(inner).map(|t| format!("Option<{t}>"));
+    }
+    // `[UInt64]` loses the upper half of the range as `Vec<i64>` too, and so does `[[UInt64]]`.
+    let inner = name.strip_prefix('[')?.strip_suffix(']')?;
+    unsigned_port_type(inner).map(|t| format!("Vec<{t}>"))
+}
+
 pub fn camel(m: &Manifest) -> String {
     crate::codegen_ruby::camel(&m.lib_name())
 }
@@ -56,6 +74,10 @@ const INTS: &[&str] = &[
     "Int64", "Int32", "Int16", "Int8", "UInt32", "UInt16", "UInt8",
 ];
 
+/// The unsigned types whose range does not fit `Int`: their conformance reads `.uint` and, because a small
+/// value arrives as `.int`, any non-negative `Int` too (issue #1045).
+const WIDE_UNSIGNED: &[&str] = &["UInt64", "UInt"];
+
 /// JSON values, a parser and a writer, and the conversions of the types the bridge carries.
 fn codec() -> String {
     let mut ints = String::new();
@@ -69,13 +91,32 @@ fn codec() -> String {
              fileprivate var raJSON: RAJSON {{ .int(Int(self)) }}\n}}"
         );
     }
-    CODEC.replace("__INTS__\n", &ints)
+    let mut wide = String::new();
+    for t in WIDE_UNSIGNED {
+        let _ = writeln!(
+            wide,
+            "extension {t}: RACodable {{\n    \
+             fileprivate init(raJSON v: RAJSON) throws {{\n        \
+             switch v {{\n        \
+             case .uint(let u): self = {t}(u)\n        \
+             case .int(let n) where n >= 0: self = {t}(n)\n        \
+             default: throw RAJSONError(\"expected {t}\")\n        \
+             }}\n    }}\n    \
+             fileprivate var raJSON: RAJSON {{ .uint(UInt64(self)) }}\n}}"
+        );
+    }
+    CODEC.replace("__INTS__\n", &format!("{ints}{wide}"))
 }
 
-const CODEC: &str = r#"fileprivate indirect enum RAJSON {
+const CODEC: &str = r#"// `String.range(of:)` for error messages is Foundation's, so the file imports it rather than
+// leaving the caller to.
+import Foundation
+
+fileprivate indirect enum RAJSON {
     case null
     case bool(Bool)
     case int(Int)
+    case uint(UInt64)
     case double(Double)
     case string(String)
     case array([RAJSON])
@@ -212,9 +253,10 @@ fileprivate struct RAParser {
         let start = i
         while i < bytes.count, "+-0123456789.eE".utf8.contains(bytes[i]) { i += 1 }
         let text = String(decoding: bytes[start..<i], as: UTF8.self)
-        if !text.utf8.contains(where: { $0 == UInt8(ascii: ".") || $0 == UInt8(ascii: "e") || $0 == UInt8(ascii: "E") }),
-           let n = Int(text) {
-            return .int(n)
+        if !text.utf8.contains(where: { $0 == UInt8(ascii: ".") || $0 == UInt8(ascii: "e") || $0 == UInt8(ascii: "E") }) {
+            if let n = Int(text) { return .int(n) }
+            // Above `Int.max`: Swift `UInt64` and `UInt` cross as JSON numbers like every other integer.
+            if let u = UInt64(text) { return .uint(u) }
         }
         guard let d = Double(text) else { throw RAJSONError("bad JSON number `\(text)`") }
         return .double(d)
@@ -247,6 +289,7 @@ fileprivate func raWrite(_ v: RAJSON, _ out: inout String) {
     case .null: out += "null"
     case .bool(let b): out += b ? "true" : "false"
     case .int(let n): out += String(n)
+    case .uint(let u): out += String(u)
     case .double(let d):
         if d.isNaN {
             out += "{\"$num\":\"NaN\"}"
@@ -302,6 +345,7 @@ extension Double: RACodable {
         switch v {
         case .double(let d): self = d
         case .int(let n): self = Double(n)
+        case .uint(let u): self = Double(u)
         case .object(let pairs) where pairs.count == 1 && pairs[0].0 == "$num":
             switch pairs[0].1 {
             case .string("NaN"): self = .nan
@@ -595,6 +639,64 @@ mod tests {
             ignore_key_order: false,
             end_state: None,
         }
+    }
+
+    #[test]
+    fn an_array_of_unsigned_integers_keeps_its_range_too() {
+        // Review of #1085: `[UInt64]` matched nothing, so the port took `Vec<i64>`.
+        assert_eq!(unsigned_port_type("[UInt64]").as_deref(), Some("Vec<u64>"));
+        assert_eq!(
+            unsigned_port_type("[[UInt]]").as_deref(),
+            Some("Vec<Vec<u64>>")
+        );
+        assert_eq!(unsigned_port_type(" Swift.UInt64 ").as_deref(), Some("u64"));
+        assert_eq!(
+            unsigned_port_type("UInt64?").as_deref(),
+            Some("Option<u64>")
+        );
+        assert_eq!(
+            unsigned_port_type("[UInt64]?").as_deref(),
+            Some("Option<Vec<u64>>")
+        );
+        assert_eq!(unsigned_port_type("[Int64]"), None);
+        assert_eq!(unsigned_port_type("[String]"), None);
+    }
+
+    #[test]
+    fn the_generated_file_imports_what_its_error_messages_need() {
+        // `String.range(of:)` is Foundation's: without the import, the caller's file had to add it.
+        let codec = codec();
+        assert!(
+            codec.lines().any(|l| l.trim() == "import Foundation"),
+            "the codec imports Foundation: {codec}"
+        );
+        // Before the first declaration, so it reads as a file header.
+        let import = codec.find("import Foundation").unwrap();
+        let first_item = codec.find("fileprivate indirect enum RAJSON").unwrap();
+        assert!(import < first_item, "{codec}");
+    }
+
+    #[test]
+    fn the_codec_carries_an_unsigned_case_and_its_conformances() {
+        // Issue #1045: without these, a unit taking `UInt64` would get a wrapper that does not compile.
+        let codec = codec();
+        for want in [
+            "case uint(UInt64)",
+            "if let u = UInt64(text) { return .uint(u) }",
+            "case .uint(let u): out += String(u)",
+            "extension UInt64: RACodable",
+            "extension UInt: RACodable",
+            "case .uint(let u): self = Double(u)",
+        ] {
+            assert!(codec.contains(want), "{want} missing");
+        }
+        // Exactly one declaration: Swift rejects a duplicate enum case, and the template once had two.
+        assert_eq!(codec.matches("case uint(UInt64)").count(), 1, "{codec}");
+        // `.int` stays the first choice: a value that fits `Int` is written as one.
+        assert!(
+            codec.contains("if let n = Int(text) { return .int(n) }"),
+            "{codec}"
+        );
     }
 
     #[test]

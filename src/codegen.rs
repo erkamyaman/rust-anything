@@ -139,6 +139,7 @@ pub fn port_rs(m: &Manifest) -> String {
             .iter()
             .map(|p| {
                 let ty = go_unsigned(m, p.native_type.as_deref())
+                    .or_else(|| swift_unsigned(m, p.native_type.as_deref()))
                     .unwrap_or_else(|| port_param_type(m, p).rust());
                 // An argument the original changes in place is `&mut`: the caller sees the change.
                 let by = if f.mutates.contains(&p.name) {
@@ -151,7 +152,10 @@ pub fn port_rs(m: &Manifest) -> String {
             .chain(f.prints.then(|| "stdout: &mut String".to_string()))
             .collect::<Vec<_>>()
             .join(", ");
-        let ret = match (go_unsigned_result(m, f), RType::from_ts(&f.returns)) {
+        let ret = match (
+            go_unsigned_result(m, f).or_else(|| swift_unsigned(m, f.native_return.as_deref())),
+            RType::from_ts(&f.returns),
+        ) {
             (Some(unsigned), _) => unsigned,
             (None, RType::Unit) => "()".to_string(),
             (None, t) => t.rust(),
@@ -275,6 +279,14 @@ pub fn port_rs(m: &Manifest) -> String {
 fn go_unsigned(m: &Manifest, go_type: Option<&str>) -> Option<String> {
     matches!(m.language, crate::lang::Lang::Go)
         .then(|| go_type.and_then(crate::codegen_go::unsigned_port_type))
+        .flatten()
+}
+
+/// The port type of a Swift `UInt` or `UInt64`: the dialect calls every Swift integer `int`, which is
+/// `i64` in the port and cannot hold the upper half of their range (issue #1045).
+fn swift_unsigned(m: &Manifest, swift_type: Option<&str>) -> Option<String> {
+    matches!(m.language, crate::lang::Lang::Swift)
+        .then(|| swift_type.and_then(crate::codegen_swift::unsigned_port_type))
         .flatten()
 }
 
