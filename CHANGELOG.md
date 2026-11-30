@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- The Python `shadow` module takes `enc` from the driver instead of an old copy, so a port that
+  returns a wrong path, `Decimal`, date, `UUID`, `Fraction` or other value of a type without a
+  `__dict__` is reported as a mismatch. They all used to compare equal by type name (#1093,
+  #1101 by @m3lonxd).
+
 ## 5.1.0 (2026-11-30)
 
 - An interrupted `fuzz` round (Ctrl-C, a killed process) no longer leaves its cases in
