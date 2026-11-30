@@ -63,6 +63,15 @@ Migrate your app to Rust, and check it still behaves the same.
 </p>
 
 <p align="center">
+  <a href="https://starwish.ing/@nemo/rust-anything">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="docs/assets/sponsors/starwish-dark.svg">
+      <img src="docs/assets/sponsors/starwish-light.svg" width="800" alt="Agent hosting sponsor: Starwish">
+    </picture>
+  </a>
+</p>
+
+<p align="center">
   <a href="https://github.com/sponsors/erkamyaman">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="docs/assets/sponsors/sponsors-dark.svg">
