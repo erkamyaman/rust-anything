@@ -73,6 +73,18 @@ fn fixture() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/swift-package")
 }
 
+fn copy_tree(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            copy_tree(&path, &to.join(entry.file_name()));
+        } else {
+            std::fs::copy(&path, to.join(entry.file_name())).unwrap();
+        }
+    }
+}
+
 fn options<'a>(root: &'a Path, out: &Path, batch: Vec<String>) -> bridge::Options<'a> {
     bridge::Options {
         root,
@@ -170,8 +182,12 @@ fn a_target_records_diffs_and_gates() {
         return;
     }
     let dir = std::env::temp_dir().join(format!("rust-anything-swift-{}", std::process::id()));
+    let repo =
+        std::env::temp_dir().join(format!("rust-anything-swift-repo-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    bridge::bridge(&options(&fixture(), &dir, Vec::new())).unwrap();
+    let _ = std::fs::remove_dir_all(&repo);
+    copy_tree(&fixture(), &repo);
+    bridge::bridge(&options(&repo, &dir, Vec::new())).unwrap();
 
     let inputs = dir.join("inputs.jsonl");
     std::fs::write(
@@ -231,6 +247,8 @@ fn a_target_records_diffs_and_gates() {
 
     let gate = rust_anything::gate::gate(&dir, &[]).unwrap();
     assert!(gate.passed, "{:?}", gate.checks);
+    assert!(repo.join("rust/audit.jsonl").exists());
+    assert!(!fixture().join("rust/audit.jsonl").exists());
 
     port(
         &dir,
@@ -260,4 +278,5 @@ fn a_target_records_diffs_and_gates() {
         wrapped.mismatches
     );
     let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&repo);
 }
