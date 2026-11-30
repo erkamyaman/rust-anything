@@ -1366,29 +1366,22 @@ pub fn to_py(py: Python<'_>, v: &Value) -> PyResult<Py<PyAny>> {
                     }
                     dict.into_any().unbind()
                 }
-                "$utf16" => {
-                    if let Some(units) = inner.as_array() {
+                "$utf16" => match inner.as_array() {
+                    Some(units) if units.iter().all(|u| u.as_u64().is_some_and(|u| u <= 0xFFFF)) => {
                         let mut raw = Vec::with_capacity(units.len() * 2);
-                        for item in units {
-                            let unit = item
-                                .as_u64()
-                                .and_then(|u| u16::try_from(u).ok())
-                                .ok_or_else(|| {
-                                    pyo3::exceptions::PyValueError::new_err(
-                                        "invalid $utf16 code unit",
-                                    )
-                                })?;
-                            raw.extend_from_slice(&unit.to_le_bytes());
+                        for unit in units {
+                            raw.extend_from_slice(&(unit.as_u64().expect("checked") as u16).to_le_bytes());
                         }
                         PyBytes::new(py, &raw)
                             .call_method1("decode", ("utf-16-le", "surrogatepass"))?
                             .unbind()
-                    } else {
+                    }
+                    _ => {
                         let dict = PyDict::new(py);
                         dict.set_item(key, to_py(py, inner)?)?;
                         dict.into_any().unbind()
                     }
-                }
+                },
                 _ => {
                     let dict = PyDict::new(py);
                     dict.set_item(key, to_py(py, inner)?)?;
