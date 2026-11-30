@@ -1832,6 +1832,51 @@ fn napi_plain_marker_object_round_trips_through_record_and_diff() {
     std::fs::remove_dir_all(&root).unwrap();
 }
 
+#[test]
+fn napi_plain_marker_objects_round_trip_nested_and_side_by_side() {
+    if !common::have("node") {
+        return;
+    }
+    let root = project(
+        "napi-plain-marker-nested",
+        &[
+            ("package.json", r#"{"name":"marker","version":"0.1.0"}"#),
+            (
+                "src/marker.ts",
+                "export function nested(flag: boolean): { $map: { $set: { a: boolean } } } {\n\
+                   return { $map: { $set: { a: flag } } }\n\
+                 }\n\
+                 export function mixed(flag: boolean): Record<string, Record<string, Record<string, boolean>[]>> {\n\
+                   return { $map: { $set: [{ $date: flag }, { a: flag }, { $num: flag, b: flag }] }, c: { $bytes: [] } }\n\
+                 }\n",
+            ),
+        ],
+    );
+    let port = "#![forbid(unsafe_code)]\n\nuse std::collections::BTreeMap;\n\n\
+        /// Port of `nested` (`marker.ts:1`).\n\
+        pub fn nested(flag: bool) -> Result<BTreeMap<String, BTreeMap<String, BTreeMap<String, bool>>>, String> {\n    \
+        let set = BTreeMap::from([(\"$set\".to_string(), BTreeMap::from([(\"a\".to_string(), flag)]))]);\n    \
+        Ok(BTreeMap::from([(\"$map\".to_string(), set)]))\n}\n\n\
+        /// Port of `mixed` (`marker.ts:4`).\n\
+        pub fn mixed(flag: bool) -> Result<BTreeMap<String, BTreeMap<String, Vec<BTreeMap<String, bool>>>>, String> {\n    \
+        let one = |k: &str| BTreeMap::from([(k.to_string(), flag)]);\n    \
+        let two = BTreeMap::from([(\"$num\".to_string(), flag), (\"b\".to_string(), flag)]);\n    \
+        Ok(BTreeMap::from([\n        \
+        (\"$map\".to_string(), BTreeMap::from([(\"$set\".to_string(), vec![one(\"$date\"), one(\"a\"), two])])),\n        \
+        (\"c\".to_string(), BTreeMap::from([(\"$bytes\".to_string(), vec![])])),\n    \
+        ]))\n}\n";
+    let outcome = build_and_diff(&root, "src/marker.ts", Kind::Napi, port);
+    let lib = std::fs::read_to_string(root.join("port/src/lib.rs")).unwrap();
+    assert!(lib.contains("crate::js::to_plain_json(&out)"), "{lib}");
+    assert_eq!(
+        (outcome.failed, outcome.passed),
+        (0, outcome.total),
+        "{:#?}",
+        outcome.mismatches
+    );
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
 /// Bridges `unit`, records the original, writes `port` as `src/port.rs`, builds and replays.
 fn build_and_diff(root: &Path, unit: &str, kind: Kind, port: &str) -> harness::DiffOutcome {
     let dir = root.join("port");

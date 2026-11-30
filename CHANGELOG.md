@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `to_plain_json` in the generated `js.rs` escapes marker-shaped objects nested inside each
+  other in linear time: each `$object` wrap used to shift everything written after it, so a deep
+  tree of single-key `$map`-like objects cost the square of its depth on every call (#1095).
 - An interrupted `fuzz` round (Ctrl-C, a killed process) no longer leaves its cases in
   `cases.jsonl`: the next `record`, `diff`, `fuzz` or `gate` puts the recording back and says so
   (#1053, #1084 by @jay23606).
