@@ -514,12 +514,10 @@ fn pyo3_lone_surrogates_round_trip_through_utf16_marker() {
              assert m.decode_surrogateescape(b'hi-\\xe9-\\xff') == odd\n\
              assert m.tagged({odd: [mixed, (odd,)]}) == {odd: [mixed, (odd,)]}\n\
              assert m.tagged({'$utf16': 'literal'}) == {'$utf16': 'literal'}\n\
-             try:\n\
-             \x20   m.echo({'$utf16': [70000]})\n\
-             except ValueError:\n\
-             \x20   pass\n\
-             else:\n\
-             \x20   raise AssertionError('invalid $utf16 code unit must fail')\n",
+             assert m.tagged({'$utf16': [97]}) == 'a'\n\
+             for bad in ([70000], [-1], [True], [70000, 'x']):\n\
+             \x20   got = m.tagged({'$utf16': bad})\n\
+             \x20   assert got == {'$utf16': bad}, (bad, got)\n",
         ])
         .output()
         .unwrap();

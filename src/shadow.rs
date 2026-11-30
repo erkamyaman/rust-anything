@@ -549,7 +549,7 @@ fn shadow_python(
         package_dir = crate_dir.join("python").to_string_lossy(),
         effectful = effectful_names,
         lib = manifest.lib_name(),
-        driver_helpers = PY_HELPERS,
+        driver_helpers = py_helpers(),
     );
     for f in &manifest.exports {
         code.push_str(&format!(
@@ -607,44 +607,23 @@ fn shadow_python(
     })
 }
 
-/// `enc`, `canon`, `load` and `error_text` from the Python driver, for the shadow module.
-const PY_HELPERS: &str = {
-    // Kept in one place: the driver defines them first, before its entry points.
-    r#"
-BIG = 2 ** 53
+/// Builds `BIG`, `enc`, `enc_str`, `standard_value` from `harness_py::DRIVER_PY` so shadow
+/// comparisons stay in sync with the Python driver, paired with the shadow-only helpers below.
+fn py_helpers() -> String {
+    let driver = crate::harness_py::DRIVER_PY;
+    let start = driver
+        .find("BIG = ")
+        .expect("harness_py::DRIVER_PY must define BIG");
+    let end = driver[start..]
+        .find("\ndef dec(")
+        .expect("harness_py::DRIVER_PY must define dec after standard_value");
+    let driver_enc = &driver[start..start + end];
+    format!("\n{driver_enc}{PY_HELPERS}")
+}
 
-
-def enc(v, stack=()):
-    if v is None or isinstance(v, (bool, str)):
-        return v
-    if isinstance(v, int):
-        return v if -BIG <= v <= BIG else {"$int": str(v)}
-    if isinstance(v, float):
-        if math.isnan(v):
-            return {"$num": "NaN"}
-        if math.isinf(v):
-            return {"$num": "Infinity" if v > 0 else "-Infinity"}
-        if v == 0 and math.copysign(1, v) < 0:
-            return {"$num": "-0"}
-        return {"$float": float.__repr__(v)} if v.is_integer() else v
-    if any(v is s for s in stack):
-        return {"$cycle": True}
-    stack = stack + (v,)
-    if isinstance(v, list):
-        return [enc(x, stack) for x in v]
-    if isinstance(v, tuple):
-        return {"$tuple": [enc(x, stack) for x in v]}
-    if isinstance(v, (set, frozenset)):
-        return {"$set": sorted((enc(x, stack) for x in v), key=json.dumps)}
-    if isinstance(v, (bytes, bytearray)):
-        return {"$bytes": list(v)}
-    if isinstance(v, dict):
-        if all(isinstance(k, str) for k in v):
-            return {k: enc(x, stack) for k, x in v.items()}
-        return {"$dict": [[enc(k, stack), enc(x, stack)] for k, x in v.items()]}
-    if hasattr(v, "__dict__"):
-        return {"$object": type(v).__name__, "attrs": enc(vars(v), stack)}
-    return {"$repr": type(v).__name__}
+/// `canon`, `error_text`, and `load` helpers for the Python shadow module; `BIG`, `enc`,
+/// `enc_str`, and `standard_value` are sliced directly from `harness_py::DRIVER_PY`.
+const PY_HELPERS: &str = r#"
 
 
 def canon(v, sort):
@@ -667,8 +646,7 @@ def load(path):
     if directory not in sys.path:
         sys.path.insert(0, directory)
     return importlib.import_module(".".join(parts))
-"#
-};
+"#;
 
 /// C: a shadow translation unit, and the `-D` flags that rename the originals beside it.
 fn shadow_c(crate_dir: &Path, manifest: &Manifest, out: Option<&Path>) -> Result<ShadowOutcome> {
@@ -698,7 +676,7 @@ fn shadow_c(crate_dir: &Path, manifest: &Manifest, out: Option<&Path>) -> Result
 
 #[cfg(test)]
 mod tests {
-    use super::relative;
+    use super::{py_helpers, relative};
     use std::path::Path;
 
     #[test]
@@ -711,5 +689,16 @@ mod tests {
             relative(Path::new("/r/rust/x"), Path::new("/r/rust/x/index.cjs")),
             "./index.cjs"
         );
+    }
+
+    #[test]
+    fn python_shadow_helpers_come_from_driver_py() {
+        let helpers = py_helpers();
+        assert!(helpers.contains("BIG = 2 ** 53"));
+        assert!(helpers.contains("def enc("));
+        assert!(helpers.contains("def enc_str("));
+        assert!(helpers.contains("def standard_value("));
+        assert!(helpers.contains("def canon("));
+        assert!(!helpers.contains("def dec("));
     }
 }

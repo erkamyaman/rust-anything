@@ -11,6 +11,13 @@
   Valid reports from completed indexes are kept when another index aborts, handwritten tests at
   that path are preserved rather than overwritten, and execution errors report the check failure
   directly instead of pointing at `src/port.rs`.
+- A `{"$utf16": [...]}` list whose items are not all code units (70000, -1, `true`, a nested
+  value) stays a plain dict in a PyO3 port, as the Python driver already read it, instead of
+  raising `ValueError: invalid $utf16 code unit` on every case (#1090, #1099 by @ege-arhan).
+- The Python `shadow` module takes `enc` from the driver instead of an old copy, so a port that
+  returns a wrong path, `Decimal`, date, `UUID`, `Fraction` or other value of a type without a
+  `__dict__` is reported as a mismatch. They all used to compare equal by type name (#1093,
+  #1101 by @m3lonxd).
 
 ## 5.1.0 (2026-11-30)
 

@@ -1154,6 +1154,107 @@ fn the_python_shadow_compares_the_calls_where_the_original_raises() {
 }
 
 #[test]
+fn the_python_shadow_uses_the_driver_encoder_for_paths_and_decimals() {
+    let Some(python) = common::python() else {
+        return;
+    };
+    let raw_root = std::env::temp_dir().join(format!(
+        "rust-anything-switch-shadow-driver-enc-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&raw_root);
+    std::fs::create_dir_all(&raw_root).unwrap();
+    let root = raw_root.canonical().unwrap();
+    std::fs::write(
+        root.join("places.py"),
+        "import decimal\nimport pathlib\n\n\
+         def where(name: str) -> pathlib.Path:\n    return pathlib.Path(\"/srv\") / name\n\n\
+         def amount(text: str) -> decimal.Decimal:\n    return decimal.Decimal(text)\n",
+    )
+    .unwrap();
+    let crate_dir = bridged(&root, "places.py", "places-rs", &[]);
+    let package = crate_dir.join("python/places_rs");
+    std::fs::create_dir_all(&package).unwrap();
+    // Wrong port: different Path root and different Decimal value. Without the driver's `enc`,
+    // both collapsed to `{"$repr": "<type>"}` and compared equal with zero mismatches.
+    std::fs::write(
+        package.join("__init__.py"),
+        "import decimal\nimport pathlib\n\n\
+         def where(name):\n    return pathlib.Path(\"/tmp\") / name\n\n\
+         def amount(_text):\n    return decimal.Decimal(\"2\")\n",
+    )
+    .unwrap();
+    let shadow = rust_anything::shadow::shadow(&crate_dir, None).unwrap();
+    let script = "import json, sys\n\
+                  sys.path.insert(0, sys.argv[1])\n\
+                  import places_shadow as s\n\
+                  seen = []\n\
+                  s.on_mismatch(seen.append)\n\
+                  got_path = str(s.where('a'))\n\
+                  got_dec = str(s.amount('1.10'))\n\
+                  print(json.dumps({'path': got_path, 'dec': got_dec, 'seen': seen, 'stats': s.stats}))\n";
+    let mut wrong_cmd = Command::new(python);
+    wrong_cmd
+        .args(["-c", script])
+        .arg(shadow.path.parent().unwrap())
+        .env("PYTHONDONTWRITEBYTECODE", "1")
+        .env_remove("RUST_ANYTHING_MODE");
+    let wrong: serde_json::Value = serde_json::from_str(&run(&mut wrong_cmd)).unwrap();
+    assert_eq!(wrong["path"], "/srv/a");
+    assert_eq!(wrong["dec"], "1.10");
+    assert_eq!(
+        wrong["stats"],
+        serde_json::json!({ "calls": 2, "mismatches": 2 }),
+        "{wrong}"
+    );
+    let seen = wrong["seen"].as_array().unwrap();
+    assert_eq!(seen.len(), 2, "{wrong}");
+    assert_eq!(
+        seen[0]["expected"],
+        serde_json::json!({ "ok": { "$path": "/srv/a" } }),
+        "{wrong}"
+    );
+    assert_eq!(
+        seen[0]["actual"],
+        serde_json::json!({ "ok": { "$path": "/tmp/a" } }),
+        "{wrong}"
+    );
+    assert_eq!(
+        seen[1]["expected"],
+        serde_json::json!({ "ok": { "$decimal": "1.10" } }),
+        "{wrong}"
+    );
+    assert_eq!(
+        seen[1]["actual"],
+        serde_json::json!({ "ok": { "$decimal": "2" } }),
+        "{wrong}"
+    );
+
+    // Matching port: reports zero mismatches.
+    std::fs::write(
+        package.join("__init__.py"),
+        "import decimal\nimport pathlib\n\n\
+         def where(name):\n    return pathlib.Path(\"/srv\") / name\n\n\
+         def amount(text):\n    return decimal.Decimal(text)\n",
+    )
+    .unwrap();
+    let mut right_cmd = Command::new(python);
+    right_cmd
+        .args(["-c", script])
+        .arg(shadow.path.parent().unwrap())
+        .env("PYTHONDONTWRITEBYTECODE", "1")
+        .env_remove("RUST_ANYTHING_MODE");
+    let right: serde_json::Value = serde_json::from_str(&run(&mut right_cmd)).unwrap();
+    assert_eq!(
+        right["stats"],
+        serde_json::json!({ "calls": 2, "mismatches": 0 }),
+        "{right}"
+    );
+    assert_eq!(right["seen"], serde_json::json!([]), "{right}");
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
 fn the_typescript_shadow_compares_the_calls_where_the_original_throws() {
     if !common::have("node") {
         return;
