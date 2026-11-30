@@ -87,6 +87,9 @@ fn fix_for(check: &Check, crate_dir: &Path) -> Option<String> {
             "rust-anything diff {c} to see each mismatch; fix the port, or list an intended difference in {}",
             crate::recording::KNOWN_DIFFS
         ),
+        "batch" => format!(
+            "rust-anything diff {c} to see each batch index mismatch; fix the `Index` in src/port.rs"
+        ),
         "known diffs" => format!(
             "remove the entries that no longer happen from {c}/{}",
             crate::recording::KNOWN_DIFFS
@@ -1205,7 +1208,11 @@ pub fn test_counts(crate_dir: &Path) -> TestCounts {
     let tests = crate_dir.join("tests");
     let mut files = port_files(crate_dir);
     if tests.is_dir() {
-        files.extend(walk_rs(&tests));
+        files.extend(
+            walk_rs(&tests)
+                .into_iter()
+                .filter(|p| !crate::batch_check::is_generated_test(crate_dir, p)),
+        );
     }
     let mut n = [0usize; 4];
     for file in files {
@@ -1842,6 +1849,7 @@ fn run(crate_dir: &Path, node_args: &[String], opts: &GateOptions) -> Result<Gat
         return lifted_checks(crate_dir, &app);
     }
     let manifest = Manifest::load(crate_dir)?;
+    crate::batch_check::sync_for_gate(crate_dir)?;
     let lockfile = lockfile_check(crate_dir);
     let mut cases = None;
     let mut notes = Vec::new();
@@ -1924,6 +1932,14 @@ fn run(crate_dir: &Path, node_args: &[String], opts: &GateOptions) -> Result<Gat
                     passed: d.failed == 0,
                     detail: behavior_detail(d.passed, d.total, d.accepted),
                 });
+                if !d.batches.is_empty() {
+                    checks.push(Check {
+                        fix: None,
+                        name: "batch",
+                        passed: d.batches.iter().all(crate::batch_check::BatchDiff::ok),
+                        detail: crate::batch_check::gate_detail(&d.batches),
+                    });
+                }
                 if let Some(c) = accepted_diffs_check(crate_dir, d.accepted, d.total, opts) {
                     accepted_known = Some(
                         opts.accept_known_diffs.unwrap_or(0).max(
@@ -1939,7 +1955,10 @@ fn run(crate_dir: &Path, node_args: &[String], opts: &GateOptions) -> Result<Gat
                     }
                     checks.push(c);
                 }
-                if d.failed == 0 && d.missing.is_empty() {
+                if d.failed == 0
+                    && d.missing.is_empty()
+                    && d.batches.iter().all(crate::batch_check::BatchDiff::ok)
+                {
                     if opts.held_out_cases == 0 {
                         notes.push(
                             "held-out check off with --held-out-cases 0: only the recorded cases \

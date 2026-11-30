@@ -1420,10 +1420,17 @@ fn call(name: &str, args: &Value) -> Result<Value> {
                     harness::build(&crate_dir)?;
                     let d = harness::diff(&diff_opts)?;
                     anyhow::ensure!(
-                        d.failed == 0 && d.missing.is_empty(),
-                        "{}/{} recorded cases match; switch it on once they all do, or pass partial, only, or force",
+                        d.failed == 0
+                            && d.batches.iter().all(crate::batch_check::BatchDiff::ok)
+                            && d.missing.is_empty(),
+                        "{}/{} recorded cases match{}; switch it on once they all do, or pass partial, only, or force",
                         d.passed,
-                        d.total
+                        d.total,
+                        if d.batches.iter().any(|b| !b.ok()) {
+                            " (custom batch index differs)"
+                        } else {
+                            ""
+                        }
                     );
                     crate::enable::guard_cases(&crate_dir, d.accepted, d.total, force, &mut notes)?;
                 }

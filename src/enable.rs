@@ -352,6 +352,19 @@ pub fn select_matching(
     only: &[String],
 ) -> Result<(Vec<String>, Vec<String>)> {
     let status = |name: &str| -> (bool, String) {
+        if let Some(batch) = outcome
+            .batches
+            .iter()
+            .find(|b| b.function == name && !b.ok())
+        {
+            return (
+                false,
+                format!(
+                    "{name}: {}, kept in the original",
+                    crate::batch_check::diff_line(batch)
+                ),
+            );
+        }
         if outcome.missing.iter().any(|m| m == name) {
             return (
                 false,

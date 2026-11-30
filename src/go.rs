@@ -723,7 +723,11 @@ fn check(crate_dir: &Path, steps: &mut Vec<String>) -> Result<(usize, usize, Vec
         float_tolerance: None,
     })?;
     say(steps, diff_line(&diff));
-    if diff.failed > 0 || !diff.missing.is_empty() || diff.total == 0 {
+    if diff.failed > 0
+        || diff.batches.iter().any(|b| !b.ok())
+        || !diff.missing.is_empty()
+        || diff.total == 0
+    {
         return Ok((diff.total, diff.passed, vec![differences(&diff)]));
     }
     if diff.accepted > 0 {
@@ -826,7 +830,22 @@ fn gate_line(failed: usize) -> String {
 
 /// What still differs, for the agent's next attempt: each distinct difference with one example
 /// and where it starts, or the first raw mismatches when there are no groups.
+fn batch_failure_notes(diff: &crate::harness::DiffOutcome) -> Vec<String> {
+    let mut notes = Vec::new();
+    for b in diff.batches.iter().filter(|b| !b.ok()) {
+        notes.push(crate::batch_check::diff_line(b));
+        for m in b.mismatches.iter().take(5) {
+            notes.push(format!("  {}", crate::batch_check::mismatch_line(m)));
+        }
+    }
+    notes
+}
+
 fn differences(diff: &crate::harness::DiffOutcome) -> String {
+    let batch_notes = batch_failure_notes(diff);
+    if diff.failed == 0 && diff.missing.is_empty() && !batch_notes.is_empty() {
+        return batch_notes.join("\n");
+    }
     let head = format!(
         "{} of {} recorded cases differ{}.",
         diff.total - diff.passed,
@@ -837,33 +856,39 @@ fn differences(diff: &crate::harness::DiffOutcome) -> String {
             format!("; missing from Rust: {}", diff.missing.join(", "))
         }
     );
-    if diff.groups.is_empty() {
+    let mut out = if diff.groups.is_empty() {
         let shown: Vec<String> = diff
             .mismatches
             .iter()
             .take(5)
             .map(|m| serde_json::to_string(m).unwrap_or_default())
             .collect();
-        return format!("{head} First mismatches:\n{}", shown.join("\n"));
-    }
-    let diff_count = crate::report::count(diff.groups.len(), "distinct difference");
-    let mut out = format!("{head} {diff_count}, most cases first:");
-    for g in diff.groups.iter().take(5) {
-        let mut example = g.example.clone();
-        let at = example
-            .as_object_mut()
-            .and_then(|m| m.remove("at"))
-            .and_then(|at| serde_json::from_value::<crate::mismatch::At>(at).ok());
-        let cases_count = crate::report::count(g.cases, "case");
-        out += &format!(
-            "\n- {} ({cases_count}, id {})\n  example: {}",
-            g.label(),
-            g.id,
-            serde_json::to_string(&example).unwrap_or_default()
-        );
-        if let Some(at) = at {
-            out += &format!("\n  {}", at.describe());
+        format!("{head} First mismatches:\n{}", shown.join("\n"))
+    } else {
+        let diff_count = crate::report::count(diff.groups.len(), "distinct difference");
+        let mut s = format!("{head} {diff_count}, most cases first:");
+        for g in diff.groups.iter().take(5) {
+            let mut example = g.example.clone();
+            let at = example
+                .as_object_mut()
+                .and_then(|m| m.remove("at"))
+                .and_then(|at| serde_json::from_value::<crate::mismatch::At>(at).ok());
+            let cases_count = crate::report::count(g.cases, "case");
+            s += &format!(
+                "\n- {} ({cases_count}, id {})\n  example: {}",
+                g.label(),
+                g.id,
+                serde_json::to_string(&example).unwrap_or_default()
+            );
+            if let Some(at) = at {
+                s += &format!("\n  {}", at.describe());
+            }
         }
+        s
+    };
+    if !batch_notes.is_empty() {
+        out.push('\n');
+        out.push_str(&batch_notes.join("\n"));
     }
     out
 }

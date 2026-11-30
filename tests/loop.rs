@@ -2131,6 +2131,298 @@ fn batches_keep_items_in_rust() {
 }
 
 #[test]
+fn custom_batch_index_is_checked_by_diff_and_gate_while_default_index_is_not_checked_twice() {
+    if !common::have("node") {
+        return;
+    }
+    let root =
+        std::env::temp_dir().join(format!("rust-anything-batch-check-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::write(
+        root.join("package.json"),
+        r#"{"name":"batch-check","version":"0.1.0"}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("src/count.ts"),
+        "export function count(text: string): number {\n  return text.split(' ').length - 1;\n}\n\
+         export function scaleCount(text: string, factor: number): number {\n  if (!Number.isFinite(factor)) return 0;\n  return (text.split(' ').length - 1) * factor;\n}\n",
+    )
+    .unwrap();
+    let dir = root.join("rust/unit");
+    bridge::bridge(&bridge::Options {
+        root: &root,
+        unit: "src/count.ts",
+        kind: Some(Kind::Napi),
+        out: Some(dir.clone()),
+        name: None,
+        force: false,
+        keep: Vec::new(),
+        lang: None,
+        batch: vec!["count:text".into(), "scaleCount:text".into()],
+        as_json: Vec::new(),
+        allocator: Default::default(),
+    })
+    .unwrap();
+
+    // Provide deterministic multi-group inputs alongside generated ones.
+    let inputs = root.join("inputs.jsonl");
+    std::fs::write(
+        &inputs,
+        "{\"fn\":\"count\",\"args\":[\"a b c\"]}\n\
+         {\"fn\":\"count\",\"args\":[\"one two\"]}\n\
+         {\"fn\":\"scaleCount\",\"args\":[\"a b\",2]}\n\
+         {\"fn\":\"scaleCount\",\"args\":[\"a b c\",2]}\n\
+         {\"fn\":\"scaleCount\",\"args\":[\"a b\",3]}\n\
+         {\"fn\":\"scaleCount\",\"args\":[\"a b c\",3]}\n",
+    )
+    .unwrap();
+    harness::record(&RecordOptions {
+        crate_dir: &dir,
+        count: 10,
+        inputs: Some(&inputs),
+        module: None,
+        resolve_from: None,
+        node_args: &[],
+        sandbox: false,
+    })
+    .unwrap();
+
+    let base_port = "#![forbid(unsafe_code)]\n\n\
+        /// Port of `count` (`count.ts:1`).\n\
+        pub fn count(text: String) -> Result<f64, String> {\n    \
+            Ok(text.matches(' ').count() as f64)\n\
+        }\n\n\
+        /// Port of `scaleCount` (`count.ts:4`).\n\
+        pub fn scale_count(text: String, factor: f64) -> Result<f64, String> {\n    \
+            if !factor.is_finite() { return Ok(0.0); }\n    \
+            Ok((text.matches(' ').count() as f64) * factor)\n\
+        }\n";
+    std::fs::write(dir.join("src/port.rs"), base_port).unwrap();
+    bridge::refresh(&dir).unwrap();
+    harness::build(&dir).unwrap();
+
+    // 1. Default indexes (no CountIndex / ScaleCountIndex) are not checked twice.
+    let diff_opts = DiffOptions {
+        crate_dir: &dir,
+        module: None,
+        ignore_key_order: false,
+        float_tolerance: None,
+        node_args: &[],
+    };
+    let default_diff = harness::diff(&diff_opts).unwrap();
+    assert_eq!(default_diff.failed, 0, "{:?}", default_diff.mismatches);
+    assert!(
+        default_diff.batches.is_empty(),
+        "default index must not be checked twice: {:?}",
+        default_diff.batches
+    );
+    assert!(!dir.join(rust_anything::batch_check::TEST_FILE).exists());
+    let default_gate = rust_anything::gate::gate_with(
+        &dir,
+        &[],
+        &rust_anything::gate::GateOptions {
+            held_out_cases: 0,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(default_gate.passed, "{:?}", default_gate.checks);
+    assert!(
+        !default_gate.checks.iter().any(|c| c.name == "batch"),
+        "default index must not emit a batch gate check: {:?}",
+        default_gate.checks
+    );
+
+    // 2. A wrong CountIndex::run (+1) must fail diff and gate while per-item `count` passes.
+    let wrong_run = format!(
+        "{base_port}\n\
+         pub struct CountIndex(Vec<String>);\n\
+         impl CountIndex {{\n    \
+             pub fn new(items: Vec<String>) -> Self {{ Self(items) }}\n    \
+             pub fn run(&self) -> Result<Vec<f64>, String> {{\n        \
+                 Ok(self.0.iter().map(|t| (t.matches(' ').count() as f64) + 1.0).collect())\n    \
+             }}\n\
+         }}\n"
+    );
+    std::fs::write(dir.join("src/port.rs"), wrong_run).unwrap();
+    bridge::refresh(&dir).unwrap();
+    harness::build(&dir).unwrap();
+
+    let wrong_diff = harness::diff(&diff_opts).unwrap();
+    assert_eq!(wrong_diff.failed, 0, "{:?}", wrong_diff.mismatches);
+    assert_eq!(wrong_diff.batches.len(), 1, "{:?}", wrong_diff.batches);
+    assert_eq!(wrong_diff.batches[0].index, "CountIndex");
+    assert!(wrong_diff.batches[0].failed > 0, "{:?}", wrong_diff.batches);
+
+    let cli_diff = Command::new(env!("CARGO_BIN_EXE_rust-anything"))
+        .arg("diff")
+        .arg(&dir)
+        .output()
+        .unwrap();
+    assert!(!cli_diff.status.success());
+    let cli_out = String::from_utf8_lossy(&cli_diff.stdout);
+    assert!(
+        cli_out.contains("Batch CountIndex (count):"),
+        "diff must report batch check on its own line:\n{cli_out}"
+    );
+
+    let gate_wrong_run = rust_anything::gate::gate_with(
+        &dir,
+        &[],
+        &rust_anything::gate::GateOptions {
+            held_out_cases: 0,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(
+        gate_wrong_run
+            .checks
+            .iter()
+            .find(|c| c.name == "behavior")
+            .unwrap()
+            .passed,
+        "per-item behavior should pass: {:?}",
+        gate_wrong_run.checks
+    );
+    let batch_check = gate_wrong_run
+        .checks
+        .iter()
+        .find(|c| c.name == "batch")
+        .expect("gate must include a `batch` check");
+    assert!(!batch_check.passed, "{batch_check:?}");
+    assert!(!gate_wrong_run.passed, "{:?}", gate_wrong_run.checks);
+    assert!(gate_wrong_run.failed.contains(&"batch"));
+
+    // 3. Correct `CountIndex::run` + wrong `CountIndex::rank` must fail diff and gate.
+    let wrong_rank = format!(
+        "{base_port}\n\
+         pub struct CountIndex(Vec<String>);\n\
+         impl CountIndex {{\n    \
+             pub fn new(items: Vec<String>) -> Self {{ Self(items) }}\n    \
+             pub fn run(&self) -> Result<Vec<f64>, String> {{\n        \
+                 Ok(self.0.iter().map(|t| t.matches(' ').count() as f64).collect())\n    \
+             }}\n    \
+             pub fn rank(&self, _min: f64) -> Result<Vec<u32>, String> {{\n        \
+                 Ok(Vec::new())\n    \
+             }}\n\
+         }}\n"
+    );
+    std::fs::write(dir.join("src/port.rs"), wrong_rank).unwrap();
+    bridge::refresh(&dir).unwrap();
+    harness::build(&dir).unwrap();
+
+    let diff_wrong_rank = harness::diff(&diff_opts).unwrap();
+    assert_eq!(diff_wrong_rank.batches.len(), 1);
+    assert_eq!(diff_wrong_rank.batches[0].failed, 0);
+    assert!(
+        diff_wrong_rank.batches[0].rank_failed > 0,
+        "{:?}",
+        diff_wrong_rank.batches
+    );
+    let gate_wrong_rank = rust_anything::gate::gate_with(
+        &dir,
+        &[],
+        &rust_anything::gate::GateOptions {
+            held_out_cases: 0,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(!gate_wrong_rank.passed);
+    assert!(gate_wrong_rank.failed.contains(&"batch"));
+
+    // 4. Correct `CountIndex` (with `rank`) and `ScaleCountIndex` (grouped by `factor`) pass.
+    let all_good = format!(
+        "{base_port}\n\
+         pub struct CountIndex(Vec<String>);\n\
+         impl CountIndex {{\n    \
+             pub fn new(items: Vec<String>) -> Self {{ Self(items) }}\n    \
+             pub fn run(&self) -> Result<Vec<f64>, String> {{\n        \
+                 Ok(self.0.iter().map(|t| t.matches(' ').count() as f64).collect())\n    \
+             }}\n    \
+             pub fn rank(&self, min: f64) -> Result<Vec<u32>, String> {{\n        \
+                 let scores = self.run()?;\n        \
+                 let mut hits: Vec<(f64, u32)> = scores\n            \
+                     .into_iter()\n            \
+                     .enumerate()\n            \
+                     .map(|(i, s)| (s, u32::try_from(i).unwrap_or(u32::MAX)))\n            \
+                     .filter(|(s, _)| *s >= min)\n            \
+                     .collect();\n        \
+                 hits.sort_by(|a, b| b.0.total_cmp(&a.0));\n        \
+                 Ok(hits.into_iter().map(|(_, i)| i).collect())\n    \
+             }}\n\
+         }}\n\n\
+         pub struct ScaleCountIndex(Vec<String>);\n\
+         impl ScaleCountIndex {{\n    \
+             pub fn new(items: Vec<String>) -> Self {{ Self(items) }}\n    \
+             pub fn run(&self, factor: f64) -> Result<Vec<f64>, String> {{\n        \
+                 if !factor.is_finite() {{ return Ok(vec![0.0; self.0.len()]); }}\n        \
+                 Ok(self.0.iter().map(|t| (t.matches(' ').count() as f64) * factor).collect())\n    \
+             }}\n\
+         }}\n"
+    );
+    std::fs::write(dir.join("src/port.rs"), all_good).unwrap();
+    bridge::refresh(&dir).unwrap();
+    harness::build(&dir).unwrap();
+
+    let good_diff = harness::diff(&diff_opts).unwrap();
+    assert_eq!(good_diff.failed, 0);
+    assert_eq!(good_diff.batches.len(), 2, "{:?}", good_diff.batches);
+    assert!(
+        good_diff.batches.iter().all(|b| b.ok()),
+        "{:?}",
+        good_diff.batches
+    );
+    assert!(good_diff.batches[0].rank_checks > 0);
+    assert!(
+        good_diff.batches[1].groups >= 2,
+        "scaleCount cases should be grouped by `factor`: {:?}",
+        good_diff.batches[1]
+    );
+
+    let good_gate = rust_anything::gate::gate_with(
+        &dir,
+        &[],
+        &rust_anything::gate::GateOptions {
+            held_out_cases: 0,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(good_gate.passed, "{:?}", good_gate.checks);
+    assert!(
+        good_gate
+            .checks
+            .iter()
+            .find(|c| c.name == "batch")
+            .unwrap()
+            .passed
+    );
+
+    // 5. Removing custom indexes cleans up the generated batch test and passes gate.
+    std::fs::write(dir.join("src/port.rs"), base_port).unwrap();
+    bridge::refresh(&dir).unwrap();
+    harness::build(&dir).unwrap();
+    let cleaned_gate = rust_anything::gate::gate_with(
+        &dir,
+        &[],
+        &rust_anything::gate::GateOptions {
+            held_out_cases: 0,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(cleaned_gate.passed, "{:?}", cleaned_gate.checks);
+    assert!(!dir.join(rust_anything::batch_check::TEST_FILE).exists());
+    assert!(!cleaned_gate.checks.iter().any(|c| c.name == "batch"));
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
 fn diff_compares_own_proto_named_properties_in_arguments_and_results() {
     if !common::have("node") {
         return;

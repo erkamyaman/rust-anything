@@ -13,6 +13,7 @@ pub mod android_device;
 pub mod app;
 pub mod app_shadow;
 pub mod audit;
+pub mod batch_check;
 pub mod bridge;
 pub mod cache;
 pub mod card;

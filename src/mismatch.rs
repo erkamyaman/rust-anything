@@ -598,6 +598,22 @@ pub fn redact_diff(outcome: &mut DiffOutcome) {
     for g in &mut outcome.groups {
         g.example = redact_mismatch(&g.example);
     }
+    for b in &mut outcome.batches {
+        for m in &mut b.mismatches {
+            let mut out = serde_json::Map::new();
+            for key in ["fn", "index", "kind", "group", "error_case"] {
+                if let Some(v) = m.get(key) {
+                    out.insert(key.into(), v.clone());
+                }
+            }
+            for key in ["item", "other_args", "min", "expected", "actual"] {
+                if let Some(v) = m.get(key) {
+                    out.insert(key.into(), Value::String(hash(v)));
+                }
+            }
+            *m = Value::Object(out);
+        }
+    }
 }
 
 fn is_request(args: &[String]) -> bool {
