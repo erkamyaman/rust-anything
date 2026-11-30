@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- An interrupted `fuzz` round (Ctrl-C, a killed process) no longer leaves its cases in
+  `cases.jsonl`: the next `record`, `diff`, `fuzz` or `gate` puts the recording back and says so
+  (#1053, #1084 by @jay23606).
 - `gate` has a `held-out` check, so a port that matches every recorded case but not the function
   no longer passes. After `behavior` passes it runs inputs the recording does not hold through
   the original and the port: `--held-out-cases N` fresh ones per function from a seed taken from

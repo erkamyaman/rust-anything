@@ -711,7 +711,7 @@ fn ctrl_c_during_fuzz_leaves_the_recording_as_it_was() {
     if !common::have("node") {
         return;
     }
-    let (_repo, dir) = bridged(
+    let (repo, dir) = bridged(
         "fuzzint",
         "calc.ts",
         "export function sum3(a: number, b: number, c: number): number {\n  return a + b + c\n}\n",
@@ -759,4 +759,5 @@ fn ctrl_c_during_fuzz_leaves_the_recording_as_it_was() {
         "cases.jsonl was not put back after an interrupted fuzz round: {stderr}"
     );
     assert!(stderr.contains("restored"), "{stderr}");
+    std::fs::remove_dir_all(&repo).unwrap();
 }
