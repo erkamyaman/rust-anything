@@ -567,22 +567,24 @@ pub fn go(opts: &Options) -> Result<Outcome> {
             }
         }
 
-        let (cases, matched, problems) = check(&crate_dir, &mut steps)?;
-        if problems.is_empty() {
-            break (cases, matched);
+        let checked = check(&crate_dir, &mut steps)?;
+        if checked.problems.is_empty() {
+            break (checked.cases, checked.matched);
         }
         if round >= rounds {
-            let stage = if matched < cases {
-                Stage::Mismatch
-            } else {
-                Stage::GateFailed
-            };
+            let stage = checked
+                .failed_stage
+                .unwrap_or(if checked.matched < checked.cases {
+                    Stage::Mismatch
+                } else {
+                    Stage::GateFailed
+                });
             return Ok(outcome(
                 stage,
                 steps,
-                Some(cases),
-                Some(matched),
-                problems,
+                Some(checked.cases),
+                Some(checked.matched),
+                checked.problems,
                 format!(
                     "Fix the port ({}), then run the same `rust-anything go` again. The unit stays off.",
                     task_path.display()
@@ -591,7 +593,7 @@ pub fn go(opts: &Options) -> Result<Outcome> {
         }
         prompt = format!(
             "{task}\n\nYour last port does not pass yet. Fix it:\n\n{}\n",
-            problems.join("\n\n")
+            checked.problems.join("\n\n")
         );
         need_port = true;
     };
@@ -703,17 +705,50 @@ pub fn slower_advice(pick: &Pick, speedup: f64) -> String {
     }
 }
 
+struct CheckResult {
+    cases: usize,
+    matched: usize,
+    problems: Vec<String>,
+    failed_stage: Option<Stage>,
+}
+
+fn diff_failure(diff: &crate::harness::DiffOutcome) -> Option<CheckResult> {
+    if diff.failed > 0
+        || diff.batches.iter().any(|b| !b.ok())
+        || !diff.missing.is_empty()
+        || diff.total == 0
+    {
+        return Some(CheckResult {
+            cases: diff.total,
+            matched: diff.passed,
+            problems: vec![differences(diff)],
+            failed_stage: Some(Stage::Mismatch),
+        });
+    }
+    None
+}
+
 /// Build, diff and gate: the cases, how many match, and what still fails.
-fn check(crate_dir: &Path, steps: &mut Vec<String>) -> Result<(usize, usize, Vec<String>)> {
+fn check(crate_dir: &Path, steps: &mut Vec<String>) -> Result<CheckResult> {
     if !Manifest::load(crate_dir)?.batches.is_empty()
         && let Err(e) = crate::bridge::refresh(crate_dir)
     {
         say(steps, "refresh failed".into());
-        return Ok((0, 0, vec![format!("`rust-anything refresh` fails:\n{e:#}")]));
+        return Ok(CheckResult {
+            cases: 0,
+            matched: 0,
+            problems: vec![format!("`rust-anything refresh` fails:\n{e:#}")],
+            failed_stage: Some(Stage::GateFailed),
+        });
     }
     if let Err(e) = crate::harness::build(crate_dir) {
         say(steps, "the build failed".into());
-        return Ok((0, 0, vec![format!("The build fails:\n{e:#}")]));
+        return Ok(CheckResult {
+            cases: 0,
+            matched: 0,
+            problems: vec![format!("The build fails:\n{e:#}")],
+            failed_stage: Some(Stage::GateFailed),
+        });
     }
     let diff = crate::harness::diff(&crate::harness::DiffOptions {
         crate_dir,
@@ -723,20 +758,16 @@ fn check(crate_dir: &Path, steps: &mut Vec<String>) -> Result<(usize, usize, Vec
         float_tolerance: None,
     })?;
     say(steps, diff_line(&diff));
-    if diff.failed > 0
-        || diff.batches.iter().any(|b| !b.ok())
-        || !diff.missing.is_empty()
-        || diff.total == 0
-    {
-        return Ok((diff.total, diff.passed, vec![differences(&diff)]));
+    if let Some(failed) = diff_failure(&diff) {
+        return Ok(failed);
     }
     if diff.accepted > 0 {
         // A difference somebody accepted is a decision for a person; the port is not switched on
         // over it, and an agent that wrote the entries does not get to make it.
-        return Ok((
-            diff.total,
-            diff.passed - diff.accepted.min(diff.passed),
-            vec![format!(
+        return Ok(CheckResult {
+            cases: diff.total,
+            matched: diff.passed - diff.accepted.min(diff.passed),
+            problems: vec![format!(
                 "{} of {} cases are accepted as known differences ({}), not matches: `go` does \
                  not switch a unit on over them. Make the port match, or read the entries and \
                  run `rust-anything gate` with `--accept-known-diffs {}` and `enable` yourself. \
@@ -747,7 +778,8 @@ fn check(crate_dir: &Path, steps: &mut Vec<String>) -> Result<(usize, usize, Vec
                 diff.accepted,
                 crate::recording::KNOWN_DIFFS
             )],
-        ));
+            failed_stage: Some(Stage::Mismatch),
+        });
     }
     let gate = crate::gate::gate(crate_dir, &[])?;
     let failed: Vec<String> = gate
@@ -757,7 +789,13 @@ fn check(crate_dir: &Path, steps: &mut Vec<String>) -> Result<(usize, usize, Vec
         .map(|c| format!("gate check `{}` fails: {}", c.name, c.detail))
         .collect();
     say(steps, gate_line(failed.len()));
-    Ok((diff.total, diff.passed, failed))
+    let failed_stage = (!failed.is_empty()).then_some(Stage::GateFailed);
+    Ok(CheckResult {
+        cases: diff.total,
+        matched: diff.passed,
+        problems: failed,
+        failed_stage,
+    })
 }
 
 fn captured_line(calls: usize) -> String {
@@ -925,6 +963,45 @@ mod tests {
             text.contains("at return $ (value): expected 1, got 2"),
             "{text}"
         );
+    }
+
+    #[test]
+    fn batch_only_diff_failure_is_classified_as_mismatch() {
+        let diff = crate::harness::DiffOutcome {
+            total: 5,
+            passed: 5,
+            failed: 0,
+            batches: vec![crate::batch_check::BatchDiff {
+                function: "count".into(),
+                index: "CountIndex".into(),
+                groups: 1,
+                cases: 5,
+                passed: 4,
+                failed: 1,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let checked = diff_failure(&diff).expect("batch failure must fail diff check");
+        assert_eq!(checked.matched, checked.cases);
+        assert_eq!(checked.failed_stage, Some(Stage::Mismatch));
+
+        let passing = crate::harness::DiffOutcome {
+            total: 5,
+            passed: 5,
+            failed: 0,
+            batches: vec![crate::batch_check::BatchDiff {
+                function: "count".into(),
+                index: "CountIndex".into(),
+                groups: 1,
+                cases: 5,
+                passed: 5,
+                failed: 0,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        assert!(diff_failure(&passing).is_none());
     }
 
     fn hot(name: &str, pct: f64, unit: bool, params: &[&str], batch: Option<&str>) -> Hot {

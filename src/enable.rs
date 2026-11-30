@@ -352,10 +352,11 @@ pub fn select_matching(
     only: &[String],
 ) -> Result<(Vec<String>, Vec<String>)> {
     let status = |name: &str| -> (bool, String) {
+        let is_batched = manifest.batches.iter().any(|b| b.function == name);
         if let Some(batch) = outcome
             .batches
             .iter()
-            .find(|b| b.function == name && !b.ok())
+            .find(|b| !b.ok() && (b.function == name || (b.function == "*" && is_batched)))
         {
             return (
                 false,

@@ -1634,8 +1634,11 @@ pub fn diff_full(opts: &DiffOptions) -> Result<DiffOutcome> {
         "no recorded cases to compare; run `rust-anything record` first"
     );
     if opts.module.is_none() {
-        outcome.batches =
-            crate::batch_check::run(opts.crate_dir, opts.float_tolerance, opts.ignore_key_order)?;
+        outcome.batches = crate::batch_check::run_or_report(
+            opts.crate_dir,
+            opts.float_tolerance,
+            opts.ignore_key_order,
+        );
         outcome.trend = crate::recording::track(opts.crate_dir, outcome.passed, outcome.total);
         keep_last(opts.crate_dir, &mut outcome);
     }

@@ -867,11 +867,15 @@ fn judge(c: &Crate) -> Result<Verdict> {
                         )
                     },
                 );
-                Some(format!(
-                    "{} of {} recorded cases differ{first}",
-                    d.failed + d.missing.len(),
-                    d.total
-                ))
+                if d.failed + d.missing.len() == 0 && !first.is_empty() {
+                    Some(first.trim_start_matches("; ").to_string())
+                } else {
+                    Some(format!(
+                        "{} of {} recorded cases differ{first}",
+                        d.failed + d.missing.len(),
+                        d.total
+                    ))
+                }
             } else {
                 None
             }

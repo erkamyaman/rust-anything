@@ -1790,6 +1790,7 @@ fn recording_check(
 }
 
 fn lifted_checks(crate_dir: &Path, app: &str) -> Result<GateOutcome> {
+    crate::batch_check::cleanup_generated_test(crate_dir);
     let mut checks = rust_checks(crate_dir, &crate::cache::target_for(crate_dir)?.dir);
     checks.extend(lockfile_check(crate_dir));
     checks.extend(advisories_check(crate_dir));
@@ -1849,7 +1850,7 @@ fn run(crate_dir: &Path, node_args: &[String], opts: &GateOptions) -> Result<Gat
         return lifted_checks(crate_dir, &app);
     }
     let manifest = Manifest::load(crate_dir)?;
-    crate::batch_check::sync_for_gate(crate_dir)?;
+    crate::batch_check::cleanup_generated_test(crate_dir);
     let lockfile = lockfile_check(crate_dir);
     let mut cases = None;
     let mut notes = Vec::new();
