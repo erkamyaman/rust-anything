@@ -1202,13 +1202,33 @@ fn the_python_shadow_uses_the_driver_encoder_for_paths_and_decimals() {
     let wrong: serde_json::Value = serde_json::from_str(&run(&mut wrong_cmd)).unwrap();
     assert_eq!(wrong["path"], "/srv/a");
     assert_eq!(wrong["dec"], "1.10");
-    assert_eq!(wrong["stats"], serde_json::json!({ "calls": 2, "mismatches": 2 }), "{wrong}");
+    assert_eq!(
+        wrong["stats"],
+        serde_json::json!({ "calls": 2, "mismatches": 2 }),
+        "{wrong}"
+    );
     let seen = wrong["seen"].as_array().unwrap();
     assert_eq!(seen.len(), 2, "{wrong}");
-    assert_eq!(seen[0]["expected"], serde_json::json!({ "ok": { "$path": "/srv/a" } }), "{wrong}");
-    assert_eq!(seen[0]["actual"], serde_json::json!({ "ok": { "$path": "/tmp/a" } }), "{wrong}");
-    assert_eq!(seen[1]["expected"], serde_json::json!({ "ok": { "$decimal": "1.10" } }), "{wrong}");
-    assert_eq!(seen[1]["actual"], serde_json::json!({ "ok": { "$decimal": "2" } }), "{wrong}");
+    assert_eq!(
+        seen[0]["expected"],
+        serde_json::json!({ "ok": { "$path": "/srv/a" } }),
+        "{wrong}"
+    );
+    assert_eq!(
+        seen[0]["actual"],
+        serde_json::json!({ "ok": { "$path": "/tmp/a" } }),
+        "{wrong}"
+    );
+    assert_eq!(
+        seen[1]["expected"],
+        serde_json::json!({ "ok": { "$decimal": "1.10" } }),
+        "{wrong}"
+    );
+    assert_eq!(
+        seen[1]["actual"],
+        serde_json::json!({ "ok": { "$decimal": "2" } }),
+        "{wrong}"
+    );
 
     // Matching port: reports zero mismatches.
     std::fs::write(
@@ -1225,7 +1245,11 @@ fn the_python_shadow_uses_the_driver_encoder_for_paths_and_decimals() {
         .env("PYTHONDONTWRITEBYTECODE", "1")
         .env_remove("RUST_ANYTHING_MODE");
     let right: serde_json::Value = serde_json::from_str(&run(&mut right_cmd)).unwrap();
-    assert_eq!(right["stats"], serde_json::json!({ "calls": 2, "mismatches": 0 }), "{right}");
+    assert_eq!(
+        right["stats"],
+        serde_json::json!({ "calls": 2, "mismatches": 0 }),
+        "{right}"
+    );
     assert_eq!(right["seen"], serde_json::json!([]), "{right}");
     std::fs::remove_dir_all(&root).unwrap();
 }
