@@ -1193,7 +1193,7 @@ fn the_python_shadow_uses_the_driver_encoder_for_paths_and_decimals() {
                   got_path = str(s.where('a'))\n\
                   got_dec = str(s.amount('1.10'))\n\
                   print(json.dumps({'path': got_path, 'dec': got_dec, 'seen': seen, 'stats': s.stats}))\n";
-    let mut wrong_cmd = Command::new(&python);
+    let mut wrong_cmd = Command::new(python);
     wrong_cmd
         .args(["-c", script])
         .arg(shadow.path.parent().unwrap())
@@ -1238,7 +1238,7 @@ fn the_python_shadow_uses_the_driver_encoder_for_paths_and_decimals() {
          def amount(text):\n    return decimal.Decimal(text)\n",
     )
     .unwrap();
-    let mut right_cmd = Command::new(&python);
+    let mut right_cmd = Command::new(python);
     right_cmd
         .args(["-c", script])
         .arg(shadow.path.parent().unwrap())
