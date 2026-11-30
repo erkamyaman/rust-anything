@@ -1050,6 +1050,45 @@ mod tests {
     }
 
     #[test]
+    fn incomplete_restore_list_does_not_change_recording() {
+        let dir = std::env::temp_dir().join(format!(
+            "rust-anything-incomplete-restore-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(restore_dir(&dir)).unwrap();
+        let cases = dir.join(CASES);
+        let original = b"original recording\n";
+        std::fs::write(&cases, original).unwrap();
+        // A crash during the temporary list write must not make recovery treat the
+        // (not yet published) empty list as a completed snapshot.
+        std::fs::write(restore_dir(&dir).join(format!("{RESTORE_LIST}.tmp")), "").unwrap();
+
+        assert!(put_back_locked(&dir).unwrap().is_none());
+        assert_eq!(std::fs::read(&cases).unwrap(), original);
+        assert!(!restore_dir(&dir).exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn completed_empty_restore_list_removes_files_created_by_interrupted_round() {
+        let dir = std::env::temp_dir().join(format!(
+            "rust-anything-empty-restore-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(restore_dir(&dir)).unwrap();
+        let cases = dir.join(CASES);
+        std::fs::write(&cases, "created by interrupted round\n").unwrap();
+        std::fs::write(restore_dir(&dir).join(RESTORE_LIST), "").unwrap();
+
+        assert!(put_back_locked(&dir).unwrap().is_some());
+        assert!(!cases.exists());
+        assert!(!restore_dir(&dir).exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn append_kept_refuses_secrets_and_leaves_existing_recording_untouched() {
         let dir =
             std::env::temp_dir().join(format!("rust-anything-fuzz-secret-{}", std::process::id()));

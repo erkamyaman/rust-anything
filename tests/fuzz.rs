@@ -88,6 +88,17 @@ impl Drop for ChildGuard {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn child_guard_kills_and_reaps_child_on_drop() {
+    let child = Command::new("sleep").arg("30").spawn().unwrap();
+    let pid = child.id().to_string();
+    drop(ChildGuard(Some(child)));
+
+    let status = Command::new("kill").args(["-0", &pid]).status().unwrap();
+    assert!(!status.success(), "child process {pid} survived guard drop");
+}
+
 fn diff(dir: &Path) -> harness::DiffOutcome {
     harness::diff(&DiffOptions {
         crate_dir: dir,
