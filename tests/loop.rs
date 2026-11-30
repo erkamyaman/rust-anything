@@ -2131,6 +2131,1011 @@ fn batches_keep_items_in_rust() {
 }
 
 #[test]
+fn custom_batch_index_is_checked_by_diff_and_gate_while_default_index_is_not_checked_twice() {
+    if !common::have("node") {
+        return;
+    }
+    let root =
+        std::env::temp_dir().join(format!("rust-anything-batch-check-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::write(
+        root.join("package.json"),
+        r#"{"name":"batch-check","version":"0.1.0"}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("src/count.ts"),
+        "export function count(text: string): number {\n  return text.split(' ').length - 1;\n}\n\
+         export function scaleCount(text: string, factor: number): number {\n  if (!Number.isFinite(factor)) return 0;\n  return (text.split(' ').length - 1) * factor;\n}\n",
+    )
+    .unwrap();
+    let dir = root.join("rust/unit");
+    bridge::bridge(&bridge::Options {
+        root: &root,
+        unit: "src/count.ts",
+        kind: Some(Kind::Napi),
+        out: Some(dir.clone()),
+        name: None,
+        force: false,
+        keep: Vec::new(),
+        lang: None,
+        batch: vec!["count:text".into(), "scaleCount:text".into()],
+        as_json: Vec::new(),
+        allocator: Default::default(),
+    })
+    .unwrap();
+
+    // Provide deterministic multi-group inputs alongside generated ones.
+    let inputs = root.join("inputs.jsonl");
+    std::fs::write(
+        &inputs,
+        "{\"fn\":\"count\",\"args\":[\"a b c\"]}\n\
+         {\"fn\":\"count\",\"args\":[\"one two\"]}\n\
+         {\"fn\":\"scaleCount\",\"args\":[\"a b\",2]}\n\
+         {\"fn\":\"scaleCount\",\"args\":[\"a b c\",2]}\n\
+         {\"fn\":\"scaleCount\",\"args\":[\"a b\",3]}\n\
+         {\"fn\":\"scaleCount\",\"args\":[\"a b c\",3]}\n",
+    )
+    .unwrap();
+    harness::record(&RecordOptions {
+        crate_dir: &dir,
+        count: 10,
+        inputs: Some(&inputs),
+        module: None,
+        resolve_from: None,
+        node_args: &[],
+        sandbox: false,
+    })
+    .unwrap();
+
+    let base_port = "#![forbid(unsafe_code)]\n\n\
+        /// Port of `count` (`count.ts:1`).\n\
+        pub fn count(text: String) -> Result<f64, String> {\n    \
+            Ok(text.matches(' ').count() as f64)\n\
+        }\n\n\
+        /// Port of `scaleCount` (`count.ts:4`).\n\
+        pub fn scale_count(text: String, factor: f64) -> Result<f64, String> {\n    \
+            if !factor.is_finite() { return Ok(0.0); }\n    \
+            Ok((text.matches(' ').count() as f64) * factor)\n\
+        }\n";
+    std::fs::write(dir.join("src/port.rs"), base_port).unwrap();
+    bridge::refresh(&dir).unwrap();
+    harness::build(&dir).unwrap();
+
+    // 1. Default indexes (no CountIndex / ScaleCountIndex) are not checked twice.
+    let diff_opts = DiffOptions {
+        crate_dir: &dir,
+        module: None,
+        ignore_key_order: false,
+        float_tolerance: None,
+        node_args: &[],
+    };
+    let default_diff = harness::diff(&diff_opts).unwrap();
+    assert_eq!(default_diff.failed, 0, "{:?}", default_diff.mismatches);
+    assert!(
+        default_diff.batches.is_empty(),
+        "default index must not be checked twice: {:?}",
+        default_diff.batches
+    );
+    assert!(!dir.join(rust_anything::batch_check::TEST_FILE).exists());
+    let default_gate = rust_anything::gate::gate_with(
+        &dir,
+        &[],
+        &rust_anything::gate::GateOptions {
+            held_out_cases: 0,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(default_gate.passed, "{:?}", default_gate.checks);
+    assert!(
+        !default_gate.checks.iter().any(|c| c.name == "batch"),
+        "default index must not emit a batch gate check: {:?}",
+        default_gate.checks
+    );
+
+    // 2. A wrong CountIndex::run (+1) must fail diff and gate while per-item `count` passes.
+    let wrong_run = format!(
+        "{base_port}\n\
+         pub struct CountIndex(Vec<String>);\n\
+         impl CountIndex {{\n    \
+             pub fn new(items: Vec<String>) -> Self {{ Self(items) }}\n    \
+             pub fn run(&self) -> Result<Vec<f64>, String> {{\n        \
+                 Ok(self.0.iter().map(|t| (t.matches(' ').count() as f64) + 1.0).collect())\n    \
+             }}\n\
+         }}\n"
+    );
+    std::fs::write(dir.join("src/port.rs"), wrong_run).unwrap();
+    bridge::refresh(&dir).unwrap();
+    harness::build(&dir).unwrap();
+
+    let wrong_diff = harness::diff(&diff_opts).unwrap();
+    assert_eq!(wrong_diff.failed, 0, "{:?}", wrong_diff.mismatches);
+    assert_eq!(wrong_diff.batches.len(), 1, "{:?}", wrong_diff.batches);
+    assert_eq!(wrong_diff.batches[0].index, "CountIndex");
+    assert!(wrong_diff.batches[0].failed > 0, "{:?}", wrong_diff.batches);
+
+    let cli_diff = Command::new(env!("CARGO_BIN_EXE_rust-anything"))
+        .arg("diff")
+        .arg(&dir)
+        .output()
+        .unwrap();
+    assert!(!cli_diff.status.success());
+    let cli_out = String::from_utf8_lossy(&cli_diff.stdout);
+    assert!(
+        cli_out.contains("Batch CountIndex (count):"),
+        "diff must report batch check on its own line:\n{cli_out}"
+    );
+
+    let gate_wrong_run = rust_anything::gate::gate_with(
+        &dir,
+        &[],
+        &rust_anything::gate::GateOptions {
+            held_out_cases: 0,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(
+        gate_wrong_run
+            .checks
+            .iter()
+            .find(|c| c.name == "behavior")
+            .unwrap()
+            .passed,
+        "per-item behavior should pass: {:?}",
+        gate_wrong_run.checks
+    );
+    let batch_check = gate_wrong_run
+        .checks
+        .iter()
+        .find(|c| c.name == "batch")
+        .expect("gate must include a `batch` check");
+    assert!(!batch_check.passed, "{batch_check:?}");
+    assert!(
+        gate_wrong_run
+            .checks
+            .iter()
+            .find(|c| c.name == "cargo test")
+            .unwrap()
+            .passed,
+        "general `cargo test` must stay green on a batch-only mismatch: {:?}",
+        gate_wrong_run.checks
+    );
+    assert!(!gate_wrong_run.passed, "{:?}", gate_wrong_run.checks);
+    assert!(gate_wrong_run.failed.contains(&"batch"));
+    assert!(!dir.join(rust_anything::batch_check::TEST_FILE).exists());
+
+    // MCP `diff` must mark a batch-only failure as `isError: true` / `verdict: "fail"`.
+    let mcp_diff = rust_anything::mcp::handle(&serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+            "name": "diff",
+            "arguments": { "crate": dir.to_string_lossy() }
+        }
+    }))
+    .unwrap();
+    assert_eq!(mcp_diff["result"]["isError"], true, "{mcp_diff}");
+    assert_eq!(
+        mcp_diff["result"]["structuredContent"]["verdict"], "fail",
+        "{mcp_diff}"
+    );
+    assert_eq!(
+        mcp_diff["result"]["structuredContent"]["ok"], false,
+        "{mcp_diff}"
+    );
+
+    // 3. Correct `CountIndex::run` + wrong `CountIndex::rank` must fail diff and gate.
+    let wrong_rank = format!(
+        "{base_port}\n\
+         pub struct CountIndex(Vec<String>);\n\
+         impl CountIndex {{\n    \
+             pub fn new(items: Vec<String>) -> Self {{ Self(items) }}\n    \
+             pub fn run(&self) -> Result<Vec<f64>, String> {{\n        \
+                 Ok(self.0.iter().map(|t| t.matches(' ').count() as f64).collect())\n    \
+             }}\n    \
+             pub fn rank(&self, _min: f64) -> Result<Vec<u32>, String> {{\n        \
+                 Ok(Vec::new())\n    \
+             }}\n\
+         }}\n"
+    );
+    std::fs::write(dir.join("src/port.rs"), wrong_rank).unwrap();
+    bridge::refresh(&dir).unwrap();
+    harness::build(&dir).unwrap();
+
+    let diff_wrong_rank = harness::diff(&diff_opts).unwrap();
+    assert_eq!(diff_wrong_rank.batches.len(), 1);
+    assert_eq!(diff_wrong_rank.batches[0].failed, 0);
+    assert!(
+        diff_wrong_rank.batches[0].rank_failed > 0,
+        "{:?}",
+        diff_wrong_rank.batches
+    );
+    let gate_wrong_rank = rust_anything::gate::gate_with(
+        &dir,
+        &[],
+        &rust_anything::gate::GateOptions {
+            held_out_cases: 0,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(!gate_wrong_rank.passed);
+    assert!(gate_wrong_rank.failed.contains(&"batch"));
+
+    // 4. Correct `CountIndex` (with `rank` and non-newline stdout) and `ScaleCountIndex` pass.
+    let all_good = format!(
+        "{base_port}\n\
+         pub struct CountIndex(Vec<String>);\n\
+         impl CountIndex {{\n    \
+             pub fn new(items: Vec<String>) -> Self {{ Self(items) }}\n    \
+             pub fn run(&self) -> Result<Vec<f64>, String> {{\n        \
+                 print!(\"progress-without-newline\");\n        \
+                 Ok(self.0.iter().map(|t| t.matches(' ').count() as f64).collect())\n    \
+             }}\n    \
+             pub fn rank(&self, min: f64) -> Result<Vec<u32>, String> {{\n        \
+                 let scores = self.run()?;\n        \
+                 let mut hits: Vec<(f64, u32)> = scores\n            \
+                     .into_iter()\n            \
+                     .enumerate()\n            \
+                     .map(|(i, s)| (s, u32::try_from(i).unwrap_or(u32::MAX)))\n            \
+                     .filter(|(s, _)| *s >= min)\n            \
+                     .collect();\n        \
+                 hits.sort_by(|a, b| b.0.total_cmp(&a.0));\n        \
+                 Ok(hits.into_iter().map(|(_, i)| i).collect())\n    \
+             }}\n\
+         }}\n\n\
+         pub struct ScaleCountIndex(Vec<String>);\n\
+         impl ScaleCountIndex {{\n    \
+             pub fn new(items: Vec<String>) -> Self {{ Self(items) }}\n    \
+             pub fn run(&self, factor: f64) -> Result<Vec<f64>, String> {{\n        \
+                 if !factor.is_finite() {{ return Ok(vec![0.0; self.0.len()]); }}\n        \
+                 Ok(self.0.iter().map(|t| (t.matches(' ').count() as f64) * factor).collect())\n    \
+             }}\n\
+         }}\n"
+    );
+    std::fs::write(dir.join("src/port.rs"), all_good).unwrap();
+    bridge::refresh(&dir).unwrap();
+    harness::build(&dir).unwrap();
+
+    let good_diff = harness::diff(&diff_opts).unwrap();
+    assert_eq!(good_diff.failed, 0);
+    assert_eq!(good_diff.batches.len(), 2, "{:?}", good_diff.batches);
+    assert!(
+        good_diff.batches.iter().all(|b| b.ok()),
+        "{:?}",
+        good_diff.batches
+    );
+    assert!(good_diff.batches[0].rank_checks > 0);
+    assert!(
+        good_diff.batches[1].groups >= 2,
+        "scaleCount cases should be grouped by `factor`: {:?}",
+        good_diff.batches[1]
+    );
+
+    let good_gate = rust_anything::gate::gate_with(
+        &dir,
+        &[],
+        &rust_anything::gate::GateOptions {
+            held_out_cases: 0,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(good_gate.passed, "{:?}", good_gate.checks);
+    assert!(
+        good_gate
+            .checks
+            .iter()
+            .find(|c| c.name == "batch")
+            .unwrap()
+            .passed
+    );
+
+    // 5. Removing custom indexes cleans up the generated batch test and passes gate.
+    std::fs::write(dir.join("src/port.rs"), base_port).unwrap();
+    bridge::refresh(&dir).unwrap();
+    harness::build(&dir).unwrap();
+    let cleaned_gate = rust_anything::gate::gate_with(
+        &dir,
+        &[],
+        &rust_anything::gate::GateOptions {
+            held_out_cases: 0,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(cleaned_gate.passed, "{:?}", cleaned_gate.checks);
+    assert!(!dir.join(rust_anything::batch_check::TEST_FILE).exists());
+    assert!(!cleaned_gate.checks.iter().any(|c| c.name == "batch"));
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn custom_batch_check_preserves_handwritten_tests_and_enforces_tolerance_and_rank_edges() {
+    if !common::have("node") {
+        return;
+    }
+    let root =
+        std::env::temp_dir().join(format!("rust-anything-batch-edge-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::write(
+        root.join("package.json"),
+        r#"{"name":"batch-edge","version":"0.1.0"}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("src/edge.ts"),
+        "export function score(tag: string): number {\n  \
+           if (tag === 'big') return 1000000000;\n  \
+           if (tag === 'huge') return 1e300;\n  \
+           if (tag === 'pow53') return 9007199254740992;\n  \
+           if (tag === 'frac') return 1.5;\n  \
+           return 2;\n\
+         }\n",
+    )
+    .unwrap();
+    let dir = root.join("rust/unit");
+    bridge::bridge(&bridge::Options {
+        root: &root,
+        unit: "src/edge.ts",
+        kind: Some(Kind::Napi),
+        out: Some(dir.clone()),
+        name: Some("batch-edge-rs".into()),
+        force: false,
+        keep: Vec::new(),
+        lang: None,
+        batch: vec!["score:tag".into()],
+        as_json: Vec::new(),
+        allocator: Default::default(),
+    })
+    .unwrap();
+
+    let inputs = root.join("inputs.jsonl");
+    std::fs::write(
+        &inputs,
+        "{\"fn\":\"score\",\"args\":[\"big\"]}\n\
+         {\"fn\":\"score\",\"args\":[\"huge\"]}\n\
+         {\"fn\":\"score\",\"args\":[\"pow53\"]}\n\
+         {\"fn\":\"score\",\"args\":[\"frac\"]}\n",
+    )
+    .unwrap();
+    harness::record(&RecordOptions {
+        crate_dir: &dir,
+        count: 0,
+        inputs: Some(&inputs),
+        module: None,
+        resolve_from: None,
+        node_args: &[],
+        sandbox: false,
+    })
+    .unwrap();
+
+    let base_port = "#![forbid(unsafe_code)]\n\n\
+        pub fn score(tag: String) -> Result<f64, String> {\n    \
+            match tag.as_str() {\n        \
+                \"big\" => Ok(1_000_000_000.0),\n        \
+                \"huge\" => Ok(1e300),\n        \
+                \"pow53\" => Ok(9_007_199_254_740_992.0),\n        \
+                \"frac\" => Ok(1.5),\n        \
+                _ => Ok(2.0),\n    \
+            }\n\
+        }\n";
+    let exact_index = format!(
+        "{base_port}\n\
+         pub struct ScoreIndex(Vec<String>);\n\
+         impl ScoreIndex {{\n    \
+             pub fn new(items: Vec<String>) -> Self {{ Self(items) }}\n    \
+             pub fn run(&self) -> Result<Vec<f64>, String> {{\n        \
+                 self.0.iter().cloned().map(score).collect()\n    \
+             }}\n\
+         }}\n"
+    );
+    std::fs::write(dir.join("src/port.rs"), &exact_index).unwrap();
+    bridge::refresh(&dir).unwrap();
+    harness::build(&dir).unwrap();
+
+    // 1. A handwritten `tests/rust_anything_batch.rs` is preserved (never overwritten/deleted),
+    // `behavior` and `cargo test` stay green, `batch` fails with a collision error, and
+    // `enable::select_matching` refuses to switch on the unverified custom batch export.
+    let handwritten_path = dir.join(rust_anything::batch_check::TEST_FILE);
+    std::fs::create_dir_all(handwritten_path.parent().unwrap()).unwrap();
+    let handwritten = "// handwritten integration test\n#[test]\nfn user_keeps_this() {}\n";
+    std::fs::write(&handwritten_path, handwritten).unwrap();
+
+    let gate_collision = rust_anything::gate::gate_with(
+        &dir,
+        &[],
+        &rust_anything::gate::GateOptions {
+            held_out_cases: 0,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(&handwritten_path).unwrap(),
+        handwritten,
+        "handwritten test must not be modified or deleted"
+    );
+    assert!(
+        gate_collision
+            .checks
+            .iter()
+            .find(|c| c.name == "cargo test")
+            .unwrap()
+            .passed,
+        "{:?}",
+        gate_collision.checks
+    );
+    assert!(
+        gate_collision
+            .checks
+            .iter()
+            .find(|c| c.name == "behavior")
+            .unwrap()
+            .passed,
+        "{:?}",
+        gate_collision.checks
+    );
+    let batch_collision = gate_collision
+        .checks
+        .iter()
+        .find(|c| c.name == "batch")
+        .expect("collision must report as failed batch check");
+    assert!(!batch_collision.passed, "{batch_collision:?}");
+    assert!(
+        batch_collision
+            .detail
+            .contains("not generated by rust-anything"),
+        "{batch_collision:?}"
+    );
+    assert!(
+        batch_collision.fix.as_deref().is_some_and(|f| {
+            !f.contains("src/port.rs") && f.contains(rust_anything::batch_check::TEST_FILE)
+        }),
+        "collision fix must explain how to clear the collision instead of pointing to src/port.rs: {batch_collision:?}"
+    );
+    let manifest = Manifest::load(&dir).unwrap();
+    let (diff_col, counts_col) = harness::diff_full_with_counts(&DiffOptions {
+        crate_dir: &dir,
+        module: None,
+        ignore_key_order: false,
+        float_tolerance: None,
+        node_args: &[],
+    })
+    .unwrap();
+    let err = rust_anything::enable::select_matching(&manifest, &diff_col, &counts_col, &[])
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("not generated by rust-anything"),
+        "unverified batch must block enable: {err}"
+    );
+    std::fs::remove_file(&handwritten_path).unwrap();
+
+    // 2. Malformed `known-diffs.jsonl` must not abort `gate` before independent checks run.
+    let known_path = dir.join(rust_anything::recording::KNOWN_DIFFS);
+    std::fs::write(&known_path, "{not valid json\n").unwrap();
+    let gate_bad_known = rust_anything::gate::gate_with(
+        &dir,
+        &[],
+        &rust_anything::gate::GateOptions {
+            held_out_cases: 0,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(!gate_bad_known.passed);
+    assert!(
+        gate_bad_known
+            .checks
+            .iter()
+            .any(|c| c.name == "cargo test" && c.passed),
+        "independent checks must still run: {:?}",
+        gate_bad_known.checks
+    );
+    std::fs::remove_file(&known_path).unwrap();
+
+    // 3. Whole-number mismatch (1e9 vs 1e9+1) must fail even with float_tolerance = 1e-8,
+    // while fractional rounding (1.5 vs 1.500000001) and >= 2^52 float rounding (1e300 vs
+    // 1.0000000000001e300) pass.
+    let whole_bug_index = format!(
+        "{base_port}\n\
+         pub struct ScoreIndex(Vec<String>);\n\
+         impl ScoreIndex {{\n    \
+             pub fn new(items: Vec<String>) -> Self {{ Self(items) }}\n    \
+             pub fn run(&self) -> Result<Vec<f64>, String> {{\n        \
+                 Ok(self.0.iter().map(|t| match t.as_str() {{\n            \
+                     \"big\" => 1_000_000_001.0,\n            \
+                     \"huge\" => 1.000_000_000_000_1e300,\n            \
+                     \"pow53\" => 9_007_199_254_740_992.0,\n            \
+                     \"frac\" => 1.500_000_001,\n            \
+                     _ => 2.0,\n        \
+                 }}).collect())\n    \
+             }}\n\
+         }}\n"
+    );
+    std::fs::write(dir.join("src/port.rs"), whole_bug_index).unwrap();
+    bridge::refresh(&dir).unwrap();
+    harness::build(&dir).unwrap();
+    let tol_diff = harness::diff(&DiffOptions {
+        crate_dir: &dir,
+        module: None,
+        ignore_key_order: false,
+        float_tolerance: Some(1e-8),
+        node_args: &[],
+    })
+    .unwrap();
+    assert_eq!(tol_diff.batches.len(), 1, "{:?}", tol_diff.batches);
+    assert_eq!(
+        tol_diff.batches[0].failed, 1,
+        "1e9+1 must fail exact whole-number check while 1.500000001 passes tolerance: {:?}",
+        tol_diff.batches[0]
+    );
+
+    // 4. Rank thresholds must be strictly above 2^53 so a rank() ignoring `min` fails.
+    let pow53_only = root.join("pow53.jsonl");
+    std::fs::write(&pow53_only, "{\"fn\":\"score\",\"args\":[\"pow53\"]}\n").unwrap();
+    harness::record(&RecordOptions {
+        crate_dir: &dir,
+        count: 0,
+        inputs: Some(&pow53_only),
+        module: None,
+        resolve_from: None,
+        node_args: &[],
+        sandbox: false,
+    })
+    .unwrap();
+    let bad_rank_pow53 = format!(
+        "{base_port}\n\
+         pub struct ScoreIndex(Vec<String>);\n\
+         impl ScoreIndex {{\n    \
+             pub fn new(items: Vec<String>) -> Self {{ Self(items) }}\n    \
+             pub fn run(&self) -> Result<Vec<f64>, String> {{\n        \
+                 self.0.iter().cloned().map(score).collect()\n    \
+             }}\n    \
+             pub fn rank(&self, _min: f64) -> Result<Vec<u32>, String> {{\n        \
+                 Ok((0..self.0.len()).map(|i| i as u32).collect())\n    \
+             }}\n\
+         }}\n"
+    );
+    std::fs::write(dir.join("src/port.rs"), bad_rank_pow53).unwrap();
+    bridge::refresh(&dir).unwrap();
+    harness::build(&dir).unwrap();
+    let pow53_diff = harness::diff(&DiffOptions {
+        crate_dir: &dir,
+        module: None,
+        ignore_key_order: false,
+        float_tolerance: None,
+        node_args: &[],
+    })
+    .unwrap();
+    assert_eq!(pow53_diff.batches.len(), 1);
+    assert_eq!(
+        pow53_diff.batches[0].failed, 0,
+        "{:?}",
+        pow53_diff.batches[0]
+    );
+    assert!(
+        pow53_diff.batches[0].rank_failed > 0,
+        "rank ignoring `min` at 2^53 must be caught: {:?}",
+        pow53_diff.batches[0]
+    );
+
+    // 5. Known diff switching recorded ok -> allowed error runs individually: rejects unrelated
+    // Ok(999.0), accepts Err(...) and recorded Ok(2^53).
+    std::fs::write(
+        &known_path,
+        "{\"fn\":\"score\",\"args\":[\"pow53\"],\"actual\":{\"error\":\"rejected\"},\"reason\":\"intentional\"}\n",
+    )
+    .unwrap();
+    let wrong_ok_index = format!(
+        "{base_port}\n\
+         pub struct ScoreIndex(Vec<String>);\n\
+         impl ScoreIndex {{\n    \
+             pub fn new(items: Vec<String>) -> Self {{ Self(items) }}\n    \
+             pub fn run(&self) -> Result<Vec<f64>, String> {{\n        \
+                 Ok(vec![999.0; self.0.len()])\n    \
+             }}\n\
+         }}\n"
+    );
+    std::fs::write(dir.join("src/port.rs"), wrong_ok_index).unwrap();
+    bridge::refresh(&dir).unwrap();
+    harness::build(&dir).unwrap();
+    let kd_wrong = harness::diff(&DiffOptions {
+        crate_dir: &dir,
+        module: None,
+        ignore_key_order: false,
+        float_tolerance: None,
+        node_args: &[],
+    })
+    .unwrap();
+    assert_eq!(
+        kd_wrong.batches[0].failed, 1,
+        "unrelated Ok(999.0) must fail ok->error known-diff check: {:?}",
+        kd_wrong.batches[0]
+    );
+
+    let err_ok_index = format!(
+        "{base_port}\n\
+         pub struct ScoreIndex(Vec<String>);\n\
+         impl ScoreIndex {{\n    \
+             pub fn new(items: Vec<String>) -> Self {{ Self(items) }}\n    \
+             pub fn run(&self) -> Result<Vec<f64>, String> {{\n        \
+                 Err(\"rejected\".into())\n    \
+             }}\n\
+         }}\n"
+    );
+    std::fs::write(dir.join("src/port.rs"), err_ok_index).unwrap();
+    bridge::refresh(&dir).unwrap();
+    harness::build(&dir).unwrap();
+    let kd_err = harness::diff(&DiffOptions {
+        crate_dir: &dir,
+        module: None,
+        ignore_key_order: false,
+        float_tolerance: None,
+        node_args: &[],
+    })
+    .unwrap();
+    assert!(
+        kd_err.batches[0].ok(),
+        "allowed Err(...) must pass ok->error known-diff check: {:?}",
+        kd_err.batches[0]
+    );
+
+    let unrelated_err_index = format!(
+        "{base_port}\n\
+         pub struct ScoreIndex(Vec<String>);\n\
+         impl ScoreIndex {{\n    \
+             pub fn new(items: Vec<String>) -> Self {{ Self(items) }}\n    \
+             pub fn run(&self) -> Result<Vec<f64>, String> {{\n        \
+                 Err(\"unrelated failure\".into())\n    \
+             }}\n\
+         }}\n"
+    );
+    std::fs::write(dir.join("src/port.rs"), unrelated_err_index).unwrap();
+    bridge::refresh(&dir).unwrap();
+    harness::build(&dir).unwrap();
+    let kd_unrelated = harness::diff(&DiffOptions {
+        crate_dir: &dir,
+        module: None,
+        ignore_key_order: false,
+        float_tolerance: None,
+        node_args: &[],
+    })
+    .unwrap();
+    assert_eq!(
+        kd_unrelated.batches[0].failed, 1,
+        "an error other than the listed one must fail: {:?}",
+        kd_unrelated.batches[0]
+    );
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn custom_batch_index_checks_typed_errors_singleton_rank_and_partial_abort() {
+    if !common::have("node") {
+        return;
+    }
+    let root = std::env::temp_dir().join(format!(
+        "rust-anything-batch-typed-errors-rank-partial-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    let src = root.join("src");
+    std::fs::create_dir_all(&src).unwrap();
+    std::fs::write(
+        root.join("package.json"),
+        r#"{"name":"pair-batch","version":"0.1.0"}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        src.join("pair.ts"),
+        "export function alpha(tag: string): number {\n\
+         \x20 if (tag === 'bad') throw new RangeError('out of range')\n\
+         \x20 return 1.0\n\
+         }\n\
+         export function beta(tag: string): number {\n\
+         \x20 return tag.length\n\
+         }\n",
+    )
+    .unwrap();
+    let dir = root.join("rust/pair-rs");
+    bridge::bridge(&bridge::Options {
+        root: &root,
+        unit: "src/pair.ts",
+        kind: Some(Kind::Napi),
+        out: Some(dir.clone()),
+        name: Some("pair-batch-rs".into()),
+        force: true,
+        keep: Vec::new(),
+        lang: None,
+        batch: vec!["alpha:tag".into(), "beta:tag".into()],
+        as_json: Vec::new(),
+        allocator: Default::default(),
+    })
+    .unwrap();
+
+    let inputs = root.join("inputs.jsonl");
+    std::fs::write(
+        &inputs,
+        "{\"fn\":\"alpha\",\"args\":[\"ok\"]}\n\
+         {\"fn\":\"alpha\",\"args\":[\"bad\"]}\n\
+         {\"fn\":\"beta\",\"args\":[\"hi\"]}\n",
+    )
+    .unwrap();
+    harness::record(&RecordOptions {
+        crate_dir: &dir,
+        count: 0,
+        inputs: Some(&inputs),
+        module: None,
+        resolve_from: None,
+        node_args: &[],
+        sandbox: false,
+    })
+    .unwrap();
+
+    // 1. Typed recorded error (`RangeError`): returning `TypeError` in `AlphaIndex::run` must fail,
+    // while returning `RangeError` passes.
+    let wrong_err_type = "#![forbid(unsafe_code)]\n\n\
+        pub fn alpha(tag: String) -> Result<f64, String> {\n    \
+            if tag == \"bad\" { return Err(\"RangeError: out of range\".into()); }\n    \
+            Ok(1.0)\n\
+        }\n\
+        pub fn beta(tag: String) -> Result<f64, String> {\n    \
+            Ok(tag.len() as f64)\n\
+        }\n\
+        pub struct AlphaIndex(Vec<String>);\n\
+        impl AlphaIndex {\n    \
+            pub fn new(items: Vec<String>) -> Self { Self(items) }\n    \
+            pub fn run(&self) -> Result<Vec<f64>, String> {\n        \
+                if self.0.iter().any(|t| t == \"bad\") {\n            \
+                    return Err(\"TypeError: wrong class\".into());\n        \
+                }\n        \
+                Ok(vec![1.0; self.0.len()])\n    \
+            }\n\
+        }\n\
+        pub struct BetaIndex(Vec<String>);\n\
+        impl BetaIndex {\n    \
+            pub fn new(items: Vec<String>) -> Self { Self(items) }\n    \
+            pub fn run(&self) -> Result<Vec<f64>, String> {\n        \
+                Ok(self.0.iter().map(|t| t.len() as f64).collect())\n    \
+            }\n\
+        }\n";
+    std::fs::write(dir.join("src/port.rs"), wrong_err_type).unwrap();
+    bridge::refresh(&dir).unwrap();
+    harness::build(&dir).unwrap();
+    let wrong_err_diff = harness::diff(&DiffOptions {
+        crate_dir: &dir,
+        module: None,
+        ignore_key_order: false,
+        float_tolerance: None,
+        node_args: &[],
+    })
+    .unwrap();
+    let alpha_bad = wrong_err_diff
+        .batches
+        .iter()
+        .find(|b| b.function == "alpha")
+        .unwrap();
+    assert_eq!(
+        alpha_bad.failed, 1,
+        "wrong error class in batch Index::run must fail: {alpha_bad:?}"
+    );
+    assert!(
+        alpha_bad
+            .mismatches
+            .first()
+            .and_then(|m| m["expected"].as_str())
+            .is_some_and(|s| s.contains("RangeError")),
+        "{alpha_bad:?}"
+    );
+
+    let right_err_type =
+        wrong_err_type.replace("TypeError: wrong class", "RangeError: out of range");
+    std::fs::write(dir.join("src/port.rs"), &right_err_type).unwrap();
+    bridge::refresh(&dir).unwrap();
+    harness::build(&dir).unwrap();
+    let right_err_diff = harness::diff(&DiffOptions {
+        crate_dir: &dir,
+        module: None,
+        ignore_key_order: false,
+        float_tolerance: None,
+        node_args: &[],
+    })
+    .unwrap();
+    let alpha_ok = right_err_diff
+        .batches
+        .iter()
+        .find(|b| b.function == "alpha")
+        .expect("alpha batch report must be present");
+    assert!(
+        alpha_ok.ok(),
+        "matching RangeError must pass: {:?}",
+        right_err_diff.batches
+    );
+    assert!(
+        right_err_diff.batches.iter().all(|b| b.ok()),
+        "matching RangeError must pass: {:?}",
+        right_err_diff.batches
+    );
+
+    // 2. Singleton ok->error known-diff branch checks `rank` when `run` returns Ok([1.0]), and
+    // skips `rank` when `run` returns an accepted error.
+    let single_inputs = root.join("single.jsonl");
+    std::fs::write(
+        &single_inputs,
+        "{\"fn\":\"alpha\",\"args\":[\"ok\"]}\n{\"fn\":\"beta\",\"args\":[\"hi\"]}\n",
+    )
+    .unwrap();
+    harness::record(&RecordOptions {
+        crate_dir: &dir,
+        count: 0,
+        inputs: Some(&single_inputs),
+        module: None,
+        resolve_from: None,
+        node_args: &[],
+        sandbox: false,
+    })
+    .unwrap();
+    let known_path = dir.join(rust_anything::recording::KNOWN_DIFFS);
+    std::fs::write(
+        &known_path,
+        "{\"fn\":\"alpha\",\"args\":[\"ok\"],\"actual\":{\"error\":\"RangeError: intentional\",\"error_type\":\"RangeError\"},\"reason\":\"singleton test\"}\n",
+    )
+    .unwrap();
+    let singleton_bad_rank = "#![forbid(unsafe_code)]\n\n\
+        pub fn alpha(tag: String) -> Result<f64, String> {\n    \
+            if tag == \"bad\" { return Err(\"RangeError: out of range\".into()); }\n    \
+            Ok(1.0)\n\
+        }\n\
+        pub fn beta(tag: String) -> Result<f64, String> {\n    \
+            Ok(tag.len() as f64)\n\
+        }\n\
+        pub struct AlphaIndex(Vec<String>);\n\
+        impl AlphaIndex {\n    \
+            pub fn new(items: Vec<String>) -> Self { Self(items) }\n    \
+            pub fn run(&self) -> Result<Vec<f64>, String> { Ok(vec![1.0; self.0.len()]) }\n    \
+            pub fn rank(&self, _min: f64) -> Result<Vec<u32>, String> { Ok(Vec::new()) }\n\
+        }\n\
+        pub struct BetaIndex(Vec<String>);\n\
+        impl BetaIndex {\n    \
+            pub fn new(items: Vec<String>) -> Self { Self(items) }\n    \
+            pub fn run(&self) -> Result<Vec<f64>, String> {\n        \
+                Ok(self.0.iter().map(|t| t.len() as f64).collect())\n    \
+            }\n\
+        }\n";
+    std::fs::write(dir.join("src/port.rs"), singleton_bad_rank).unwrap();
+    bridge::refresh(&dir).unwrap();
+    harness::build(&dir).unwrap();
+    let rank_diff = harness::diff(&DiffOptions {
+        crate_dir: &dir,
+        module: None,
+        ignore_key_order: false,
+        float_tolerance: None,
+        node_args: &[],
+    })
+    .unwrap();
+    let alpha_rank = rank_diff
+        .batches
+        .iter()
+        .find(|b| b.function == "alpha")
+        .unwrap();
+    assert_eq!(alpha_rank.failed, 0, "{alpha_rank:?}");
+    assert!(
+        alpha_rank.rank_failed > 0,
+        "singleton Ok([1.0]) must still check custom rank: {alpha_rank:?}"
+    );
+    assert!(
+        !rank_diff.stale_known.is_empty(),
+        "known-diffs unused by both per-item and batch must stay stale: {:?}",
+        rank_diff.stale_known
+    );
+
+    let singleton_accepted_err = singleton_bad_rank.replace(
+        "pub fn run(&self) -> Result<Vec<f64>, String> { Ok(vec![1.0; self.0.len()]) }",
+        "pub fn run(&self) -> Result<Vec<f64>, String> { Err(\"RangeError: intentional\".into()) }",
+    );
+    std::fs::write(dir.join("src/port.rs"), singleton_accepted_err).unwrap();
+    bridge::refresh(&dir).unwrap();
+    harness::build(&dir).unwrap();
+    let err_rank_diff = harness::diff(&DiffOptions {
+        crate_dir: &dir,
+        module: None,
+        ignore_key_order: false,
+        float_tolerance: None,
+        node_args: &[],
+    })
+    .unwrap();
+    let alpha_err_ok = err_rank_diff
+        .batches
+        .iter()
+        .find(|b| b.function == "alpha")
+        .unwrap();
+    assert!(
+        alpha_err_ok.ok() && alpha_err_ok.rank_checks == 0,
+        "accepted singleton error must pass without calling rank: {alpha_err_ok:?}"
+    );
+    assert!(
+        err_rank_diff.stale_known.is_empty(),
+        "known-diffs entry used by custom batch index must not be reported stale: {:?}",
+        err_rank_diff.stale_known
+    );
+    std::fs::remove_file(&known_path).unwrap();
+
+    // 3. When one custom batch index finishes and another aborts the test process, the completed
+    // index keeps its passing report so partial enable can select it while rejecting the aborted one.
+    let partial_abort_port = "#![forbid(unsafe_code)]\n\n\
+        pub fn alpha(tag: String) -> Result<f64, String> { let _ = tag; Ok(1.0) }\n\
+        pub fn beta(tag: String) -> Result<f64, String> { Ok(tag.len() as f64) }\n\
+        pub struct AlphaIndex(Vec<String>);\n\
+        impl AlphaIndex {\n    \
+            pub fn new(items: Vec<String>) -> Self { Self(items) }\n    \
+            pub fn run(&self) -> Result<Vec<f64>, String> { Ok(vec![1.0; self.0.len()]) }\n\
+        }\n\
+        pub struct BetaIndex(Vec<String>);\n\
+        impl BetaIndex {\n    \
+            pub fn new(items: Vec<String>) -> Self { Self(items) }\n    \
+            pub fn run(&self) -> Result<Vec<f64>, String> {\n        \
+                if let Some(dir) = std::env::var_os(\"RUST_ANYTHING_BATCH_OUT_DIR\") {\n            \
+                    let alpha_report = std::path::PathBuf::from(dir).join(\"0_alpha.json\");\n            \
+                    for _ in 0..200 {\n                \
+                        if alpha_report.is_file() { break; }\n                \
+                        std::thread::sleep(std::time::Duration::from_millis(25));\n            \
+                    }\n        \
+                }\n        \
+                std::process::exit(1);\n    \
+            }\n\
+        }\n";
+    std::fs::write(dir.join("src/port.rs"), partial_abort_port).unwrap();
+    bridge::refresh(&dir).unwrap();
+    harness::build(&dir).unwrap();
+    let manifest = Manifest::load(&dir).unwrap();
+    let (partial_diff, partial_counts) = harness::diff_full_with_counts(&DiffOptions {
+        crate_dir: &dir,
+        module: None,
+        ignore_key_order: false,
+        float_tolerance: None,
+        node_args: &[],
+    })
+    .unwrap();
+    let alpha_res = partial_diff
+        .batches
+        .iter()
+        .find(|b| b.function == "alpha")
+        .unwrap();
+    let beta_res = partial_diff
+        .batches
+        .iter()
+        .find(|b| b.function == "beta")
+        .unwrap();
+    assert!(
+        alpha_res.ok() && alpha_res.passed == 1,
+        "completed alpha index must keep its passing report: {alpha_res:?}"
+    );
+    assert!(
+        !beta_res.ok() && beta_res.error.is_some(),
+        "aborted beta index must carry an execution error: {beta_res:?}"
+    );
+    let (selected, skipped) =
+        rust_anything::enable::select_matching(&manifest, &partial_diff, &partial_counts, &[])
+            .unwrap();
+    assert_eq!(selected, vec!["alpha"]);
+    assert!(
+        skipped.iter().any(|s| s.starts_with("beta:")),
+        "beta must stay skipped: {skipped:?}"
+    );
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
 fn diff_compares_own_proto_named_properties_in_arguments_and_results() {
     if !common::have("node") {
         return;

@@ -598,6 +598,25 @@ pub fn redact_diff(outcome: &mut DiffOutcome) {
     for g in &mut outcome.groups {
         g.example = redact_mismatch(&g.example);
     }
+    for b in &mut outcome.batches {
+        if let Some(err) = &b.error {
+            b.error = Some(format!("redacted ({})", hash(&Value::String(err.clone()))));
+        }
+        for m in &mut b.mismatches {
+            let mut out = serde_json::Map::new();
+            for key in ["fn", "index", "kind", "group", "error_case"] {
+                if let Some(v) = m.get(key) {
+                    out.insert(key.into(), v.clone());
+                }
+            }
+            for key in ["item", "other_args", "min", "expected", "actual"] {
+                if let Some(v) = m.get(key) {
+                    out.insert(key.into(), Value::String(hash(v)));
+                }
+            }
+            *m = Value::Object(out);
+        }
+    }
 }
 
 fn is_request(args: &[String]) -> bool {
@@ -794,5 +813,35 @@ mod tests {
         assert_eq!(without_indices(r#"$["a[3]"]"#), r#"$["a[3]"]"#);
         assert_eq!(without_indices(r#"$["a[3]"].b[1]"#), r#"$["a[3]"].b[]"#);
         assert_eq!(without_indices(r#"$["a\"[7]"][0]"#), r#"$["a\"[7]"][]"#);
+    }
+
+    #[test]
+    fn redact_diff_redacts_batch_errors_and_rank_other_args() {
+        let mut outcome = DiffOutcome {
+            batches: vec![crate::batch_check::BatchDiff {
+                function: "scale".into(),
+                index: "ScaleIndex".into(),
+                error: Some("compile failed near secret-input-42".into()),
+                mismatches: vec![json!({
+                    "fn": "scale",
+                    "index": "ScaleIndex",
+                    "kind": "rank",
+                    "group": 0,
+                    "other_args": "secret-factor",
+                    "min": "1.0",
+                    "expected": "[0]",
+                    "actual": "[]"
+                })],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        redact_diff(&mut outcome);
+        let err = outcome.batches[0].error.as_deref().unwrap();
+        assert!(!err.contains("secret-input-42"), "{err}");
+        assert!(err.starts_with("redacted ("), "{err}");
+        let m = &outcome.batches[0].mismatches[0];
+        assert_ne!(m["other_args"], "secret-factor");
+        assert_eq!(m["kind"], "rank");
     }
 }

@@ -143,6 +143,9 @@ pub struct DiffOutcome {
     /// The port version it ran on ([`crate::state::port_version`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub port: Option<String>,
+    /// Custom batch index checks (`port::<Fn>Index::run` and `rank`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub batches: Vec<crate::batch_check::BatchDiff>,
 }
 
 /// Stamps a diff of the crate's own port and saves it as `.rust-anything/last-diff.json`, with
@@ -155,6 +158,13 @@ fn keep_last(crate_dir: &Path, outcome: &mut DiffOutcome) {
     if let Ok(mut saved) = serde_json::to_value(&*outcome) {
         if let Some(m) = saved["mismatches"].as_array_mut() {
             m.truncate(SHOWN_MISMATCHES);
+        }
+        if let Some(batches) = saved.get_mut("batches").and_then(Value::as_array_mut) {
+            for b in batches {
+                if let Some(m) = b.get_mut("mismatches").and_then(Value::as_array_mut) {
+                    m.truncate(SHOWN_MISMATCHES);
+                }
+            }
         }
         crate::state::save(crate_dir, crate::state::LAST_DIFF, &saved);
     }
@@ -1610,6 +1620,9 @@ pub fn diff(opts: &DiffOptions) -> Result<DiffOutcome> {
     }
     let mut outcome = diff_full(opts)?;
     outcome.mismatches.truncate(SHOWN_MISMATCHES);
+    for b in &mut outcome.batches {
+        b.mismatches.truncate(SHOWN_MISMATCHES);
+    }
     Ok(outcome)
 }
 
@@ -1621,6 +1634,32 @@ pub fn diff_full(opts: &DiffOptions) -> Result<DiffOutcome> {
         "no recorded cases to compare; run `rust-anything record` first"
     );
     if opts.module.is_none() {
+        outcome.batches = crate::batch_check::run_or_report(
+            opts.crate_dir,
+            opts.float_tolerance,
+            opts.ignore_key_order,
+        );
+        let batch_used: std::collections::HashSet<usize> = outcome
+            .batches
+            .iter()
+            .flat_map(|b| b.used_known_diffs.iter().copied())
+            .collect();
+        if !batch_used.is_empty()
+            && let Ok(known_entries) = crate::recording::known_diffs(opts.crate_dir)
+        {
+            for idx in batch_used {
+                if let Some(e) = known_entries.get(idx) {
+                    let needle = serde_json::json!({
+                        "fn": e["fn"],
+                        "args": e["args"],
+                        "reason": e["reason"],
+                    });
+                    if let Some(pos) = outcome.stale_known.iter().position(|s| s == &needle) {
+                        outcome.stale_known.remove(pos);
+                    }
+                }
+            }
+        }
         outcome.trend = crate::recording::track(opts.crate_dir, outcome.passed, outcome.total);
         keep_last(opts.crate_dir, &mut outcome);
     }

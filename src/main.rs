@@ -1527,6 +1527,12 @@ fn run() -> Result<ExitCode> {
                 } else {
                     say!("{}/{} cases match", d.passed, d.total);
                 }
+                for b in &d.batches {
+                    say!("{}", rust_anything::batch_check::diff_line(b));
+                    for m in &b.mismatches {
+                        say!("  {}", rust_anything::batch_check::mismatch_line(m));
+                    }
+                }
                 if let Some(t) = d.trend.as_ref().filter(|t| t.stalled) {
                     let shown: Vec<String> = t.passed.iter().map(ToString::to_string).collect();
                     say!(
@@ -1582,7 +1588,7 @@ fn run() -> Result<ExitCode> {
                     }
                 }
             }
-            if d.failed > 0 || !verified.ok() {
+            if d.failed > 0 || d.batches.iter().any(|b| !b.ok()) || !verified.ok() {
                 return Ok(ExitCode::FAILURE);
             }
         }
@@ -1811,11 +1817,12 @@ fn run() -> Result<ExitCode> {
                 } else {
                     harness::build(&crate_dir)?;
                     let d = harness::diff(&diff_opts)?;
-                    if d.failed > 0 || !d.missing.is_empty() {
+                    if d.failed > 0 || d.batches.iter().any(|b| !b.ok()) || !d.missing.is_empty() {
                         anyhow::bail!(
-                            "{}/{} recorded cases match; switch it on once they all do (`rust-anything diff` shows them), or pass --partial / --only / --force",
+                            "{}/{} recorded cases match{}; switch it on once they all do (`rust-anything diff` shows them), or pass --partial / --only / --force",
                             d.passed,
-                            d.total
+                            d.total,
+                            rust_anything::batch_check::failure_summary_suffix(&d.batches)
                         );
                     }
                     rust_anything::enable::guard_cases(

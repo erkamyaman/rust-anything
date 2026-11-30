@@ -266,6 +266,17 @@ pub(crate) fn replay_unwritten(
                         ],
                     });
                 }
+                for b in d.batches.iter().filter(|b| !b.ok()) {
+                    outcome.total += 1;
+                    outcome.failures.push(Failure {
+                        case: format!("{}: batch {}", unit.name, b.index),
+                        args: Vec::new(),
+                        problems: vec![Problem::new(
+                            "batch",
+                            format!("{}\n", crate::batch_check::diff_line(b)),
+                        )],
+                    });
+                }
             }
             Err(e) => {
                 outcome.total += 1;

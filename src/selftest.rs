@@ -844,21 +844,38 @@ fn judge(c: &Crate) -> Result<Verdict> {
             let stale = Manifest::load(&c.dir)
                 .ok()
                 .and_then(|m| crate::recording::stale(&c.dir, &m));
-            if d.failed > 0 || !d.missing.is_empty() || stale.is_some() {
-                let first = d.mismatches.first().map_or(String::new(), |m| {
-                    format!(
-                        "; first: {}({}) expected {}, got {}",
-                        m["fn"].as_str().unwrap_or("?"),
-                        m["args"],
-                        m["expected"],
-                        m["actual"]
-                    )
-                });
-                Some(format!(
-                    "{} of {} recorded cases differ{first}",
-                    d.failed + d.missing.len(),
-                    d.total
-                ))
+            if d.failed > 0
+                || d.batches.iter().any(|b| !b.ok())
+                || !d.missing.is_empty()
+                || stale.is_some()
+            {
+                let first = d.mismatches.first().map_or_else(
+                    || {
+                        d.batches
+                            .iter()
+                            .find(|b| !b.ok())
+                            .map(|b| format!("; {}", crate::batch_check::diff_line(b)))
+                            .unwrap_or_default()
+                    },
+                    |m| {
+                        format!(
+                            "; first: {}({}) expected {}, got {}",
+                            m["fn"].as_str().unwrap_or("?"),
+                            m["args"],
+                            m["expected"],
+                            m["actual"]
+                        )
+                    },
+                );
+                if d.failed + d.missing.len() == 0 && !first.is_empty() {
+                    Some(first.trim_start_matches("; ").to_string())
+                } else {
+                    Some(format!(
+                        "{} of {} recorded cases differ{first}",
+                        d.failed + d.missing.len(),
+                        d.total
+                    ))
+                }
             } else {
                 None
             }

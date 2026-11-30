@@ -178,6 +178,13 @@ fn verdict_failed(name: &str, value: &Value) -> Option<bool> {
         "gate" => value["passed"] == false,
         "diff" => {
             value["failed"].as_u64().is_some_and(|n| n > 0)
+                || value["batches"].as_array().is_some_and(|batches| {
+                    batches.iter().any(|b| {
+                        b["error"].is_string()
+                            || b["failed"].as_u64().is_some_and(|n| n > 0)
+                            || b["rank_failed"].as_u64().is_some_and(|n| n > 0)
+                    })
+                })
                 || value["recording"]["problems"]
                     .as_array()
                     .is_some_and(|p| !p.is_empty())
@@ -1420,10 +1427,13 @@ fn call(name: &str, args: &Value) -> Result<Value> {
                     harness::build(&crate_dir)?;
                     let d = harness::diff(&diff_opts)?;
                     anyhow::ensure!(
-                        d.failed == 0 && d.missing.is_empty(),
-                        "{}/{} recorded cases match; switch it on once they all do, or pass partial, only, or force",
+                        d.failed == 0
+                            && d.batches.iter().all(crate::batch_check::BatchDiff::ok)
+                            && d.missing.is_empty(),
+                        "{}/{} recorded cases match{}; switch it on once they all do, or pass partial, only, or force",
                         d.passed,
-                        d.total
+                        d.total,
+                        crate::batch_check::failure_summary_suffix(&d.batches)
                     );
                     crate::enable::guard_cases(&crate_dir, d.accepted, d.total, force, &mut notes)?;
                 }
@@ -1635,6 +1645,44 @@ mod tests {
         let clean =
             json!({ "total": 3, "passed": 3, "failed": 0, "recording": { "problems": [] } });
         assert_eq!(tool_result("diff", clean)["isError"], false);
+        let batch_fail = tool_result(
+            "diff",
+            json!({
+                "total": 3, "passed": 3, "failed": 0,
+                "recording": { "problems": [] },
+                "batches": [{ "function": "count", "index": "CountIndex", "groups": 1, "cases": 3, "passed": 2, "failed": 1 }]
+            }),
+        );
+        assert_eq!(batch_fail["isError"], true);
+        assert_eq!(batch_fail["structuredContent"]["verdict"], "fail");
+        assert_eq!(batch_fail["structuredContent"]["ok"], false);
+        let batch_rank_fail = tool_result(
+            "diff",
+            json!({
+                "total": 3, "passed": 3, "failed": 0,
+                "recording": { "problems": [] },
+                "batches": [{ "function": "count", "index": "CountIndex", "groups": 1, "cases": 3, "passed": 3, "failed": 0, "rank_checks": 3, "rank_passed": 2, "rank_failed": 1 }]
+            }),
+        );
+        assert_eq!(batch_rank_fail["isError"], true);
+        let batch_err = tool_result(
+            "diff",
+            json!({
+                "total": 3, "passed": 3, "failed": 0,
+                "recording": { "problems": [] },
+                "batches": [{ "function": "count", "index": "CountIndex", "groups": 0, "cases": 0, "passed": 0, "failed": 0, "error": "compile failed" }]
+            }),
+        );
+        assert_eq!(batch_err["isError"], true);
+        let batch_clean = tool_result(
+            "diff",
+            json!({
+                "total": 3, "passed": 3, "failed": 0,
+                "recording": { "problems": [] },
+                "batches": [{ "function": "count", "index": "CountIndex", "groups": 1, "cases": 3, "passed": 3, "failed": 0, "rank_checks": 3, "rank_passed": 3, "rank_failed": 0 }]
+            }),
+        );
+        assert_eq!(batch_clean["isError"], false);
         for (tool, value) in [
             ("app_replay", json!({ "failures": [{ "case": "a" }] })),
             ("app_lift", json!({ "lifted": false })),

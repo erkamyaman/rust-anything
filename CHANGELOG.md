@@ -6,6 +6,22 @@
   other in linear time: each `$object` wrap used to shift everything written after it, so a deep
   tree of single-key `$map`-like objects cost the square of its depth on every call (#1095,
   #1102 by @orshih6).
+- `diff`, `gate`, `enable`, `go` and `library replay` now check custom batch indexes
+  (`port::<Fn>Index`) against the crate's recorded cases instead of testing only the per-item
+  exports. When a crate defines a custom `<Fn>Index`, `rust-anything` groups the recorded cases by
+  the fixed parameters, generates `tests/rust_anything_batch.rs` atomically under a per-crate lock
+  (`.rust-anything/batch.lock`), and runs it with `cargo test` to verify `Index::run` (including
+  typed recorded errors, Go sentinel errors and `known-diffs.jsonl`) and custom `rank` ordering.
+  Valid reports from completed indexes are kept when another index aborts, handwritten tests at
+  that path are preserved rather than overwritten, and execution errors report the check failure
+  directly instead of pointing at `src/port.rs`.
+- A `{"$utf16": [...]}` list whose items are not all code units (70000, -1, `true`, a nested
+  value) stays a plain dict in a PyO3 port, as the Python driver already read it, instead of
+  raising `ValueError: invalid $utf16 code unit` on every case (#1090, #1099 by @ege-arhan).
+- The Python `shadow` module takes `enc` from the driver instead of an old copy, so a port that
+  returns a wrong path, `Decimal`, date, `UUID`, `Fraction` or other value of a type without a
+  `__dict__` is reported as a mismatch. They all used to compare equal by type name (#1093,
+  #1101 by @m3lonxd).
 
 ## 5.1.0 (2026-11-30)
 

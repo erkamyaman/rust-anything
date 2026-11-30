@@ -121,7 +121,7 @@ public final class Query {
         [
             "instance: uses the class `Config`",
             "getContinuationQuery: reads app state (`Config.instance`)",
-            "page: calls `getContinuationQuery`, which reads app state (`Config.instance`)",
+            "page: calls `Query.getContinuationQuery`, which reads app state (`Config.instance`)",
         ]
     );
 }
@@ -225,7 +225,7 @@ public final class Query {
         [
             "getContinuationQuery: reads app state (`LocaleManager.instance`)",
             "visitor: reads app state (`AppService.getInstance`)",
-            "page: calls `getContinuationQuery`, which reads app state (`LocaleManager.instance`)",
+            "page: calls `Query.getContinuationQuery`, which reads app state (`LocaleManager.instance`)",
         ]
     );
     assert!(readme.contains("## Kept in Java"), "{readme}");
@@ -276,7 +276,7 @@ public final class Counter {
             "next: reads app state (the static field `sCount`)",
             "peek: reads app state (the static field `sCount`)",
             "now: reads the clock (`System.currentTimeMillis`)",
-            "stamped: calls `now`, which reads the clock (`System.currentTimeMillis`)",
+            "stamped: calls `Counter.now`, which reads the clock (`System.currentTimeMillis`)",
         ]
     );
 }
@@ -322,7 +322,284 @@ public final class Query {
         .to_string();
     std::fs::remove_dir_all(&root).unwrap();
     assert!(
-        err.contains("locale (calls `load`, which uses the class `Config`)"),
+        err.contains("locale (calls `Query.load`, which uses the class `Config`)"),
         "{err}"
     );
+}
+
+const CROSS_LOCALE_MANAGER: &str = r#"package c;
+
+public final class LocaleManager {
+    private static LocaleManager sInstance;
+    private final String locale;
+    private LocaleManager(String locale) { this.locale = locale; }
+    public static LocaleManager instance() {
+        if (sInstance == null) sInstance = new LocaleManager("en");
+        return sInstance;
+    }
+    public String getLocale() { return locale; }
+}
+"#;
+
+const CROSS_POST_DATA_HELPER: &str = r#"package b;
+
+import c.LocaleManager;
+
+public final class PostDataHelper {
+    private PostDataHelper() { }
+    public static String createQueryTV(String key) {
+        return "{\"hl\":\"" + LocaleManager.instance().getLocale() + "\",\"key\":\"" + key + "\"}";
+    }
+}
+"#;
+
+const CROSS_UNIT_QUERY: &str = r#"package a;
+
+import b.PostDataHelper;
+
+public final class Query {
+    private Query() { }
+    public static String getContinuationQuery(String key) {
+        return PostDataHelper.createQueryTV(key);
+    }
+    public static int twice(int n) { return n * 2; }
+}
+"#;
+
+#[test]
+fn a_helper_in_another_unit_carries_the_state_it_reads() {
+    // Issue #1042: `Query -> PostDataHelper -> LocaleManager` is three files in three packages. The
+    // caller used to be bridged as a pure stub because only the unit's own functions were followed.
+    let root = project(
+        "cross-unit",
+        &[
+            ("a/Query.java", CROSS_UNIT_QUERY),
+            ("b/PostDataHelper.java", CROSS_POST_DATA_HELPER),
+            ("c/LocaleManager.java", CROSS_LOCALE_MANAGER),
+        ],
+    );
+    let result = bridge_unit(Lang::Java, &root, "a");
+    let report = analyze::analyze_lang(&root, Lang::Java);
+    let _ = std::fs::remove_dir_all(&root);
+
+    let (exports, kept) = result.unwrap();
+    assert_eq!(
+        exports,
+        ["twice"],
+        "only the pure function is bridged: {kept:?}"
+    );
+    let reason = kept.join(" | ");
+    assert!(
+        reason.contains("calls `PostDataHelper.createQueryTV`"),
+        "the reason names the helper: {reason}"
+    );
+    assert!(
+        reason.contains("`LocaleManager.instance`"),
+        "and the state it reaches: {reason}"
+    );
+    let report = report.unwrap();
+    let unit = report
+        .units
+        .iter()
+        .find(|u| u.id.trim_end_matches('/') == "a")
+        .unwrap();
+    assert_eq!(unit.bridgeable, 1, "analyze agrees with bridge");
+}
+
+const TWO_STEP_HELPER: &str = r#"package b;
+
+import c.LocaleManager;
+
+public final class PostDataHelper {
+    private PostDataHelper() { }
+    public static String language() { return LocaleManager.instance().getLocale(); }
+    public static String createQueryTV(String key) {
+        return "{\"hl\":\"" + language() + "\",\"key\":\"" + key + "\"}";
+    }
+}
+"#;
+
+const PACKAGE_QUALIFIED_QUERY: &str = r#"package a;
+
+public final class Query {
+    private Query() { }
+    public static String getContinuationQuery(String key) {
+        return b.PostDataHelper.createQueryTV(key);
+    }
+}
+"#;
+
+#[test]
+fn a_helper_reaches_state_through_its_own_calls_and_a_package_qualified_name() {
+    // The three points of #1100's review: `b.PostDataHelper.createQueryTV` is the same helper as
+    // `PostDataHelper.createQueryTV`, and `createQueryTV` reaches `LocaleManager.instance` through its
+    // own same-file `language()`.
+    let root = project(
+        "two-step",
+        &[
+            ("a/Query.java", PACKAGE_QUALIFIED_QUERY),
+            ("b/PostDataHelper.java", TWO_STEP_HELPER),
+            ("c/LocaleManager.java", CROSS_LOCALE_MANAGER),
+        ],
+    );
+    // Every export stays: `bridge` refuses the unit and names the chain.
+    let err = bridge_unit(Lang::Java, &root, "a").unwrap_err().to_string();
+    let _ = std::fs::remove_dir_all(&root);
+    assert!(
+        err.contains("calls `b.PostDataHelper.createQueryTV`"),
+        "the reason keeps the call as written: {err}"
+    );
+    assert!(
+        err.contains("which calls `PostDataHelper.language`"),
+        "and the helper's own hop: {err}"
+    );
+    assert!(
+        err.contains("LocaleManager.instance"),
+        "the state reached two hops away: {err}"
+    );
+}
+
+const PURE_HELPER: &str = r#"package b;
+
+public final class PureHelper {
+    private PureHelper() { }
+    public static String value() { return "pure"; }
+}
+"#;
+
+const STATEFUL_HELPER: &str = r#"package b;
+
+import c.LocaleManager;
+
+public final class StatefulHelper {
+    private StatefulHelper() { }
+    public static String value() { return LocaleManager.instance().getLocale(); }
+}
+"#;
+
+const CALLER_OF_THE_PURE_ONE: &str = r#"package a;
+
+import b.PureHelper;
+
+public final class Query {
+    private Query() { }
+    public static String run(String key) { return PureHelper.value() + key; }
+}
+"#;
+
+#[test]
+fn a_same_named_method_of_another_class_does_not_block_the_caller() {
+    // #1100's review: `PureHelper.value()` is not `StatefulHelper.value()`, even though both are
+    // `value`.
+    let root = project(
+        "same-name",
+        &[
+            ("a/Query.java", CALLER_OF_THE_PURE_ONE),
+            ("b/PureHelper.java", PURE_HELPER),
+            ("b/StatefulHelper.java", STATEFUL_HELPER),
+            ("c/LocaleManager.java", CROSS_LOCALE_MANAGER),
+        ],
+    );
+    let result = bridge_unit(Lang::Java, &root, "a");
+    let _ = std::fs::remove_dir_all(&root);
+    let (exports, kept) = result.unwrap();
+    assert_eq!(
+        exports,
+        ["run"],
+        "the pure helper's caller stays bridgeable: {kept:?}"
+    );
+    assert!(kept.is_empty(), "{kept:?}");
+}
+
+const PURE_HELPER_IN_A: &str = r#"package a;
+
+public final class PureHelper {
+    private PureHelper() { }
+    public static String value() { return "pure"; }
+}
+"#;
+
+const SAME_CLASS_OTHER_PACKAGE: &str = r#"package b;
+
+import c.LocaleManager;
+
+public final class PureHelper {
+    private PureHelper() { }
+    public static String value() { return LocaleManager.instance().getLocale(); }
+}
+"#;
+
+const QUALIFIED_PURE_CALLER: &str = r#"package q;
+
+public final class Query {
+    private Query() { }
+    public static String run(String key) { return a.PureHelper.value() + key; }
+}
+"#;
+
+#[test]
+fn a_package_qualified_call_does_not_match_a_class_in_another_package() {
+    // #1100's review: `a.PureHelper.value()` is not `b.PureHelper.value`, though both end in
+    // `PureHelper.value`.
+    let root = project(
+        "other-package",
+        &[
+            ("q/Query.java", QUALIFIED_PURE_CALLER),
+            ("a/PureHelper.java", PURE_HELPER_IN_A),
+            ("b/PureHelper.java", SAME_CLASS_OTHER_PACKAGE),
+            ("c/LocaleManager.java", CROSS_LOCALE_MANAGER),
+        ],
+    );
+    let result = bridge_unit(Lang::Java, &root, "q");
+    let _ = std::fs::remove_dir_all(&root);
+    let (exports, kept) = result.unwrap();
+    assert_eq!(exports, ["run"], "the `a` helper is pure: {kept:?}");
+    assert!(kept.is_empty(), "{kept:?}");
+}
+
+const KOTLIN_SETTINGS: &str = r#"package com.example
+
+object Config {
+    private var locale = "en"
+
+    @JvmStatic
+    fun value(): String = locale
+}
+"#;
+
+const KOTLIN_QUERY: &str = r#"package com.example.query
+
+import com.example.Config
+
+object Query {
+    @JvmStatic
+    fun run(key: String): String = Config.value() + key
+
+    @JvmStatic
+    fun twice(n: Int): Int = n * 2
+}
+"#;
+
+#[test]
+fn a_kotlin_object_member_in_another_file_is_matched_by_its_declaring_object() {
+    let root = project(
+        "kotlin-object",
+        &[
+            ("settings/Settings.kt", KOTLIN_SETTINGS),
+            ("query/Query.kt", KOTLIN_QUERY),
+        ],
+    );
+    let (functions, _) = rust_anything::lang::exports(Lang::Kotlin, "query/Query.kt", KOTLIN_QUERY);
+    let outside = bridge::outside_state_calls(Lang::Kotlin, &root, &mut None, &functions);
+    let _ = std::fs::remove_dir_all(&root);
+    let states: Vec<String> = functions
+        .iter()
+        .zip(bridge::state_through_calls_with(&functions, &outside))
+        .map(|(f, why)| format!("{}: {why:?}", f.name))
+        .collect();
+    assert!(
+        states[0].starts_with("run: Some(\"calls `Config.value`, which "),
+        "{states:?}"
+    );
+    assert_eq!(states[1], "twice: None", "{states:?}");
 }
