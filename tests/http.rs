@@ -1526,8 +1526,8 @@ fn http_fixed_port_rejects_existing_listener_and_early_exit() {
         return;
     }
     let repo = fixture("ts", "fixed-port-guard");
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
+    let port = common::fixed_port();
+    let listener = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
 
     // Recording against an already-occupied fixed port fails before spawning the server.
     let record_err = app::record(&RecordOptions {
@@ -1710,11 +1710,7 @@ fn a_server_started_through_a_wrapper_is_stopped_with_it() {
         "{\"name\":\"hi\",\"path\":\"/\"}\n",
     )
     .unwrap();
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+    let port = common::fixed_port();
     // The interpreter itself, not a launcher or alias that hands off and exits.
     let python = String::from_utf8(
         std::process::Command::new(python)
@@ -1853,11 +1849,7 @@ fn an_interrupted_record_leaves_no_server_listening() {
         "{\"name\":\"slow\",\"path\":\"/slow\"}\n",
     )
     .unwrap();
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+    let port = common::fixed_port();
     let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
     let listening =
         || std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(200)).is_ok();
