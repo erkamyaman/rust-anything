@@ -646,11 +646,15 @@ fn change_char(s: &str, pick: &mut Pick) -> Option<String> {
     Some(chars.into_iter().collect())
 }
 
-/// A number with its sign flipped; zero becomes 1.
+/// An integer with its sign flipped; zero becomes 1.
 fn flip_sign(n: &serde_json::Number) -> Option<Value> {
-    if let Some(i) = n.as_i64() {
-        return Some(Value::from(if i == 0 { 1 } else { i.checked_neg()? }));
-    }
+    let i = n.as_i64()?;
+    Some(Value::from(if i == 0 { 1 } else { i.checked_neg()? }))
+}
+
+/// A float with its sign flipped; zero becomes 1.0. An integer recorded for a `float` parameter
+/// (a Python caller may pass one) is read as its `f64` value, so the result stays a float.
+fn flip_sign_float(n: &serde_json::Number) -> Option<Value> {
     let f = n.as_f64()?;
     serde_json::Number::from_f64(if f == 0.0 { 1.0 } else { -f }).map(Value::Number)
 }
@@ -809,7 +813,8 @@ fn perturb_value(v: &Value, ty: &RType, pick: &mut Pick) -> Option<Value> {
     match (ty, v) {
         (RType::Opt(inner), _) if !v.is_null() => perturb_value(v, inner, pick),
         (RType::Str, Value::String(s)) => change_char(s, pick).map(Value::String),
-        (RType::F64 | RType::Int, Value::Number(n)) => flip_sign(n),
+        (RType::Int, Value::Number(n)) => flip_sign(n),
+        (RType::F64, Value::Number(n)) => flip_sign_float(n),
         (RType::Bool, Value::Bool(b)) => Some(Value::Bool(!b)),
         (RType::Vec(inner), Value::Array(items)) if plain(inner) => change_list(items, inner, pick),
         _ => None,
@@ -1239,6 +1244,10 @@ mod tests {
             );
             assert_eq!(
                 perturb_value(&json!(7), &RType::F64, &mut pick),
+                Some(json!(-7.0))
+            );
+            assert_eq!(
+                perturb_value(&json!(7), &RType::Int, &mut pick),
                 Some(json!(-7))
             );
             assert_eq!(
