@@ -860,25 +860,26 @@ pub fn known_diffs(crate_dir: &Path) -> Result<Vec<Value>> {
 
 /// Counts the mismatches a known-diffs entry explains as passed (in `accepted`), and records the
 /// entries no mismatch matched (in `stale_known`). A mismatch is explained only when the port
-/// gives exactly the entry's `actual`: a different wrong result still fails.
+/// gives exactly the entry's `actual`: a different wrong result still fails. `accepted` counts
+/// cases, not entries: one entry explains every recorded copy of its case, and every entry that
+/// matches a mismatch is in use.
 pub fn apply_known(mut outcome: DiffOutcome, entries: &[Value]) -> DiffOutcome {
     if entries.is_empty() {
         return outcome;
     }
     let mut used = vec![false; entries.len()];
+    let before = outcome.mismatches.len();
     outcome.mismatches.retain(|m| {
-        let hit = entries.iter().position(|e| {
-            e["fn"] == m["fn"] && e["args"] == m["args"] && e["actual"] == m["actual"]
-        });
-        match hit {
-            Some(i) => {
-                used[i] = true;
-                false
+        let mut explained = false;
+        for (e, u) in entries.iter().zip(used.iter_mut()) {
+            if e["fn"] == m["fn"] && e["args"] == m["args"] && e["actual"] == m["actual"] {
+                *u = true;
+                explained = true;
             }
-            None => true,
         }
+        !explained
     });
-    let accepted = used.iter().filter(|u| **u).count();
+    let accepted = before - outcome.mismatches.len();
     outcome.accepted = accepted;
     outcome.failed -= accepted.min(outcome.failed);
     outcome.passed += accepted;
@@ -1005,6 +1006,27 @@ mod tests {
         assert_eq!(out.mismatches.len(), 1);
         assert_eq!(out.mismatches[0]["args"], json!([2]));
         assert_eq!(out.stale_known.len(), 2);
+    }
+
+    #[test]
+    fn one_known_diffs_entry_explains_every_copy_of_a_case_recorded_twice() {
+        let mismatch = json!({"fn": "f", "args": [1], "expected": {"ok": 1}, "actual": {"ok": 2}});
+        let twice = || DiffOutcome {
+            total: 3,
+            passed: 1,
+            failed: 2,
+            mismatches: vec![mismatch.clone(), mismatch.clone()],
+            ..DiffOutcome::default()
+        };
+        let entry = json!({"fn": "f", "args": [1], "actual": {"ok": 2}, "reason": "fixed a bug"});
+        let out = apply_known(twice(), std::slice::from_ref(&entry));
+        assert_eq!((out.passed, out.failed, out.accepted), (3, 0, 2));
+        assert!(out.mismatches.is_empty());
+        assert!(out.stale_known.is_empty());
+        // A second entry for the same case is not stale: it explains the same mismatches.
+        let out = apply_known(twice(), &[entry.clone(), entry]);
+        assert_eq!((out.passed, out.failed, out.accepted), (3, 0, 2));
+        assert!(out.stale_known.is_empty());
     }
 
     #[test]

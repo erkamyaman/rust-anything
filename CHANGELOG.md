@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- A case recorded twice (a generated input that is also a line of the inputs file) can be
+  accepted in `known-diffs.jsonl`: one entry now explains every copy of the case, and the count
+  of accepted cases that `diff`, `gate` and `--accept-known-diffs` show is the number of
+  mismatches the entries explain, not the number of entries used. Before, one entry removed both
+  mismatches but counted one, so `behavior` still failed, and a second entry for the same case
+  was reported as no longer differing (part of #1108).
 - A whole-repository audit for implicit state machines, following Tobi Lütke's advice (list every
   state machine, model it in TLA+), read every line of `src/`, `tests/`, CI and the scripts,
   modelled the risky ones with [everystate](https://github.com/mattzcarey/everystate) by
