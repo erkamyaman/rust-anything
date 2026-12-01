@@ -848,8 +848,10 @@ fn perturb_args(
     })
 }
 
-/// Up to `per_function` new cases for each function, each a recorded call with one argument
-/// changed. Keys already in `seen` (recorded, or generated fresh) are left out.
+/// Up to `per_function` new cases for each function, each a recorded call with one positional
+/// argument changed. Keyword arguments are kept as recorded, so a function reached only through
+/// `kwargs` (a keyword-only parameter) still gets a perturbed case. Keys already in `seen`
+/// (recorded, or generated fresh) are left out.
 fn perturbed_cases(
     recorded: &str,
     manifest: &Manifest,
@@ -861,10 +863,14 @@ fn perturbed_cases(
     let mut pick = Pick(splitmix(seed ^ 0x005E_ED0F_C0DE));
     let mut cases = Vec::new();
     for f in &manifest.exports {
-        let calls: Vec<Vec<Value>> = lines(recorded)
-            .filter(|(_, c)| c["fn"].as_str() == Some(f.name.as_str()) && c.get("kwargs").is_none())
-            .filter_map(|(_, c)| c["args"].as_array().cloned())
-            .filter(|a| !a.is_empty() && signatures.allows(&f.name, a))
+        let calls: Vec<Value> = lines(recorded)
+            .filter(|(_, c)| c["fn"].as_str() == Some(f.name.as_str()))
+            .filter(|(_, c)| {
+                c["args"]
+                    .as_array()
+                    .is_some_and(|a| !a.is_empty() && signatures.allows(&f.name, a))
+            })
+            .map(|(_, c)| c)
             .collect();
         if calls.is_empty() {
             continue;
@@ -876,11 +882,16 @@ fn perturbed_cases(
                 break;
             }
             let base = &calls[pick.below(calls.len())];
-            let Some(args) = perturb_args(base, &f.params, &mut pick) else {
+            let Some(args) = base["args"].as_array() else {
                 continue;
             };
-            let args = Value::Array(args);
-            let case = serde_json::json!({ "fn": f.name, "module": module, "args": args });
+            let Some(perturbed) = perturb_args(args, &f.params, &mut pick) else {
+                continue;
+            };
+            let mut case = serde_json::json!({ "fn": f.name, "module": module, "args": perturbed });
+            if let Some(kwargs) = non_empty_kwargs(base) {
+                case["kwargs"] = kwargs.clone();
+            }
             if seen.insert(case_id(&case)) {
                 cases.push(case);
                 made += 1;
@@ -1500,5 +1511,45 @@ mod tests {
         let generated = perturbed_cases(recorded, &manifest, &signatures, 1, 7, &mut kwargs_only);
         assert_eq!(generated.len(), 1, "{generated:?}");
         assert_eq!(generated[0]["args"], json!([false]));
+    }
+
+    #[test]
+    fn perturbed_cases_preserves_kwargs_and_perturbs_a_keyword_only_function() {
+        let manifest: Manifest = serde_json::from_value(json!({
+            "schema": "1",
+            "root": ".",
+            "unit": "tag.py",
+            "language": "python",
+            "kind": "pyo3",
+            "crate_name": "tag-rs",
+            "exports": [{
+                "name": "tag",
+                "file": "tag.py",
+                "line": 1,
+                "params": [
+                    { "name": "text", "ts_type": "string", "optional": false, "rest": false },
+                    { "name": "suffix", "ts_type": "string", "optional": true, "rest": false, "keyword_only": true }
+                ],
+                "returns": "string",
+                "is_async": false
+            }]
+        }))
+        .unwrap();
+        let signatures = Signatures::of(&manifest);
+        let recorded = "{\"fn\":\"tag\",\"module\":\"tag.py\",\"args\":[\"hi\"],\"kwargs\":{\"suffix\":\"!\"},\"ok\":\"hi!\"}\n";
+        let mut seen = HashSet::new();
+        let generated = perturbed_cases(recorded, &manifest, &signatures, 1, 7, &mut seen);
+        assert_eq!(generated.len(), 1, "{generated:?}");
+        assert_eq!(generated[0]["fn"], json!("tag"));
+        assert_eq!(
+            generated[0]["kwargs"],
+            json!({ "suffix": "!" }),
+            "keyword binding is preserved"
+        );
+        assert_ne!(
+            generated[0]["args"],
+            json!(["hi"]),
+            "the positional argument was perturbed"
+        );
     }
 }
