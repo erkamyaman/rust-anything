@@ -6,7 +6,8 @@
   ones: a Python port that matches every recorded case and differs on other inputs now fails
   `gate`, and `selftest` catches its two Python rows that only `fuzz` used to find. A Python
   `float` parameter is drawn as a float and never as an int, because the port takes `f64` and
-  cannot return the int the original returns for int arguments (#1094).
+  cannot reproduce an int result the original can return for int arguments (#1094).
+  Recordings with only keyword arguments also receive perturbed inputs.
 - A whole-repository audit for implicit state machines, following Tobi Lütke's advice (list every
   state machine, model it in TLA+), read every line of `src/`, `tests/`, CI and the scripts,
   modelled the risky ones with [everystate](https://github.com/mattzcarey/everystate) by

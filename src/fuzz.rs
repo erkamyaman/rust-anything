@@ -930,9 +930,8 @@ fn perturb_args(
 }
 
 /// Up to `per_function` new cases for each function, each a recorded call with one positional
-/// argument changed. Keyword arguments are kept as recorded, so a function reached only through
-/// `kwargs` (a keyword-only parameter) still gets a perturbed case. Keys already in `seen`
-/// (recorded, or generated fresh) are left out.
+/// argument changed, or a keyword argument when no positional argument can change. Other
+/// bindings are kept as recorded. Keys already in `seen` (recorded, or generated fresh) are left out.
 fn perturbed_cases(
     recorded: &str,
     manifest: &Manifest,
@@ -947,9 +946,10 @@ fn perturbed_cases(
         let calls: Vec<Value> = lines(recorded)
             .filter(|(_, c)| c["fn"].as_str() == Some(f.name.as_str()))
             .filter(|(_, c)| {
-                c["args"]
-                    .as_array()
-                    .is_some_and(|a| !a.is_empty() && signatures.allows(&f.name, a))
+                c["args"].as_array().is_some_and(|a| {
+                    (!a.is_empty() || non_empty_kwargs(c).is_some())
+                        && signatures.allows(&f.name, a)
+                })
             })
             .map(|(_, c)| c)
             .collect();
@@ -966,12 +966,28 @@ fn perturbed_cases(
             let Some(args) = base["args"].as_array() else {
                 continue;
             };
-            let Some(perturbed) = perturb_args(args, &f.params, &mut pick) else {
+            let mut kwargs = non_empty_kwargs(base).cloned();
+            let perturbed = perturb_args(args, &f.params, &mut pick).or_else(|| {
+                let kwargs = kwargs.as_mut()?.as_object_mut()?;
+                let params: Vec<_> = f
+                    .params
+                    .iter()
+                    .filter(|p| kwargs.contains_key(&p.name))
+                    .cloned()
+                    .collect();
+                let values: Vec<_> = params.iter().map(|p| kwargs[&p.name].clone()).collect();
+                let changed = perturb_args(&values, &params, &mut pick)?;
+                for (p, value) in params.iter().zip(changed) {
+                    kwargs.insert(p.name.clone(), value);
+                }
+                Some(args.clone())
+            });
+            let Some(perturbed) = perturbed else {
                 continue;
             };
             let mut case = serde_json::json!({ "fn": f.name, "module": module, "args": perturbed });
-            if let Some(kwargs) = non_empty_kwargs(base) {
-                case["kwargs"] = kwargs.clone();
+            if let Some(kwargs) = kwargs {
+                case["kwargs"] = kwargs;
             }
             if seen.insert(case_id(&case)) {
                 cases.push(case);
@@ -1708,5 +1724,101 @@ mod tests {
             json!(["hi"]),
             "the positional argument was perturbed"
         );
+    }
+
+    #[test]
+    fn all_keyword_calls_change_one_named_binding_and_keep_the_others() {
+        let mut manifest: Manifest = serde_json::from_value(json!({
+            "schema": "1", "root": ".", "unit": "tag.py", "language": "python",
+            "kind": "pyo3", "crate_name": "tag-rs",
+            "exports": [{
+                "name": "tag", "file": "tag.py", "line": 1, "params": [],
+                "returns": "string", "is_async": false
+            }]
+        }))
+        .unwrap();
+        for (ty, value, expected) in [
+            ("string", json!("hi"), None),
+            ("number", json!(3), Some(json!(-3.0))),
+            ("int", json!(3), Some(json!(-3))),
+            ("boolean", json!(true), Some(json!(false))),
+        ] {
+            manifest.exports[0].params = vec![
+                Param {
+                    name: "suffix".into(),
+                    keyword_only: true,
+                    ..param("'!'")
+                },
+                Param {
+                    name: "text".into(),
+                    keyword_only: true,
+                    ..param(ty)
+                },
+            ];
+            let signatures = Signatures::of(&manifest);
+            let base = json!({ "fn": "tag", "args": [], "kwargs": { "text": value, "suffix": "!", "extra": 9 } });
+            let mut seen = HashSet::from([case_id(&base)]);
+            let generated =
+                perturbed_cases(&base.to_string(), &manifest, &signatures, 1, 7, &mut seen);
+            assert_eq!(generated.len(), 1, "{ty}: {generated:?}");
+            let case = &generated[0];
+            assert_eq!(case["fn"], "tag");
+            assert_eq!(case["args"], json!([]));
+            assert_eq!(case["kwargs"].as_object().unwrap().len(), 3);
+            assert_eq!(case["kwargs"]["suffix"], "!");
+            assert_eq!(case["kwargs"]["extra"], 9);
+            assert_ne!(case["kwargs"]["text"], value);
+            if let Some(expected) = expected {
+                assert_eq!(case["kwargs"]["text"], expected);
+            }
+            let mut blocked = HashSet::from([case_id(case)]);
+            // These types have exactly one sign/boolean perturbation.
+            if ty != "string" {
+                assert!(
+                    perturbed_cases(
+                        &base.to_string(),
+                        &manifest,
+                        &signatures,
+                        1,
+                        7,
+                        &mut blocked
+                    )
+                    .is_empty()
+                );
+            }
+        }
+        for p in [
+            param("'hi'"),
+            param("Opts"),
+            Param {
+                rest: true,
+                ..param("string")
+            },
+        ] {
+            manifest.exports[0].params = vec![Param {
+                name: "text".into(),
+                keyword_only: true,
+                ..p
+            }];
+            let signatures = Signatures::of(&manifest);
+            for kwargs in [
+                json!({}),
+                json!({ "unknown": "hi" }),
+                json!({ "text": "hi" }),
+            ] {
+                let base = json!({ "fn": "tag", "args": [], "kwargs": kwargs });
+                assert!(
+                    perturbed_cases(
+                        &base.to_string(),
+                        &manifest,
+                        &signatures,
+                        1,
+                        7,
+                        &mut HashSet::new()
+                    )
+                    .is_empty()
+                );
+            }
+        }
     }
 }

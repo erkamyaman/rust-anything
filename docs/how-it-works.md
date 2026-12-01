@@ -362,8 +362,8 @@ checks for each of these.
   TypeScript/JavaScript napi and Python PyO3 ports, the paths `fuzz` is tested on end to end
   (`tests/fuzz.rs`, `tests/held_out.rs`); for every other language the verdict reads `skipped: ...`
   with the reason, and only the recorded cases were checked. A Python `float` parameter is drawn
-  as a float and never as an int: the port takes `f64`, so an int argument would ask it to return
-  an int it cannot (`docs/pitfalls.md`). It adds two driver runs to a gate (a few
+  as a float and never as an int: the port takes `f64`, so an int argument can produce an int result
+  that the port cannot reproduce (`docs/pitfalls.md`). It adds two driver runs to a gate (a few
   seconds for a small unit).
 
 ## What loosens a verdict

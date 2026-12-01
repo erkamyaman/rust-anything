@@ -272,7 +272,7 @@ fn a_port_that_loops_on_an_unseen_input_fails_the_check_instead_of_hanging_gate(
 }
 
 /// Python's `float` is `f64` in the port, so an argument is never turned into an int to reach it:
-/// the original then returns an int and no correct port could (#1094). `tag` has a keyword-only
+/// the original can then return an int and no correct port could (#1094). `tag` has a keyword-only
 /// parameter, to check those cases survive the draws.
 const PY_SOURCE: &str = "def sum3(a: float, b: float, c: float) -> float:\n    return a + b + c\n\n\n\
      def tag(text: str, *, suffix: str = \"!\") -> str:\n    return text + suffix\n";
@@ -344,6 +344,35 @@ fn a_correct_python_port_passes_the_held_out_check_with_float_arguments() {
         detail.contains(" fresh and ") && detail.contains(" perturbed inputs match"),
         "{detail}"
     );
+    std::fs::remove_dir_all(&repo).unwrap();
+}
+
+#[test]
+fn an_all_keyword_python_function_gets_perturbed_held_out_inputs() {
+    if !common::have("python3") {
+        return;
+    }
+    let (repo, dir) = recorded_py(
+        "held-out-py-all-keyword",
+        "def tag(*, text: str, suffix: str = \"!\") -> str:\n    return text + suffix\n",
+        "pub fn tag(text: String, suffix: String) -> Result<String, String> {\n    Ok(format!(\"{text}{suffix}\"))\n}\n",
+        8,
+    );
+    let before = std::fs::read(dir.join(harness::CASES)).unwrap();
+    let outcome = rust_anything::fuzz::held_out(&rust_anything::fuzz::HeldOutOptions {
+        crate_dir: &dir,
+        cases: 50,
+        seed: Some(SEED),
+        node_args: &[],
+    })
+    .unwrap();
+    assert!(outcome.perturbed > 0, "{outcome:?}");
+    assert_eq!(
+        (outcome.fresh_failed, outcome.perturbed_failed),
+        (0, 0),
+        "{outcome:?}"
+    );
+    assert_eq!(std::fs::read(dir.join(harness::CASES)).unwrap(), before);
     std::fs::remove_dir_all(&repo).unwrap();
 }
 
