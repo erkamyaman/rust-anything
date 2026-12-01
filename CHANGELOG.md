@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `fuzz --generator <command>` takes each round's inputs from your own program, run with
+  `RUST_ANYTHING_SEED` and `RUST_ANYTHING_CASES` set and read like a `record --inputs` file, so a
+  unit can be fuzzed over its real input domain and `--seed` replays the run. A non-zero exit or
+  a bad line fails the run and names the line. Also a `generator` parameter of the MCP `fuzz`
+  tool (#1049).
 - A whole-repository audit for implicit state machines, following Tobi Lütke's advice (list every
   state machine, model it in TLA+), read every line of `src/`, `tests/`, CI and the scripts,
   modelled the risky ones with [everystate](https://github.com/mattzcarey/everystate) by

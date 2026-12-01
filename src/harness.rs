@@ -236,15 +236,7 @@ pub(crate) fn generate_cases_salted(
 ) -> Result<Generated> {
     let mut cases: Vec<Value> = Vec::new();
     let mut inputs: Vec<Value> = Vec::new();
-    let module_for = |file: &str| -> Result<String> {
-        let path = match opts.module {
-            Some(m) => m
-                .canonical()
-                .with_context(|| format!("resolving {}", m.display()))?,
-            None => manifest.root.join(file),
-        };
-        Ok(path.to_string_lossy().into_owned())
-    };
+    let module_for = |file: &str| module_path(opts, manifest, file);
     let mut scopes: BTreeMap<String, Vec<LocalType>> = BTreeMap::new();
     let mut regex_files: BTreeMap<String, bool> = BTreeMap::new();
     let mut regex_functions = Vec::new();
@@ -312,108 +304,10 @@ pub(crate) fn generate_cases_salted(
     if let Some(path) = opts.inputs.filter(|_| salt == 0) {
         let text =
             std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
-        for (i, line) in crate::lang::without_bom(&text)
-            .lines()
-            .enumerate()
-            .filter(|(_, l)| !l.trim().is_empty())
-        {
-            let mut case: Value = parse_deep(line).with_context(|| {
-                format!(
-                    "{}:{} (values use the record codec: {{\"$undefined\": true}}, {{\"$num\": \"NaN\"}}, \
-                     and {{\"$utf16\": [code units]}} for strings with lone surrogates)",
-                    path.display(),
-                    i + 1
-                )
-            })?;
-            if let Some(class) = case["class"].as_str() {
-                let Some(c) = manifest.classes.iter().find(|c| c.name == class) else {
-                    bail!(
-                        "{}:{}: {}",
-                        path.display(),
-                        i + 1,
-                        unknown_class(manifest, class)
-                    );
-                };
-                // The drivers read `ctor` and `calls` as arrays; a line without them would record
-                // the driver's own error as if the original had thrown it.
-                if !case["ctor"].is_array() {
-                    bail!(
-                        "{}:{}: \"ctor\" must be an array of constructor arguments",
-                        path.display(),
-                        i + 1
-                    );
-                }
-                let Some(calls) = case["calls"].as_array() else {
-                    bail!(
-                        "{}:{}: \"calls\" must be an array of {{\"method\": name, \"args\": [..]}} calls",
-                        path.display(),
-                        i + 1
-                    );
-                };
-                for (n, call) in calls.iter().enumerate() {
-                    let named = call["method"].as_str().is_some_and(|m| !m.is_empty());
-                    if !named || !call["args"].is_array() {
-                        bail!(
-                            "{}:{}: \"calls\"[{n}] must be {{\"method\": name, \"args\": [..]}}",
-                            path.display(),
-                            i + 1
-                        );
-                    }
-                }
-                case["module"] = Value::String(module_for(&c.file)?);
-                cases.push(case);
-                continue;
+        for case in parse_inputs(opts, manifest, &text, |n| format!("{}:{n}", path.display()))? {
+            if case.get("class").is_none() {
+                inputs.push(case.clone());
             }
-            let Some(name) = case["fn"].as_str().filter(|s| !s.is_empty()) else {
-                bail!("{}:{}: \"fn\" is missing", path.display(), i + 1);
-            };
-            let Some(f) = manifest.exports.iter().find(|f| f.name == name) else {
-                bail!(
-                    "{}:{}: {}",
-                    path.display(),
-                    i + 1,
-                    unknown_function(manifest, name)
-                );
-            };
-            if !case["args"].is_array() {
-                bail!(
-                    "{}:{}: \"args\" must be an array of arguments",
-                    path.display(),
-                    i + 1
-                );
-            }
-            let has_kwargs = match &case["kwargs"] {
-                Value::Null => false,
-                Value::Object(m) => !m.is_empty(),
-                _ => true,
-            };
-            if has_kwargs
-                && !matches!(
-                    manifest.language,
-                    crate::lang::Lang::Python | crate::lang::Lang::Ruby
-                )
-            {
-                bail!(
-                    "{}:{}: \"kwargs\" is only for Python and Ruby, and this unit is {}: pass these arguments in \"args\"",
-                    path.display(),
-                    i + 1,
-                    manifest.language.name()
-                );
-            }
-            if !matches!(&case["kwargs"], Value::Null | Value::Object(_)) {
-                bail!(
-                    "{}:{}: \"kwargs\" must be an object of argument names to values",
-                    path.display(),
-                    i + 1
-                );
-            }
-            if matches!(case.get("kwargs"), Some(Value::Null))
-                && let Some(obj) = case.as_object_mut()
-            {
-                obj.remove("kwargs");
-            }
-            case["module"] = Value::String(module_for(&f.file)?);
-            inputs.push(case.clone());
             cases.push(case);
         }
     }
@@ -440,6 +334,115 @@ pub(crate) fn generate_cases_salted(
         regex_functions,
         nested,
     })
+}
+
+/// The module a case of `file` is imported from: `--module` when given, else the file in the
+/// original's repository.
+fn module_path(opts: &RecordOptions, manifest: &Manifest, file: &str) -> Result<String> {
+    let path = match opts.module {
+        Some(m) => m
+            .canonical()
+            .with_context(|| format!("resolving {}", m.display()))?,
+        None => manifest.root.join(file),
+    };
+    Ok(path.to_string_lossy().into_owned())
+}
+
+/// Cases from lines in the `record --inputs` format (`{"fn": .., "args": [..]}`, `kwargs`, and
+/// `class` lines), each checked against the unit and given its module. `at(n)` names line `n`
+/// (from 1) in errors. `fuzz --generator` reads its command's output with this too.
+pub(crate) fn parse_inputs(
+    opts: &RecordOptions,
+    manifest: &Manifest,
+    text: &str,
+    at: impl Fn(usize) -> String,
+) -> Result<Vec<Value>> {
+    let module_for = |file: &str| module_path(opts, manifest, file);
+    let mut cases = Vec::new();
+    for (i, line) in crate::lang::without_bom(text)
+        .lines()
+        .enumerate()
+        .filter(|(_, l)| !l.trim().is_empty())
+    {
+        let mut case: Value = parse_deep(line).with_context(|| {
+            format!(
+                "{} (values use the record codec: {{\"$undefined\": true}}, {{\"$num\": \"NaN\"}}, \
+                 and {{\"$utf16\": [code units]}} for strings with lone surrogates)",
+                at(i + 1)
+            )
+        })?;
+        if let Some(class) = case["class"].as_str() {
+            let Some(c) = manifest.classes.iter().find(|c| c.name == class) else {
+                bail!("{}: {}", at(i + 1), unknown_class(manifest, class));
+            };
+            // The drivers read `ctor` and `calls` as arrays; a line without them would record
+            // the driver's own error as if the original had thrown it.
+            if !case["ctor"].is_array() {
+                bail!(
+                    "{}: \"ctor\" must be an array of constructor arguments",
+                    at(i + 1)
+                );
+            }
+            let Some(calls) = case["calls"].as_array() else {
+                bail!(
+                    "{}: \"calls\" must be an array of {{\"method\": name, \"args\": [..]}} calls",
+                    at(i + 1)
+                );
+            };
+            for (n, call) in calls.iter().enumerate() {
+                let named = call["method"].as_str().is_some_and(|m| !m.is_empty());
+                if !named || !call["args"].is_array() {
+                    bail!(
+                        "{}: \"calls\"[{n}] must be {{\"method\": name, \"args\": [..]}}",
+                        at(i + 1)
+                    );
+                }
+            }
+            case["module"] = Value::String(module_for(&c.file)?);
+            cases.push(case);
+            continue;
+        }
+        let Some(name) = case["fn"].as_str().filter(|s| !s.is_empty()) else {
+            bail!("{}: \"fn\" is missing", at(i + 1));
+        };
+        let Some(f) = manifest.exports.iter().find(|f| f.name == name) else {
+            bail!("{}: {}", at(i + 1), unknown_function(manifest, name));
+        };
+        if !case["args"].is_array() {
+            bail!("{}: \"args\" must be an array of arguments", at(i + 1));
+        }
+        let has_kwargs = match &case["kwargs"] {
+            Value::Null => false,
+            Value::Object(m) => !m.is_empty(),
+            _ => true,
+        };
+        if has_kwargs
+            && !matches!(
+                manifest.language,
+                crate::lang::Lang::Python | crate::lang::Lang::Ruby
+            )
+        {
+            bail!(
+                "{}: \"kwargs\" is only for Python and Ruby, and this unit is {}: pass these arguments in \"args\"",
+                at(i + 1),
+                manifest.language.name()
+            );
+        }
+        if !matches!(&case["kwargs"], Value::Null | Value::Object(_)) {
+            bail!(
+                "{}: \"kwargs\" must be an object of argument names to values",
+                at(i + 1)
+            );
+        }
+        if matches!(case.get("kwargs"), Some(Value::Null))
+            && let Some(obj) = case.as_object_mut()
+        {
+            obj.remove("kwargs");
+        }
+        case["module"] = Value::String(module_for(&f.file)?);
+        cases.push(case);
+    }
+    Ok(cases)
 }
 
 /// `--module` names a JS module the original is imported from, so only a TS/JS crate can
