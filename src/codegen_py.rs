@@ -133,6 +133,30 @@ fn binding_type(ty: &str) -> String {
     }
 }
 
+/// The `#[pyfunction]` parameters. An `Option<Bound>` one whose Python default is not `None`
+/// (`lat=LAT`) is read with `pyconv::given`: an explicit `None` reaches the port as a value
+/// (`Some(Value::Null)`), and only an argument left out is `None` (issue #1157).
+fn py_params(m: &Manifest, f: &PortFn, source: &[Param]) -> Vec<String> {
+    f.params
+        .iter()
+        .map(|(n, t)| {
+            let explicit_none = m.language == crate::lang::Lang::Python
+                && is_option_bound(t)
+                && source.iter().any(|p| {
+                    crate::bridge::snake_case(&p.name) == *n
+                        && p.optional
+                        && p.default.as_deref().is_some_and(|d| d.trim() != "None")
+                });
+            let from = if explicit_none {
+                "#[pyo3(from_py_with = crate::pyconv::given)] "
+            } else {
+                ""
+            };
+            format!("{from}{n}: {}", binding_type(t))
+        })
+        .collect()
+}
+
 /// Whether `FromPy`/`ToPy` in `pyconv.rs` cover a type: then it converts directly, without
 /// building a `serde_json::Value` first.
 fn direct(ty: &str) -> bool {
@@ -421,7 +445,7 @@ fn effects_binding(m: &Manifest, f: &PortFn) -> String {
          /// `{js}`.\n#[pyfunction]\n#[pyo3(name = \"{js}\", signature = ({sig}))]\n\
          fn {name}(py: Python<'_>, {}) -> PyResult<Py<PyAny>> {{\n    {inner}(py, {}).map_err(error)\n}}\n",
         params.join(", "),
-        params.join(", "),
+        py_params(m, &view, params_of(m, &view, None)).join(", "),
         names.join(", "),
         js = f.js_name,
         sig = signature(&view, params_of(m, &view, None)),
@@ -544,7 +568,7 @@ pub fn lib_rs(m: &Manifest, api: &PortApi, modules: &Modules) -> String {
             out,
             "fn {}({py_param}{}) -> PyResult<{}> {{",
             f.rust_name,
-            params.join(", "),
+            py_params(m, f, params_of(m, f, None)).join(", "),
             py_ret(f)
         );
         let _ = writeln!(out, "    {inner}({}){}\n}}", args.join(", "), py_out(f));
@@ -607,16 +631,12 @@ pub fn lib_rs(m: &Manifest, api: &PortApi, modules: &Modules) -> String {
             "    #[new]\n    #[pyo3(signature = ({}))]\n    fn new({}) -> PyResult<Self> {{\n        \
              {snake}_new_inner({}).map(|inner| Self {{ inner }}).map_err(error)\n    }}",
             signature(&c.constructor, params_of(m, &c.constructor, Some(js))),
-            ctor_params.join(", "),
+            py_params(m, &c.constructor, params_of(m, &c.constructor, Some(js))).join(", "),
             ctor_args.join(", ")
         );
         for (method, mutable) in &c.methods {
             let receiver = if *mutable { "&mut self" } else { "&self" };
-            let params: Vec<String> = method
-                .params
-                .iter()
-                .map(|(n, t)| format!("{n}: {}", binding_type(t)))
-                .collect();
+            let params = py_params(m, method, params_of(m, method, Some(js)));
             let sig = std::iter::once(receiver.to_string())
                 .chain(params)
                 .collect::<Vec<_>>()
@@ -1182,6 +1202,12 @@ fn path_to_py(py: Python<'_>, path: &std::path::Path) -> PyResult<Py<PyAny>> {
 /// A structured argument, converted to the port's parameter type.
 pub fn arg<T: serde::de::DeserializeOwned>(obj: &Bound<'_, PyAny>) -> Result<T, String> {
     serde_json::from_value(from_py(obj)?).map_err(|e| format!("TypeError: {e}"))
+}
+
+/// An argument whose Python default is not `None`, as `#[pyo3(from_py_with = ...)]`: whatever the
+/// caller passed, `None` too, so only an argument left out is `None` in Rust.
+pub fn given<'py>(obj: &Bound<'py, PyAny>) -> PyResult<Option<Bound<'py, PyAny>>> {
+    Ok(Some(obj.clone()))
 }
 
 /// A Python argument as a Rust value, without going through JSON.
@@ -1833,6 +1859,41 @@ mod tests {
         // `None` converts to `None`; a value converts through the port's type.
         assert!(lib.contains("match &thresholds"), "{lib}");
         assert!(lib.contains("None => None,"), "{lib}");
+        assert!(!lib.contains("from_py_with"), "{lib}");
+    }
+
+    #[test]
+    fn explicit_none_for_a_non_none_default_is_not_an_argument_left_out() {
+        let mut manifest = verdict_manifest();
+        manifest.exports[0].params[1].default = Some("DEFAULT_THRESHOLDS".into());
+        let api = PortApi {
+            functions: vec![verdict_port()],
+            ..Default::default()
+        };
+        let modules = Modules {
+            utf16: false,
+            js: false,
+        };
+        let lib = lib_rs(&manifest, &api, &modules);
+        assert!(
+            lib.contains("#[pyo3(name = \"verdict\", signature = (readings, thresholds=None))]"),
+            "{lib}"
+        );
+        assert!(
+            lib.contains(
+                "fn verdict(py: Python<'_>, readings: Bound<'_, PyAny>, \
+                 #[pyo3(from_py_with = crate::pyconv::given)] thresholds: Option<Bound<'_, PyAny>>)"
+            ),
+            "{lib}"
+        );
+        assert!(
+            lib.contains(
+                "fn verdict_inner(readings: Bound<'_, PyAny>, \
+                 thresholds: Option<Bound<'_, PyAny>>)"
+            ),
+            "{lib}"
+        );
+        assert!(PYCONV_RS.contains("pub fn given<'py>"));
     }
 
     #[test]

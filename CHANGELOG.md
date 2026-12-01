@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- A Python parameter whose default is neither `None` nor a literal (`def to_az_el(dec, ha,
+  lat=LAT)`) tells an explicit `None` from an argument left out: the PyO3 binding reads it with
+  `from_py_with`, so `to_az_el(1, 0, None)` reaches `port.rs` as `Some(Value::Null)` and
+  `to_az_el(1, 0)` as `None`. Before, both arrived as `None`, and a recorded case where the
+  original raises on the explicit `None` could not match. `refresh` regenerates the bindings
+  (#1157).
 - `gate`'s `held-out` check runs for Python PyO3 ports, not only TypeScript/JavaScript napi
   ones: a Python port that matches every recorded case and differs on other inputs now fails
   `gate`, and `selftest` catches its two Python rows that only `fuzz` used to find (#1094).

@@ -13,6 +13,9 @@ else `serde_json::Value`. `*args`, `**kwargs` and generators keep a function in 
   it. `diff` compares the exception type, not the message, and counts a `TypeError`
   from the bindings (arguments they rejected) as agreeing with any error.
 - **None**: `Optional[T]` and `T | None` are `Option<T>`; decide per parameter what `None` means.
+  A parameter whose default is neither `None` nor a literal (`lat=LAT`) is `Option<...>` too:
+  `None` when the caller leaves it out, and an explicit `None` arrives as `Some(Value::Null)`
+  (`Some(None)` in an `Option<Option<T>>`), so the port can raise where the original does.
 - **Numbers**: ints never overflow in Python. `int` is `i64`; inside JSON values an int beyond 2**53
   crosses as `{"$int": "digits"}`, and `crate::pynum::Num` turns ints beyond `i64` into floats. Ints the
   original passes through must come back as ints: compute int-or-float values with

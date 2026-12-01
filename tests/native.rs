@@ -717,6 +717,105 @@ fn pyo3_float_param_with_integer_default_builds_and_matches() {
     );
 }
 
+#[test]
+fn pyo3_explicit_none_for_a_non_none_default_reaches_the_port_as_null() {
+    if common::python().is_none() {
+        return;
+    }
+    let root = project(
+        "pyo3-explicit-none",
+        &[(
+            "sky.py",
+            "import math\nLAT = 44.0\n\n\n\
+             def to_az_el(dec: float, ha: float, lat=LAT) -> float:\n\
+             \x20   p = math.radians(lat)\n\
+             \x20   return math.sin(p) * dec + ha\n",
+        )],
+    );
+    let dir = root.join("port");
+    bridge::bridge(&bridge::Options {
+        root: &root,
+        unit: "sky.py",
+        kind: Some(Kind::Pyo3),
+        out: Some(dir.clone()),
+        name: None,
+        force: false,
+        keep: Vec::new(),
+        lang: None,
+        batch: Vec::new(),
+        as_json: Vec::new(),
+        allocator: Default::default(),
+    })
+    .unwrap();
+    harness::record(&RecordOptions {
+        crate_dir: &dir,
+        count: 30,
+        inputs: None,
+        module: None,
+        resolve_from: None,
+        node_args: &[],
+        sandbox: false,
+    })
+    .unwrap();
+    let cases = std::fs::read_to_string(dir.join("cases.jsonl")).unwrap();
+    assert!(
+        cases.contains(r#"null], "error": "TypeError: must be real number, not NoneType""#),
+        "no `to_az_el(dec, ha, None)` case:\n{cases}"
+    );
+    let omitted = cases.lines().any(|line| {
+        let case: serde_json::Value = serde_json::from_str(line).unwrap();
+        let args = case["args"].as_array().unwrap();
+        case.get("ok").is_some()
+            && (args.len() == 2 || args[2] == serde_json::json!({"$undefined": true}))
+    });
+    assert!(omitted, "no `to_az_el(dec, ha)` case:\n{cases}");
+
+    let port_path = dir.join("src/port.rs");
+    let port = std::fs::read_to_string(&port_path).unwrap();
+    let start = port
+        .find("pub fn to_az_el(dec: f64, ha: f64, lat: Option<serde_json::Value>)")
+        .unwrap_or_else(|| panic!("{port}"));
+    let open = start + port[start..].find('{').unwrap();
+    let close = open + port[open..].find("\n}").unwrap();
+    let body = "use serde_json::Value;\n    \
+        let lat = match lat {\n        \
+            None => 44.0,\n        \
+            Some(Value::Bool(b)) => f64::from(u8::from(b)),\n        \
+            Some(Value::Number(n)) => n.as_f64().unwrap_or_default(),\n        \
+            Some(other) => {\n            \
+                let kind = match other {\n                \
+                    Value::Null => \"NoneType\",\n                \
+                    Value::String(_) => \"str\",\n                \
+                    Value::Array(_) => \"list\",\n                \
+                    _ => \"dict\",\n            \
+                };\n            \
+                return Err(format!(\"TypeError: must be real number, not {kind}\"));\n        \
+            }\n    \
+        };\n    \
+        Ok(lat.to_radians().sin() * dec + ha)";
+    std::fs::write(
+        &port_path,
+        format!("{}{{\n    {body}{}", &port[..open], &port[close..]),
+    )
+    .unwrap();
+    harness::build(&dir).unwrap();
+    let outcome = harness::diff(&DiffOptions {
+        crate_dir: &dir,
+        module: None,
+        ignore_key_order: false,
+        node_args: &[],
+        float_tolerance: None,
+    })
+    .unwrap();
+    assert_eq!(
+        (outcome.failed, outcome.passed),
+        (0, outcome.total),
+        "{:#?}",
+        outcome.mismatches
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 /// A freshly bridged crate is all `unimplemented!` stubs: replaying it must pass no case, even
 /// where the original throws the same kind of error a panic turns into.
 fn stubs_fail(root: &Path, unit: &str, name: &str, kind: Option<Kind>, program: &str) {
