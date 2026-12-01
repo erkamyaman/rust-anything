@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- A Python `str` holding a lone surrogate (from `errors="surrogateescape"`) where the port takes a
+  Rust `String` is refused by name: `TypeError: argument 'a': str holds a lone surrogate, which a
+  Rust String cannot hold`, for a top-level `str`, `str | None` and `list[str]` parameter, a
+  string inside a structured value and a dict key alike. Before, PyO3 raised a bare
+  `UnicodeEncodeError` that named no parameter, and strings inside containers a misleading
+  `TypeError: unsupported argument type str`. `diff` shows such a case as a mismatch where the
+  original returned; the Python guide says how to carry the string instead (an untyped parameter
+  or `serde_json::Value`, which receive `{"$utf16": [...]}`). `refresh` regenerates the bindings
+  (#1074).
 - A Python parameter whose default is neither `None` nor a literal (`def to_az_el(dec, ha,
   lat=LAT)`) tells an explicit `None` from an argument left out: the PyO3 binding reads it with
   `from_py_with`, so `to_az_el(1, 0, None)` reaches `port.rs` as `Some(Value::Null)` and
