@@ -714,6 +714,58 @@ mod tests {
         assert!(released.load(std::sync::atomic::Ordering::Relaxed));
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_dropped_drain_wakes_a_reader_blocked_on_a_silent_descendants_pipe() {
+        if !Command::new("python3")
+            .arg("--version")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success())
+        {
+            return;
+        }
+        let pid_file = std::env::temp_dir().join(format!(
+            "ra-drain-descendant-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_file(&pid_file);
+        let (reader, writer) = std::io::pipe().unwrap();
+        let mut cmd = Command::new("sh");
+        cmd.args([
+            "-c",
+            "python3 -c 'import os, time; os.setsid(); time.sleep(30)' & echo $! > \"$RA_DRAIN_PID_FILE\"",
+        ])
+        .env("RA_DRAIN_PID_FILE", &pid_file)
+        .stdin(Stdio::null())
+        .stdout(writer)
+        .stderr(Stdio::null());
+        let mut child = cmd.spawn().unwrap();
+        drop(cmd);
+        child.wait().unwrap();
+        let pid: u32 = std::fs::read_to_string(&pid_file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        let _reap = KillOnDrop(pid);
+        let _ = std::fs::remove_file(&pid_file);
+
+        let drain = Drain::start(Some(reader), usize::MAX);
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(!drain.is_finished());
+        let Drain { thread, .. } = drain;
+        let until = Instant::now() + Duration::from_secs(3);
+        while !thread.is_finished() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(thread.is_finished());
+        thread.join().unwrap();
+    }
+
     #[test]
     fn a_timeout_value_that_cannot_be_a_duration_falls_back_instead_of_panicking() {
         // `Duration::from_secs_f64(1e20)` panics; an over-large value is ignored, as a bad one is.
