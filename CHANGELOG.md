@@ -8,6 +8,48 @@
   decode, so a recording can reach 100% line coverage without varying what is inside.
   `analyze` names the parameter, the call and its line per function, and `record` lists the
   functions after its summary and points at `--inputs` (#1050, #679).
+- A case recorded twice (a generated input that is also a line of the inputs file) can be
+  accepted in `known-diffs.jsonl`: one entry now explains every copy of the case, and the count
+  of accepted cases that `diff`, `gate` and `--accept-known-diffs` show is the number of
+  mismatches the entries explain, not the number of entries used. Before, one entry removed both
+  mismatches but counted one, so `behavior` still failed, and a second entry for the same case
+  was reported as no longer differing (part of #1108).
+- `app record` warns when every case (two or more) failed with the same exit code and the same
+  error output, quoting its last line (`same_failure` in `--json`): a command that never reached
+  the app, such as `python3 bin/jp.py` without its package on the path, recorded a
+  `ModuleNotFoundError` per case and read as a complete recording (#1142).
+- `app lift` no longer fails its `cargo test` on a normalizer that spans lines (a traceback's
+  frames folded into one `[..]`): trycmd reads `[..]` inside one line only, so the cases whose
+  output holds a `[..]` are skipped in `rust/app/tests/app_cases.rs` when such a normalizer is
+  saved, `app replay` keeps checking them, and the "replay in CI" note counts them (#1134).
+- `app front-door` no longer takes a CLI's free-text first argument for subcommands: when a
+  successful case starts with an argument that is neither a word nor a flag (`foo.bar[0]`), the
+  app has one root command and its flags come from every successful case. jmespath.py's `jp.py`
+  got 44 "commands" (expressions such as `foo`) and lost `--ast` and `-f`, and those cases could
+  never stop falling back (#1130).
+- Source walks leave out the repository's `rust/` folder once rust-anything works in it (a
+  recording in `rust/app-cases/` or a front door in `rust/app/`), so `analyze` no longer counts
+  the port's own scripts as units, entry points or dependencies: mid-port, jmespath.py read as
+  16 files in 8 units with `rust/inputs/*.py` as entry points, and is 10 files in 3 units again.
+  A project's own `rust/` folder without that state is read as before (#1138).
+- `refresh` puts `cdylib` back in a PyO3, napi or wasm crate's `crate-type` when it is missing,
+  keeping the kinds already there: on a unit crate `app lift` had made a plain library, it
+  regenerated the bindings but `build` then found no extension module (#1150).
+- Python ports can raise the original's own exception class when its constructor takes other
+  arguments than the message, or none (`ParseError(position, token, type)`, `EmptyError()`): the
+  bindings make it without running `__init__`, with the message as its `args`, and a class whose
+  own `__str__` reads what `__init__` sets is raised through a same-named subclass that prints the
+  message, so `except` on the class still catches it. Before, these became `ValueError` and failed
+  `diff`; a jmespath.py port went from 3103/3441 to 3441/3441 (#1128).
+- The generated `pyconv.rs` passes clippy 1.98 (`as_chunks` instead of `chunks_exact(2)` for the
+  UTF-16 units of a string with lone surrogates), so `gate` no longer fails a Python port on
+  generated code; a test runs `clippy -D warnings` on a bridged PyO3 crate (#1132).
+- `analyze` no longer counts Python `%` string formatting (`"x=%s" % x`, implicitly joined
+  literals, bytes, in parentheses) as "Division and modulo": only a `%` whose left side may be a
+  number is. On jmespath.py the 31 false hits are gone and the readiness of `jmespath/` goes from
+  6 to 16 (#1124).
+- `analyze` also flags Ruby `/=` and `%=` as `Division and modulo` and `**=` and `<<=` as
+  `Integer width and overflow`, alongside `/`, `%`, `**` and `<<`.
 - A whole-repository audit for implicit state machines, following Tobi Lütke's advice (list every
   state machine, model it in TLA+), read every line of `src/`, `tests/`, CI and the scripts,
   modelled the risky ones with [everystate](https://github.com/mattzcarey/everystate) by
@@ -283,6 +325,10 @@
     probe timed out.
   - Tests build ports under `target/tmp/rust-anything-ports` (`.cargo/config.toml`) instead of
     the shared cache in your home folder.
+- `record` and `gate` report coverage for Python units too: the record driver notes the lines
+  the cases run in the unit's files with the standard library (`sys.monitoring` on 3.12+,
+  `sys.settrace` before) and counts the lines that hold code from the code objects, so blank
+  lines, comments and docstrings do not count (#1056).
 - Python (PyO3) end-to-end tests for `fuzz` (with `kwargs`, `--keep` and `gate`) and
   `record --pin-clock` (`time.time`, `datetime.now`, `date.today`, `random.random`,
   `random.randint`), a `fuzz` and `held-out` dedup fix so fresh `kwargs` cases sharing positional
@@ -305,13 +351,26 @@
   Valid reports from completed indexes are kept when another index aborts, handwritten tests at
   that path are preserved rather than overwritten, and execution errors report the check failure
   directly instead of pointing at `src/port.rs`.
+- `record` and `diff` on a C unit (and `gate`, `bench` and the others that run `diff`) say on
+  Windows that the C driver needs Linux or macOS (WSL on Windows), since it runs each case in a
+  forked process. They used to fail inside the driver with `AttributeError: module 'os' has no
+  attribute 'fork'`, or with only `exit code: 9009` when `python3` was the Store's stand-in;
+  `record` compiled the original first.
 - A `{"$utf16": [...]}` list whose items are not all code units (70000, -1, `true`, a nested
   value) stays a plain dict in a PyO3 port, as the Python driver already read it, instead of
   raising `ValueError: invalid $utf16 code unit` on every case (#1090, #1099 by @ege-arhan).
+- `build` (and the build step of `gate` and `go`) on a napi unit with a Rust toolchain for
+  `windows-gnu` explains napi-rs's `libnode.dll not found in any search path`: such a build links
+  against a libnode.dll that only MSYS2's Node ships. The error now gives the Build Tools command
+  `doctor` prints and `rustup default stable-msvc`, or a new crate with `--kind wasm`.
 - The Python `shadow` module takes `enc` from the driver instead of an old copy, so a port that
   returns a wrong path, `Decimal`, date, `UUID`, `Fraction` or other value of a type without a
   `__dict__` is reported as a mismatch. They all used to compare equal by type name (#1093,
   #1101 by @m3lonxd).
+- `app record` on Windows also turns the case's folder into `[CWD]` where the original prints it
+  with doubled backslashes, as a JSON string or the `path` of Node's `ENOENT` error does. The temp
+  folder, with the user's name and the recording process's id in it, used to stay in the committed
+  case, so replaying the original from another process failed those cases.
 
 ## 5.1.0 (2026-11-30)
 

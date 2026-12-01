@@ -730,18 +730,10 @@ fn run_in(
         (out_reader.finish(), err_reader.finish())
     };
 
-    let mut cwd_forms = vec![work.to_string_lossy().into_owned()];
-    if let Ok(real) = work.canonical() {
-        cwd_forms.insert(0, real.to_string_lossy().into_owned());
-    }
+    let cwd_forms = cwd_forms(&work);
     let redact = |bytes: Vec<u8>| -> Vec<u8> {
         match String::from_utf8(bytes) {
-            Ok(mut text) => {
-                for form in &cwd_forms {
-                    text = text.replace(form.as_str(), "[CWD]");
-                }
-                text.into_bytes()
-            }
+            Ok(text) => redact_cwd(text, &cwd_forms).into_bytes(),
             Err(e) => e.into_bytes(),
         }
     };
@@ -977,6 +969,35 @@ pub fn cli_root_arg(root: &Path) -> String {
     } else {
         format!(" {}", shell_quote(&root.display().to_string()))
     }
+}
+
+/// The spellings of the case's folder that become `[CWD]`: resolved, as given, and each of those
+/// with its backslashes doubled.
+fn cwd_forms(work: &Path) -> Vec<String> {
+    let mut forms = vec![work.to_string_lossy().into_owned()];
+    if let Ok(real) = work.canonical() {
+        forms.insert(0, real.to_string_lossy().into_owned());
+    }
+    with_escaped_backslashes(forms)
+}
+
+/// `forms`, then each one that holds a `\` with it doubled, the way a JSON string or a JS error's
+/// `path` prints a Windows path.
+fn with_escaped_backslashes(mut forms: Vec<String>) -> Vec<String> {
+    let escaped: Vec<String> = forms
+        .iter()
+        .filter(|f| f.contains('\\'))
+        .map(|f| f.replace('\\', r"\\"))
+        .collect();
+    forms.extend(escaped);
+    forms
+}
+
+fn redact_cwd(mut text: String, forms: &[String]) -> String {
+    for form in forms {
+        text = text.replace(form.as_str(), "[CWD]");
+    }
+    text
 }
 
 /// The lines of `text`, each as it is: a `\r` stays, and a lone `\n` is one empty line, not none.
@@ -1885,6 +1906,11 @@ pub struct RecordOutcome {
     pub noise: Vec<Noise>,
     /// Cases whose exit code or written files differed between the two runs.
     pub unstable: Vec<String>,
+    /// Every case (two or more) failed with the same exit code and the same standard error: the
+    /// original most likely never ran (a missing module, a wrong path in the command). The last
+    /// line of that error.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub same_failure: Option<String>,
     /// Cases not written: the original timed out or did not answer.
     pub timed_out: Vec<String>,
     /// The cases this recording wrote.
@@ -2074,6 +2100,26 @@ pub(crate) fn settle_text(
         }
         _ => (a.to_vec(), (a != b).then_some(NoiseKind::Values), true),
     }
+}
+
+/// The last line of the standard error every recorded case printed, when there are two or more
+/// and all failed the same way: same non-zero exit code, same error output.
+fn same_failure<'a>(mut recorded: impl Iterator<Item = &'a Recorded>) -> Option<String> {
+    let first = recorded.next()?;
+    let mut count = 1;
+    for rec in recorded {
+        if rec.status != first.status || rec.stderr != first.stderr {
+            return None;
+        }
+        count += 1;
+    }
+    let failed = !matches!(first.status, Status::Code(0));
+    let last = String::from_utf8_lossy(&first.stderr)
+        .lines()
+        .rev()
+        .find(|l| !l.trim().is_empty())
+        .map(|l| l.trim().to_string())?;
+    (count >= 2 && failed).then_some(last)
 }
 
 fn settle(norm: &Normalizers, case: &Case, one: &Run, two: &Run) -> Recorded {
@@ -2306,12 +2352,68 @@ impl Drop for PendingSnapshot {
     }
 }
 
+/// Per-repository lock held across `app::record`, so two concurrent records of one repository take
+/// turns instead of racing on `cases_dir` or `.pending` snapshots.
+struct AppRecordLock(Option<(std::fs::File, PathBuf)>);
+
+thread_local! {
+    static APP_RECORD_HELD: std::cell::RefCell<Vec<PathBuf>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+impl AppRecordLock {
+    fn take(repo: &Path) -> Result<Self> {
+        let lock_dir = repo.join("target").join("rust-anything");
+        std::fs::create_dir_all(&lock_dir)
+            .with_context(|| format!("creating {}", lock_dir.display()))?;
+        let path = lock_dir.join("app-record.lock");
+        if APP_RECORD_HELD.with(|held| held.borrow().iter().any(|p| p == &path)) {
+            return Ok(Self(None));
+        }
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&path)
+            .with_context(|| format!("opening {}", path.display()))?;
+        loop {
+            match file.try_lock() {
+                Ok(()) => break,
+                Err(std::fs::TryLockError::WouldBlock) if crate::mcp::cancelled() => {
+                    bail!("the wait for the app recording lock was stopped: the call was cancelled")
+                }
+                Err(std::fs::TryLockError::WouldBlock) => {
+                    std::thread::sleep(Duration::from_millis(50))
+                }
+                Err(std::fs::TryLockError::Error(e)) => return Err(e.into()),
+            }
+        }
+        APP_RECORD_HELD.with(|held| held.borrow_mut().push(path.clone()));
+        Ok(Self(Some((file, path))))
+    }
+}
+
+impl Drop for AppRecordLock {
+    fn drop(&mut self) {
+        if let Some((file, path)) = self.0.take() {
+            let _ = file.unlock();
+            APP_RECORD_HELD.with(|held| {
+                let mut held = held.borrow_mut();
+                if let Some(pos) = held.iter().rposition(|p| p == &path) {
+                    held.remove(pos);
+                }
+            });
+        }
+    }
+}
+
 pub fn record(opts: &RecordOptions) -> Result<RecordOutcome> {
     check_timeout(opts.timeout_secs)?;
     let repo = opts
         .repo
         .canonical()
         .with_context(|| format!("no folder {}", opts.repo.display()))?;
+    let _record_lock = AppRecordLock::take(&repo)?;
     let existing = Config::load(&repo)?;
     // The names the last recording wrote, and whether it wrote them to `http/` or to the CLI
     // folder: they are a recording's only in that folder.
@@ -2562,6 +2664,7 @@ pub fn record(opts: &RecordOptions) -> Result<RecordOutcome> {
         noisy: Vec::new(),
         noise: Vec::new(),
         unstable: Vec::new(),
+        same_failure: None,
         timed_out: Vec::new(),
         recorded: Vec::new(),
         skipped_examples: Vec::new(),
@@ -2612,6 +2715,7 @@ pub fn record(opts: &RecordOptions) -> Result<RecordOutcome> {
         "the recording holds the value of an environment variable whose name says it is a secret, in {}: it would be committed with the cases. Record with `env -u NAME` for each variable named, or change the inputs. Nothing was written",
         leaked.join(", ")
     );
+    outcome.same_failure = same_failure(settled.iter().map(|(_, _, rec)| rec));
     let mut meta = CaseMeta::load(&dir).unwrap_or_default().unwrap_or_default();
     meta.original = original_runtime(&repo, &config.run);
     for (name, case, rec) in settled {
@@ -2905,6 +3009,58 @@ pub(crate) fn cases_with_normalized_file_names(
     }
     cases.sort();
     Ok(cases)
+}
+
+/// Whether a normalizer pattern can match a line break. Its `[..]` then stands for several
+/// lines, which trycmd (a wildcard inside one line) cannot match again.
+pub(crate) fn spans_lines(pattern: &str) -> bool {
+    use regex_syntax::hir::{Class, Hir, HirKind};
+    fn walk(hir: &Hir) -> bool {
+        match hir.kind() {
+            HirKind::Literal(lit) => lit.0.contains(&b'\n'),
+            HirKind::Class(Class::Unicode(class)) => class
+                .ranges()
+                .iter()
+                .any(|r| r.start() <= '\n' && '\n' <= r.end()),
+            HirKind::Class(Class::Bytes(class)) => class
+                .ranges()
+                .iter()
+                .any(|r| r.start() <= b'\n' && b'\n' <= r.end()),
+            HirKind::Repetition(rep) => walk(&rep.sub),
+            HirKind::Capture(cap) => walk(&cap.sub),
+            HirKind::Concat(all) | HirKind::Alternation(all) => all.iter().any(walk),
+            HirKind::Empty | HirKind::Look(_) => false,
+        }
+    }
+    regex_syntax::parse(pattern).is_ok_and(|hir| walk(&hir))
+}
+
+/// The cases trycmd cannot check because a saved normalizer that spans lines may have rewritten
+/// what they print or write: with such a normalizer, every case whose standard output or error
+/// (in its `.stdout`/`.stderr` file or inline in its `.toml`) or a file it wrote holds a `[..]`.
+pub(crate) fn cases_normalized_across_lines(repo: &Path, config: &Config) -> Vec<String> {
+    if !config.normalizers.values().any(|p| spans_lines(p)) {
+        return Vec::new();
+    }
+    let wild = |bytes: &Option<Vec<u8>>| {
+        bytes
+            .as_deref()
+            .is_some_and(|b| String::from_utf8_lossy(b).contains("[..]"))
+    };
+    load_specs(&cases_dir(repo))
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|spec| {
+            wild(&spec.stdout)
+                || wild(&spec.stderr)
+                || spec.out_dir.as_deref().is_some_and(|dir| {
+                    read_files(dir)
+                        .values()
+                        .any(|bytes| String::from_utf8_lossy(bytes).contains("[..]"))
+                })
+        })
+        .map(|spec| spec.name)
+        .collect()
 }
 
 fn load_spec(dir: &Path, path: &Path) -> Result<Spec> {
@@ -3994,6 +4150,35 @@ fn replay_cases(opts: &ReplayOptions) -> Result<ReplayOutcome> {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    struct KillOnDrop(u32);
+
+    #[cfg(unix)]
+    impl Drop for KillOnDrop {
+        fn drop(&mut self) {
+            let _ = std::process::Command::new("kill")
+                .args(["-9", &self.0.to_string()])
+                .status();
+        }
+    }
+
+    #[cfg(unix)]
+    fn wait_until_gone(pid: u32) -> bool {
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(3) {
+            let alive = std::process::Command::new("kill")
+                .args(["-0", &pid.to_string()])
+                .status()
+                .map(|status| status.success())
+                .unwrap_or(false);
+            if !alive {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        false
+    }
+
     use super::*;
 
     #[test]
@@ -4052,6 +4237,49 @@ mod tests {
         assert_eq!(shell_quote("$HOME"), "'$HOME'");
         assert_eq!(shell_quote("*.rs"), "'*.rs'");
         assert_eq!(shell_quote("a;b"), "'a;b'");
+    }
+
+    #[test]
+    fn the_case_folder_is_redacted_where_a_program_escapes_its_backslashes() {
+        let work = r"C:\Users\me\AppData\Local\Temp\rust-anything-app-run-4242-7\cwd";
+        let forms = with_escaped_backslashes(vec![work.to_string()]);
+        // Node's ENOENT error: the message has the plain path, the `path` field the escaped one.
+        let stderr = format!(
+            "Error: ENOENT: no such file or directory, open '{work}\\notes.txt'\n  path: '{}\\\\notes.txt'\n",
+            work.replace('\\', r"\\")
+        );
+        assert_eq!(
+            redact_cwd(stderr, &forms),
+            "Error: ENOENT: no such file or directory, open '[CWD]\\notes.txt'\n  path: '[CWD]\\\\notes.txt'\n"
+        );
+        let json = format!("{{\"cwd\":\"{}\"}}", work.replace('\\', r"\\"));
+        assert_eq!(redact_cwd(json, &forms), r#"{"cwd":"[CWD]"}"#);
+        // Another folder that only shares a prefix with the case folder stays.
+        let other = r"C:\Users\me\AppData\Local\Temp\other".to_string();
+        assert_eq!(redact_cwd(other.clone(), &forms), other);
+
+        let posix = "/tmp/rust-anything-app-run-4242-7/cwd";
+        let forms = with_escaped_backslashes(vec![posix.to_string()]);
+        assert_eq!(forms, [posix]);
+        assert_eq!(
+            redact_cwd(format!("open '{posix}/notes.txt'"), &forms),
+            "open '[CWD]/notes.txt'"
+        );
+    }
+
+    #[test]
+    fn a_case_folder_with_a_backslash_is_redacted_plain_and_doubled() {
+        let root = temp_dir("cwd-forms").unwrap();
+        // Nested folders on Windows, one folder whose name holds a backslash elsewhere: either
+        // way the path has a `\` to double.
+        let work = root.join(r"case\cwd");
+        std::fs::create_dir_all(&work).unwrap();
+        let forms = cwd_forms(&work);
+        let shown = work.canonical().unwrap().to_string_lossy().into_owned();
+        let doubled = shown.replace('\\', r"\\");
+        let redacted = redact_cwd(format!("{shown}\n{{\"cwd\":\"{doubled}\"}}\n"), &forms);
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(redacted, "[CWD]\n{\"cwd\":\"[CWD]\"}\n");
     }
 
     #[test]
@@ -4173,6 +4401,7 @@ mod tests {
     fn a_cancelled_call_stops_its_cases_on_every_worker() {
         let dir = temp_dir("app-cancel").unwrap();
         let started = dir.join("started");
+        let pidfile = dir.join("pids");
         let call = crate::mcp::as_call();
         let cancel = call.canceller();
         let watched = started.clone();
@@ -4185,7 +4414,11 @@ mod tests {
         let command = [
             "/bin/sh".into(),
             "-c".into(),
-            format!("touch '{}'; sleep 30", started.display()),
+            format!(
+                "sleep 30 & echo $! >> '{}'; touch '{}'; wait",
+                pidfile.display(),
+                started.display()
+            ),
         ];
         let start = Instant::now();
         let runs = par_map(&[0, 1], |_| {
@@ -4201,6 +4434,12 @@ mod tests {
         });
         canceller.join().unwrap();
         drop(call);
+        let pids: Vec<u32> = std::fs::read_to_string(&pidfile)
+            .unwrap()
+            .lines()
+            .map(|line| line.trim().parse().unwrap())
+            .collect();
+        let _reap: Vec<KillOnDrop> = pids.iter().copied().map(KillOnDrop).collect();
         let _ = std::fs::remove_dir_all(&dir);
         assert!(
             start.elapsed() < Duration::from_secs(10),
@@ -4208,6 +4447,9 @@ mod tests {
             start.elapsed()
         );
         assert!(runs.iter().all(Result::is_err));
+        for pid in pids {
+            assert!(wait_until_gone(pid), "descendant {pid} is still running");
+        }
     }
 
     #[cfg(unix)]
@@ -4215,6 +4457,7 @@ mod tests {
     fn a_cancelled_call_does_not_wait_for_a_detached_child_holding_stdout() {
         let dir = temp_dir("app-cancel-detached").unwrap();
         let started = dir.join("started");
+        let pidfile = dir.join("pid");
         let call = crate::mcp::as_call();
         let cancel = call.canceller();
         let watched = started.clone();
@@ -4229,7 +4472,8 @@ mod tests {
             "/bin/sh".into(),
             "-c".into(),
             format!(
-                "perl -e 'setpgrp(0,0); sleep 15' & touch '{}'; exit 0",
+                "perl -e 'setpgrp(0,0); sleep 15' & echo $! > '{}'; touch '{}'; exit 0",
+                pidfile.display(),
                 started.display()
             ),
         ];
@@ -4245,6 +4489,12 @@ mod tests {
         );
         canceller.join().unwrap();
         drop(call);
+        let pid = std::fs::read_to_string(&pidfile)
+            .unwrap()
+            .trim()
+            .parse::<u32>()
+            .unwrap();
+        let _reap = KillOnDrop(pid);
         let _ = std::fs::remove_dir_all(&dir);
         assert!(
             start.elapsed() < Duration::from_secs(10),
@@ -4610,6 +4860,65 @@ mod tests {
         assert_eq!(found, ["named", "plain"]);
         config.normalize.push("nope".into());
         assert!(Normalizers::new(&config).is_err());
+    }
+
+    #[test]
+    fn a_normalizer_across_lines_leaves_its_cases_to_replay() {
+        assert!(spans_lines(
+            r"Traceback \(most recent call last\):\n(?:  [^\n]*\n)*"
+        ));
+        assert!(spans_lines(r"[^x]+"));
+        assert!(spans_lines(r"\s+"));
+        assert!(!spans_lines(TIMESTAMP));
+        assert!(!spans_lines(r"id-[0-9]+"));
+        assert!(!spans_lines(r".*"));
+        let repo = temp_dir("across-lines").unwrap();
+        let dir = cases_dir(&repo);
+        std::fs::create_dir_all(&dir).unwrap();
+        for (file, text) in [
+            ("crash.toml", "bin.name = \"tool\"\n"),
+            ("crash.stderr", "[..]ValueError: bad\n"),
+            ("noise.toml", "bin.name = \"tool\"\n"),
+            ("noise.stdout", "took [..] ms\n"),
+            ("plain.toml", "bin.name = \"tool\"\n"),
+            ("plain.stdout", "42\n"),
+            ("plain.stderr", ""),
+            // Expected output inline in the case file, as a hand-written case may have it.
+            (
+                "inline.toml",
+                "bin.name = \"tool\"\nstdout = \"[..]ValueError: bad\\n\"\n",
+            ),
+            // A written file the normalizer folded is compared by trycmd as well.
+            ("report.toml", "bin.name = \"tool\"\n"),
+            ("report.out/log.txt", "[..]done\n"),
+        ] {
+            let path = dir.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        let mut config = Config {
+            schema: SCHEMA.to_string(),
+            name: "app".to_string(),
+            run: Vec::new(),
+            normalize: vec!["timestamps".into()],
+            normalizers: BTreeMap::from([("id".to_string(), r"id-[0-9]+".to_string())]),
+            timeout_secs: 30,
+            http: None,
+            float_tolerance: None,
+            float_files: BTreeMap::new(),
+            unordered: BTreeMap::new(),
+            effects: None,
+            fresh: Vec::new(),
+            recorded: Vec::new(),
+        };
+        assert!(cases_normalized_across_lines(&repo, &config).is_empty());
+        config.normalizers.insert(
+            "traceback".into(),
+            r"Traceback \(most recent call last\):\n(?:  [^\n]*\n)*".into(),
+        );
+        let found = cases_normalized_across_lines(&repo, &config);
+        std::fs::remove_dir_all(&repo).unwrap();
+        assert_eq!(found, ["crash", "inline", "noise", "report"]);
     }
 
     #[test]
