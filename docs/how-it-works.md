@@ -459,6 +459,13 @@ usually lives outside the recording, so know where the edges are:
   Values inside a string argument (a date in JSON in base64url, as in a token) are varied only
   when a recorded case already holds such a string, and dates without a time zone (`May 1, 21`)
   only with `--pin-clock`, which fixes the time zone.
+- **Arguments decoded inside the function.** When a parameter goes into `JSON.parse`, `atob`,
+  `Buffer.from(x, "base64" | "base64url" | "hex")`, `decodeURIComponent` or
+  `new URLSearchParams`, directly or through one local, almost every generated string fails the
+  decode. The recording can then reach 100% line coverage and still never vary what is inside.
+  `analyze` names the parameter and the call for each such function, and `record` lists them
+  after its summary. Record real payloads with `--inputs`. TS/JS only; Python's `json.loads`
+  and `base64.b64decode` are not checked yet.
 - **An original that moved on.** `record` saves a fingerprint of the unit's files
   (`recorded-from.json`); when the original changes later, `diff` warns and `gate` fails until you
   record again, instead of passing against what the original used to do.

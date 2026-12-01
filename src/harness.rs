@@ -74,6 +74,10 @@ pub struct RecordOutcome {
     /// Functions in files that use regexes: their string parameters also got the regex traps.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub regex_functions: Vec<String>,
+    /// Functions that decode a parameter (`JSON.parse(atob(raw))`), as `name (`param`)`: most
+    /// generated values fail the decode (TS/JS).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub decoded: Vec<String>,
     /// Inputs left out because the original ran past the per-case time limit on them.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub timed_out: Vec<Value>,
@@ -224,6 +228,7 @@ pub(crate) struct Generated {
     pub traps: usize,
     pub regex_functions: Vec<String>,
     pub nested: usize,
+    pub decoded: Vec<String>,
 }
 
 /// [`generate_cases`] with the generator's seeds mixed with `salt`. A non-zero salt gives fresh
@@ -248,6 +253,8 @@ pub(crate) fn generate_cases_salted(
     let mut scopes: BTreeMap<String, Vec<LocalType>> = BTreeMap::new();
     let mut regex_files: BTreeMap<String, bool> = BTreeMap::new();
     let mut regex_functions = Vec::new();
+    let mut decoded_files: BTreeMap<String, Vec<crate::ts::scan::Decoded>> = BTreeMap::new();
+    let mut decoded = Vec::new();
     let mut traps = 0;
     for f in &manifest.exports {
         let module = module_for(&f.file)?;
@@ -257,6 +264,13 @@ pub(crate) fn generate_cases_salted(
                 f.file.clone(),
                 crate::risks::uses_regex(manifest.language, &text),
             );
+            if manifest.language == crate::lang::Lang::Ts {
+                let code = crate::ts::script_of(&f.file, &text);
+                decoded_files.insert(
+                    f.file.clone(),
+                    crate::ts::scan::scan(&f.file, &code).decoded,
+                );
+            }
             let types = if manifest.language == crate::lang::Lang::Python {
                 python_types(&manifest.root, &f.file)
             } else {
@@ -267,6 +281,16 @@ pub(crate) fn generate_cases_salted(
         let regex = regex_files[&f.file];
         if regex && f.params.iter().any(|p| param_type(p) == RType::Str) {
             regex_functions.push(f.name.clone());
+        }
+        let params: Vec<String> = decoded_files
+            .get(&f.file)
+            .into_iter()
+            .flatten()
+            .filter(|d| d.function == f.name)
+            .map(|d| format!("`{}`", d.param))
+            .collect();
+        if !params.is_empty() {
+            decoded.push(format!("{} ({})", f.name, params.join(", ")));
         }
         let types = &scopes[&f.file];
         let mut all = generate_salted(f, opts.count, types, salt);
@@ -439,6 +463,7 @@ pub(crate) fn generate_cases_salted(
         traps,
         regex_functions,
         nested,
+        decoded,
     })
 }
 
@@ -621,6 +646,7 @@ pub fn record_allowing_dropped(opts: &RecordOptions, allowed: usize) -> Result<R
         traps,
         regex_functions,
         nested,
+        decoded,
     } = generate_cases(opts, &manifest)?;
     check_original(opts.module, &manifest)?;
 
@@ -674,6 +700,7 @@ pub fn record_allowing_dropped(opts: &RecordOptions, allowed: usize) -> Result<R
     }
     let mut outcome = summarize(opts, &out, traps, regex_functions, coverage)?;
     outcome.nested = nested;
+    outcome.decoded = decoded;
     outcome.pinned = crate::pin::load(opts.crate_dir)?.filter(|_| crate::pin::supported(&manifest));
     outcome.generated = generated;
     outcome.dropped = dropped;
@@ -802,6 +829,7 @@ pub fn record_android(opts: &RecordOptions, device: Option<&str>) -> Result<Reco
         traps,
         regex_functions,
         nested,
+        decoded,
     } = generate_cases(opts, &manifest)?;
     let _ = std::fs::remove_file(opts.crate_dir.join(WORK_DIR).join(TIMED_OUT));
     let out = crate::android_device::record(opts.crate_dir, &manifest, &cases, device)?;
@@ -816,6 +844,7 @@ pub fn record_android(opts: &RecordOptions, device: Option<&str>) -> Result<Reco
     }
     let mut outcome = summarize(opts, &out, traps, regex_functions, None)?;
     outcome.nested = nested;
+    outcome.decoded = decoded;
     Ok(outcome)
 }
 
@@ -857,6 +886,7 @@ fn summarize(
         nested: 0,
         per_function,
         regex_functions,
+        decoded: Vec::new(),
         timed_out: timed_out
             .iter()
             .map(|c| serde_json::json!({ "fn": c["fn"].clone(), "args": c["args"].clone() }))

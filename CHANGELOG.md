@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `analyze` and `record` warn when an exported TS/JS function passes a parameter, directly or
+  through one local, to `JSON.parse`, `atob`, `Buffer.from(x, "base64" | "base64url" | "hex")`,
+  `decodeURIComponent` or `new URLSearchParams`. Generated strings almost never get past such a
+  decode, so a recording can reach 100% line coverage without varying what is inside.
+  `analyze` names the parameter, the call and its line per function, and `record` lists the
+  functions after its summary and points at `--inputs` (#1050, #679).
 - A whole-repository audit for implicit state machines, following Tobi Lütke's advice (list every
   state machine, model it in TLA+), read every line of `src/`, `tests/`, CI and the scripts,
   modelled the risky ones with [everystate](https://github.com/mattzcarey/everystate) by
