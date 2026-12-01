@@ -1,12 +1,13 @@
 //! Every outside program runs with stdin closed, in its own process group, under a time limit.
 
 use std::ffi::OsStr;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
+
+mod drain_io;
 
 const KEEP: usize = 1 << 20;
 
@@ -272,7 +273,7 @@ fn spawn_with(cmd: &mut Command, stdin: Stdio) -> Result<(Child, crate::mcp::Tra
 
 /// A stream read to its end on a thread of its own, keeping its last `cap` bytes where they can be
 /// taken before the end. Once the `Drain` is taken or dropped, the thread keeps nothing more and
-/// lets go of the stream at its next read.
+/// a blocked platform stream read is woken so the thread can let go of the stream.
 pub(crate) struct Drain {
     thread: std::thread::JoinHandle<()>,
     kept: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
@@ -280,50 +281,55 @@ pub(crate) struct Drain {
     _stop: StopOnDrop,
 }
 
-struct StopOnDrop(std::sync::Arc<std::sync::atomic::AtomicBool>);
+struct StopOnDrop {
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    signal: Option<drain_io::Stopper>,
+}
+
+impl StopOnDrop {
+    fn stop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        if let Some(mut signal) = self.signal.take() {
+            signal.signal();
+        }
+    }
+}
 
 impl Drop for StopOnDrop {
     fn drop(&mut self) {
-        self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+        self.stop();
     }
 }
 
 impl Drain {
-    pub(crate) fn start(stream: Option<impl Read + Send + 'static>, cap: usize) -> Drain {
+    pub(crate) fn start(
+        stream: Option<impl drain_io::DrainRead + Send + 'static>,
+        cap: usize,
+    ) -> Drain {
         let kept = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let shared = kept.clone();
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let stopped = stop.clone();
+        let interruptible = stream.as_ref().is_some_and(|s| s.interruptible());
+        let (signal, wake) = if interruptible {
+            match drain_io::channel() {
+                Some((signal, wake)) => (Some(signal), Some(wake)),
+                None => (None, None),
+            }
+        } else {
+            (None, None)
+        };
         let thread = std::thread::spawn(move || {
-            let Some(mut stream) = stream else {
+            let Some(stream) = stream else {
                 return;
             };
-            let mut buf = [0u8; 8192];
-            loop {
-                let n = match stream.read(&mut buf) {
-                    Ok(0) => break,
-                    Ok(n) => n,
-                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                    Err(_) => break,
-                };
-                if stopped.load(std::sync::atomic::Ordering::Relaxed) {
-                    break;
-                }
-                let Ok(mut kept) = shared.lock() else {
-                    break;
-                };
-                kept.extend_from_slice(&buf[..n]);
-                if kept.len() > cap.saturating_mul(2) {
-                    let extra = kept.len() - cap;
-                    kept.drain(..extra);
-                }
-            }
+            drain_io::drain(stream, wake, stopped, shared, cap);
         });
         Drain {
             thread,
             kept,
             cap,
-            _stop: StopOnDrop(stop),
+            _stop: StopOnDrop { stop, signal },
         }
     }
 
@@ -331,14 +337,21 @@ impl Drain {
         self.thread.is_finished()
     }
 
-    /// Everything, once the stream ended.
-    pub(crate) fn finish(self) -> Vec<u8> {
+    /// Everything, once the stream ended. A stream kept open after the process exits gets a
+    /// short grace period, then shutdown wakes the reader instead of blocking here forever.
+    pub(crate) fn finish(mut self) -> Vec<u8> {
+        let until = Instant::now() + Duration::from_millis(500);
+        while !self.thread.is_finished() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        self._stop.stop();
         let _ = self.thread.join();
         Self::last(&self.kept, self.cap)
     }
 
     /// What was read so far: everything, once the stream ended.
-    pub(crate) fn take(self) -> Vec<u8> {
+    pub(crate) fn take(mut self) -> Vec<u8> {
+        self._stop.stop();
         Self::last(&self.kept, self.cap)
     }
 
@@ -688,13 +701,14 @@ mod tests {
     #[test]
     fn a_taken_drain_lets_go_of_a_stream_that_never_ends() {
         struct Endless(std::sync::Arc<std::sync::atomic::AtomicBool>);
-        impl Read for Endless {
+        impl std::io::Read for Endless {
             fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
                 std::thread::sleep(Duration::from_millis(1));
                 buf[0] = b'x';
                 Ok(1)
             }
         }
+        impl drain_io::DrainRead for Endless {}
         impl Drop for Endless {
             fn drop(&mut self) {
                 self.0.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -754,16 +768,53 @@ mod tests {
         let _reap = KillOnDrop(pid);
         let _ = std::fs::remove_file(&pid_file);
 
-        let drain = Drain::start(Some(reader), usize::MAX);
+        struct ObservedPipe {
+            reader: std::io::PipeReader,
+            dropped: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        }
+        impl std::io::Read for ObservedPipe {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                self.reader.read(buf)
+            }
+        }
+        impl drain_io::DrainRead for ObservedPipe {
+            fn interruptible(&self) -> bool {
+                self.reader.interruptible()
+            }
+
+            fn make_nonblocking(&self) -> bool {
+                self.reader.make_nonblocking()
+            }
+
+            fn poll_readiness(
+                &self,
+                wake: &drain_io::unix::Waiter,
+            ) -> Option<rustix::io::Result<drain_io::unix::Readiness>> {
+                self.reader.poll_readiness(wake)
+            }
+        }
+        impl Drop for ObservedPipe {
+            fn drop(&mut self) {
+                self.dropped
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
+        let dropped = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let drain = Drain::start(
+            Some(ObservedPipe {
+                reader,
+                dropped: dropped.clone(),
+            }),
+            usize::MAX,
+        );
         std::thread::sleep(Duration::from_millis(50));
         assert!(!drain.is_finished());
-        let Drain { thread, .. } = drain;
+        drop(drain);
         let until = Instant::now() + Duration::from_secs(3);
-        while !thread.is_finished() && Instant::now() < until {
+        while !dropped.load(std::sync::atomic::Ordering::Relaxed) && Instant::now() < until {
             std::thread::sleep(Duration::from_millis(10));
         }
-        assert!(thread.is_finished());
-        thread.join().unwrap();
+        assert!(dropped.load(std::sync::atomic::Ordering::Relaxed));
     }
 
     #[test]
