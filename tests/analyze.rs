@@ -162,6 +162,47 @@ fn runtime_apis_a_port_must_reproduce_are_risks() {
     }
 }
 
+/// #1050: generated strings almost never get past `JSON.parse(atob(raw))`, so `analyze` names
+/// the parameter, the call and where it is.
+#[test]
+fn a_parameter_decoded_inside_is_listed_per_function() {
+    let root = std::env::temp_dir().join(format!("ra-decoded-param-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::write(
+        root.join("src/payload.ts"),
+        "export function payloadDate(raw: string): string | null {\n  \
+         try {\n    \
+         const at = JSON.parse(Buffer.from(raw, \"base64url\").toString(\"utf8\")).at;\n    \
+         const ms = Date.parse(at);\n    \
+         return Number.isFinite(ms) ? new Date(ms).toISOString() : null;\n  \
+         } catch { return null; }\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("src/build.ts"),
+        "export function build(at: string): string {\n  return JSON.stringify({ at })\n}\n",
+    )
+    .unwrap();
+    let report = analyze(&root).unwrap();
+    std::fs::remove_dir_all(&root).unwrap();
+    let decoded = |id: &str| -> Vec<String> {
+        unit(&report, id)
+            .notes
+            .iter()
+            .filter(|n| n.contains("is decoded inside"))
+            .cloned()
+            .collect()
+    };
+    assert_eq!(
+        decoded("src/payload.ts"),
+        ["payloadDate: `raw` is decoded inside \
+          (JSON.parse(Buffer.from(raw, \"base64url\").toString(\"utf8\")), src/payload.ts:3): \
+          most generated values fail the decode, so record real payloads with `--inputs`."]
+    );
+    assert!(decoded("src/build.ts").is_empty());
+}
+
 #[test]
 fn a_unit_that_stays_in_the_original_still_counts_its_exports() {
     let report = mini();
@@ -1472,4 +1513,50 @@ fn a_ruby_unit_is_bridged_with_magnus_and_json_keeps_its_old_value() {
     let json = serde_json::to_value(ruby).unwrap();
     assert_eq!(json["bridge"], "fiddle", "{json}");
     let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn the_port_folder_is_not_part_of_the_original() {
+    // Everything a port writes lives in `rust/`: its scripts are not the app's entry points or units.
+    let root = std::env::temp_dir().join(format!("ra-port-folder-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    for dir in ["pkg", "rust/app-cases", "rust/tools"] {
+        std::fs::create_dir_all(root.join(dir)).unwrap();
+    }
+    std::fs::write(
+        root.join("pkg/__init__.py"),
+        "def double(x):\n    return x * 2\n",
+    )
+    .unwrap();
+    std::fs::write(root.join("rust/app-cases/rust-anything.json"), "{}\n").unwrap();
+    std::fs::write(
+        root.join("rust/tools/compare.py"),
+        "import pkg_rs\n\n\nif __name__ == '__main__':\n    print(pkg_rs.double(2))\n",
+    )
+    .unwrap();
+    let report = analyze(&root).unwrap();
+    let app = rust_anything::whole_app::whole_app(&root, &report);
+    let units: Vec<&str> = report.units.iter().map(|u| u.id.as_str()).collect();
+    assert_eq!(units, ["pkg/"], "{units:?}");
+    assert!(
+        app.entry_points
+            .iter()
+            .all(|e| !e.path.starts_with("rust/")),
+        "{:?}",
+        app.entry_points
+    );
+    assert!(
+        app.dependencies.iter().all(|d| d.name != "pkg_rs"),
+        "{:?}",
+        app.dependencies
+    );
+    // A project's own `rust/` folder, without rust-anything's state in it, is still read.
+    std::fs::remove_file(root.join("rust/app-cases/rust-anything.json")).unwrap();
+    let report = analyze(&root).unwrap();
+    std::fs::remove_dir_all(&root).unwrap();
+    assert!(
+        report.units.iter().any(|u| u.id.starts_with("rust/")),
+        "{:?}",
+        report.units.iter().map(|u| &u.id).collect::<Vec<_>>()
+    );
 }
