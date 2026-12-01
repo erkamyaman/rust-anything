@@ -289,7 +289,12 @@ pub(crate) fn generate_cases_salted(
                 traps += 1;
             }
         }
-        for args in all {
+        for (i, mut args) in all.into_iter().enumerate() {
+            // Python callers pass ints where floats are expected, and int-ness can leak into
+            // results: every fourth case passes integral `number` arguments as ints.
+            if manifest.language == crate::lang::Lang::Python && i % 4 == 3 {
+                intify(&f.params, &mut args);
+            }
             let mut case = json!({ "fn": f.name, "module": module, "args": args });
             split_keyword_only(&f.params, &mut case);
             cases.push(case);
@@ -3451,6 +3456,23 @@ fn unknown_class(manifest: &Manifest, class: &str) -> String {
     }
 }
 
+/// Integral float arguments of `number` parameters, as ints.
+fn intify(params: &[crate::ts::exports::Param], args: &mut Value) {
+    let Some(items) = args.as_array_mut() else {
+        return;
+    };
+    for (p, v) in params.iter().zip(items.iter_mut()) {
+        if p.ts_type == "number"
+            && let Some(x) = v.as_f64()
+            && x.fract() == 0.0
+            && x.abs() < 1e15
+            && !(x == 0.0 && x.is_sign_negative())
+        {
+            *v = json!(x as i64);
+        }
+    }
+}
+
 /// Python keyword-only parameters (after `*`) are passed by name: they move from `args` into
 /// `kwargs`, and an omitted (`undefined`) one is left out.
 fn split_keyword_only(params: &[crate::ts::exports::Param], case: &mut Value) {
@@ -4684,6 +4706,55 @@ assert(round(new Uint8Array([1])) instanceof Uint8Array, 'bytes stay bytes')
             keyword_only,
             ..Default::default()
         }
+    }
+
+    fn number_params(n: usize) -> Vec<crate::ts::exports::Param> {
+        (0..n)
+            .map(|i| param(&format!("p{i}"), "number", false))
+            .collect()
+    }
+
+    #[test]
+    fn intify_turns_integral_floats_into_ints() {
+        let mut args = serde_json::json!([3.0, -4.0, 0.0, 12345.0]);
+        super::intify(&number_params(4), &mut args);
+        assert_eq!(args.to_string(), "[3,-4,0,12345]");
+    }
+
+    #[test]
+    fn intify_keeps_fractions_negative_zero_and_huge_values() {
+        let mut args = serde_json::json!([2.5, -0.0, 1e15, -1e15, 999999999999999.0]);
+        super::intify(&number_params(5), &mut args);
+        let items = args.as_array().unwrap();
+        for item in &items[..4] {
+            assert!(item.is_f64(), "{item} should stay a float");
+        }
+        assert_eq!(items[0].as_f64(), Some(2.5));
+        assert!(items[1].as_f64().unwrap().is_sign_negative());
+        assert_eq!(items[2].as_f64(), Some(1e15));
+        assert_eq!(items[3].as_f64(), Some(-1e15));
+        assert!(items[4].is_i64());
+    }
+
+    #[test]
+    fn intify_leaves_other_types_and_non_arrays_alone() {
+        let params = vec![
+            param("s", "string", false),
+            param("n", "number", false),
+            param("u", "unknown", false),
+        ];
+        let mut args = serde_json::json!([3.0, 4.0, 5.0]);
+        super::intify(&params, &mut args);
+        assert_eq!(args.to_string(), "[3.0,4,5.0]");
+        let mut extra = serde_json::json!([1.0, 2.0]);
+        super::intify(&number_params(1), &mut extra);
+        assert_eq!(extra.to_string(), "[1,2.0]");
+        let mut not_array = serde_json::json!({"a": 1.0});
+        super::intify(&number_params(1), &mut not_array);
+        assert_eq!(not_array, serde_json::json!({"a": 1.0}));
+        let mut strings = serde_json::json!(["3.0"]);
+        super::intify(&number_params(1), &mut strings);
+        assert_eq!(strings, serde_json::json!(["3.0"]));
     }
 
     #[test]

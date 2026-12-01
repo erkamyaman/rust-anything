@@ -116,14 +116,6 @@ once against the product with the check removed and see it go red.
 
 ## Recording
 
-**An int reached a Python `float` parameter and no correct port could answer.** `record` passed
-integral `number` arguments as ints in every fourth Python case, and `fuzz`/`held-out` inherit
-the rule. `sum3(a: float, ...)` then returns an int, and a PyO3 port taking `f64` returns a
-float: `expected {"ok":15}, got {"ok":{"$float":"15.0"}}` in 7 of 100 fresh cases, and a
-correct port failed `gate` (#1094). A parameter's dialect type decides what is generated: never
-narrow a `number` to an int, because the port's `f64` cannot return one. Int-ness is only
-reproducible where the port's type is an int (`int` parameters).
-
 **Capture code tripped the project's coverage threshold.** Code `record --from-tests` appends to
 the original counted against Jest's limit. Wrap anything added to user files in
 `/* c8 ignore start */` and `/* istanbul ignore next */`.

@@ -271,10 +271,10 @@ fn a_port_that_loops_on_an_unseen_input_fails_the_check_instead_of_hanging_gate(
     std::fs::remove_dir_all(&repo).unwrap();
 }
 
-/// Python's `float` is `f64` in the port, so an argument is never turned into an int to reach it:
-/// the original can then return an int and no correct port could (#1094). `tag` has a keyword-only
+/// A Python caller may pass ints to `float` parameters, and int-ness leaks into an unconverted
+/// sum, so `sum3` returns `float(...)` as a port taking `f64` does. `tag` has a keyword-only
 /// parameter, to check those cases survive the draws.
-const PY_SOURCE: &str = "def sum3(a: float, b: float, c: float) -> float:\n    return a + b + c\n\n\n\
+const PY_SOURCE: &str = "def sum3(a: float, b: float, c: float) -> float:\n    return float(a + b + c)\n\n\n\
      def tag(text: str, *, suffix: str = \"!\") -> str:\n    return text + suffix\n";
 
 const PY_CORRECT: &str = "pub fn sum3(a: f64, b: f64, c: f64) -> Result<f64, String> {\n    \

@@ -873,6 +873,21 @@ impl Signatures {
             .is_none_or(|(params, types)| call_conforms(args, params, types))
     }
 
+    /// Whether each keyword argument of a call to `name` is within the parameter of the same
+    /// name. A function or a name this does not know is not judged.
+    fn allows_kwargs(&self, name: &str, kwargs: Option<&Value>) -> bool {
+        let Some(kwargs) = kwargs.and_then(Value::as_object) else {
+            return true;
+        };
+        self.0.get(name).is_none_or(|(params, types)| {
+            kwargs.iter().all(|(key, value)| {
+                params.iter().find(|p| &p.name == key).is_none_or(|p| {
+                    call_conforms(std::slice::from_ref(value), std::slice::from_ref(p), types)
+                })
+            })
+        })
+    }
+
     /// [`Self::allows`] for a generated case; class scenarios are not judged.
     fn allows_case(&self, case: &Value) -> bool {
         match (case["fn"].as_str(), case["args"].as_array()) {
@@ -949,6 +964,7 @@ fn perturbed_cases(
                 c["args"].as_array().is_some_and(|a| {
                     (!a.is_empty() || non_empty_kwargs(c).is_some())
                         && signatures.allows(&f.name, a)
+                        && signatures.allows_kwargs(&f.name, non_empty_kwargs(c))
                 })
             })
             .map(|(_, c)| c)
@@ -1724,6 +1740,39 @@ mod tests {
             json!(["hi"]),
             "the positional argument was perturbed"
         );
+    }
+
+    #[test]
+    fn perturbed_cases_skip_a_call_whose_keyword_argument_is_outside_its_parameter() {
+        let manifest: Manifest = serde_json::from_value(json!({
+            "schema": "1",
+            "root": ".",
+            "unit": "tag.py",
+            "language": "python",
+            "kind": "pyo3",
+            "crate_name": "tag-rs",
+            "exports": [{
+                "name": "tag",
+                "file": "tag.py",
+                "line": 1,
+                "params": [
+                    { "name": "text", "ts_type": "string", "optional": false, "rest": false },
+                    { "name": "suffix", "ts_type": "string", "optional": true, "rest": false, "keyword_only": true }
+                ],
+                "returns": "string",
+                "is_async": false
+            }]
+        }))
+        .unwrap();
+        let signatures = Signatures::of(&manifest);
+        let recorded = "{\"fn\":\"tag\",\"module\":\"tag.py\",\"args\":[\"hi\"],\"kwargs\":{\"suffix\":5},\"ok\":null}\n";
+        let generated =
+            perturbed_cases(recorded, &manifest, &signatures, 1, 7, &mut HashSet::new());
+        assert!(generated.is_empty(), "{generated:?}");
+        let fitting = recorded.replace("\"suffix\":5", "\"suffix\":\"!\"");
+        let generated =
+            perturbed_cases(&fitting, &manifest, &signatures, 1, 7, &mut HashSet::new());
+        assert_eq!(generated.len(), 1, "{generated:?}");
     }
 
     #[test]
