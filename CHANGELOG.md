@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- `gate`'s `runtime` check judges a path dependency's `include_str!` and `#[path]` against that
+  dependency's own crate: a library the port moved into after a hand lift (`core-lib = { path =
+  "../core/lib" }`) can keep `#[path = "port/doors.rs"] mod doors;` and include its own
+  `sum.wgsl`, which failed as "outside the crate" before. The dependency still may not reach
+  outside its crate, include the recording or a file in the original's language, and one whose
+  folder holds the bridged crate or the original unit is judged against the bridged crate as
+  before (#1158).
 - `gate`'s `held-out` check runs for Python PyO3 ports, not only TypeScript/JavaScript napi
   ones: a Python port that matches every recorded case and differs on other inputs now fails
   `gate`, and `selftest` catches its two Python rows that only `fuzz` used to find (#1094).

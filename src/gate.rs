@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::bridge::Manifest;
 use crate::harness::{self, CASES, DiffOptions};
+use crate::walk::Canonical;
 
 #[derive(Debug, Serialize)]
 pub struct Check {
@@ -1695,7 +1696,7 @@ fn static_checks(
 ) {
     checks.extend(size_check(crate_dir, manifest));
     checks.extend(literals_check(crate_dir, manifest));
-    checks.push(runtime_check(crate_dir));
+    checks.push(runtime_check(crate_dir, manifest));
     checks.push(spawns_check(crate_dir, manifest));
     checks.push(tests_check(crate_dir));
     let mut error_paths = crate::error_paths::checks(crate_dir, manifest);
@@ -1766,7 +1767,7 @@ pub fn enable_preflight(crate_dir: &Path, manifest: &Manifest, whole: bool) -> P
     }
     for check in [
         literals_check(crate_dir, manifest),
-        Some(runtime_check(crate_dir)),
+        Some(runtime_check(crate_dir, manifest)),
         Some(panics_check(crate_dir, manifest)),
     ]
     .into_iter()
@@ -2285,10 +2286,14 @@ fn lexical(path: &Path) -> PathBuf {
 
 /// What a source file does at run time that has no place in a port: runs a program, loads a
 /// library, includes a file from outside the crate or one that holds the recording, or looks up
-/// where its crate lives. `Err` findings fail the gate; `warnings` are in test code only.
+/// where its crate lives. A file of a path dependency also reaches into `dep_root`, its own crate,
+/// and may not include the original's source (`original` are its extensions). `Err` findings fail
+/// the gate; `warnings` are in test code only.
 fn runtime_findings(
     file: &Path,
     crate_dir: &Path,
+    dep_root: Option<&Path>,
+    original: &[&str],
     scan: &Scan,
     recorded: Option<&Recorded>,
 ) -> Vec<String> {
@@ -2332,6 +2337,9 @@ fn runtime_findings(
         scan.strings.get(n).map(|(_, s)| s)
     };
     let dir = file.parent().unwrap_or(crate_dir);
+    let inside = |target: &Path| {
+        target.starts_with(lexical(crate_dir)) || dep_root.is_some_and(|d| target.starts_with(d))
+    };
     if let Ok(re) = regex::Regex::new(r"\b(include_str|include_bytes|include)\s*!\s*\(") {
         for m in re.captures_iter(&scan.code) {
             let whole = m.get(0).map_or(0, |w| w.end());
@@ -2345,10 +2353,17 @@ fn runtime_findings(
                 continue;
             };
             let target = lexical(&dir.join(arg));
-            let inside = target.starts_with(lexical(crate_dir));
-            if !inside {
+            if !inside(&target) {
                 found.push(format!(
                     "{} includes `{arg}`, a file outside the crate",
+                    at(line)
+                ));
+            } else if target
+                .extension()
+                .is_some_and(|e| original.contains(&e.to_string_lossy().as_ref()))
+            {
+                found.push(format!(
+                    "{} includes `{arg}`, source in the original's language",
                     at(line)
                 ));
             } else if RECORDING_FILES.iter().any(|f| arg.ends_with(f)) || arg.ends_with(".jsonl") {
@@ -2372,14 +2387,13 @@ fn runtime_findings(
     }
     if let Ok(re) = regex::Regex::new(r"#\s*\[\s*path\s*=\s*") {
         for m in re.find_iter(&scan.code) {
-            if let Some(arg) = literal_after(m.end()) {
-                let target = lexical(&dir.join(arg));
-                if !target.starts_with(lexical(crate_dir)) {
-                    found.push(format!(
-                        "{} takes a module from `{arg}`, outside the crate",
-                        at(line_of(m.end()))
-                    ));
-                }
+            if let Some(arg) = literal_after(m.end())
+                && !inside(&lexical(&dir.join(arg)))
+            {
+                found.push(format!(
+                    "{} takes a module from `{arg}`, outside the crate",
+                    at(line_of(m.end()))
+                ));
             }
         }
     }
@@ -2470,19 +2484,30 @@ fn cargo_findings(crate_dir: &Path) -> (Vec<String>, Vec<String>, Vec<PathBuf>) 
 
 /// The port runs no program, loads no library and includes nothing from outside its crate or from
 /// the recording; a build script, an extra build dependency and a procedural macro are the
-/// bridge's own or absent. Path dependencies are read the same way. In test code the same things
-/// only warn.
-pub fn runtime_check(crate_dir: &Path) -> Check {
+/// bridge's own or absent. Path dependencies are read the same way, each from its own crate
+/// unless that crate holds the bridged one or the original unit; none of them may include the
+/// original's source. In test code the same things only warn.
+pub fn runtime_check(crate_dir: &Path, manifest: &Manifest) -> Check {
     let recorded = recorded_values(crate_dir);
     let (mut found, mut notes, deps) = cargo_findings(crate_dir);
-    let mut files = walk_rs(crate_dir);
+    let real = |p: &Path| p.canonical().unwrap_or_else(|_| lexical(p));
+    let (bridged, unit) = (real(crate_dir), real(&manifest.root.join(&manifest.unit)));
+    let mut files: Vec<(PathBuf, bool, Option<PathBuf>)> = walk_rs(crate_dir)
+        .into_iter()
+        .map(|f| (f, false, None))
+        .collect();
     let mut seen_deps = BTreeSet::new();
     let mut queue = deps;
     while let Some(dep) = queue.pop() {
         if !seen_deps.insert(dep.clone()) || seen_deps.len() > 20 {
             continue;
         }
-        files.extend(walk_rs(&dep.join("src")));
+        let own = !bridged.starts_with(real(&dep)) && !unit.starts_with(real(&dep));
+        files.extend(
+            walk_rs(&dep.join("src"))
+                .into_iter()
+                .map(|f| (f, true, own.then(|| dep.clone()))),
+        );
         if dep.join("build.rs").exists() {
             found.push(format!(
                 "path dependency {} has a build.rs: a build script runs code at build time",
@@ -2491,7 +2516,7 @@ pub fn runtime_check(crate_dir: &Path) -> Check {
         }
     }
     let mut tests_only = 0usize;
-    for file in files {
+    for (file, in_dep, dep_root) in files {
         let Ok(text) = std::fs::read_to_string(&file) else {
             continue;
         };
@@ -2504,7 +2529,19 @@ pub fn runtime_check(crate_dir: &Path) -> Check {
                 Some("tests" | "benches" | "examples")
             );
         let scan = scan_rust(&text, true);
-        let all = runtime_findings(&file, crate_dir, &scan, recorded.as_ref());
+        let original = if in_dep {
+            manifest.language.extensions()
+        } else {
+            &[]
+        };
+        let all = runtime_findings(
+            &file,
+            crate_dir,
+            dep_root.as_deref(),
+            original,
+            &scan,
+            recorded.as_ref(),
+        );
         if is_test_file {
             tests_only += all.len();
         } else {
@@ -3902,7 +3939,7 @@ mod guard_tests {
 
     #[test]
     fn an_included_table_of_recorded_numbers_fails_the_runtime_check() {
-        let (dir, _) = crate_with("guard-include-numbers", "7.123456");
+        let (dir, m) = crate_with("guard-include-numbers", "7.123456");
         let cases = "{\"fn\":\"f\",\"args\":[1],\"ok\":7.123456}\n\
                      {\"fn\":\"f\",\"args\":[2],\"ok\":14.246912}\n\
                      {\"fn\":\"f\",\"args\":[3],\"ok\":21.370368}\n";
@@ -3917,7 +3954,7 @@ mod guard_tests {
             "static T: &str = include_str!(\"answers.txt\");\npub fn f(x: f64) -> f64 { T.len() as f64 * x }\n",
         )
         .unwrap();
-        let c = runtime_check(&dir);
+        let c = runtime_check(&dir, &m);
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(
             !c.passed && c.detail.contains("holds 3 recorded values"),
@@ -4082,13 +4119,13 @@ mod guard_tests {
 
     #[test]
     fn the_port_may_not_run_the_original_or_include_its_recording() {
-        let (dir, _) = crate_with(
+        let (dir, m) = crate_with(
             "guard-runtime",
             "[\"hello world one\",\"hello world two\",\"hello world three\"]",
         );
         let check = |port: &str| {
             std::fs::write(dir.join("src/port.rs"), port).unwrap();
-            runtime_check(&dir)
+            runtime_check(&dir, &m)
         };
         assert!(check("pub fn f() -> u8 { 1 }\n").passed);
         for (what, port) in [
@@ -4143,7 +4180,7 @@ mod guard_tests {
 
     #[test]
     fn a_build_script_a_proc_macro_and_extra_build_dependencies_are_the_bridges_or_absent() {
-        let (dir, _) = crate_with("guard-cargo", "[1]");
+        let (dir, m) = crate_with("guard-cargo", "[1]");
         std::fs::write(dir.join("src/port.rs"), "pub fn f() {}\n").unwrap();
         std::fs::write(
             dir.join("Cargo.toml"),
@@ -4155,14 +4192,14 @@ mod guard_tests {
             "fn main() {\n    napi_build::setup();\n}\n",
         )
         .unwrap();
-        assert!(runtime_check(&dir).passed);
+        assert!(runtime_check(&dir, &m).passed);
         std::fs::write(
             dir.join("build.rs"),
             "fn main() {\n    napi_build::setup();\n    std::fs::write(\"src/t.rs\", \"x\").ok();\n}\n",
         )
         .unwrap();
         assert!(
-            !runtime_check(&dir).passed,
+            !runtime_check(&dir, &m).passed,
             "a build.rs that is not bridge's"
         );
         std::fs::remove_file(dir.join("build.rs")).unwrap();
@@ -4171,7 +4208,7 @@ mod guard_tests {
             "[package]\nname = \"demo\"\n[lib]\nproc-macro = true\n[build-dependencies]\ncc = \"1\"\n",
         )
         .unwrap();
-        let c = runtime_check(&dir);
+        let c = runtime_check(&dir, &m);
         assert!(
             !c.passed && c.detail.contains("procedural macro") && c.detail.contains("`cc`"),
             "{c:?}"
@@ -4188,9 +4225,133 @@ mod guard_tests {
             "[package]\nname = \"demo\"\n[dependencies]\ndep = { path = \"dep\" }\n",
         )
         .unwrap();
-        let c = runtime_check(&dir);
+        let c = runtime_check(&dir, &m);
         assert!(!c.passed && c.detail.contains("dep/src/lib.rs"), "{c:?}");
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A repository with the original `lib.ts` at its root, the bridged crate `rust/unit-rs` that
+    /// re-exports the library crate `rust/core/lib` it depends on by path, as after a hand lift.
+    fn bridge_over_library(tag: &str) -> (PathBuf, PathBuf, PathBuf, Manifest) {
+        let (repo, m) = crate_with(
+            tag,
+            "[\"hello world one\",\"hello world two\",\"hello world three\"]",
+        );
+        let krate = repo.join("rust/unit-rs");
+        let lib = repo.join("rust/core/lib");
+        std::fs::create_dir_all(krate.join("src")).unwrap();
+        std::fs::create_dir_all(lib.join("src/port")).unwrap();
+        std::fs::copy(repo.join(CASES), krate.join(CASES)).unwrap();
+        std::fs::write(krate.join("src/port.rs"), "pub use core_lib::frame;\n").unwrap();
+        std::fs::write(
+            krate.join("Cargo.toml"),
+            "[package]\nname = \"unit-rs\"\n[dependencies]\ncore-lib = { path = \"../core/lib\" }\n",
+        )
+        .unwrap();
+        std::fs::write(lib.join("Cargo.toml"), "[package]\nname = \"core-lib\"\n").unwrap();
+        (repo, krate, lib, m)
+    }
+
+    #[test]
+    fn a_path_module_of_a_path_dependency_is_found_from_the_file_that_declares_it() {
+        let (repo, krate, lib, m) = bridge_over_library("guard-dep-path-mod");
+        std::fs::write(lib.join("src/port/doors.rs"), "pub fn open() {}\n").unwrap();
+        let check = |lib_rs: &str| {
+            std::fs::write(lib.join("src/lib.rs"), lib_rs).unwrap();
+            runtime_check(&krate, &m)
+        };
+        let c = check("#[path = \"port/doors.rs\"]\nmod doors;\npub fn frame() {}\n");
+        assert!(c.passed, "{c:?}");
+        std::fs::write(repo.join("stray.rs"), "pub fn open() {}\n").unwrap();
+        let c = check("#[path = \"../../../stray.rs\"]\nmod doors;\npub fn frame() {}\n");
+        assert!(
+            !c.passed && c.detail.contains("takes a module from `../../../stray.rs`"),
+            "{c:?}"
+        );
+        std::fs::remove_dir_all(repo).unwrap();
+    }
+
+    #[test]
+    fn an_include_inside_a_path_dependency_is_judged_from_that_crate_not_the_bridged_one() {
+        let (repo, krate, lib, m) = bridge_over_library("guard-dep-include");
+        std::fs::write(lib.join("src/lib.rs"), "pub mod gpu;\npub fn frame() {}\n").unwrap();
+        std::fs::write(lib.join("src/sum.wgsl"), "@compute fn main() {}\n").unwrap();
+        let check = |gpu: &str| {
+            std::fs::write(lib.join("src/gpu.rs"), gpu).unwrap();
+            runtime_check(&krate, &m)
+        };
+        let c = check("pub static SUM: &str = include_str!(\"sum.wgsl\");\n");
+        assert!(c.passed, "{c:?}");
+        for (what, gpu) in [
+            (
+                "the original, outside the library",
+                "pub static O: &str = include_str!(\"../../../../lib.ts\");\n",
+            ),
+            (
+                "the recording in the bridged crate",
+                "pub static O: &str = include_str!(\"../../../unit-rs/cases.jsonl\");\n",
+            ),
+            (
+                "a program started from the library",
+                "pub fn f() { let _ = std::process::Command::new(\"node\"); }\n",
+            ),
+        ] {
+            let c = check(gpu);
+            assert!(!c.passed, "{what}: {c:?}");
+        }
+        std::fs::write(
+            lib.join("src/table.txt"),
+            "hello world one\nhello world two\nhello world three\n",
+        )
+        .unwrap();
+        let c = check("pub static T: &str = include_str!(\"table.txt\");\n");
+        assert!(
+            !c.passed && c.detail.contains("holds 3 recorded values"),
+            "{c:?}"
+        );
+        std::fs::write(
+            lib.join("src/copy.ts"),
+            "export const f = (x: number) => x\n",
+        )
+        .unwrap();
+        let c = check("pub static O: &str = include_str!(\"copy.ts\");\n");
+        assert!(
+            !c.passed && c.detail.contains("source in the original's language"),
+            "{c:?}"
+        );
+        std::fs::write(lib.join("src/gpu.rs"), "pub fn g() {}\n").unwrap();
+        std::fs::write(repo.join("data.txt"), "just a table of unicode ranges\n").unwrap();
+        let mut wrapped = m.clone();
+        wrapped.unit = "rust/core/lib/lib.ts".into();
+        std::fs::copy(repo.join("lib.ts"), lib.join("lib.ts")).unwrap();
+        std::fs::write(
+            lib.join("src/lib.rs"),
+            "pub static D: &str = include_str!(\"../data.txt\");\n",
+        )
+        .unwrap();
+        std::fs::write(lib.join("data.txt"), "just a table of unicode ranges\n").unwrap();
+        assert!(runtime_check(&krate, &m).passed);
+        let c = runtime_check(&krate, &wrapped);
+        assert!(
+            !c.passed && c.detail.contains("a file outside the crate"),
+            "a library that holds the original: {c:?}"
+        );
+        std::fs::write(
+            krate.join("Cargo.toml"),
+            "[package]\nname = \"unit-rs\"\n[dependencies]\nwhole = { path = \"../..\" }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            repo.join("src/lib.rs"),
+            "pub static D: &str = include_str!(\"../data.txt\");\n",
+        )
+        .unwrap();
+        let c = runtime_check(&krate, &m);
+        assert!(
+            !c.passed && c.detail.contains("a file outside the crate"),
+            "a dependency that holds the bridged crate: {c:?}"
+        );
+        std::fs::remove_dir_all(repo).unwrap();
     }
 
     fn panics(port: &str, failing: &[&str]) -> (Vec<PanicSite>, usize, usize) {
