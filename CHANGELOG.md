@@ -9,6 +9,8 @@
   outside its crate, include the recording or a file in the original's language, and one whose
   folder holds the bridged crate or the original unit is judged against the bridged crate as
   before (#1158).
+- `setup` installs `new-app.md`, which `SKILL.md` links to for a new CLI app, and the MCP server serves it as
+  `skill://rust-anything/new-app.md`. A test now checks that every file of the skill folder is installed (#1153).
 - `gate`'s `held-out` check runs for Python PyO3 ports, not only TypeScript/JavaScript napi
   ones: a Python port that matches every recorded case and differs on other inputs now fails
   `gate`, and `selftest` catches its two Python rows that only `fuzz` used to find (#1094).
