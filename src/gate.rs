@@ -2187,10 +2187,18 @@ fn held_out_check(
         )
     };
     if failed == 0 && outcome.missing.is_empty() {
-        return skipped(format!(
-            "{} fresh and {} perturbed inputs match the original{explained} (seed {}, {secs:.1}s){left_out}",
-            outcome.fresh, outcome.perturbed, outcome.seed
-        ));
+        let matched = total - outcome.accepted.min(total);
+        return skipped(if outcome.accepted == 0 {
+            format!(
+                "{} fresh and {} perturbed inputs match the original (seed {}, {secs:.1}s){left_out}",
+                outcome.fresh, outcome.perturbed, outcome.seed
+            )
+        } else {
+            format!(
+                "{} fresh and {} perturbed inputs, {matched} match the original{explained} (seed {}, {secs:.1}s){left_out}",
+                outcome.fresh, outcome.perturbed, outcome.seed
+            )
+        });
     }
     let show = |m: &serde_json::Value| {
         let args = m["args"]

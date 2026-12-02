@@ -547,9 +547,43 @@ fn an_int_beyond_i64_entry_keeps_held_out_draws_that_overflow_from_failing_gate(
     let checks = gate_seeded(&dir, 50, Some(SEED));
     let (passed, detail) = check(&checks, "held-out").unwrap_or_else(|| panic!("{checks:?}"));
     assert!(passed, "{detail}");
+    let accepted: usize = detail
+        .split(" accepted as known differences")
+        .next()
+        .and_then(|head| head.rsplit(", ").next())
+        .and_then(|n| n.parse().ok())
+        .unwrap_or_else(|| panic!("the line says how many were accepted: {detail}"));
+    let counted = |after: &str, before: &str| -> usize {
+        let tail = detail
+            .split(after)
+            .nth(1)
+            .unwrap_or_else(|| panic!("{detail}"));
+        tail.split(before)
+            .next()
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap_or_else(|_| panic!("{detail}"))
+    };
+    let (fresh, perturbed) = (
+        detail
+            .split(" fresh")
+            .next()
+            .unwrap()
+            .parse::<usize>()
+            .unwrap(),
+        counted(" fresh and ", " perturbed"),
+    );
+    let matched = counted("perturbed inputs, ", " match the original");
+    assert!(accepted > 0, "{detail}");
+    assert_eq!(
+        matched + accepted,
+        fresh + perturbed,
+        "accepted inputs are not matches: {detail}"
+    );
     assert!(
         detail.contains("accepted as known differences in known-diffs.jsonl"),
-        "the line says how many were accepted: {detail}"
+        "{detail}"
     );
     assert_eq!(std::fs::read(dir.join(harness::CASES)).unwrap(), before);
     std::fs::remove_dir_all(&repo).unwrap();

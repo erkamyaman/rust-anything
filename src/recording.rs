@@ -1020,12 +1020,26 @@ fn holds_int_beyond_i64(v: &Value) -> bool {
     }
 }
 
+/// The keys the Python harness adds next to `ok`/`error` for a call's effects on its arguments and
+/// output. They are not the call's result, so an int in them does not excuse a mismatch.
+const EFFECT_KEYS: [&str; 3] = ["args_after", "kwargs_after", "stdout"];
+
+fn result_holds_int_beyond_i64(expected: &Value) -> bool {
+    match expected {
+        Value::Array(calls) => calls.iter().any(result_holds_int_beyond_i64),
+        Value::Object(o) if !o.contains_key("$int") => o
+            .iter()
+            .any(|(k, v)| !EFFECT_KEYS.contains(&k.as_str()) && holds_int_beyond_i64(v)),
+        other => holds_int_beyond_i64(other),
+    }
+}
+
 fn explains(entry: &Value, mismatch: &Value) -> bool {
     if entry["fn"] != mismatch["fn"] {
         return false;
     }
     if entry.get("when").is_some() {
-        return holds_int_beyond_i64(&mismatch["expected"]);
+        return result_holds_int_beyond_i64(&mismatch["expected"]);
     }
     entry["args"] == mismatch["args"] && entry["actual"] == mismatch["actual"]
 }
@@ -1033,8 +1047,8 @@ fn explains(entry: &Value, mismatch: &Value) -> bool {
 /// Counts the mismatches a known-diffs entry explains as passed (in `accepted`), and records the
 /// entries no mismatch matched (in `stale_known`). A mismatch is explained only when the port
 /// gives exactly the entry's `actual`: a different wrong result still fails. An entry with `when`
-/// explains every mismatch of its function, whatever the arguments, whose expected result holds an
-/// int beyond `i64`; one whose expected result fits still fails. `accepted` counts
+/// explains every mismatch of its function, whatever the arguments, whose expected result (the
+/// `ok`/`error` part, not `args_after`, `kwargs_after` or `stdout`) holds an int beyond `i64`; one whose expected result fits still fails. `accepted` counts
 /// cases, not entries: one entry explains every recorded copy of its case, and every entry that
 /// matches a mismatch is in use.
 pub fn apply_known(mut outcome: DiffOutcome, entries: &[Value]) -> DiffOutcome {
@@ -1222,6 +1236,10 @@ mod tests {
             beyond("9223372036854775848"),
             json!({"ok": beyond("9223372036854775848")}),
             json!({"ok": [1, {"n": beyond("-9223372036854775809")}]}),
+            json!({"error": beyond("9223372036854775848")}),
+            json!({"ok": beyond("9223372036854775848"), "args_after": [1]}),
+            json!({"ok": {"stdout": beyond("9223372036854775848")}}),
+            json!([{"ok": true}, {"ok": beyond("9223372036854775848")}]),
         ] {
             let out = apply_known(
                 outcome(vec![mismatch(expected.clone())]),
@@ -1241,6 +1259,10 @@ mod tests {
             json!({"ok": beyond("-9223372036854775808")}),
             json!({"ok": "9223372036854775848"}),
             json!({"ok": {"$int": "9223372036854775848", "other": 1}}),
+            json!({"ok": 5, "args_after": [beyond("9223372036854775848")]}),
+            json!({"ok": 5, "kwargs_after": {"n": beyond("9223372036854775848")}}),
+            json!({"ok": 5, "stdout": beyond("9223372036854775848")}),
+            json!([{"ok": true}, {"ok": 5}]),
         ] {
             let out = apply_known(
                 outcome(vec![mismatch(expected.clone())]),
