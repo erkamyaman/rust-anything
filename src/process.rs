@@ -337,14 +337,8 @@ impl Drain {
         self.thread.is_finished()
     }
 
-    /// Everything, once the stream ended. A stream kept open after the process exits gets a
-    /// short grace period, then shutdown wakes the reader instead of blocking here forever.
-    pub(crate) fn finish(mut self) -> Vec<u8> {
-        let until = Instant::now() + Duration::from_millis(500);
-        while !self.thread.is_finished() && Instant::now() < until {
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        self._stop.stop();
+    /// Everything, once the stream ended.
+    pub(crate) fn finish(self) -> Vec<u8> {
         let _ = self.thread.join();
         Self::last(&self.kept, self.cap)
     }
@@ -741,12 +735,10 @@ mod tests {
         {
             return;
         }
-        let pid_file = std::env::temp_dir().join(format!(
-            "ra-drain-descendant-{}-{:?}",
-            std::process::id(),
-            std::thread::current().id()
-        ));
-        let _ = std::fs::remove_file(&pid_file);
+        let dir = crate::app::temp_dir("drain-descendant").unwrap();
+        std::fs::set_permissions(&dir, std::os::unix::fs::PermissionsExt::from_mode(0o700))
+            .unwrap();
+        let pid_file = dir.join("pid");
         let (reader, writer) = std::io::pipe().unwrap();
         let mut cmd = Command::new("sh");
         cmd.args([
@@ -766,10 +758,10 @@ mod tests {
             .parse()
             .unwrap();
         let _reap = KillOnDrop(pid);
-        let _ = std::fs::remove_file(&pid_file);
 
         struct ObservedPipe {
             reader: std::io::PipeReader,
+            waiting: std::sync::Arc<std::sync::atomic::AtomicBool>,
             dropped: std::sync::Arc<std::sync::atomic::AtomicBool>,
         }
         impl std::io::Read for ObservedPipe {
@@ -790,6 +782,8 @@ mod tests {
                 &self,
                 wake: &drain_io::unix::Waiter,
             ) -> Option<rustix::io::Result<drain_io::unix::Readiness>> {
+                self.waiting
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
                 self.reader.poll_readiness(wake)
             }
         }
@@ -799,15 +793,21 @@ mod tests {
                     .store(true, std::sync::atomic::Ordering::Relaxed);
             }
         }
+        let waiting = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let dropped = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let drain = Drain::start(
             Some(ObservedPipe {
                 reader,
+                waiting: waiting.clone(),
                 dropped: dropped.clone(),
             }),
             usize::MAX,
         );
-        std::thread::sleep(Duration::from_millis(50));
+        let until = Instant::now() + Duration::from_secs(3);
+        while !waiting.load(std::sync::atomic::Ordering::Relaxed) && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(waiting.load(std::sync::atomic::Ordering::Relaxed));
         assert!(!drain.is_finished());
         drop(drain);
         let until = Instant::now() + Duration::from_secs(3);
@@ -815,6 +815,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         assert!(dropped.load(std::sync::atomic::Ordering::Relaxed));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
