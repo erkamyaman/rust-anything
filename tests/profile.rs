@@ -328,3 +328,70 @@ public class Main {
             )
         });
 }
+
+#[test]
+fn profile_and_go_help_only_list_the_five_profiled_languages() {
+    let bin = env!("CARGO_BIN_EXE_rust-anything");
+    for sub in ["profile", "go"] {
+        let out = std::process::Command::new(bin)
+            .args([sub, "--help"])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{sub} --help failed");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        for lang in ["ts", "python", "go", "java", "ruby"] {
+            assert!(
+                stdout.contains(lang),
+                "{sub} --help missing `{lang}`:\n{stdout}"
+            );
+        }
+        for lang in ["csharp", "php", "kotlin", "powershell", "swift"] {
+            assert!(
+                !stdout.contains(lang),
+                "{sub} --help should not list `{lang}`:\n{stdout}"
+            );
+        }
+    }
+}
+
+#[test]
+fn go_names_itself_when_the_language_is_not_profiled() {
+    let tmp = TempDir::new("go-unsupported-swift");
+    std::fs::write(
+        tmp.path().join("Package.swift"),
+        "// swift-tools-version:5.9\n",
+    )
+    .unwrap();
+    std::fs::write(tmp.path().join("main.swift"), "print(1)\n").unwrap();
+
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_rust-anything"))
+        .args(["go", "--root"])
+        .arg(tmp.path())
+        .args(["--", "swift", "main.swift"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("`go` does not run Swift workloads yet"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("`profile` does not run"), "{stderr}");
+}
+
+#[test]
+fn profile_lang_php_still_names_the_profiler_to_use() {
+    let tmp = TempDir::new("profile-lang-php");
+    let out = Command::new(env!("CARGO_BIN_EXE_rust-anything"))
+        .arg("profile")
+        .arg(tmp.path())
+        .args(["--lang", "php", "--", "php", "x.php"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("`profile` does not run PHP workloads yet; use SPX"),
+        "{stderr}"
+    );
+}

@@ -327,8 +327,9 @@ enum Cmd {
         /// Print the machine-readable report as JSON.
         #[arg(long)]
         json: bool,
-        /// Source language; detected from the repository when omitted.
-        #[arg(long, value_enum)]
+        /// Source language: ts, python, go, java or ruby; detected from the repository when
+        /// omitted. Any other language stops with the profiler to use instead.
+        #[arg(long, value_enum, hide_possible_values = true)]
         lang: Option<rust_anything::lang::Lang>,
         /// The workload, after `--`.
         #[arg(last = true, required = true)]
@@ -351,8 +352,9 @@ enum Cmd {
         /// Port this function instead of the profile's pick.
         #[arg(long)]
         function: Option<String>,
-        /// Source language; detected from the repository when omitted.
-        #[arg(long, value_enum)]
+        /// Source language: ts, python, go, java or ruby; detected from the repository when
+        /// omitted. Any other language stops with the profiler to use instead.
+        #[arg(long, value_enum, hide_possible_values = true)]
         lang: Option<rust_anything::lang::Lang>,
         /// Generated cases per function, on top of the calls the workload makes.
         #[arg(long, default_value_t = 200)]

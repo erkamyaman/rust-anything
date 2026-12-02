@@ -7,6 +7,9 @@
   saved any tolerance below 1, so a recording made with `0.5` let `app replay` pass a build
   whose numbers were a third off. A recording that already holds a large tolerance still loads
   (#1213 by @og-orca).
+- `profile --help` and `go --help` list only the languages they run (`ts`, `python`, `go`, `java`,
+  `ruby`) for `--lang`, not all eleven. `--lang php` and the other five still stop with the profiler
+  to use instead, and `go` names itself in that message, not `profile` (#1216 by @bala-zx).
 - The MCP `prompts/list` description of `port_unit`'s `language` argument now names every
   language file the skill ships (Swift was missing), and `prompts/get` with a misspelled prompt
   name says so and lists the two prompts, instead of reporting a missing `path` argument first
