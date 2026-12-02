@@ -32,7 +32,7 @@
   output held a `[..]` to `app replay`, including a timestamp, a uuid, two-run noise and a match
   that stayed inside one line, so on a CLI that prints a time per command most of the recording
   left `cargo test`. A recording made before this keeps no list and skips every case with a `[..]`
-  as it did, and the "replay in CI" note says so until you record again (#1168).
+  as it did, and the "replay in CI" note says so until you record again (#1212 by @og-orca).
 - A `known-diffs.jsonl` entry can cover a class of inputs, not one argument list:
   `{"fn": "add", "when": "int-beyond-i64", "reason": "..."}` explains every mismatch of `add`
   whose original result holds a Python int outside `i64` (a `{"$int": "..."}` that does not fit),
