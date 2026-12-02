@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The MCP `prompts/list` description of `port_unit`'s `language` argument now names every
+  language file the skill ships (Swift was missing), and `prompts/get` with a misspelled prompt
+  name says so and lists the two prompts, instead of reporting a missing `path` argument first
+  (#1210).
 - `gate` no longer calls a `known-diffs.jsonl` entry unused when only its `held-out` draws need
   it. An `int-beyond-i64` entry for a function whose recording holds no overflowing int failed
   `known diffs` ("no longer differs: remove"), and removing it failed `held-out`; an entry that
