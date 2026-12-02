@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- `record --messages` holds a unit's errors to their message as well as their class: saved with
+  the crate (`rust-anything.json`, and `recorded-from.json`, so turning it off by hand fails the
+  recording), and `diff` and `gate` follow it in every driver (TS/JS, Python, Java and Kotlin,
+  Ruby, PHP, C#, PowerShell, and `--batch` index checks). Off by default; then, when the
+  recording holds errors, the verdict says `error messages not compared: N recorded errors
+  checked by class only`, and `comparison` in `--json` carries `messages` and
+  `unchecked_messages`. `--no-messages` saves the opposite; also a `messages` parameter of the
+  MCP `record` tool. Before, a port that threw the right class with the wrong message passed
+  (#1073).
 - `gate`'s `held-out` check runs for Python PyO3 ports, not only TypeScript/JavaScript napi
   ones: a Python port that matches every recorded case and differs on other inputs now fails
   `gate`, and `selftest` catches its two Python rows that only `fuzz` used to find (#1094).

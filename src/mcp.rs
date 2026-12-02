@@ -735,6 +735,7 @@ fn tool_schemas() -> Value {
                 "float_tolerance": { "type": "number", "description": "Numeric code: floats match when they differ by at most this times the larger magnitude (absolute below 1), e.g. 1e-9. Saved with the crate for diff and gate; 0 removes it. Above 1e-6 needs allow_large_tolerance: it forgives differences that are not rounding." },
                 "allow_large_tolerance": { "type": "boolean", "description": "Allow a float_tolerance above 1e-6." },
                 "ignore_key_order": { "type": "boolean", "description": "Compare objects regardless of key order, now and in every later diff, gate, enable and report; false saves the opposite." },
+                "messages": { "type": "boolean", "description": "Compare error messages as well as error classes, now and in every later diff and gate. Off by default: a thrown error matches on its class only. false saves the opposite." },
                 "node_args": { "type": "array", "items": { "type": "string" }, "description": "Extra arguments for node, e.g. [\"--import=tsx\"]." },
                 "test_command": { "type": "array", "items": { "type": "string" }, "description": "TS/JS or Python: also record every call the original's own test suite makes to the unit's functions, e.g. [\"npx\", \"jest\"] or [\"pytest\"]. Runs in the original's folder." },
                 "profile": { "type": "string", "enum": ["host", "android"], "description": "Record on this machine (default) or on a connected Android device (JVM crates)." },
@@ -1242,6 +1243,7 @@ fn call(name: &str, args: &Value) -> Result<Value> {
                 .map(|t| crate::tolerance::check_bounded(t, allow_large))
                 .transpose()?;
             let ignore_key_order = opt_bool(args, "ignore_key_order")?;
+            let messages = opt_bool(args, "messages")?;
             let pin_clock = opt_bool(args, "pin_clock")?;
             let sandbox = opt_bool(args, "sandbox")?.unwrap_or(false);
             let allow_dropped = opt_usize(args, "allow_dropped")?.unwrap_or(0);
@@ -1289,6 +1291,11 @@ fn call(name: &str, args: &Value) -> Result<Value> {
                 if let Some(on) = ignore_key_order {
                     let mut manifest = bridge::Manifest::load(&crate_dir)?;
                     manifest.ignore_key_order = on;
+                    manifest.save(&crate_dir)?;
+                }
+                if let Some(on) = messages {
+                    let mut manifest = bridge::Manifest::load(&crate_dir)?;
+                    manifest.messages = on;
                     manifest.save(&crate_dir)?;
                 }
                 let helper = match pin_clock {
@@ -1435,6 +1442,9 @@ fn call(name: &str, args: &Value) -> Result<Value> {
             let mut value = serde_json::to_value(d)?;
             value["comparison"] = serde_json::to_value(&comparison)?;
             value["comparison_line"] = json!(comparison.line());
+            if let Some(line) = comparison.messages_line() {
+                value["messages_line"] = json!(line);
+            }
             value["recording"] = serde_json::to_value(&verified)?;
             value
         }
@@ -3058,6 +3068,10 @@ mod tests {
             (
                 "record",
                 json!({ "crate": ".", "pin_clock": 1, "test_command": ["nonexistent"] }),
+            ),
+            (
+                "record",
+                json!({ "crate": ".", "messages": "true", "test_command": ["nonexistent"] }),
             ),
             ("diff", json!({ "crate": ".", "ignore_key_order": "false" })),
             ("package", json!({ "crate": ".", "dry_run": "true" })),

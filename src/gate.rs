@@ -1542,6 +1542,9 @@ pub fn text(outcome: &GateOutcome) -> String {
     use std::fmt::Write as _;
     let mut out = String::new();
     let _ = writeln!(out, "{}", outcome.comparison.line());
+    if let Some(line) = outcome.comparison.messages_line() {
+        let _ = writeln!(out, "{line}");
+    }
     for note in &outcome.notes {
         let _ = writeln!(out, "note: {note}");
     }
@@ -3783,6 +3786,33 @@ mod tests {
             );
         }
         assert!(text.contains("Gate passed."));
+    }
+
+    #[test]
+    fn text_says_when_error_messages_were_not_compared() {
+        let outcome = |unchecked_messages| GateOutcome {
+            passed: true,
+            cases: None,
+            stamp: crate::state::Stamp::default(),
+            failed: Vec::new(),
+            behavior: None,
+            checks: Vec::new(),
+            comparison: crate::recording::Loosening {
+                unchecked_messages,
+                ..Default::default()
+            },
+            notes: Vec::new(),
+        };
+        let text = super::text(&outcome(2));
+        assert_eq!(
+            text.lines().nth(1),
+            Some(
+                "error messages not compared: 2 recorded errors checked by class only \
+                 (`record --messages` compares the text too)"
+            ),
+            "{text}"
+        );
+        assert!(!super::text(&outcome(0)).contains("messages"));
     }
 
     #[test]

@@ -118,6 +118,7 @@ fn driver(
     rust: bool,
 ) -> Result<()> {
     let mut cmd = driver_command(crate_dir, m, mode, cases, out, min_ms, rust)?;
+    crate::harness::pass_error_text(&mut cmd, m);
     run(&mut cmd, &format!("php driver ({mode})"))
 }
 
@@ -241,6 +242,7 @@ mod tests {
             allocator: Default::default(),
             float_tolerance: None,
             ignore_key_order: false,
+            messages: false,
             end_state: None,
         }
     }
