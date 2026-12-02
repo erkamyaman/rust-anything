@@ -7,6 +7,10 @@
   collapsed as `--add` collapses it. Before, a wrapped rule was cut at its first line, a `* `
   rule was dropped, and `--add` of a rule written with two spaces added it a second time
   (#1192, #1225 by @ifaizk5).
+- A `known-diffs.jsonl` that is not UTF-8, such as the UTF-16 file Windows PowerShell 5's `>` and
+  `Out-File` write, now stops `diff`, `gate`, `enable`, `card` and `report` with an error that
+  names the file. Before, it read as an empty list, so its entries were dropped without a word
+  (#1202, #1221 by @ifaizk5).
 
 ## 5.1.1 (2026-12-02)
 
