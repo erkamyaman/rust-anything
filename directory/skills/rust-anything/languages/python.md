@@ -7,12 +7,14 @@ else `serde_json::Value`. `*args`, `**kwargs` and generators keep a function in 
 ## Constructs
 
 - **Errors**: `raise` becomes `Err("ValueError: message")`. A built-in exception goes by its name,
-  the original's own class by its dotted path (`Err("mypkg.errors.ParseError: message")`), which
-  the bindings import; a class whose constructor takes other arguments than the message, or none,
-  is made without running its `__init__` and prints the message, and `except` on it still catches
-  it. `diff` compares the exception type, not the message (both after `record --messages`), and
-  counts a `TypeError`
-  from the bindings (arguments they rejected) as agreeing with any error.
+  the original's own class by its dotted path (`Err("mypkg.errors.ParseError: message")`), which the
+  bindings import; a class whose constructor takes other arguments than the message, or none, is
+  made without running its `__init__` and prints the message, and `except` on it still catches it.
+  When such a class has its own `__str__`, it is raised as one subclass of the same name and module,
+  built once and reused: `isinstance` and `except` work, and the error pickles and copies, but
+  `type(e) is ParseError` is false. `diff` compares the exception type, not the message (both after
+  `record --messages`), and counts a `TypeError` from the bindings (arguments they rejected) as
+  agreeing with any error.
 - **None**: `Optional[T]` and `T | None` are `Option<T>`; decide per parameter what `None` means.
   A parameter whose default is neither `None` nor a literal (`lat=LAT`) is `Option<...>` too:
   `None` when the caller leaves it out, and an explicit `None` arrives as `Some(Value::Null)`

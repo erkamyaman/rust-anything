@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- A Python port that raises a class of the original's with its own `__str__` and a constructor
+  taking more than the message (`FieldError(field, reason)`) builds the subclass that prints the
+  message once per class, not on every raise, so two raises give the same type. The error now
+  pickles (it raised `PicklingError`, so a `ProcessPoolExecutor` worker handed the caller a
+  pickling error instead of the error) and copies, and keeps the attributes set on it. `isinstance`
+  and `except` worked before; `type(e) is FieldError` is still false for such a class, and the
+  Python guide says so (#1166).
 - PyO3 bindings convert large structured values faster (#1072). A result is turned into Python
   objects while it is taken apart, so it is freed as it goes instead of in a second pass over
   the whole tree, and tuples are filled in place. Arguments no longer copy each value twice:
