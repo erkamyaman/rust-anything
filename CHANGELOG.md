@@ -19,15 +19,20 @@
   `Out-File` write, now stops `diff`, `gate`, `enable`, `card` and `report` with an error that
   names the file. Before, it read as an empty list, so its entries were dropped without a word
   (#1202, #1221 by @ifaizk5).
-- `docs/STATUS.md`, `CONTRIBUTING.md` and the site's PHP and C# pages say the macOS CI job
-  installs and requires PHP, .NET and Kotlin, so their tests run in CI there and skip on Linux and
-  Windows. Before, they said no CI job installed them (#1209, #1219 by @Alkhanizi-hashem).
+- The MCP `bridge` tool describes the generated bindings for every supported language. Its `unit`
+  description and `bridge --help` also mention bridging a single source file (#1199, #1223 by
+  @Plastic-time).
 - `refresh` prints a line for each `pub fn` in `port.rs` that matches no export of the original,
   since it is now part of the bridged API: "`helper_extra` is not an export of `mathx.py` and is
   now part of the bridged API; make it private (`fn`) if it is a helper". The MCP `refresh` result
   lists them in `not_exports`. In a Python or Ruby crate such a function keeps its Rust name,
   `helper_extra`. Before, it was bound as `helperExtra`, a name no Python or Ruby caller writes,
   and showed up only in the "Regenerated ... for ..." list (#1200).
+- `docs/STATUS.md`, `CONTRIBUTING.md` and the site's PHP and C# pages say the macOS CI job
+  installs and requires PHP, .NET and Kotlin, so their tests run in CI there and skip on Linux and
+  Windows. Before, they said no CI job installed them (#1209, #1219 by @Alkhanizi-hashem).
+- The contributor guide lists every integration suite. A test checks the list for missing entries
+  (#1193, #1224 by @Plastic-time).
 
 ## 5.1.1 (2026-12-02)
 
