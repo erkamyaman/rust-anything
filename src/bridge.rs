@@ -160,6 +160,9 @@ pub struct Manifest {
     /// Objects match regardless of key order (`record --ignore-key-order`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub ignore_key_order: bool,
+    /// Errors match on their message as well as their class (`record --messages`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub messages: bool,
     /// What the bindings are for once the port is done (`bridge --end-state`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub end_state: Option<EndState>,
@@ -2182,6 +2185,7 @@ pub fn bridge(opts: &Options) -> Result<Outcome> {
         allocator: opts.allocator,
         float_tolerance: None,
         ignore_key_order: false,
+        messages: false,
         end_state: None,
     };
     // A crate inside its repository names the root relatively, so the committed manifest is

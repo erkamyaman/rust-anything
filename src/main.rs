@@ -155,6 +155,14 @@ enum Cmd {
         /// Save "keep the original's key order", undoing an earlier `--ignore-key-order`.
         #[arg(long, overrides_with = "ignore_key_order")]
         no_ignore_key_order: bool,
+        /// Compare error messages as well as error classes, now and in every later `diff` and
+        /// `gate`. Off by default: a thrown error matches on its class only. `--no-messages` saves
+        /// the opposite.
+        #[arg(long, overrides_with = "no_messages")]
+        messages: bool,
+        /// Save "compare errors by class only", undoing an earlier `--messages`.
+        #[arg(long, overrides_with = "messages")]
+        no_messages: bool,
         /// Also record every call the original's own test suite makes to the unit's functions:
         /// `--from-tests -- npx jest` (TS/JS, any runner) or `-- pytest` (Python).
         #[arg(long)]
@@ -1220,6 +1228,8 @@ fn run() -> Result<ExitCode> {
             allow_large_tolerance,
             ignore_key_order,
             no_ignore_key_order,
+            messages,
+            no_messages,
             from_tests,
             test_command,
             profile,
@@ -1296,6 +1306,11 @@ fn run() -> Result<ExitCode> {
                 if ignore_key_order || no_ignore_key_order {
                     let mut manifest = bridge::Manifest::load(&crate_dir)?;
                     manifest.ignore_key_order = ignore_key_order;
+                    manifest.save(&crate_dir)?;
+                }
+                if messages || no_messages {
+                    let mut manifest = bridge::Manifest::load(&crate_dir)?;
+                    manifest.messages = messages;
                     manifest.save(&crate_dir)?;
                 }
                 if (pin_clock || no_pin_clock)
@@ -1550,6 +1565,9 @@ fn run() -> Result<ExitCode> {
                 say!("{}", serde_json::to_string_pretty(&report)?);
             } else {
                 say!("{}", loosening.line());
+                if let Some(line) = loosening.messages_line() {
+                    say!("{line}");
+                }
                 for note in &d.notes {
                     say!("Note: {note}");
                 }

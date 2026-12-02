@@ -133,6 +133,114 @@ fn binding_type(ty: &str) -> String {
     }
 }
 
+/// The `#[pyfunction]` parameters. An `Option<Bound>` one whose Python default is not `None`
+/// (`lat=LAT`) is read with `pyconv::given`: an explicit `None` reaches the port as a value
+/// (`Some(Value::Null)`), and only an argument left out is `None` (issue #1157).
+fn py_params(m: &Manifest, f: &PortFn, source: &[Param]) -> Vec<String> {
+    f.params
+        .iter()
+        .map(|(n, t)| {
+            let explicit_none = m.language == crate::lang::Lang::Python
+                && is_option_bound(t)
+                && source.iter().any(|p| {
+                    crate::bridge::snake_case(&p.name) == *n
+                        && p.optional
+                        && p.default.as_deref().is_some_and(|d| d.trim() != "None")
+                });
+            let from = if explicit_none {
+                "#[pyo3(from_py_with = crate::pyconv::given)] ".to_string()
+            } else if let Some(reader) = str_reader(t) {
+                format!(
+                    "#[pyo3(from_py_with = crate::py_str::{reader}_{})] ",
+                    n.trim_start_matches("r#")
+                )
+            } else {
+                String::new()
+            };
+            format!("{from}{n}: {}", binding_type(t))
+        })
+        .collect()
+}
+
+/// The `py_str` reader for a parameter that crosses as a native Rust `String` (alone, optional or
+/// in a list), so a lone surrogate is refused by the parameter's name (issue #1074).
+fn str_reader(ty: &str) -> Option<&'static str> {
+    let compact: String = ty.chars().filter(|c| !c.is_whitespace()).collect();
+    match compact.as_str() {
+        "String" => Some("one"),
+        "Option<String>" => Some("optional"),
+        "Vec<String>" => Some("list"),
+        _ => None,
+    }
+}
+
+/// `py_str`, in `lib.rs` when a parameter crosses as a native `String`: PyO3's own extraction
+/// fails on a lone surrogate (from `errors="surrogateescape"`) with a bare `UnicodeEncodeError`.
+/// These raise a `TypeError` naming the parameter instead, the same message `pyconv` gives for a
+/// string inside a structured value. PyO3 hands a reader only the object, so each parameter gets
+/// its own (`one_<name>`, `optional_<name>`, `list_<name>`).
+const PY_STR: &str = r#"
+mod py_str {
+    use pyo3::prelude::*;
+    use pyo3::types::PyString;
+
+    fn lone(obj: &Bound<'_, PyAny>) -> bool {
+        obj.is_instance_of::<PyString>() && obj.extract::<String>().is_err()
+    }
+
+    fn refused(name: &str) -> PyErr {
+        pyo3::exceptions::PyTypeError::new_err(format!(
+            "argument '{name}': str holds a lone surrogate, which a Rust String cannot hold"
+        ))
+    }
+
+    #[allow(dead_code)]
+    fn one(obj: &Bound<'_, PyAny>, name: &str) -> PyResult<String> {
+        obj.extract::<String>()
+            .map_err(|e| if lone(obj) { refused(name) } else { e })
+    }
+
+    #[allow(dead_code)]
+    fn optional(obj: &Bound<'_, PyAny>, name: &str) -> PyResult<Option<String>> {
+        if obj.is_none() { Ok(None) } else { one(obj, name).map(Some) }
+    }
+
+    #[allow(dead_code)]
+    fn list(obj: &Bound<'_, PyAny>, name: &str) -> PyResult<Vec<String>> {
+        obj.extract::<Vec<String>>().map_err(|e| {
+            let holds_lone = !obj.is_instance_of::<PyString>()
+                && obj.try_iter().is_ok_and(|items| items.flatten().any(|x| lone(&x)));
+            if holds_lone { refused(name) } else { e }
+        })
+    }
+"#;
+
+/// The `py_str` module: the shared readers, then one per `(reader, parameter)` the bindings use.
+fn py_str_module(api: &PortApi) -> Option<String> {
+    let readers: std::collections::BTreeSet<(&str, &str)> = api
+        .all()
+        .flat_map(|f| f.visible())
+        .filter_map(|(n, t, _)| Some((str_reader(t)?, n.trim_start_matches("r#"))))
+        .collect();
+    if readers.is_empty() {
+        return None;
+    }
+    let mut out = PY_STR.to_string();
+    for (reader, name) in readers {
+        let ty = match reader {
+            "one" => "String",
+            "optional" => "Option<String>",
+            _ => "Vec<String>",
+        };
+        let _ = write!(
+            out,
+            "\n    pub fn {reader}_{name}(obj: &Bound<'_, PyAny>) -> PyResult<{ty}> {{\n        {reader}(obj, {name:?})\n    }}\n"
+        );
+    }
+    out.push_str("}\n");
+    Some(out)
+}
+
 /// Whether `FromPy`/`ToPy` in `pyconv.rs` cover a type: then it converts directly, without
 /// building a `serde_json::Value` first.
 fn direct(ty: &str) -> bool {
@@ -421,7 +529,7 @@ fn effects_binding(m: &Manifest, f: &PortFn) -> String {
          /// `{js}`.\n#[pyfunction]\n#[pyo3(name = \"{js}\", signature = ({sig}))]\n\
          fn {name}(py: Python<'_>, {}) -> PyResult<Py<PyAny>> {{\n    {inner}(py, {}).map_err(error)\n}}\n",
         params.join(", "),
-        params.join(", "),
+        py_params(m, &view, params_of(m, &view, None)).join(", "),
         names.join(", "),
         js = f.js_name,
         sig = signature(&view, params_of(m, &view, None)),
@@ -440,20 +548,28 @@ fn convert(n: &str, t: &str, mutable: bool) -> String {
             String::new()
         };
     }
+    let named = if direct(t) && !t.contains("String") {
+        String::new()
+    } else {
+        format!(
+            ".map_err(|e| crate::pyconv::argument({:?}, e))",
+            n.trim_start_matches("r#")
+        )
+    };
     if is_option_bound(t) {
         if direct(t) {
             format!(
-                "    let {keyword}{n}: {t} = match &{n} {{\n        None => None,\n        Some(v) => Some(crate::pyconv::FromPy::from_py(v)?),\n    }};\n"
+                "    let {keyword}{n}: {t} = match &{n} {{\n        None => None,\n        Some(v) => Some(crate::pyconv::FromPy::from_py(v){named}?),\n    }};\n"
             )
         } else {
             format!(
-                "    let {keyword}{n} = match &{n} {{\n        None => None,\n        Some(v) => Some(crate::pyconv::arg(v)?),\n    }};\n"
+                "    let {keyword}{n} = match &{n} {{\n        None => None,\n        Some(v) => Some(crate::pyconv::arg(v){named}?),\n    }};\n"
             )
         }
     } else if direct(t) {
-        format!("    let {keyword}{n}: {t} = crate::pyconv::FromPy::from_py(&{n})?;\n")
+        format!("    let {keyword}{n}: {t} = crate::pyconv::FromPy::from_py(&{n}){named}?;\n")
     } else {
-        format!("    let {keyword}{n} = crate::pyconv::arg(&{n})?;\n")
+        format!("    let {keyword}{n} = crate::pyconv::arg(&{n}){named}?;\n")
     }
 }
 
@@ -503,6 +619,9 @@ pub fn lib_rs(m: &Manifest, api: &PortApi, modules: &Modules) -> String {
         "ORIGINAL_PACKAGES_LIST",
         &format!("{:?}", original_packages(m)),
     ));
+    if let Some(module) = py_str_module(api) {
+        out.push_str(&module);
+    }
     let mut registrations = Vec::new();
     for f in &api.functions {
         if f.has_effects() {
@@ -544,7 +663,7 @@ pub fn lib_rs(m: &Manifest, api: &PortApi, modules: &Modules) -> String {
             out,
             "fn {}({py_param}{}) -> PyResult<{}> {{",
             f.rust_name,
-            params.join(", "),
+            py_params(m, f, params_of(m, f, None)).join(", "),
             py_ret(f)
         );
         let _ = writeln!(out, "    {inner}({}){}\n}}", args.join(", "), py_out(f));
@@ -607,16 +726,12 @@ pub fn lib_rs(m: &Manifest, api: &PortApi, modules: &Modules) -> String {
             "    #[new]\n    #[pyo3(signature = ({}))]\n    fn new({}) -> PyResult<Self> {{\n        \
              {snake}_new_inner({}).map(|inner| Self {{ inner }}).map_err(error)\n    }}",
             signature(&c.constructor, params_of(m, &c.constructor, Some(js))),
-            ctor_params.join(", "),
+            py_params(m, &c.constructor, params_of(m, &c.constructor, Some(js))).join(", "),
             ctor_args.join(", ")
         );
         for (method, mutable) in &c.methods {
             let receiver = if *mutable { "&mut self" } else { "&self" };
-            let params: Vec<String> = method
-                .params
-                .iter()
-                .map(|(n, t)| format!("{n}: {}", binding_type(t)))
-                .collect();
+            let params = py_params(m, method, params_of(m, method, Some(js)));
             let sig = std::iter::once(receiver.to_string())
                 .chain(params)
                 .collect::<Vec<_>>()
@@ -949,6 +1064,27 @@ fn type_error(obj: &Bound<'_, PyAny>) -> String {
     format!("TypeError: unsupported argument type {name}")
 }
 
+/// A `str` with a lone surrogate where the port takes a Rust `String`, which has no room for one;
+/// an untyped parameter or a `Value` carries it as `$utf16` instead.
+const LONE_SURROGATE: &str = "TypeError: str holds a lone surrogate, which a Rust String cannot hold";
+
+/// An argument's conversion error, named after the parameter when it is a lone surrogate, as
+/// PyO3 names a top-level `str` parameter.
+pub fn argument(name: &str, error: String) -> String {
+    match error.strip_prefix("TypeError: ") {
+        Some(rest) if error == LONE_SURROGATE => format!("TypeError: argument '{name}': {rest}"),
+        _ => error,
+    }
+}
+
+fn holds_utf16(v: &Value) -> bool {
+    match v {
+        Value::Array(items) => items.iter().any(holds_utf16),
+        Value::Object(o) => o.contains_key("$utf16") || o.values().any(holds_utf16),
+        _ => false,
+    }
+}
+
 fn float(x: f64) -> Value {
     if x.is_nan() {
         json!({"$num": "NaN"})
@@ -1197,7 +1333,21 @@ fn path_to_py(py: Python<'_>, path: &std::path::Path) -> PyResult<Py<PyAny>> {
 
 /// A structured argument, converted to the port's parameter type.
 pub fn arg<T: serde::de::DeserializeOwned>(obj: &Bound<'_, PyAny>) -> Result<T, String> {
-    serde_json::from_value(from_py(obj)?).map_err(|e| format!("TypeError: {e}"))
+    let value = from_py(obj)?;
+    let lone = holds_utf16(&value);
+    serde_json::from_value(value).map_err(|e| {
+        if lone && e.to_string().starts_with("invalid type: map, expected a string") {
+            LONE_SURROGATE.to_string()
+        } else {
+            format!("TypeError: {e}")
+        }
+    })
+}
+
+/// An argument whose Python default is not `None`, as `#[pyo3(from_py_with = ...)]`: whatever the
+/// caller passed, `None` too, so only an argument left out is `None` in Rust.
+pub fn given<'py>(obj: &Bound<'py, PyAny>) -> PyResult<Option<Bound<'py, PyAny>>> {
+    Ok(Some(obj.clone()))
 }
 
 /// A Python argument as a Rust value, without going through JSON.
@@ -1232,7 +1382,25 @@ macro_rules! extract {
         }
     )*};
 }
-extract!(i64, bool, String);
+extract!(i64, bool);
+
+impl FromPy for String {
+    fn from_py(obj: &Bound<'_, PyAny>) -> Result<Self, String> {
+        obj.extract::<String>().map_err(|_| {
+            if obj.is_instance_of::<PyString>() {
+                LONE_SURROGATE.to_string()
+            } else {
+                type_error(obj)
+            }
+        })
+    }
+}
+
+impl ToPy for String {
+    fn to_py(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        Ok(PyString::new(py, self).into_any().unbind())
+    }
+}
 
 impl FromPy for f64 {
     fn from_py(obj: &Bound<'_, PyAny>) -> Result<Self, String> {
@@ -1367,7 +1535,7 @@ impl<T: FromPy> FromPy for std::collections::HashMap<String, T> {
         let dict = obj.cast::<PyDict>().map_err(|_| type_error(obj))?;
         let mut out = Self::new();
         for (k, v) in dict.iter() {
-            out.insert(k.extract::<String>().map_err(|_| type_error(&k))?, T::from_py(&v)?);
+            out.insert(String::from_py(&k)?, T::from_py(&v)?);
         }
         Ok(out)
     }
@@ -1878,6 +2046,7 @@ mod tests {
             allocator: Default::default(),
             float_tolerance: None,
             ignore_key_order: false,
+            messages: false,
             end_state: None,
         }
     }
@@ -1944,6 +2113,41 @@ mod tests {
         // `None` converts to `None`; a value converts through the port's type.
         assert!(lib.contains("match &thresholds"), "{lib}");
         assert!(lib.contains("None => None,"), "{lib}");
+        assert!(!lib.contains("from_py_with"), "{lib}");
+    }
+
+    #[test]
+    fn explicit_none_for_a_non_none_default_is_not_an_argument_left_out() {
+        let mut manifest = verdict_manifest();
+        manifest.exports[0].params[1].default = Some("DEFAULT_THRESHOLDS".into());
+        let api = PortApi {
+            functions: vec![verdict_port()],
+            ..Default::default()
+        };
+        let modules = Modules {
+            utf16: false,
+            js: false,
+        };
+        let lib = lib_rs(&manifest, &api, &modules);
+        assert!(
+            lib.contains("#[pyo3(name = \"verdict\", signature = (readings, thresholds=None))]"),
+            "{lib}"
+        );
+        assert!(
+            lib.contains(
+                "fn verdict(py: Python<'_>, readings: Bound<'_, PyAny>, \
+                 #[pyo3(from_py_with = crate::pyconv::given)] thresholds: Option<Bound<'_, PyAny>>)"
+            ),
+            "{lib}"
+        );
+        assert!(
+            lib.contains(
+                "fn verdict_inner(readings: Bound<'_, PyAny>, \
+                 thresholds: Option<Bound<'_, PyAny>>)"
+            ),
+            "{lib}"
+        );
+        assert!(PYCONV_RS.contains("pub fn given<'py>"));
     }
 
     #[test]
@@ -1995,6 +2199,62 @@ mod tests {
             "{lib}"
         );
         assert!(!lib.contains("serde_json::to_value"), "{lib}");
+    }
+
+    #[test]
+    fn string_params_refuse_a_lone_surrogate_by_name() {
+        let tally = PortFn {
+            js_name: "tally".into(),
+            rust_name: "tally".into(),
+            params: vec![
+                ("a".into(), "String".into()),
+                ("tags".into(), "Vec<String>".into()),
+                ("r#type".into(), "Option<String>".into()),
+                (
+                    "counts".into(),
+                    "std::collections::HashMap<String, i64>".into(),
+                ),
+            ],
+            ret: "i64".into(),
+            fallible: true,
+            is_async: false,
+        };
+        let mut manifest = verdict_manifest();
+        manifest.exports = vec![ExportedFn {
+            name: "tally".into(),
+            file: "geo/tally.py".into(),
+            line: 1,
+            params: ["a", "tags", "type", "counts"]
+                .iter()
+                .map(|n| Param {
+                    name: (*n).into(),
+                    optional: *n == "type",
+                    ..Default::default()
+                })
+                .collect(),
+            returns: "int".into(),
+            ..Default::default()
+        }];
+        let api = PortApi {
+            functions: vec![tally],
+            ..Default::default()
+        };
+        let modules = Modules {
+            utf16: false,
+            js: false,
+        };
+        let lib = lib_rs(&manifest, &api, &modules);
+        for expected in [
+            "#[pyo3(from_py_with = crate::py_str::one_a)] a: String",
+            "#[pyo3(from_py_with = crate::py_str::list_tags)] tags: Vec<String>",
+            "#[pyo3(from_py_with = crate::py_str::optional_type)] r#type: Option<String>",
+            "pub fn one_a(obj: &Bound<'_, PyAny>) -> PyResult<String> {\n        one(obj, \"a\")",
+            "pub fn optional_type(obj: &Bound<'_, PyAny>) -> PyResult<Option<String>> {",
+            "crate::pyconv::FromPy::from_py(&counts).map_err(|e| crate::pyconv::argument(\"counts\", e))?;",
+        ] {
+            assert!(lib.contains(expected), "{expected}\n{lib}");
+        }
+        assert!(PYCONV_RS.contains("impl FromPy for String {"));
     }
 
     #[test]
