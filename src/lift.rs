@@ -131,6 +131,28 @@ impl LiftOutcome {
     }
 }
 
+/// What the obligation ledger adds to what blocks `app lift`: what nobody waived or attested (one
+/// sentence per group), or, when the decisions, the bindings or the cases cannot be read, one
+/// blocker that says so. A read error never turns into "nothing blocks". `shown` is the repository
+/// as the person named it, so the commands can be copied.
+pub(crate) fn obligation_blockers(repo: &Path, shown: &str) -> Vec<String> {
+    match crate::obligations::standing::standing(repo) {
+        Ok(standing) => crate::obligations::standing::lift_blockers(&standing, shown),
+        Err(e) => vec![format!("{OBLIGATIONS_UNCHECKED}{e:#}")],
+    }
+}
+
+/// The start of the line that says the obligations could not be read.
+pub const OBLIGATIONS_UNCHECKED: &str = "the obligations could not be checked: ";
+
+/// Whether this blocker line comes from the obligation registry (a sentence of `lift_blockers`
+/// or the read that failed). The MCP server uses it to point to `obligations --check`; the two
+/// texts are the ones this module writes, not copies.
+pub fn is_obligation_blocker(line: &str) -> bool {
+    line.starts_with(OBLIGATIONS_UNCHECKED)
+        || line.contains(crate::obligations::standing::LISTS_THEM_ALL)
+}
+
 fn copy_tree(from: &Path, to: &Path) -> Result<()> {
     copy_tree_inner(from, to, true)
 }
@@ -1758,6 +1780,9 @@ fn lift_app_dir(opts: &LiftOptions) -> Result<LiftOutcome> {
             ));
         }
     }
+    // What the original offers that no case exercises, and nobody waived or attested, blocks too.
+    // A read error of the decisions or the bindings is a blocker, not a failure.
+    blockers.extend(obligation_blockers(&repo, &crate::app::cli_path(opts.repo)));
     if !blockers.is_empty() {
         return Ok(LiftOutcome::refused(blockers, Vec::new(), None));
     }
@@ -2891,5 +2916,87 @@ mod tests {
         assert!(code.contains("\"words\" | \"tcli\" => Some(wordcount::run(command, matches)),"));
         assert!(!code.contains("RUST_ANYTHING_UNIT"));
         assert!(!LIFTED_MAIN.contains("original"));
+    }
+
+    /// A copy of the obligations `ts-cli` repository, in its own folder.
+    fn obligations_repo(tag: &str) -> PathBuf {
+        let repo = crate::app::temp_dir(tag).unwrap();
+        let fixture =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/obligations-ts-cli");
+        copy_tree(&fixture, &repo).unwrap();
+        repo
+    }
+
+    fn write(repo: &Path, rel: &str, text: &str) {
+        let path = repo.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+
+    #[test]
+    fn what_blocks_is_one_line_per_group_and_an_unread_file_is_a_blocker_not_silence() {
+        // A readable repository: what nobody waived blocks, one sentence per group.
+        let repo = obligations_repo("lift-blockers-ok");
+        let lines = obligation_blockers(&repo, "my-repo");
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.contains("no recorded case exercises")),
+            "{lines:#?}"
+        );
+        assert!(
+            lines.iter().all(|l| !l.contains("could not be checked")),
+            "{lines:#?}"
+        );
+        std::fs::remove_dir_all(&repo).unwrap();
+
+        // Invalid decisions: one blocker that says so, never an empty list.
+        let repo = obligations_repo("lift-blockers-decisions");
+        write(
+            &repo,
+            "rust/obligations-decisions.toml",
+            "this is [not toml\n",
+        );
+        let lines = obligation_blockers(&repo, "my-repo");
+        assert_eq!(lines.len(), 1, "{lines:#?}");
+        assert!(
+            lines[0].starts_with(
+                "the obligations could not be checked: invalid rust/obligations-decisions.toml"
+            ),
+            "{}",
+            lines[0]
+        );
+        std::fs::remove_dir_all(&repo).unwrap();
+
+        // Invalid bindings, the same.
+        let repo = obligations_repo("lift-blockers-bindings");
+        write(
+            &repo,
+            "rust/obligations-bindings.toml",
+            "this is [not toml\n",
+        );
+        let lines = obligation_blockers(&repo, "my-repo");
+        assert_eq!(lines.len(), 1, "{lines:#?}");
+        assert!(
+            lines[0].starts_with(
+                "the obligations could not be checked: invalid rust/obligations-bindings.toml"
+            ),
+            "{}",
+            lines[0]
+        );
+        std::fs::remove_dir_all(&repo).unwrap();
+
+        // A case `.toml` that cannot be read blocks too, with its path: the ledger is not read.
+        let repo = obligations_repo("lift-blockers-case");
+        write(&repo, "rust/app-cases/c1.toml", "this is [not toml\n");
+        let lines = obligation_blockers(&repo, "my-repo");
+        assert_eq!(lines.len(), 1, "{lines:#?}");
+        assert!(
+            lines[0].starts_with("the obligations could not be checked: ")
+                && lines[0].contains("rust/app-cases/c1.toml"),
+            "{}",
+            lines[0]
+        );
+        std::fs::remove_dir_all(&repo).unwrap();
     }
 }

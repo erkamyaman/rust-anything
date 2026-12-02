@@ -763,6 +763,34 @@ fn lift_end_to_end(repo: &Path, run: &str, semantics: &Semantics, original: &str
         sh(&repo.join(dir), "cargo", &["fmt"]);
     }
 
+    // Everything is wired and replays, but what the original offers is still undecided: the lift
+    // is refused for that alone, and each line says which command unblocks it.
+    let undecided = lift::lift(&LiftOptions { repo }).unwrap();
+    assert!(!undecided.lifted);
+    assert!(
+        !undecided.blockers.is_empty()
+            && undecided
+                .blockers
+                .iter()
+                .all(|b| b.contains("rust-anything obligations")),
+        "{:?}",
+        undecided.blockers
+    );
+    // A decisions file that cannot be read is a blocker too, never a silent "nothing blocks".
+    let decisions = repo.join("rust/obligations-decisions.toml");
+    std::fs::write(&decisions, "this is [not toml\n").unwrap();
+    let unreadable = lift::lift(&LiftOptions { repo }).unwrap();
+    assert!(!unreadable.lifted);
+    assert!(
+        unreadable.blockers.iter().any(|b| b.contains(
+            "the obligations could not be checked: invalid rust/obligations-decisions.toml"
+        )),
+        "{:?}",
+        unreadable.blockers
+    );
+    std::fs::remove_file(&decisions).unwrap();
+    common::decide_obligations(repo);
+
     let lifted = lift::lift(&LiftOptions { repo }).unwrap();
     assert!(lifted.lifted, "{:?}", lifted.blockers);
     assert!(
@@ -1008,6 +1036,10 @@ fn wired_with_glue(glue: &str, body: Option<&str>) -> PathBuf {
     for dir in ["rust/app", "rust/cheat-rs"] {
         sh(&repo.join(dir), "cargo", &["fmt"]);
     }
+    // These tests are about what `lift` refuses after the obligation registry (the sweep for
+    // escape hatches, the replay without the original): the obligations are decided, as a person
+    // would, so that the refusal observed is the one the test names.
+    common::decide_obligations(&repo);
     repo
 }
 
