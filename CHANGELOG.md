@@ -6,6 +6,14 @@
   it. An `int-beyond-i64` entry for a function whose recording holds no overflowing int failed
   `known diffs` ("no longer differs: remove"), and removing it failed `held-out`; an entry that
   explains a held-out input now counts as in use.
+- `app lift` skips a case from `cargo test` only when a normalizer that spans lines folded a line
+  break in it. `app record` saves those cases (and the output: `stdout`, `stderr` or a written
+  file) as `across_lines` in `rust-anything.json`, and the lifted `app_cases.rs` skips just them.
+  Before, one saved normalizer such as `--normalize 'session=sess-[^ ]+'` sent every case whose
+  output held a `[..]` to `app replay`, including a timestamp, a uuid, two-run noise and a match
+  that stayed inside one line, so on a CLI that prints a time per command most of the recording
+  left `cargo test`. A recording made before this keeps no list and skips every case with a `[..]`
+  as it did, and the "replay in CI" note says so until you record again (#1168).
 - A `known-diffs.jsonl` entry can cover a class of inputs, not one argument list:
   `{"fn": "add", "when": "int-beyond-i64", "reason": "..."}` explains every mismatch of `add`
   whose original result holds a Python int outside `i64` (a `{"$int": "..."}` that does not fit),
