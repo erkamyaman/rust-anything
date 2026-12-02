@@ -33,6 +33,13 @@
   Windows. Before, they said no CI job installed them (#1209, #1219 by @Alkhanizi-hashem).
 - The contributor guide lists every integration suite. A test checks the list for missing entries
   (#1193, #1224 by @Plastic-time).
+- `gate`'s `size` check can allow one unit more than 3x the original's lines, with a reason a
+  reviewer reads: a `[[size]]` entry in `rust/obligations-decisions.toml` names the unit, a `max`
+  and an ADR in `rust/DECISIONS.md`. `gate` passes the port up to `max` times the original's
+  lines plus 50 and prints the ADR and the reason in the detail and a note; over that it still
+  fails. Before, a Python unit built on `BeautifulSoup(html, "html.parser")`, which no crate
+  reproduces, could only meet the cap by dropping behavior. The skill and TASK.md tell the agent
+  to ask the user instead of writing one (#1189 by @sungkilhan221).
 
 ## 5.1.1 (2026-12-02)
 
