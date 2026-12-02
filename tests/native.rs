@@ -1977,11 +1977,11 @@ out.append(f"still a FieldError: {isinstance(first, FieldError)}")
 first.attempt = 3
 loaded = pickle.loads(pickle.dumps(first))
 out.append(f"pickled: {type(loaded) is type(first)} {isinstance(loaded, FieldError)} {loaded} {loaded.args == first.args} {loaded.attempt}")
-import copy, subprocess
+import copy, os, subprocess
 out.append(f"copied: {copy.copy(first)} {copy.deepcopy(first).attempt}")
 fresh = subprocess.run(
     [sys.executable, "-c", "import pickle, sys; e = pickle.loads(sys.stdin.buffer.read()); print(type(e).__name__, e)"],
-    input=pickle.dumps(first), capture_output=True, env={"PYTHONPATH": sys.argv[1] + "/python" + ":" + sys.argv[2]},
+    input=pickle.dumps(first), capture_output=True, env={**os.environ, "PYTHONPATH": os.pathsep.join([sys.argv[1] + "/python", sys.argv[2]])},
 )
 out.append(f"fresh process: {fresh.stdout.decode().strip()} {fresh.stderr.decode().strip()}")
 from guard.errors import SAVED
