@@ -8,10 +8,18 @@
   lists them in `not_exports`. In a Python or Ruby crate such a function keeps its Rust name,
   `helper_extra`. Before, it was bound as `helperExtra`, a name no Python or Ruby caller writes,
   and showed up only in the "Regenerated ... for ..." list (#1200).
+- `rules` and every agent prompt now read a rule in `RULES.md` whole when it was written by hand:
+  an indented line under a bullet continues it, `* ` bullets count like `- `, and whitespace is
+  collapsed as `--add` collapses it. Before, a wrapped rule was cut at its first line, a `* `
+  rule was dropped, and `--add` of a rule written with two spaces added it a second time
+  (#1192, #1225 by @ifaizk5).
 - A `known-diffs.jsonl` that is not UTF-8, such as the UTF-16 file Windows PowerShell 5's `>` and
   `Out-File` write, now stops `diff`, `gate`, `enable`, `card` and `report` with an error that
   names the file. Before, it read as an empty list, so its entries were dropped without a word
   (#1202, #1221 by @ifaizk5).
+- `docs/STATUS.md`, `CONTRIBUTING.md` and the site's PHP and C# pages say the macOS CI job
+  installs and requires PHP, .NET and Kotlin, so their tests run in CI there and skip on Linux and
+  Windows. Before, they said no CI job installed them (#1209, #1219 by @Alkhanizi-hashem).
 
 ## 5.1.1 (2026-12-02)
 
