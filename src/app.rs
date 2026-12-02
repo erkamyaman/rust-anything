@@ -2370,7 +2370,7 @@ fn settle(norm: &Normalizers, case: &Case, one: &Run, two: &Run) -> Recorded {
     for (path, a) in &w1 {
         let b = pairs.get(path).and_then(|other| w2.get(other)).unwrap_or(a);
         let (bytes, file_noise, file_bin) = settle_text(norm, a, b);
-        if norm.crosses_lines(a, b) {
+        if !file_bin && norm.crosses_lines(a, b) {
             across.push(format!("file {}", path.display()));
         }
         unstable |= file_bin && file_noise.is_some();
@@ -5577,6 +5577,35 @@ mod tests {
         assert!(!norm.crosses_lines(&[0xff, b'\n'], b"2024-01-02T03:04:05Z\n"));
         let builtin = Normalizers::new(&config(&[])).unwrap();
         assert!(!builtin.crosses_lines(b"at 2024-01-02T03:04:05Z\n", b"x\n"));
+    }
+
+    #[test]
+    fn a_written_file_that_is_binary_in_one_run_is_not_tracked_across_lines() {
+        let norm = Normalizers::new(&Config {
+            normalizers: [("id".to_string(), "id=[^ ]+".to_string())]
+                .into_iter()
+                .collect(),
+            ..Config::new("app")
+        })
+        .unwrap();
+        let run = |file: &[u8]| Run {
+            stdout: Vec::new(),
+            stderr: Vec::new(),
+            status: Status::Code(0),
+            files: [(PathBuf::from("out.txt"), file.to_vec())]
+                .into_iter()
+                .collect(),
+            removed: Vec::new(),
+            fallback: None,
+            effects: None,
+        };
+        let case = Case::new(Vec::new());
+        let text = run(b"id=abc\nnext x\n");
+        let other = run(b"id=def\nnext x\n");
+        let binary = run(&[0xff, b'\n']);
+        assert_eq!(settle(&norm, &case, &text, &other).across, ["file out.txt"]);
+        assert!(settle(&norm, &case, &text, &binary).across.is_empty());
+        assert!(settle(&norm, &case, &binary, &text).across.is_empty());
     }
 
     #[test]
