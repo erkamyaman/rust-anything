@@ -25,6 +25,11 @@
 - `docs/STATUS.md`, `CONTRIBUTING.md` and the site's PHP and C# pages say the macOS CI job
   installs and requires PHP, .NET and Kotlin, so their tests run in CI there and skip on Linux and
   Windows. Before, they said no CI job installed them (#1209, #1219 by @Alkhanizi-hashem).
+- The risk guide under `analyze` words "Division and modulo" and "Number semantics" for the
+  language analyzed: the floor fix is for Python and Ruby only, and C# `decimal`, PHP `/` and
+  Python bitwise operators get their own advice. Before, every language read Python's `//` advice
+  and the JS number advice, so a Go user who followed it broke a port that was right (#1197 by
+  @og-orca).
 - The contributor guide lists every integration suite. A test checks the list for missing entries
   (#1193, #1224 by @Plastic-time).
 - `gate`'s `size` check can allow one unit more than 3x the original's lines, with a reason a
