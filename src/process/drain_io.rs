@@ -145,7 +145,14 @@ pub(crate) mod unix {
             }
             match stream.poll_readiness(&wake) {
                 Some(Ok(Readiness::Stream)) => {}
-                Some(Ok(Readiness::Stop)) | Some(Err(_)) => return true,
+                Some(Ok(Readiness::Stop)) => return true,
+                Some(Err(Errno::AGAIN)) => {
+                    // Temporary resource exhaustion is not end of stream. The short sleep keeps
+                    // shutdown stop-aware because the top of this loop checks the flag next.
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                    continue;
+                }
+                Some(Err(_)) => return true,
                 None => return false,
             }
             let n = match stream.read(&mut buf) {

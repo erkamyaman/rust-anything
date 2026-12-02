@@ -818,6 +818,57 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_temporary_poll_failure_does_not_end_capture() {
+        use std::io::Write;
+
+        struct FlakyPipe {
+            reader: std::io::PipeReader,
+            polls: std::sync::atomic::AtomicUsize,
+        }
+        impl std::io::Read for FlakyPipe {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                self.reader.read(buf)
+            }
+        }
+        impl drain_io::DrainRead for FlakyPipe {
+            fn interruptible(&self) -> bool {
+                self.reader.interruptible()
+            }
+
+            fn make_nonblocking(&self) -> bool {
+                self.reader.make_nonblocking()
+            }
+
+            fn poll_readiness(
+                &self,
+                wake: &drain_io::unix::Waiter,
+            ) -> Option<rustix::io::Result<drain_io::unix::Readiness>> {
+                if self
+                    .polls
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                    == 0
+                {
+                    return Some(Err(rustix::io::Errno::AGAIN));
+                }
+                self.reader.poll_readiness(wake)
+            }
+        }
+
+        let (reader, mut writer) = std::io::pipe().unwrap();
+        writer.write_all(b"kept").unwrap();
+        drop(writer);
+        let drain = Drain::start(
+            Some(FlakyPipe {
+                reader,
+                polls: std::sync::atomic::AtomicUsize::new(0),
+            }),
+            usize::MAX,
+        );
+        assert_eq!(drain.finish(), b"kept");
+    }
+
     #[test]
     fn a_timeout_value_that_cannot_be_a_duration_falls_back_instead_of_panicking() {
         // `Duration::from_secs_f64(1e20)` panics; an over-large value is ignored, as a bad one is.
