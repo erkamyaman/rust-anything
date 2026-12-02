@@ -168,15 +168,19 @@ fn refresh_keeps_the_doc_name_of_a_python_function_that_is_not_an_export() {
     std::fs::write(
         &port,
         source
-            + "\n/// Port of `rescale`\npub fn rescale_it(x: i64) -> Result<i64, String> {\n    Ok(x)\n}\n",
+            + "\n/// Port of `rescale`\npub fn rescale_it(x: i64) -> Result<i64, String> {\n    Ok(x)\n}\n\
+               \n/// Port of `widenIt`\npub fn widen_it(x: i64) -> Result<i64, String> {\n    Ok(x)\n}\n",
     )
     .unwrap();
     let refreshed = refresh_tool(&dir);
     assert_eq!(
         refreshed["functions"],
-        serde_json::json!(["scale", "rescale"])
+        serde_json::json!(["scale", "rescale", "widenIt"])
     );
-    assert_eq!(refreshed["not_exports"], serde_json::json!(["rescale_it"]));
+    assert_eq!(
+        refreshed["not_exports"],
+        serde_json::json!(["rescale_it", "widen_it"])
+    );
 }
 
 #[test]

@@ -1711,7 +1711,7 @@ pub fn match_export_names(m: &Manifest, api: &mut codegen::PortApi) {
             .find(|e| snake_case(&e.name).trim_start_matches("r#") == rust)
         {
             f.js_name = e.name.clone();
-        } else if snake && f.js_name == codegen::camel_case(&f.rust_name) {
+        } else if snake && !api.doc_named.contains(&f.rust_name) {
             f.js_name = rust.to_string();
         }
     }
