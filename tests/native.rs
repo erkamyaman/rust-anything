@@ -1963,6 +1963,27 @@ for f, arg in [(check, ""), (need, ""), (need, "not-a-class"), (need, "not-an-er
     except Exception as e:
         name = type(e).__name__.encode("ascii", "backslashreplace").decode()
         out.append(f"{type(e).__module__}.{name}: {e}")
+import pickle
+raised = []
+for _ in range(2):
+    try:
+        name_of("long name")
+    except FieldError as e:
+        raised.append(e)
+first, second = raised
+out.append(f"one class for every raise: {type(first) is type(second)}")
+out.append(f"no stray module: {'_rebuild' not in sys.modules}")
+out.append(f"still a FieldError: {isinstance(first, FieldError)}")
+first.attempt = 3
+loaded = pickle.loads(pickle.dumps(first))
+out.append(f"pickled: {type(loaded) is type(first)} {isinstance(loaded, FieldError)} {loaded} {loaded.args == first.args} {loaded.attempt}")
+import copy, os, subprocess
+out.append(f"copied: {copy.copy(first)} {copy.deepcopy(first).attempt}")
+fresh = subprocess.run(
+    [sys.executable, "-c", "import pickle, sys; e = pickle.loads(sys.stdin.buffer.read()); print(type(e).__name__, e)"],
+    input=pickle.dumps(first), capture_output=True, env={**os.environ, "PYTHONPATH": os.pathsep.join([sys.argv[1] + "/python", sys.argv[2]])},
+)
+out.append(f"fresh process: {fresh.stdout.decode().strip()} {fresh.stderr.decode().strip()}")
 from guard.errors import SAVED
 out.append(f"saved: {SAVED}")
 print("\n".join(out))
@@ -1992,6 +2013,12 @@ print("\n".join(out))
          guard.errors.DroppedError: dropped\n\
          guard.errors.FrozenError: fixed\n\
          builtins.ValueError: guard.errors.RedirectError: moved\n\
+         one class for every raise: True\n\
+         no stray module: True\n\
+         still a FieldError: True\n\
+         pickled: True True name: too long True 3\n\
+         copied: name: too long 3\n\
+         fresh process: FieldError name: too long \n\
          saved: keep",
         "{}",
         String::from_utf8_lossy(&output.stderr)

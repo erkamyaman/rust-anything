@@ -334,6 +334,56 @@ const PY_ERROR: &str = r#"
 fn error(message: String) -> PyErr {
     use pyo3::exceptions as e;
     const ORIGINAL_PACKAGES: &[&str] = &ORIGINAL_PACKAGES_LIST;
+    /// The subclass that prints the message, made once per original class and kept, so every raise
+    /// of the class gives the same type. It pickles through `_unpickled_error`, since pickle looks the
+    /// name up and finds the original.
+    fn printing<'py>(
+        py: Python<'py>,
+        class: &Bound<'py, pyo3::types::PyType>,
+        base_str: &Bound<'py, PyAny>,
+    ) -> Option<Bound<'py, pyo3::types::PyType>> {
+        static MADE: pyo3::sync::PyOnceLock<Py<pyo3::types::PyDict>> = pyo3::sync::PyOnceLock::new();
+        let made = MADE.get_or_init(py, || pyo3::types::PyDict::new(py).unbind()).bind(py);
+        if let Ok(Some(found)) = made.get_item(class) {
+            return found.cast_into().ok();
+        }
+        let attrs = pyo3::types::PyDict::new(py);
+        attrs.set_item("__str__", base_str).ok()?;
+        for key in ["__module__", "__qualname__", "__doc__"] {
+            attrs.set_item(key, class.getattr(key).ok()?).ok()?;
+        }
+        static REDUCE: pyo3::sync::PyOnceLock<Option<Py<PyAny>>> = pyo3::sync::PyOnceLock::new();
+        let reduce = REDUCE.get_or_init(py, || {
+            let rebuild = NATIVE.get(py)?.bind(py).getattr("_unpickled_error").ok()?;
+            let globals = pyo3::types::PyDict::new(py);
+            py.run(
+                cr"
+def make(rebuild):
+    def __reduce__(self):
+        kind = f'{type(self).__module__}.{type(self).__name__}'
+        state = getattr(self, '__dict__', None)
+        return (rebuild, (kind, str(self)), state) if state else (rebuild, (kind, str(self)))
+    return __reduce__
+",
+                Some(&globals),
+                None,
+            )
+            .ok()?;
+            Some(globals.get_item("make").ok()??.call1((rebuild,)).ok()?.unbind())
+        });
+        if let Some(reduce) = reduce {
+            attrs.set_item("__reduce__", reduce.bind(py)).ok()?;
+        }
+        let built = py
+            .import("builtins")
+            .ok()?
+            .getattr("type")
+            .ok()?
+            .call1((class.name().ok()?, (class,), attrs))
+            .ok()?;
+        let kept = made.call_method1("setdefault", (class, &built)).unwrap_or(built);
+        kept.cast_into().ok()
+    }
     /// The class made without running its `__init__`, for a constructor that takes other arguments
     /// than the message (or none): `__new__` keeps the message as the exception's `args`. A class
     /// whose own `__str__` reads what its `__init__` would have set is raised through a subclass of
@@ -348,18 +398,7 @@ fn error(message: String) -> PyErr {
         let target = if class.getattr("__str__").ok()?.is(&base_str) {
             class.clone()
         } else {
-            let attrs = pyo3::types::PyDict::new(py);
-            attrs.set_item("__str__", &base_str).ok()?;
-            for key in ["__module__", "__qualname__", "__doc__"] {
-                attrs.set_item(key, class.getattr(key).ok()?).ok()?;
-            }
-            builtins
-                .getattr("type")
-                .ok()?
-                .call1((class.name().ok()?, (class,), attrs))
-                .ok()?
-                .cast_into::<pyo3::types::PyType>()
-                .ok()?
+            printing(py, class, &base_str)?
         };
         let value = target.call_method1("__new__", (&target, text)).ok()?;
         // A `__new__` of the class's own may hand back another object: leave that one alone.
@@ -433,6 +472,17 @@ fn error(message: String) -> PyErr {
         "ValueError" => e::PyValueError::new_err(text),
         _ => named_error(kind, &text).unwrap_or_else(|| e::PyValueError::new_err(message)),
     }
+}
+
+/// The native module, kept so `error()` can name `_unpickled_error` for pickle.
+static NATIVE: pyo3::sync::PyOnceLock<Py<PyModule>> = pyo3::sync::PyOnceLock::new();
+
+/// What unpickling (or copying) an error of an original class calls: the error `error()` raises
+/// for `kind: text`.
+#[pyfunction]
+#[pyo3(name = "_unpickled_error")]
+fn unpickled_error(py: Python<'_>, kind: &str, text: &str) -> Py<PyAny> {
+    error(format!("{kind}: {text}")).value(py).clone().into_any().unbind()
 }
 "#;
 
@@ -622,7 +672,10 @@ pub fn lib_rs(m: &Manifest, api: &PortApi, modules: &Modules) -> String {
     if let Some(module) = py_str_module(api) {
         out.push_str(&module);
     }
-    let mut registrations = Vec::new();
+    let mut registrations = vec![
+        "    let _ = crate::NATIVE.set(m.py(), m.clone().unbind());".to_string(),
+        "    m.add_function(wrap_pyfunction!(crate::unpickled_error, m)?)?;".to_string(),
+    ];
     for f in &api.functions {
         if f.has_effects() {
             out.push_str(&effects_binding(m, f));
