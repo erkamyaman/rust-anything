@@ -24,6 +24,7 @@ use serde_json::{Value, json};
 use crate::{analyze, app, bridge, front_door, gate, harness, lift, obligations, shadow};
 
 const PROTOCOL_VERSION: &str = "2025-06-18";
+const SUPPORTED_PROTOCOL_VERSIONS: &[&str] = &[PROTOCOL_VERSION, "2025-03-26", "2024-11-05"];
 
 pub fn serve() -> Result<()> {
     serve_io(std::io::stdin().lock(), std::io::stdout())
@@ -342,7 +343,10 @@ pub fn handle(request: &Value) -> Option<Value> {
     let id = id?;
     let result = match method {
         "initialize" => json!({
-            "protocolVersion": request["params"]["protocolVersion"].as_str().unwrap_or(PROTOCOL_VERSION),
+            "protocolVersion": request["params"]["protocolVersion"]
+                .as_str()
+                .filter(|v| SUPPORTED_PROTOCOL_VERSIONS.contains(v))
+                .unwrap_or(PROTOCOL_VERSION),
             "capabilities": {
                 "tools": {},
                 "prompts": {},
@@ -2492,6 +2496,24 @@ mod tests {
         );
         let unknown = handle(&json!({ "jsonrpc": "2.0", "id": 4, "method": "nope" })).unwrap();
         assert_eq!(unknown["error"]["code"], -32601);
+    }
+
+    #[test]
+    fn initialize_negotiates_protocol_version() {
+        let init = |params: Value| {
+            handle(&json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": params }))
+                .unwrap()["result"]["protocolVersion"]
+                .clone()
+        };
+        for version in ["2025-06-18", "2025-03-26", "2024-11-05"] {
+            assert_eq!(init(json!({ "protocolVersion": version })), version);
+        }
+        assert_eq!(
+            init(json!({ "protocolVersion": "1999-01-01" })),
+            PROTOCOL_VERSION
+        );
+        assert_eq!(init(json!({})), PROTOCOL_VERSION);
+        assert_eq!(init(json!({ "protocolVersion": 42 })), PROTOCOL_VERSION);
     }
 
     #[test]

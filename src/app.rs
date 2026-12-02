@@ -108,6 +108,11 @@ pub struct Config {
     /// match in any order.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub unordered: BTreeMap<String, Vec<String>>,
+    /// With a normalizer that can match a line break saved: the outputs in which one did, by case
+    /// (`stdout`, `stderr`, `file <path>`), so the lifted `cargo test` skips only those cases.
+    /// Absent in a recording made before it was kept: every case with a `[..]` is skipped then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub across_lines: Option<BTreeMap<String, Vec<String>>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effects: Option<crate::effects::EffectsConfig>,
     /// CLIs: repository paths copied (from the snapshot in `files/`) into the working directory
@@ -145,6 +150,7 @@ impl Config {
             float_tolerance: None,
             float_files: BTreeMap::new(),
             unordered: BTreeMap::new(),
+            across_lines: None,
             effects: None,
             fresh: Vec::new(),
             recorded: Vec::new(),
@@ -432,11 +438,30 @@ impl Normalizers {
     }
 
     pub(crate) fn apply(&self, text: &str) -> String {
+        self.apply_tracked(text).0
+    }
+
+    /// `apply`, and whether a pattern replaced a match that holds a line break.
+    fn apply_tracked(&self, text: &str) -> (String, bool) {
         let mut out = text.to_string();
+        let mut across = false;
         for p in &self.patterns {
-            out = p.replace_all(&out, "[..]").into_owned();
+            out = p
+                .replace_all(&out, |caps: &regex::Captures| {
+                    across |= caps[0].contains('\n');
+                    "[..]"
+                })
+                .into_owned();
         }
-        out
+        (out, across)
+    }
+
+    /// Whether a normalizer folded a line break into a `[..]` in either run of `a` and `b`.
+    fn crosses_lines(&self, a: &[u8], b: &[u8]) -> bool {
+        [a, b]
+            .iter()
+            .filter_map(|bytes| std::str::from_utf8(bytes).ok())
+            .any(|text| self.apply_tracked(text).1)
     }
 
     /// Which file of `actual` each file of `expected` is: the one at the same path, or else one
@@ -2218,6 +2243,8 @@ struct Recorded {
     removed: Vec<PathBuf>,
     binary: bool,
     noise: Vec<(String, NoiseKind)>,
+    /// The outputs in which a normalizer replaced a match that holds a line break.
+    across: Vec<String>,
     unstable: bool,
 }
 
@@ -2331,10 +2358,21 @@ fn settle(norm: &Normalizers, case: &Case, one: &Run, two: &Run) -> Recorded {
     .into_iter()
     .filter_map(|(f, k)| Some((f.to_string(), k?)))
     .collect();
+    let mut across: Vec<String> = [
+        ("stdout", &one.stdout, &two.stdout),
+        ("stderr", &one.stderr, &two.stderr),
+    ]
+    .into_iter()
+    .filter(|(_, a, b)| !binary && norm.crosses_lines(a, b))
+    .map(|(field, _, _)| field.to_string())
+    .collect();
     let mut written = BTreeMap::new();
     for (path, a) in &w1 {
         let b = pairs.get(path).and_then(|other| w2.get(other)).unwrap_or(a);
         let (bytes, file_noise, file_bin) = settle_text(norm, a, b);
+        if !file_bin && norm.crosses_lines(a, b) {
+            across.push(format!("file {}", path.display()));
+        }
         unstable |= file_bin && file_noise.is_some();
         if let Some(kind) = file_noise {
             noise.push((format!("file {}", path.display()), kind));
@@ -2350,6 +2388,7 @@ fn settle(norm: &Normalizers, case: &Case, one: &Run, two: &Run) -> Recorded {
         removed: one.removed.clone(),
         binary,
         noise,
+        across,
         unstable,
     }
 }
@@ -2713,6 +2752,7 @@ pub fn record(opts: &RecordOptions) -> Result<RecordOutcome> {
                 .collect::<Result<_>>()?
         },
         unordered: BTreeMap::new(),
+        across_lines: None,
         effects: crate::effects::EffectsConfig::merge(
             existing.as_ref().and_then(|c| c.effects.clone()),
             opts.effects.clone(),
@@ -2936,8 +2976,12 @@ pub fn record(opts: &RecordOptions) -> Result<RecordOutcome> {
     outcome.same_failure = same_failure(settled.iter().map(|(_, _, rec)| rec));
     let mut meta = CaseMeta::load(&dir).unwrap_or_default().unwrap_or_default();
     meta.original = original_runtime(&repo, &config.run);
+    let mut across_lines: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for (name, case, rec) in settled {
         write_case(&dir, &config.name, name, case, &rec)?;
+        if !rec.across.is_empty() {
+            across_lines.insert(name.clone(), rec.across.clone());
+        }
         meta.cases.insert(
             name.clone(),
             CaseEntry {
@@ -2970,6 +3014,7 @@ pub fn record(opts: &RecordOptions) -> Result<RecordOutcome> {
         }
     }
     let dropped = update_recorded_cases(&mut config, existing.as_ref(), &mut outcome)?;
+    keep_across_lines(&mut config, existing.as_ref(), &outcome, across_lines);
     for name in &outcome.stale {
         meta.cases.remove(name);
     }
@@ -3180,6 +3225,32 @@ fn update_recorded_cases(
     Ok(dropped)
 }
 
+/// Save which recorded cases a line-spanning normalizer folded across a line break. A case that
+/// an interrupted recording kept from before keeps its entry, and without an earlier list the
+/// field stays unset, so `cases_normalized_across_lines` scans for `[..]` as it did.
+fn keep_across_lines(
+    config: &mut Config,
+    previous: Option<&Config>,
+    outcome: &RecordOutcome,
+    mut found: BTreeMap<String, Vec<String>>,
+) {
+    config.across_lines = None;
+    if !config.normalizers.values().any(|p| spans_lines(p)) {
+        return;
+    }
+    let fresh: BTreeSet<&String> = outcome.recorded.iter().collect();
+    let kept = config.recorded.iter().filter(|name| !fresh.contains(name));
+    for name in kept {
+        let Some(old) = previous.and_then(|c| c.across_lines.as_ref()) else {
+            return;
+        };
+        if let Some(fields) = old.get(name) {
+            found.insert(name.clone(), fields.clone());
+        }
+    }
+    config.across_lines = Some(found);
+}
+
 fn unordered_of(noise: &[Noise]) -> BTreeMap<String, Vec<String>> {
     let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for n in noise.iter().filter(|n| n.kind == NoiseKind::Order) {
@@ -3271,9 +3342,12 @@ pub(crate) fn spans_lines(pattern: &str) -> bool {
     regex_syntax::parse(pattern).is_ok_and(|hir| walk(&hir))
 }
 
-/// The cases trycmd cannot check because a saved normalizer that spans lines may have rewritten
-/// what they print or write: with such a normalizer, every case whose standard output or error
-/// (in its `.stdout`/`.stderr` file or inline in its `.toml`) or a file it wrote holds a `[..]`.
+/// The cases trycmd cannot check because a saved normalizer that spans lines rewrote what they
+/// print or write: its `[..]` stands for several lines, and trycmd matches one line. A case
+/// `app record` wrote is listed when the recording saw a normalizer match across a line break
+/// in it (`across_lines`). Every other case, and every case of a recording that kept no such
+/// list, counts when its standard output or error (in its `.stdout`/`.stderr` file or inline in
+/// its `.toml`) or a file it wrote holds a `[..]`.
 pub(crate) fn cases_normalized_across_lines(repo: &Path, config: &Config) -> Vec<String> {
     if !config.normalizers.values().any(|p| spans_lines(p)) {
         return Vec::new();
@@ -3281,17 +3355,21 @@ pub(crate) fn cases_normalized_across_lines(repo: &Path, config: &Config) -> Vec
     let wild = |bytes: Option<&Vec<u8>>| {
         bytes.is_some_and(|b| String::from_utf8_lossy(b).contains("[..]"))
     };
+    let recorded: BTreeSet<&String> = config.recorded.iter().collect();
     load_specs(&cases_dir(repo))
         .unwrap_or_default()
         .into_iter()
-        .filter(|spec| {
-            wild(spec.texts.get("stdout"))
-                || wild(spec.texts.get("stderr"))
-                || spec.out_dir.as_deref().is_some_and(|dir| {
-                    read_files(dir)
-                        .values()
-                        .any(|bytes| String::from_utf8_lossy(bytes).contains("[..]"))
-                })
+        .filter(|spec| match &config.across_lines {
+            Some(listed) if recorded.contains(&spec.name) => listed.contains_key(&spec.name),
+            _ => {
+                wild(spec.texts.get("stdout"))
+                    || wild(spec.texts.get("stderr"))
+                    || spec.out_dir.as_deref().is_some_and(|dir| {
+                        read_files(dir)
+                            .values()
+                            .any(|bytes| String::from_utf8_lossy(bytes).contains("[..]"))
+                    })
+            }
         })
         .map(|spec| spec.name)
         .collect()
@@ -4807,6 +4885,7 @@ mod tests {
             float_tolerance: tol,
             float_files: BTreeMap::new(),
             unordered: BTreeMap::new(),
+            across_lines: None,
             effects: None,
             fresh: Vec::new(),
             recorded: Vec::new(),
@@ -5231,6 +5310,7 @@ mod tests {
             float_tolerance: None,
             float_files: BTreeMap::new(),
             unordered: BTreeMap::new(),
+            across_lines: None,
             effects: None,
             fresh: Vec::new(),
             recorded: Vec::new(),
@@ -5258,6 +5338,7 @@ mod tests {
             float_tolerance: None,
             float_files: BTreeMap::new(),
             unordered: BTreeMap::from([("c".to_string(), vec!["stdout".to_string()])]),
+            across_lines: None,
             effects: None,
             fresh: Vec::new(),
             recorded: Vec::new(),
@@ -5352,6 +5433,7 @@ mod tests {
             float_tolerance: None,
             float_files: BTreeMap::new(),
             unordered: BTreeMap::new(),
+            across_lines: None,
             effects: None,
             fresh: Vec::new(),
             recorded: Vec::new(),
@@ -5444,6 +5526,7 @@ mod tests {
             float_tolerance: None,
             float_files: BTreeMap::new(),
             unordered: BTreeMap::new(),
+            across_lines: None,
             effects: None,
             fresh: Vec::new(),
             recorded: Vec::new(),
@@ -5453,9 +5536,142 @@ mod tests {
             "traceback".into(),
             r"Traceback \(most recent call last\):\n(?:  [^\n]*\n)*".into(),
         );
-        let found = cases_normalized_across_lines(&repo, &config);
+        // A recording made before the list was kept: every case with a `[..]` is skipped.
+        let old = cases_normalized_across_lines(&repo, &config);
+        // A new one names the outputs a match crossed a line break in: `noise` stays in trycmd.
+        config.recorded = ["crash", "noise", "plain", "report"]
+            .map(String::from)
+            .to_vec();
+        config.across_lines = Some(BTreeMap::from([
+            ("crash".to_string(), vec!["stderr".to_string()]),
+            ("report".to_string(), vec!["file log.txt".to_string()]),
+        ]));
+        let listed = cases_normalized_across_lines(&repo, &config);
         std::fs::remove_dir_all(&repo).unwrap();
-        assert_eq!(found, ["crash", "inline", "noise", "report"]);
+        assert_eq!(old, ["crash", "inline", "noise", "report"]);
+        // `inline` was written by hand, so it keeps the scan.
+        assert_eq!(listed, ["crash", "inline", "report"]);
+    }
+
+    #[test]
+    fn a_match_that_holds_a_line_break_is_tracked_per_output() {
+        let config = |normalizers: &[(&str, &str)]| Config {
+            normalizers: normalizers
+                .iter()
+                .map(|(n, p)| (n.to_string(), p.to_string()))
+                .collect(),
+            normalize: vec!["timestamps".to_string()],
+            ..Config::new("app")
+        };
+        let norm = Normalizers::new(&config(&[("id", "id=[^ ]+")])).unwrap();
+        assert_eq!(
+            norm.apply_tracked("id=abc done\n"),
+            ("[..] done\n".into(), false)
+        );
+        assert_eq!(
+            norm.apply_tracked("id=abc\nnext x\n"),
+            ("[..] x\n".into(), true)
+        );
+        assert!(!norm.crosses_lines(b"id=a b\n", b"id=c d\n"));
+        assert!(norm.crosses_lines(b"id=a b\n", b"id=c\nd e\n"));
+        assert!(!norm.crosses_lines(&[0xff, b'\n'], b"2024-01-02T03:04:05Z\n"));
+        let builtin = Normalizers::new(&config(&[])).unwrap();
+        assert!(!builtin.crosses_lines(b"at 2024-01-02T03:04:05Z\n", b"x\n"));
+    }
+
+    #[test]
+    fn a_written_file_that_is_binary_in_one_run_is_not_tracked_across_lines() {
+        let norm = Normalizers::new(&Config {
+            normalizers: [("id".to_string(), "id=[^ ]+".to_string())]
+                .into_iter()
+                .collect(),
+            ..Config::new("app")
+        })
+        .unwrap();
+        let run = |file: &[u8]| Run {
+            stdout: Vec::new(),
+            stderr: Vec::new(),
+            status: Status::Code(0),
+            files: [(PathBuf::from("out.txt"), file.to_vec())]
+                .into_iter()
+                .collect(),
+            removed: Vec::new(),
+            fallback: None,
+            effects: None,
+        };
+        let case = Case::new(Vec::new());
+        let text = run(b"id=abc\nnext x\n");
+        let other = run(b"id=def\nnext x\n");
+        let binary = run(&[0xff, b'\n']);
+        assert_eq!(settle(&norm, &case, &text, &other).across, ["file out.txt"]);
+        assert!(settle(&norm, &case, &text, &binary).across.is_empty());
+        assert!(settle(&norm, &case, &binary, &text).across.is_empty());
+    }
+
+    #[test]
+    fn a_partial_recording_keeps_the_list_of_the_cases_it_kept() {
+        let spanning = [("id".to_string(), "id=[^ ]+".to_string())];
+        let list = |names: &[&str]| {
+            Some(
+                names
+                    .iter()
+                    .map(|n| (n.to_string(), vec!["stdout".to_string()]))
+                    .collect::<BTreeMap<_, _>>(),
+            )
+        };
+        let previous = |across: Option<BTreeMap<String, Vec<String>>>| Config {
+            normalizers: spanning.iter().cloned().collect(),
+            recorded: vec!["old".to_string(), "gone".to_string()],
+            across_lines: across,
+            ..Config::new("app")
+        };
+        let mut outcome = RecordOutcome {
+            trycmd_test: None,
+            dir: PathBuf::new(),
+            run: Vec::new(),
+            cases: 1,
+            examples: 0,
+            inputs: 0,
+            duplicate_inputs: Vec::new(),
+            no_args: 0,
+            traps: 0,
+            traps_dropped: 0,
+            noisy: Vec::new(),
+            noise: Vec::new(),
+            unstable: Vec::new(),
+            same_failure: None,
+            timed_out: Vec::new(),
+            recorded: vec!["new".to_string()],
+            skipped_examples: Vec::new(),
+            stale: Vec::new(),
+            kept: Vec::new(),
+        };
+        let found = || BTreeMap::from([("new".to_string(), vec!["stderr".to_string()])]);
+        let keep = |before: &Config, recorded: &[&str]| {
+            let mut now = Config {
+                recorded: recorded.iter().map(|n| n.to_string()).collect(),
+                ..previous(None)
+            };
+            keep_across_lines(&mut now, Some(before), &outcome, found());
+            now.across_lines
+        };
+
+        let mut expected = list(&["old"]).unwrap();
+        expected.insert("new".to_string(), vec!["stderr".to_string()]);
+        // `old` came from the earlier recording and answered before: its entry stays.
+        assert_eq!(
+            keep(&previous(list(&["old"])), &["new", "old"]),
+            Some(expected)
+        );
+        // `old` came from a recording with no list: nothing says what it holds.
+        assert_eq!(keep(&previous(None), &["new", "old"]), None);
+        // A full recording needs nothing from the old list.
+        assert_eq!(keep(&previous(None), &["new"]), Some(found()));
+        outcome.recorded.clear();
+        // Without a normalizer that spans lines the list is not kept.
+        let mut plain = Config::new("app");
+        keep_across_lines(&mut plain, None, &outcome, found());
+        assert_eq!(plain.across_lines, None);
     }
 
     #[test]

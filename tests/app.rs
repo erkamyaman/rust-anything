@@ -1923,3 +1923,83 @@ fn record_warns_when_every_case_fails_the_same_way() {
     );
     assert_eq!(picky.same_failure, None);
 }
+
+#[test]
+fn a_line_spanning_normalizer_skips_only_the_cases_it_folded_across_lines() {
+    if !common::have("python3") {
+        return;
+    }
+    let cli = "import os, sys\n\
+        case = sys.argv[1]\n\
+        if case == 'inline':\n    print('id=abc done')\n\
+        elif case == 'noise':\n    print('took', os.getpid(), 'ms')\n\
+        else:\n    print('id=abc\\nsecond line')\n";
+    let repo = one_off(
+        "across-lines",
+        &[
+            ("cli.py", cli),
+            (
+                "inputs.jsonl",
+                "{\"name\": \"inline\", \"args\": [\"inline\"]}\n\
+                 {\"name\": \"noise\", \"args\": [\"noise\"]}\n\
+                 {\"name\": \"multi\", \"args\": [\"multi\"]}\n",
+            ),
+        ],
+    );
+    // A lifted app whose `app_cases.rs` was edited by hand: `app record` leaves it alone and
+    // names the skips it needs.
+    let lifted = repo.join("rust/app");
+    std::fs::create_dir_all(lifted.join("tests")).unwrap();
+    std::fs::write(lifted.join("Cargo.toml"), "[package]\nname = \"cli-app\"\n").unwrap();
+    std::fs::write(
+        lifted.join("rust-anything.json"),
+        r#"{"schema":"rust-anything/front-door@1","name":"cli","commands":[],"units":[],"lifted":true,"kind":"cli"}"#,
+    )
+    .unwrap();
+    std::fs::write(lifted.join("tests/app_cases.rs"), "#[test]\nfn mine() {}\n").unwrap();
+    let run = words("python3 cli.py");
+    let recorded = app::record(&RecordOptions {
+        repo: &repo,
+        run: &run,
+        inputs: Some(&repo.join("inputs.jsonl")),
+        normalize: &["ident=id=[^ ]+".to_string()],
+        name: None,
+        traps: false,
+        timeout_secs: None,
+        http: None,
+        server_args: None,
+        fresh: None,
+        pace_ms: None,
+        port: None,
+        float_tolerance: None,
+        float_files: &[],
+        effects: None,
+        ready_secs: None,
+        ready_request: None,
+        sandbox: false,
+    })
+    .unwrap();
+    let cases = app::cases_dir(&repo);
+    let stdout = |name: &str| {
+        std::fs::read_to_string(cases.join(format!("{name}.stdout")))
+            .unwrap()
+            .replace("\r\n", "\n")
+    };
+    let saved = std::fs::read_to_string(cases.join(app::CONFIG_FILE)).unwrap();
+    let saved: serde_json::Value = serde_json::from_str(&saved).unwrap();
+    let (inline, noise, multi) = (stdout("inline"), stdout("noise"), stdout("multi"));
+    std::fs::remove_dir_all(&repo).unwrap();
+
+    assert_eq!(inline, "[..] done\n");
+    assert_eq!(noise, "took [..] ms\n");
+    assert_eq!(multi, "[..] line\n");
+    assert_eq!(
+        saved["across_lines"],
+        serde_json::json!({"multi": ["stdout"]})
+    );
+    let note = recorded.trycmd_test.unwrap();
+    assert!(
+        note.ends_with("required trycmd skips: multi.toml"),
+        "{note}"
+    );
+}
