@@ -353,9 +353,13 @@ checks for each of these.
   off; only a manifest that says `"legacy_recording": true` skips it, and the verdict says so.
   `diff`, `enable`, `report`, `go` and `map --check` run the same check, not only `gate`.
 - **`runtime`**: the port may not start a process (`Command::new`), load a library or embed the
-  original at run time, include files from outside the crate or the recording files, use a
-  `build.rs`, or depend on a path crate: it would answer the recorded cases by running the
-  original. The scan reads every `.rs` file of the crate, hidden folders and `lib.rs` included.
+  original at run time, include files from outside the crate or the recording files, or use a
+  `build.rs`: it would answer the recorded cases by running the original. The scan reads every
+  `.rs` file of the crate, hidden folders and `lib.rs` included, and the `src/` of each path
+  dependency. A path dependency's `include_str!` and `#[path]` are found from the file that names
+  them, as rustc does, and may reach anywhere in that dependency's own crate, unless that crate
+  holds the bridged crate or the original unit; it may never include the recording or a file in
+  the original's language.
 - **`accepted diffs`**: `known-diffs.jsonl` entries added since the last passing gate, or
   covering more than a tenth of the recorded cases, fail until you read them and pass
   `--accept-known-diffs <N>`.
