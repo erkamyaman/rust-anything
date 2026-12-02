@@ -402,11 +402,11 @@ impl Risk {
                  deliberately, and test negative values and values past 64 bits.",
             ),
             (Self::NumberSemantics, Lang::Php) => Cow::Borrowed(
-                "PHP `/` gives an int when both operands are ints and divide exactly (`6 / 3` is \
-                 `2`) and a float otherwise (`7 / 2` is `3.5`), where Rust's `/` on two integers \
-                 truncates. Decide the result type per call, and record exact and inexact \
-                 divisions. `PHP_INT_MIN / -1` is a float, and a zero divisor throws \
-                 DivisionByZeroError.",
+                "PHP `/` gives an int when both operands are ints, or numeric strings that read \
+                 as ints, and divide exactly (`6 / 3` and `\"6\" / \"3\"` are `2`), and a float \
+                 otherwise (`7 / 2` is `3.5`), where Rust's `/` on two integers truncates. Decide \
+                 the result type per call, and record exact and inexact divisions. \
+                 `PHP_INT_MIN / -1` is a float, and a zero divisor throws DivisionByZeroError.",
             ),
             (Self::NumberSemantics, Lang::Csharp) => Cow::Borrowed(
                 "C# `decimal` is a base-10 type with 28 to 29 digits: `0.1m + 0.2m` is exactly \
@@ -467,8 +467,8 @@ impl Risk {
                          panics on it too. The most negative value divided by -1 wraps to itself \
                          and its remainder is 0, where Rust panics: use `wrapping_div` and \
                          `wrapping_rem` at the source's width (`i8` for `int8`, `i32` for `int32`, \
-                         `i64` for `int`). Float division by zero gives an infinity or NaN, as in \
-                         Rust."
+                         and `i64` for `int`, or `i32` on a 32-bit target). Float division by zero \
+                         gives an infinity or NaN, as in Rust."
                     }
                     Lang::Java | Lang::Kotlin => {
                         "An integer zero divisor throws ArithmeticException: return `Err`, since \
