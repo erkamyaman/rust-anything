@@ -2032,6 +2032,7 @@ pub(crate) fn record(
 
     let dir = app::cases_dir(repo).join(HTTP_DIR);
     let mut outcome = RecordOutcome {
+        trycmd_test: None,
         dir: dir.clone(),
         run: config.run.clone(),
         cases: 0,

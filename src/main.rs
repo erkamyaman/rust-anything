@@ -155,6 +155,14 @@ enum Cmd {
         /// Save "keep the original's key order", undoing an earlier `--ignore-key-order`.
         #[arg(long, overrides_with = "ignore_key_order")]
         no_ignore_key_order: bool,
+        /// Compare error messages as well as error classes, now and in every later `diff` and
+        /// `gate`. Off by default: a thrown error matches on its class only. `--no-messages` saves
+        /// the opposite.
+        #[arg(long, overrides_with = "no_messages")]
+        messages: bool,
+        /// Save "compare errors by class only", undoing an earlier `--messages`.
+        #[arg(long, overrides_with = "messages")]
+        no_messages: bool,
         /// Also record every call the original's own test suite makes to the unit's functions:
         /// `--from-tests -- npx jest` (TS/JS, any runner) or `-- pytest` (Python).
         #[arg(long)]
@@ -868,6 +876,9 @@ enum AppCmd {
         /// crate with the public API (found by default when there is no main and no server).
         #[arg(long)]
         library: bool,
+        /// Subcommands for the front door (skips command inference). Repeatable or comma-separated.
+        #[arg(long = "command", visible_alias = "commands", value_delimiter = ',')]
+        commands: Vec<String>,
         /// Print the machine-readable report as JSON.
         #[arg(long)]
         json: bool,
@@ -1220,6 +1231,8 @@ fn run() -> Result<ExitCode> {
             allow_large_tolerance,
             ignore_key_order,
             no_ignore_key_order,
+            messages,
+            no_messages,
             from_tests,
             test_command,
             profile,
@@ -1271,6 +1284,9 @@ fn run() -> Result<ExitCode> {
                 for s in &c.skipped {
                     say!("  not captured: {s}");
                 }
+                if let Some(notice) = c.capped_notice() {
+                    say!("  {notice}");
+                }
                 let combined = rust_anything::from_tests::with_own_inputs(
                     &crate_dir,
                     inputs.as_deref(),
@@ -1296,6 +1312,11 @@ fn run() -> Result<ExitCode> {
                 if ignore_key_order || no_ignore_key_order {
                     let mut manifest = bridge::Manifest::load(&crate_dir)?;
                     manifest.ignore_key_order = ignore_key_order;
+                    manifest.save(&crate_dir)?;
+                }
+                if messages || no_messages {
+                    let mut manifest = bridge::Manifest::load(&crate_dir)?;
+                    manifest.messages = messages;
                     manifest.save(&crate_dir)?;
                 }
                 if (pin_clock || no_pin_clock)
@@ -1416,9 +1437,9 @@ fn run() -> Result<ExitCode> {
             }
             if !outcome.decoded.is_empty() {
                 say!(
-                    "Decoded inside: {}: most generated values fail the decode; give real \
-                     payloads with `--inputs`",
-                    outcome.decoded.join(", ")
+                    "Decoded inside: {}: {}",
+                    outcome.decoded.join(", "),
+                    rust_anything::ts::scan::DECODED_INPUT_ADVICE
                 );
             }
         }
@@ -1550,6 +1571,9 @@ fn run() -> Result<ExitCode> {
                 say!("{}", serde_json::to_string_pretty(&report)?);
             } else {
                 say!("{}", loosening.line());
+                if let Some(line) = loosening.messages_line() {
+                    say!("{line}");
+                }
                 for note in &d.notes {
                     say!("Note: {note}");
                 }
@@ -1589,10 +1613,9 @@ fn run() -> Result<ExitCode> {
                 }
                 for e in &d.stale_known {
                     say!(
-                        "Known diff no longer happens, remove it from {}: {}({})",
+                        "Known diff no longer happens, remove it from {}: {}",
                         rust_anything::recording::KNOWN_DIFFS,
-                        e["fn"].as_str().unwrap_or_default(),
-                        e.get("args").unwrap_or(&e["case"])
+                        rust_anything::recording::entry_label(e)
                     );
                 }
                 if !d.missing.is_empty() {
@@ -1920,7 +1943,7 @@ fn run() -> Result<ExitCode> {
                 say!(
                     "{}=original (or RUST_ANYTHING_MODE=old) runs the original for one run; `rust-anything disable {}` removes the block.",
                     on.switch,
-                    crate_dir.display()
+                    rust_anything::app::cli_path(&crate_dir)
                 );
             }
         }
@@ -2362,25 +2385,12 @@ fn run_app(command: AppCmd) -> Result<ExitCode> {
                 ready_request: ready.as_deref(),
                 sandbox,
             })?;
-            // A lifted app's trycmd test chose its skips from the old recording.
-            let refreshed = lift::refresh_cases_test(&repo)?;
             if json {
                 say!("{}", serde_json::to_string_pretty(&outcome)?);
                 return Ok(ExitCode::SUCCESS);
             }
-            if let Some(skipped) = refreshed {
-                let reset = app::Config::load(&repo)?
-                    .and_then(|config| config.effects)
-                    .is_some_and(|effects| effects.db_reset.is_some());
-                if reset {
-                    say!(
-                        "Updated rust/app/tests/app_cases.rs for the new cases: the test stays ignored, since trycmd cannot run the --db-reset command before each case (`app replay` checks them)"
-                    );
-                } else {
-                    say!(
-                        "Updated rust/app/tests/app_cases.rs for the new cases: trycmd skips {skipped} that `app replay` still checks"
-                    );
-                }
+            if let Some(note) = &outcome.trycmd_test {
+                say!("{note}");
             }
             say!(
                 "{}",
@@ -2537,7 +2547,7 @@ fn run_app(command: AppCmd) -> Result<ExitCode> {
                     say!(
                         "Kept: {} (`rust-anything app record --inputs {}` makes them cases)",
                         inputs.display(),
-                        inputs.display()
+                        rust_anything::app::cli_path(inputs)
                     );
                 }
             }
@@ -2549,12 +2559,14 @@ fn run_app(command: AppCmd) -> Result<ExitCode> {
             repo,
             no_check,
             library,
+            commands,
             json,
         } => {
             let outcome = front_door::front_door(&front_door::FrontDoorOptions {
                 repo: &repo,
                 library,
                 check: !no_check,
+                commands: &commands,
             })?;
             if json {
                 say!("{}", serde_json::to_string_pretty(&outcome)?);
@@ -2593,23 +2605,26 @@ fn run_app(command: AppCmd) -> Result<ExitCode> {
                 for file in &outcome.files {
                     say!("  {file}");
                 }
+                for note in &outcome.notes {
+                    say!("- {note}");
+                }
                 if let Some(replay) = &outcome.replay {
                     say_replay(replay);
                 }
                 if !outcome.api.is_empty() {
                     say!(
                         "Every export is still only in the original. After a unit's crate (from `bridge`) passes gate: rust-anything app wire {} <unit crate>",
-                        repo.display()
+                        rust_anything::app::cli_path(&repo)
                     );
                 } else if outcome.routes.is_empty() {
                     say!(
                         "Every command runs the original. After a unit passes gate: rust-anything app wire {} <unit> --command <name>",
-                        repo.display()
+                        rust_anything::app::cli_path(&repo)
                     );
                 } else {
                     say!(
                         "Every request goes to the original. After a unit passes gate: rust-anything app wire {} <unit> --route 'GET /path/{{param}}'",
-                        repo.display()
+                        rust_anything::app::cli_path(&repo)
                     );
                 }
             }
@@ -2988,9 +3003,52 @@ mod tests {
             ),
             "No port rules yet in tests/fixtures/mini/rust/RULES.md. Add one with `rust-anything rules tests/fixtures/mini --add \"...\"`."
         );
+        // Single quotes for POSIX shells, double quotes on Windows, where cmd takes no others.
+        let quoted = if cfg!(windows) && std::env::var_os("MSYSTEM").is_none() {
+            "\"my repo\""
+        } else {
+            "'my repo'"
+        };
         assert_eq!(
             rules_empty_hint(Path::new("my repo"), Path::new("my repo/rust/RULES.md")),
-            "No port rules yet in my repo/rust/RULES.md. Add one with `rust-anything rules 'my repo' --add \"...\"`."
+            format!(
+                "No port rules yet in my repo/rust/RULES.md. Add one with `rust-anything rules {quoted} --add \"...\"`."
+            )
         );
+    }
+
+    #[test]
+    fn front_door_accepts_repeated_and_comma_commands() {
+        use clap::Parser;
+
+        for argv in [
+            vec![
+                "rust-anything",
+                "app",
+                "front-door",
+                ".",
+                "--command",
+                "check",
+                "--command",
+                "fmt",
+            ],
+            vec![
+                "rust-anything",
+                "app",
+                "front-door",
+                ".",
+                "--commands",
+                "check,fmt",
+            ],
+        ] {
+            let cli = super::Cli::try_parse_from(argv).unwrap();
+            let super::Cmd::App { command } = cli.command else {
+                panic!("expected app");
+            };
+            let super::AppCmd::FrontDoor { commands, .. } = *command else {
+                panic!("expected app front-door");
+            };
+            assert_eq!(commands, ["check", "fmt"]);
+        }
     }
 }

@@ -547,12 +547,12 @@ fn failure(text: &str, args: &Value) -> Value {
     let path = ["crate", "repo", "root"]
         .iter()
         .find_map(|key| args[key].as_str())
-        .unwrap_or("<crate>");
+        .map_or_else(|| "<crate>".to_string(), crate::app::cli_path);
     json!({
         "code": kind.map_or("failed", |k| k.code),
         "message": text,
         "retryable": kind.is_some_and(|k| k.retryable),
-        "next": kind.and_then(|k| k.next).map(|n| n.replace("{path}", path)),
+        "next": kind.and_then(|k| k.next).map(|n| n.replace("{path}", &path)),
     })
 }
 
@@ -735,6 +735,7 @@ fn tool_schemas() -> Value {
                 "float_tolerance": { "type": "number", "description": "Numeric code: floats match when they differ by at most this times the larger magnitude (absolute below 1), e.g. 1e-9. Saved with the crate for diff and gate; 0 removes it. Above 1e-6 needs allow_large_tolerance: it forgives differences that are not rounding." },
                 "allow_large_tolerance": { "type": "boolean", "description": "Allow a float_tolerance above 1e-6." },
                 "ignore_key_order": { "type": "boolean", "description": "Compare objects regardless of key order, now and in every later diff, gate, enable and report; false saves the opposite." },
+                "messages": { "type": "boolean", "description": "Compare error messages as well as error classes, now and in every later diff and gate. Off by default: a thrown error matches on its class only. false saves the opposite." },
                 "node_args": { "type": "array", "items": { "type": "string" }, "description": "Extra arguments for node, e.g. [\"--import=tsx\"]." },
                 "test_command": { "type": "array", "items": { "type": "string" }, "description": "TS/JS or Python: also record every call the original's own test suite makes to the unit's functions, e.g. [\"npx\", \"jest\"] or [\"pytest\"]. Runs in the original's folder." },
                 "profile": { "type": "string", "enum": ["host", "android"], "description": "Record on this machine (default) or on a connected Android device (JVM crates)." },
@@ -958,6 +959,7 @@ fn tool_schemas() -> Value {
                 "repo": { "type": "string", "description": "Repository root." },
                 "check": { "type": "boolean", "description": "Build and replay (default true)." },
                 "library": { "type": "boolean", "description": "Treat the repository as a library even if it has a main: the front door is a Rust crate with the public API, re-exporting each wired unit's port. Found by default when there is no main and no server." },
+                "commands": { "type": "array", "items": { "type": "string" }, "description": "Explicit CLI subcommands (skips command inference from recorded cases)." },
             }, "required": ["repo"] },
         },
         {
@@ -1242,6 +1244,7 @@ fn call(name: &str, args: &Value) -> Result<Value> {
                 .map(|t| crate::tolerance::check_bounded(t, allow_large))
                 .transpose()?;
             let ignore_key_order = opt_bool(args, "ignore_key_order")?;
+            let messages = opt_bool(args, "messages")?;
             let pin_clock = opt_bool(args, "pin_clock")?;
             let sandbox = opt_bool(args, "sandbox")?.unwrap_or(false);
             let allow_dropped = opt_usize(args, "allow_dropped")?.unwrap_or(0);
@@ -1267,13 +1270,18 @@ fn call(name: &str, args: &Value) -> Result<Value> {
                 let combined =
                     crate::from_tests::with_own_inputs(&crate_dir, inputs.as_deref(), &c.inputs)?;
                 _run_inputs.track(&combined);
-                captured_inputs = Some(c.inputs);
+                captured_inputs = Some(c.inputs.clone());
                 inputs = Some(combined);
-                Some(serde_json::json!({
+                let mut summary = serde_json::json!({
                     "per_function": c.per_function,
                     "not_captured": c.skipped,
                     "tests_passed": c.tests_passed,
-                }))
+                });
+                if let Some(bytes) = c.stopped_at_bytes {
+                    summary["stopped_at_bytes"] = serde_json::json!(bytes);
+                    summary["warning"] = serde_json::json!(c.capped_notice());
+                }
+                Some(summary)
             };
             let _lock = crate::fuzz::RecordingLock::take_recovered(&crate_dir)?;
             if let Some(captured_path) = &captured_inputs {
@@ -1289,6 +1297,11 @@ fn call(name: &str, args: &Value) -> Result<Value> {
                 if let Some(on) = ignore_key_order {
                     let mut manifest = bridge::Manifest::load(&crate_dir)?;
                     manifest.ignore_key_order = on;
+                    manifest.save(&crate_dir)?;
+                }
+                if let Some(on) = messages {
+                    let mut manifest = bridge::Manifest::load(&crate_dir)?;
+                    manifest.messages = on;
                     manifest.save(&crate_dir)?;
                 }
                 let helper = match pin_clock {
@@ -1435,6 +1448,9 @@ fn call(name: &str, args: &Value) -> Result<Value> {
             let mut value = serde_json::to_value(d)?;
             value["comparison"] = serde_json::to_value(&comparison)?;
             value["comparison_line"] = json!(comparison.line());
+            if let Some(line) = comparison.messages_line() {
+                value["messages_line"] = json!(line);
+            }
             value["recording"] = serde_json::to_value(&verified)?;
             value
         }
@@ -1671,7 +1687,6 @@ fn call(name: &str, args: &Value) -> Result<Value> {
                 effects,
                 sandbox: opt_bool(args, "sandbox")?.unwrap_or(false),
             })?;
-            crate::lift::refresh_cases_test(&repo)?;
             serde_json::to_value(outcome)?
         }
         "app_replay" => {
@@ -1695,10 +1710,12 @@ fn call(name: &str, args: &Value) -> Result<Value> {
         }
         "app_front_door" => {
             let repo = path("repo")?;
+            let commands = strings("commands")?;
             serde_json::to_value(front_door::front_door(&front_door::FrontDoorOptions {
                 repo: &repo,
                 library: opt_bool(args, "library")?.unwrap_or(false),
                 check: opt_bool(args, "check")?.unwrap_or(true),
+                commands: &commands,
             })?)?
         }
         "app_wire" => {
@@ -2474,6 +2491,19 @@ mod tests {
             }
         }
         assert!(failure("something else broke", &args)["next"].is_null());
+        let spaced = json!({ "crate": "my app/rust/slug" });
+        assert_eq!(
+            failure("no recorded cases to compare", &spaced)["next"],
+            if cfg!(windows) && std::env::var_os("MSYSTEM").is_none() {
+                "rust-anything record \"my app/rust/slug\""
+            } else {
+                "rust-anything record 'my app/rust/slug'"
+            }
+        );
+        assert_eq!(
+            failure("no recorded cases to compare", &json!({}))["next"],
+            "rust-anything record <crate>"
+        );
     }
 
     #[test]
@@ -3058,6 +3088,10 @@ mod tests {
             (
                 "record",
                 json!({ "crate": ".", "pin_clock": 1, "test_command": ["nonexistent"] }),
+            ),
+            (
+                "record",
+                json!({ "crate": ".", "messages": "true", "test_command": ["nonexistent"] }),
             ),
             ("diff", json!({ "crate": ".", "ignore_key_order": "false" })),
             ("package", json!({ "crate": ".", "dry_run": "true" })),

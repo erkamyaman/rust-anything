@@ -2,6 +2,39 @@
 
 ## Unreleased
 
+- A `known-diffs.jsonl` entry can cover a class of inputs, not one argument list:
+  `{"fn": "add", "when": "int-beyond-i64", "reason": "..."}` explains every mismatch of `add`
+  whose original result holds a Python int outside `i64` (a `{"$int": "..."}` that does not fit),
+  and one whose result fits still fails. Before, a Python port that keeps `int` as `i64` could not
+  say so once: `i64::MAX` is in the pool of every `int` parameter, so `gate`'s `held-out` check
+  drew an overflowing input on nearly every run, and an entry only matched one exact argument
+  list. The held-out line now counts the inputs such an entry accepted (#1162).
+- A Python port that raises a class of the original's with its own `__str__` and a constructor
+  taking more than the message (`FieldError(field, reason)`) builds the subclass that prints the
+  message once per class, not on every raise, so two raises give the same type. The error now
+  pickles (it raised `PicklingError`, so a `ProcessPoolExecutor` worker handed the caller a
+  pickling error instead of the error) and copies, and keeps the attributes set on it. `isinstance`
+  and `except` worked before; `type(e) is FieldError` is still false for such a class, and the
+  Python guide says so (#1166).
+- PyO3 bindings convert large structured values faster (#1072). A result is turned into Python
+  objects while it is taken apart, so it is freed as it goes instead of in a second pass over
+  the whole tree, and tuples are filled in place. Arguments no longer copy each value twice:
+  `json!` re-serialized every list, tuple, set and instance's fields put into a marker, and a
+  dict cloned each value to keep a `$dict` fallback. A tokenizer returning 1.09M tuples from a
+  3.9 MB string: converting the result went from 205 ms to 142 ms and the call from 374 ms to
+  275 ms (the original takes 413 ms on Python 3.9); passing those tuples back as an argument went
+  from 290 ms to 195 ms, and a 200k-entry nested dict from 455 ms to 140 ms. Ports and what
+  `diff` compares are unchanged; the rest of the cost is the port building `serde_json::Value`s
+  and Python creating its objects.
+- `record --messages` holds a unit's errors to their message as well as their class: saved with
+  the crate (`rust-anything.json`, and `recorded-from.json`, so turning it off by hand fails the
+  recording), and `diff` and `gate` follow it in every driver (TS/JS, Python, Java and Kotlin,
+  Ruby, PHP, C#, PowerShell, and `--batch` index checks). Off by default; then, when the
+  recording holds errors, the verdict says `error messages not compared: N recorded errors
+  checked by class only`, and `comparison` in `--json` carries `messages` and
+  `unchecked_messages`. `--no-messages` saves the opposite; also a `messages` parameter of the
+  MCP `record` tool. Before, a port that threw the right class with the wrong message passed
+  (#1073).
 - A Python `str` holding a lone surrogate (from `errors="surrogateescape"`) where the port takes a
   Rust `String` is refused by name: `TypeError: argument 'a': str holds a lone surrogate, which a
   Rust String cannot hold`, for a top-level `str`, `str | None` and `list[str]` parameter, a
@@ -35,9 +68,14 @@
   unit imports (`pytest-cov`, `setuptools`, `wheel`, `coverage`, `tox`, `ruff`... from a dev
   `requirements.txt`): the crate table marks the tooling row with `tooling = true`, and such a
   dependency is still listed. jmespath.py went from five dependency decisions to one (#1136).
+- `app record` keeps its lock under `rust/.app-record/`, ignored by Git. Recording a Node,
+  Python or Go app no longer creates a top-level `target/` folder in the original (#1165).
 - `app record` on a lifted app rewrites `rust/app/tests/app_cases.rs` with the skips the new
   recording needs: the list `app lift` chose stayed as it was, so cases recorded after the lift
   that trycmd cannot check failed `cargo test` while `app replay` passed them (#1145).
+- Re-recording a lifted CLI keeps hand-added trycmd skips for cases that still exist.
+  If you edited the test in another way, `app record` leaves the file as you wrote it
+  and lists the skips the new recording needs (#1169).
 - `app record` says when it skips an `--inputs` line that repeats an earlier case (the same
   arguments, stdin, environment and files): the summary counts them (`1644 from inputs, 17
   duplicate inputs skipped`), a line names each with the case it repeats, and `--json` has them
@@ -49,8 +87,8 @@
   tool (#1049).
 - `analyze` and `record` warn when an exported TS/JS function passes a parameter, directly or
   through one local, to `JSON.parse`, `atob`, `Buffer.from(x, "base64" | "base64url" | "hex")`,
-  `decodeURIComponent` or `new URLSearchParams`. Generated strings almost never get past such a
-  decode, so a recording can reach 100% line coverage without varying what is inside.
+  `decodeURIComponent` or `new URLSearchParams`. Even when decoding succeeds, generated strings can
+  miss cases that depend on the decoded content (#1163).
   `analyze` names the parameter, the call and its line per function, and `record` lists the
   functions after its summary and points at `--inputs` (#1050, #679).
 - A case recorded twice (a generated input that is also a line of the inputs file) can be
@@ -392,6 +430,11 @@
   other in linear time: each `$object` wrap used to shift everything written after it, so a deep
   tree of single-key `$map`-like objects cost the square of its depth on every call (#1095,
   #1102 by @orshih6).
+- The commands a message tells you to run quote their paths where a shell would split or change
+  them: `bridge`'s `record`/`build`/`diff` line, `profile`'s `bridge` advice, and the fixes
+  `gate`, `diff`, `record`, `package`, `app shadow` and the MCP errors suggest no longer break on
+  a folder with a space when pasted. Windows hints use PowerShell syntax and select POSIX quotes in Git Bash.
+  Ordinary folders with spaces also work at a Windows command prompt.
 - `diff`, `gate`, `enable`, `go` and `library replay` now check custom batch indexes
   (`port::<Fn>Index`) against the crate's recorded cases instead of testing only the per-item
   exports. When a crate defines a custom `<Fn>Index`, `rust-anything` groups the recorded cases by
