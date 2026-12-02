@@ -939,8 +939,16 @@ pub const INT_BEYOND_I64: &str = "int-beyond-i64";
 /// of inputs (see [`INT_BEYOND_I64`]). An entry without a reason is refused.
 pub fn known_diffs(crate_dir: &Path) -> Result<Vec<Value>> {
     let path = crate_dir.join(KNOWN_DIFFS);
-    let Ok(text) = std::fs::read_to_string(&path) else {
-        return Ok(Vec::new());
+    let bytes = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
+    };
+    let Ok(text) = crate::analyze::decode_text(bytes) else {
+        bail!(
+            "{}: not valid UTF-8 or UTF-16: save it as UTF-8",
+            path.display()
+        );
     };
     let mut entries = Vec::new();
     for (i, line) in crate::lang::without_bom(&text).lines().enumerate() {
@@ -1376,6 +1384,37 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(found.len(), 1);
         assert_eq!(found[0]["fn"], "f");
+    }
+
+    #[test]
+    fn utf_16_known_diffs_is_decoded() {
+        // PowerShell 5.1 redirection (`echo ... > known-diffs.jsonl`) writes UTF-16 LE with a BOM.
+        let dir = std::env::temp_dir().join(format!("ra-known-utf16-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let entry = "{\"fn\": \"f\", \"args\": [1], \"actual\": 2, \"reason\": \"intended\"}\r\n";
+        let mut bytes = vec![0xff, 0xfe];
+        for unit in entry.encode_utf16() {
+            bytes.extend(unit.to_le_bytes());
+        }
+        std::fs::write(dir.join(KNOWN_DIFFS), bytes).unwrap();
+        let found = known_diffs(&dir).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0]["fn"], "f");
+    }
+
+    #[test]
+    fn non_utf8_known_diffs_fails_instead_of_looking_absent() {
+        let dir = std::env::temp_dir().join(format!("ra-known-bad-utf8-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(known_diffs(&dir).unwrap().is_empty());
+
+        let path = dir.join(KNOWN_DIFFS);
+        std::fs::write(&path, [0xff, 0xff]).unwrap();
+        let err = known_diffs(&dir).unwrap_err();
+        std::fs::remove_dir_all(&dir).unwrap();
+        let msg = format!("{err:#}");
+        assert!(msg.contains(&path.display().to_string()), "{msg}");
     }
 }
 

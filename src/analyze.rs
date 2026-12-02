@@ -421,43 +421,46 @@ pub fn analyze_opts(root: &Path, requested_lang: Option<Lang>) -> Result<Report>
     Ok(report)
 }
 
+/// Decodes UTF-8 or BOM-marked UTF-16; returns the original bytes untouched when neither fits.
+pub(crate) fn decode_text(bytes: Vec<u8>) -> std::result::Result<String, Vec<u8>> {
+    let bytes = match String::from_utf8(bytes) {
+        Ok(text) => return Ok(text),
+        Err(e) => e.into_bytes(),
+    };
+    let utf16 = |le: bool| {
+        let (pairs, rest) = bytes[2..].as_chunks::<2>();
+        // A byte left over is a code unit cut off: the text is not what was written.
+        if !rest.is_empty() {
+            return None;
+        }
+        let units: Vec<u16> = pairs
+            .iter()
+            .map(|p| {
+                if le {
+                    u16::from_le_bytes([p[0], p[1]])
+                } else {
+                    u16::from_be_bytes([p[0], p[1]])
+                }
+            })
+            .collect();
+        String::from_utf16(&units).ok()
+    };
+    let decoded = match bytes.get(..2) {
+        Some([0xff, 0xfe]) => utf16(true),
+        Some([0xfe, 0xff]) => utf16(false),
+        _ => None,
+    };
+    decoded.ok_or(bytes)
+}
+
 /// A source file's text. A file that is not UTF-8 (Latin-1 Java, UTF-16 PowerShell saved from the
 /// ISE) is decoded rather than skipped: UTF-16 by its byte-order mark, anything else with
 /// replacement characters. The flag says the text may not be what the file holds.
 pub fn read_source(path: &Path) -> Option<(String, bool)> {
     let bytes = std::fs::read(path).ok()?;
-    match String::from_utf8(bytes) {
+    match decode_text(bytes) {
         Ok(text) => Some((text, false)),
-        Err(e) => {
-            let bytes = e.into_bytes();
-            let utf16 = |le: bool| {
-                let (pairs, rest) = bytes[2..].as_chunks::<2>();
-                // A byte left over is a code unit cut off: the text is not what was written.
-                if !rest.is_empty() {
-                    return None;
-                }
-                let units: Vec<u16> = pairs
-                    .iter()
-                    .map(|p| {
-                        if le {
-                            u16::from_le_bytes([p[0], p[1]])
-                        } else {
-                            u16::from_be_bytes([p[0], p[1]])
-                        }
-                    })
-                    .collect();
-                String::from_utf16(&units).ok()
-            };
-            let decoded = match bytes.get(..2) {
-                Some([0xff, 0xfe]) => utf16(true),
-                Some([0xfe, 0xff]) => utf16(false),
-                _ => None,
-            };
-            match decoded {
-                Some(text) => Some((text, false)),
-                None => Some((String::from_utf8_lossy(&bytes).into_owned(), true)),
-            }
-        }
+        Err(bytes) => Some((String::from_utf8_lossy(&bytes).into_owned(), true)),
     }
 }
 
