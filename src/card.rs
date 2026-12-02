@@ -78,7 +78,7 @@ impl Card {
     /// Every benched function was left out of the timing because its cases do not match, so the
     /// card has no speed to claim.
     fn nothing_timed(&self) -> bool {
-        self.bench.iter().all(|b| b.failing)
+        self.bench.iter().all(|b| b.failing || b.untimed)
     }
 
     /// Cases that match with no accepted difference among them.
@@ -385,6 +385,17 @@ pub fn markdown(card: &Card) -> String {
             "| Function | Cases | Original per call | Rust per call | Speedup |\n| --- | ---: | ---: | ---: | ---: |\n",
         );
         for r in &card.bench {
+            if r.untimed {
+                let why = r.reason.as_deref().unwrap_or("cases do not match");
+                let _ = writeln!(
+                    out,
+                    "| `{}` | {} | – | – | left out: {} |",
+                    r.name,
+                    r.cases,
+                    cell(why)
+                );
+                continue;
+            }
             let speed = if r.failing {
                 "left out: cases do not match".to_string()
             } else {
@@ -482,7 +493,11 @@ pub fn svg(card: &Card) -> String {
     const H: u32 = 600;
     let font = "-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif";
     let mono = "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace";
-    let timed: Vec<&BenchRow> = card.bench.iter().filter(|b| !b.failing).collect();
+    let timed: Vec<&BenchRow> = card
+        .bench
+        .iter()
+        .filter(|b| !b.failing && !b.untimed)
+        .collect();
     let (orig, rust) = timed
         .iter()
         .fold((0.0, 0.0), |(o, r), b| (o + b.original_ns, r + b.rust_ns));
@@ -666,6 +681,8 @@ mod tests {
                 rust_ns: 290_000.0,
                 speedup: 31.4,
                 failing: false,
+                untimed: false,
+                reason: None,
             }],
             fallback_cases: 0,
             enabled: Some(true),
@@ -877,6 +894,23 @@ mod tests {
             md.contains("| `dedupe` | 412 | 9.1 ms | 290.0 µs | left out: cases do not match |"),
             "{md}"
         );
+
+        let mut u = card();
+        u.bench[0].original_ns = 0.0;
+        u.bench[0].rust_ns = 0.0;
+        u.bench[0].speedup = 0.0;
+        u.bench[0].failing = true;
+        u.bench[0].untimed = true;
+        u.bench[0].reason = Some("crash: SIGABRT (1 of 412 recorded cases failed)".into());
+        u.speedup = 1.0;
+        let md_u = markdown(&u);
+        assert!(
+            md_u.contains(
+                "| `dedupe` | 412 | – | – | left out: crash: SIGABRT (1 of 412 recorded cases failed) |"
+            ),
+            "{md_u}"
+        );
+        assert!(super::svg(&u).contains("nothing to compare"));
     }
 
     #[test]

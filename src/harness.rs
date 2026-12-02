@@ -1378,10 +1378,10 @@ pub struct Verdict {
 pub fn verdict(rows: &[BenchRow], lang: crate::lang::Lang) -> Verdict {
     let left_out: Vec<String> = rows
         .iter()
-        .filter(|r| r.failing)
+        .filter(|r| r.failing || r.untimed)
         .map(|r| r.name.clone())
         .collect();
-    let rows: Vec<&BenchRow> = rows.iter().filter(|r| !r.failing).collect();
+    let rows: Vec<&BenchRow> = rows.iter().filter(|r| !r.failing && !r.untimed).collect();
     let faster: Vec<String> = rows
         .iter()
         .filter(|r| r.speedup >= 1.1)
@@ -1486,25 +1486,83 @@ pub fn bench_rows(
                 rust_ns: n,
                 speedup: o / n,
                 failing: false,
+                untimed: false,
+                reason: None,
             })
         })
         .collect()
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Deserialize)]
 pub struct BenchRow {
     #[serde(rename = "fn")]
     pub name: String,
     pub cases: usize,
     /// Nanoseconds per call.
+    #[serde(default)]
     pub original_ns: f64,
+    #[serde(default)]
     pub rust_ns: f64,
     /// `original_ns / rust_ns`: above 1 means Rust is faster, bridge included.
+    #[serde(default)]
     pub speedup: f64,
-    /// Some recorded cases of this function do not match (or the port lacks it), so its time is
-    /// not the port's and `verdict` leaves it out (#341).
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    /// Some recorded cases of this function do not match (or the port lacks it, or timing
+    /// aborted), so its time is not the port's and `verdict` leaves it out (#341).
+    #[serde(default)]
     pub failing: bool,
+    /// No timings were measured because preflight excluded the function or timing aborted.
+    #[serde(default)]
+    pub untimed: bool,
+    /// Short explanation when a function could not be timed cleanly.
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+impl BenchRow {
+    pub(crate) fn untimed_failing(name: String, cases: usize, reason: String) -> Self {
+        Self {
+            name,
+            cases,
+            original_ns: 0.0,
+            rust_ns: 0.0,
+            speedup: 0.0,
+            failing: true,
+            untimed: true,
+            reason: Some(reason),
+        }
+    }
+}
+
+impl Serialize for BenchRow {
+    fn serialize<S>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct as _;
+        let count = 2
+            + if self.untimed { 0 } else { 3 }
+            + usize::from(self.failing)
+            + usize::from(self.untimed)
+            + usize::from(self.reason.is_some());
+        let mut state = serializer.serialize_struct("BenchRow", count)?;
+        state.serialize_field("fn", &self.name)?;
+        state.serialize_field("cases", &self.cases)?;
+        if !self.untimed {
+            state.serialize_field("original_ns", &self.original_ns)?;
+            state.serialize_field("rust_ns", &self.rust_ns)?;
+            state.serialize_field("speedup", &self.speedup)?;
+        }
+        if self.failing {
+            state.serialize_field("failing", &self.failing)?;
+        }
+        if self.untimed {
+            state.serialize_field("untimed", &self.untimed)?;
+        }
+        if let Some(reason) = &self.reason {
+            state.serialize_field("reason", reason)?;
+        }
+        state.end()
+    }
 }
 
 pub struct BenchOptions<'a> {
@@ -1515,13 +1573,42 @@ pub struct BenchOptions<'a> {
     pub node_args: &'a [String],
 }
 
-/// Times the recorded cases against the original and the built Rust module, bridge included,
-/// and marks the functions whose recorded cases do not all match.
+struct TempCasesFile(PathBuf);
+
+impl TempCasesFile {
+    fn new(crate_dir: &Path, text: &str) -> Result<Self> {
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let work = crate_dir.join(WORK_DIR);
+        std::fs::create_dir_all(&work)?;
+        let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path = work.join(format!("bench-cases-{}-{n}.jsonl", std::process::id()));
+        std::fs::write(&path, text).with_context(|| format!("writing {}", path.display()))?;
+        Ok(Self(path))
+    }
+}
+
+impl Drop for TempCasesFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+#[derive(Debug)]
+struct BenchTarget {
+    row_name: String,
+    key: String,
+    cases: usize,
+}
+
+/// Checks freshness and runs a correctness preflight before timing the recorded cases against
+/// the original and the built Rust module, bridge included. Failing or aborting exports are
+/// excluded from timing and preserved as untimed failing rows alongside healthy siblings (#341).
 pub fn bench(opts: &BenchOptions) -> Result<Vec<BenchRow>> {
     if opts.min_ms == 0 {
         bail!("`--min-ms` must be at least 1");
     }
-    let _lock = crate::fuzz::RecordingLock::take_recovered(&std::path::absolute(opts.crate_dir)?)?;
+    let crate_dir = std::path::absolute(opts.crate_dir)?;
+    let _lock = crate::fuzz::RecordingLock::take_recovered(&crate_dir)?;
     let resolve_from = opts
         .resolve_from
         .map(|dir| {
@@ -1529,12 +1616,32 @@ pub fn bench(opts: &BenchOptions) -> Result<Vec<BenchRow>> {
                 .with_context(|| format!("resolving {}", dir.display()))
         })
         .transpose()?;
-    let opts = &BenchOptions {
+    let opts = BenchOptions {
+        crate_dir: &crate_dir,
+        min_ms: opts.min_ms,
         resolve_from: resolve_from.as_deref(),
-        ..*opts
+        node_args: opts.node_args,
     };
-    let mut rows = time_functions(opts)?;
-    let crate_dir = std::path::absolute(opts.crate_dir)?;
+    let manifest = Manifest::load(&crate_dir)?;
+    let cases_path = crate_dir.join(CASES);
+    if !cases_path.exists() {
+        bail!(
+            "no {CASES} in {} (run `rust-anything record` first)",
+            crate_dir.display()
+        );
+    }
+    ensure_built(&crate_dir, &manifest)?;
+    if let Some(built) = stale_build(&crate_dir, &manifest) {
+        bail!(
+            "{} is older than the crate's sources, so bench would time the previous port; run \
+             `rust-anything build {}` first",
+            built.display(),
+            crate::app::cli_path(&crate_dir)
+        );
+    }
+
+    let cases_text = std::fs::read_to_string(&cases_path)
+        .with_context(|| format!("reading {}", cases_path.display()))?;
     let diff = DiffOptions {
         crate_dir: &crate_dir,
         module: None,
@@ -1542,17 +1649,257 @@ pub fn bench(opts: &BenchOptions) -> Result<Vec<BenchRow>> {
         node_args: opts.node_args,
         float_tolerance: None,
     };
-    let cases_path = crate_dir.join(CASES);
-    let cases = std::fs::read_to_string(&cases_path)
-        .with_context(|| format!("reading {}", cases_path.display()))?;
     // `diff_exact` and `settle`, not `diff_full`: a bench is not a change to the port, so it adds
-    // nothing to the match trend.
-    let outcome = settle(&diff, diff_exact(&diff)?)?;
-    let counts = counts_from_cases_text(&cases, &outcome)?;
-    for row in &mut rows {
-        row.failing = failing(&row.name, &outcome, &counts);
+    // nothing to the match trend. Capture raw crash/trap failures before `settle` so a known-diff
+    // rule cannot route an aborting native export into an unisolated timing executable.
+    let exact = diff_exact(&diff)?;
+    let raw_crashes = raw_crash_reasons(&exact, &manifest);
+    let outcome = settle(&diff, exact)?;
+    let counts = counts_from_cases_text(&cases_text, &outcome)?;
+    let parsed_cases = parse_cases(&cases_text)?;
+    let targets = bench_targets(&manifest, &parsed_cases);
+
+    let mut excluded: BTreeMap<String, String> = BTreeMap::new();
+    let mut missing_keys: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    let mut eligible_keys: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    for target in &targets {
+        if outcome.missing.iter().any(|m| m == &target.key) {
+            missing_keys.insert(target.key.clone());
+        } else if failing(&target.row_name, &outcome, &counts)
+            || raw_crashes.contains_key(&target.key)
+        {
+            excluded.insert(
+                target.key.clone(),
+                failure_reason(&target.key, &counts, &raw_crashes),
+            );
+        } else {
+            eligible_keys.insert(target.key.clone());
+        }
+    }
+
+    let timed_rows = if eligible_keys.is_empty() {
+        Vec::new()
+    } else if excluded.is_empty() && missing_keys.is_empty() {
+        time_functions_for(&opts, &manifest, &cases_path)?
+    } else {
+        let filtered_text = filter_cases_text(&cases_text, &eligible_keys)?;
+        let temp_cases = TempCasesFile::new(&crate_dir, &filtered_text)?;
+        time_functions_for(&opts, &manifest, &temp_cases.0)?
+    };
+
+    let mut timed_by_name: BTreeMap<String, BenchRow> = timed_rows
+        .into_iter()
+        .map(|r| (r.name.clone(), r))
+        .collect();
+    let mut rows = Vec::with_capacity(targets.len());
+    for target in targets {
+        if missing_keys.contains(&target.key) {
+            continue;
+        }
+        if let Some(reason) = excluded.remove(&target.key) {
+            rows.push(BenchRow::untimed_failing(
+                target.row_name,
+                target.cases,
+                reason,
+            ));
+        } else if let Some(mut row) = timed_by_name.remove(&target.row_name) {
+            if failing(&row.name, &outcome, &counts) {
+                row.failing = true;
+            }
+            rows.push(row);
+        }
+    }
+    for (_, mut extra) in timed_by_name {
+        if failing(&extra.name, &outcome, &counts) {
+            extra.failing = true;
+        }
+        rows.push(extra);
     }
     Ok(rows)
+}
+
+fn parse_cases(text: &str) -> Result<Vec<Value>> {
+    text.lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| Ok(parse_deep(l)?))
+        .collect()
+}
+
+fn raw_crash_reasons(exact: &DiffOutcome, manifest: &Manifest) -> BTreeMap<String, String> {
+    let mut reasons = BTreeMap::new();
+    for m in &exact.mismatches {
+        let Some(name) = m["fn"].as_str().or_else(|| m["class"].as_str()) else {
+            continue;
+        };
+        if reasons.contains_key(name) {
+            continue;
+        }
+        let actual = &m["actual"];
+        let expected = &m["expected"];
+        if let Some(err) = actual["error"].as_str()
+            && err.starts_with("crash:")
+            && (manifest.kind != Kind::CAbi || expected.get("error").is_none())
+        {
+            reasons.insert(name.to_string(), err.to_string());
+            continue;
+        }
+        if actual["error_type"].as_str() == Some("trap")
+            && expected["error_type"].as_str() != Some("trap")
+        {
+            let msg = actual["error"].as_str().unwrap_or("trap");
+            reasons.insert(name.to_string(), format!("trap: {msg}"));
+        }
+    }
+    reasons
+}
+
+fn failure_reason(
+    key: &str,
+    counts: &BTreeMap<String, (usize, usize)>,
+    raw_crashes: &BTreeMap<String, String>,
+) -> String {
+    let (passed, total) = counts.get(key).copied().unwrap_or((0, 0));
+    let failed = total.saturating_sub(passed);
+    let noun = if total == 1 { "case" } else { "cases" };
+    if let Some(crash) = raw_crashes.get(key) {
+        if failed > 0 && total > 0 {
+            format!("{crash} ({failed} of {total} recorded {noun} failed)")
+        } else {
+            format!("{crash} (unsafe to time)")
+        }
+    } else if failed > 0 && total > 0 {
+        format!("{failed} of {total} recorded {noun} failed")
+    } else {
+        "cases do not match".to_string()
+    }
+}
+
+fn bench_targets(manifest: &Manifest, cases: &[Value]) -> Vec<BenchTarget> {
+    use std::collections::{HashMap, HashSet};
+    let exports: HashSet<&str> = manifest.exports.iter().map(|f| f.name.as_str()).collect();
+    let classes: HashSet<&str> = manifest.classes.iter().map(|c| c.name.as_str()).collect();
+
+    if manifest.language == crate::lang::Lang::Ts {
+        let mut fn_order: Vec<String> = Vec::new();
+        let mut fn_counts: HashMap<String, usize> = HashMap::new();
+        let mut cls_order: Vec<String> = Vec::new();
+        let mut cls_counts: HashMap<String, usize> = HashMap::new();
+        for c in cases {
+            if let Some(cls) = c.get("class").and_then(Value::as_str) {
+                if classes.contains(cls) {
+                    cls_counts
+                        .entry(cls.to_string())
+                        .and_modify(|n| *n += 1)
+                        .or_insert_with(|| {
+                            cls_order.push(cls.to_string());
+                            1
+                        });
+                }
+            } else if let Some(name) = c.get("fn").and_then(Value::as_str)
+                && exports.contains(name)
+            {
+                fn_counts
+                    .entry(name.to_string())
+                    .and_modify(|n| *n += 1)
+                    .or_insert_with(|| {
+                        fn_order.push(name.to_string());
+                        1
+                    });
+            }
+        }
+        return fn_order
+            .into_iter()
+            .map(|name| BenchTarget {
+                cases: fn_counts[&name],
+                row_name: name.clone(),
+                key: name,
+            })
+            .chain(cls_order.into_iter().map(|name| BenchTarget {
+                cases: cls_counts[&name],
+                row_name: format!("class {name}"),
+                key: name,
+            }))
+            .collect();
+    }
+
+    if manifest.language == crate::lang::Lang::Python {
+        let mut order: Vec<(String, String)> = Vec::new();
+        let mut counts: HashMap<String, usize> = HashMap::new();
+        for c in cases {
+            if let Some(cls) = c.get("class").and_then(Value::as_str) {
+                if classes.contains(cls) {
+                    counts
+                        .entry(cls.to_string())
+                        .and_modify(|n| *n += 1)
+                        .or_insert_with(|| {
+                            order.push((format!("class {cls}"), cls.to_string()));
+                            1
+                        });
+                }
+            } else if let Some(name) = c.get("fn").and_then(Value::as_str)
+                && exports.contains(name)
+            {
+                counts
+                    .entry(name.to_string())
+                    .and_modify(|n| *n += 1)
+                    .or_insert_with(|| {
+                        order.push((name.to_string(), name.to_string()));
+                        1
+                    });
+            }
+        }
+        return order
+            .into_iter()
+            .map(|(row_name, key)| BenchTarget {
+                cases: counts[&key],
+                row_name,
+                key,
+            })
+            .collect();
+    }
+
+    manifest
+        .exports
+        .iter()
+        .filter_map(|f| {
+            let count = cases
+                .iter()
+                .filter(|c| {
+                    c.get("class").is_none()
+                        && c.get("fn").and_then(Value::as_str) == Some(f.name.as_str())
+                        && match manifest.kind {
+                            Kind::CAbi => c.get("error").is_none(),
+                            _ if manifest.language == crate::lang::Lang::Swift => {
+                                c["error_type"].as_str() != Some("trap")
+                            }
+                            _ => true,
+                        }
+                })
+                .count();
+            (count > 0).then(|| BenchTarget {
+                row_name: f.name.clone(),
+                key: f.name.clone(),
+                cases: count,
+            })
+        })
+        .collect()
+}
+
+fn filter_cases_text(
+    cases_text: &str,
+    eligible: &std::collections::BTreeSet<String>,
+) -> Result<String> {
+    let mut out = String::new();
+    for line in cases_text.lines().filter(|l| !l.trim().is_empty()) {
+        let case: Value = parse_deep(line)?;
+        if let Some(name) = case["class"].as_str().or_else(|| case["fn"].as_str())
+            && eligible.contains(name)
+        {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    Ok(out)
 }
 
 fn failing(row: &str, outcome: &DiffOutcome, counts: &BTreeMap<String, (usize, usize)>) -> bool {
@@ -1563,51 +1910,68 @@ fn failing(row: &str, outcome: &DiffOutcome, counts: &BTreeMap<String, (usize, u
             .is_some_and(|&(passed, total)| passed < total)
 }
 
-fn time_functions(opts: &BenchOptions) -> Result<Vec<BenchRow>> {
-    let crate_dir = std::path::absolute(opts.crate_dir)?;
-    let opts = &BenchOptions {
-        crate_dir: &crate_dir,
-        ..*opts
-    };
-    let manifest = Manifest::load(opts.crate_dir)?;
+fn time_functions_for(
+    opts: &BenchOptions,
+    manifest: &Manifest,
+    cases_path: &Path,
+) -> Result<Vec<BenchRow>> {
     if manifest.language == crate::lang::Lang::Python {
-        return crate::harness_py::bench(opts.crate_dir, &manifest, opts.min_ms);
+        return crate::harness_py::bench_cases(opts.crate_dir, manifest, cases_path, opts.min_ms);
     }
     if manifest.kind == Kind::CAbi {
-        return crate::harness_c::bench(opts.crate_dir, &manifest, opts.min_ms);
+        return crate::harness_c::bench_cases(opts.crate_dir, manifest, cases_path, opts.min_ms);
     }
     if manifest.language == crate::lang::Lang::Go {
-        return crate::harness_go::bench(opts.crate_dir, &manifest, opts.min_ms);
+        return crate::harness_go::bench_cases(opts.crate_dir, manifest, cases_path, opts.min_ms);
     }
     if manifest.language == crate::lang::Lang::Ruby {
-        return crate::harness_ruby::bench(opts.crate_dir, &manifest, opts.min_ms);
+        return crate::harness_ruby::bench_cases(opts.crate_dir, manifest, cases_path, opts.min_ms);
     }
     if manifest.language == crate::lang::Lang::Php {
-        return crate::harness_php::bench(opts.crate_dir, &manifest, opts.min_ms);
+        return crate::harness_php::bench_cases(opts.crate_dir, manifest, cases_path, opts.min_ms);
     }
     if manifest.language == crate::lang::Lang::Csharp {
-        return crate::harness_csharp::bench(opts.crate_dir, &manifest, opts.min_ms);
+        return crate::harness_csharp::bench_cases(
+            opts.crate_dir,
+            manifest,
+            cases_path,
+            opts.min_ms,
+        );
     }
     if manifest.language == crate::lang::Lang::Powershell {
-        return crate::harness_powershell::bench(opts.crate_dir, &manifest, opts.min_ms);
+        return crate::harness_powershell::bench_cases(
+            opts.crate_dir,
+            manifest,
+            cases_path,
+            opts.min_ms,
+        );
     }
     if manifest.language == crate::lang::Lang::Swift {
-        return crate::harness_swift::bench(opts.crate_dir, &manifest, opts.min_ms);
+        return crate::harness_swift::bench_cases(
+            opts.crate_dir,
+            manifest,
+            cases_path,
+            opts.min_ms,
+        );
     }
     if manifest.language == crate::lang::Lang::Java {
-        return crate::harness_java::bench(opts.crate_dir, &manifest, opts.min_ms);
+        return crate::harness_java::bench_cases(opts.crate_dir, manifest, cases_path, opts.min_ms);
     }
     if manifest.language == crate::lang::Lang::Kotlin {
-        return crate::harness_kotlin::bench(opts.crate_dir, &manifest, opts.min_ms);
+        return crate::harness_kotlin::bench_cases(
+            opts.crate_dir,
+            manifest,
+            cases_path,
+            opts.min_ms,
+        );
     }
-    let cases = opts.crate_dir.join(CASES);
-    if !cases.exists() {
+    if !cases_path.exists() {
         bail!(
             "no {CASES} in {} (run `rust-anything record` first)",
             opts.crate_dir.display()
         );
     }
-    ensure_built(opts.crate_dir, &manifest)?;
+    ensure_built(opts.crate_dir, manifest)?;
     let modules: BTreeMap<String, String> = manifest
         .exports
         .iter()
@@ -1655,7 +2019,7 @@ fn time_functions(opts: &BenchOptions) -> Result<Vec<BenchRow>> {
     let native = opts.crate_dir.join("index.cjs").canonical()?;
     let register = work.canonical()?.join("register.mjs");
     let mut cmd = Command::new("node");
-    crate::enable::original_only(&mut cmd, &manifest);
+    crate::enable::original_only(&mut cmd, manifest);
     cmd.args(strip_types_args())
         .args(transform_flag())
         .arg("--no-warnings")
@@ -1664,11 +2028,11 @@ fn time_functions(opts: &BenchOptions) -> Result<Vec<BenchRow>> {
         .arg(&script)
         .arg(&modules_path)
         .arg(&native)
-        .arg(&cases)
+        .arg(cases_path)
         .arg(&out)
         .arg(opts.min_ms.to_string())
-        .env("RUST_ANYTHING_PATHS", alias_env(&manifest))
-        .env("RUST_ANYTHING_WORKSPACE", workspace_env(&manifest));
+        .env("RUST_ANYTHING_PATHS", alias_env(manifest))
+        .env("RUST_ANYTHING_WORKSPACE", workspace_env(manifest));
     if let Some(dir) = opts.resolve_from {
         cmd.env("RUST_ANYTHING_RESOLVE_FROM", dir);
     }
@@ -5059,6 +5423,8 @@ mod verdict_tests {
             rust_ns: 1.0,
             speedup,
             failing: false,
+            untimed: false,
+            reason: None,
         }
     }
 
@@ -5181,6 +5547,137 @@ mod verdict_tests {
         assert_eq!(speed_phrase(0.5), "2.0x slower");
         assert_eq!(speed_phrase(0.15), "6.7x slower");
         assert_eq!(speed_phrase(0.12), "8.3x slower");
+    }
+
+    #[test]
+    fn bench_row_json_preserves_healthy_and_omits_timings_when_untimed() {
+        let healthy = row("fnv1a", 2.5);
+        let healthy_json = serde_json::to_value(&healthy).unwrap();
+        let obj = healthy_json.as_object().unwrap();
+        assert_eq!(obj.len(), 5, "{healthy_json}");
+        assert_eq!(obj["fn"], "fnv1a");
+        assert_eq!(obj["cases"], 1);
+        assert_eq!(obj["original_ns"], 2.5);
+        assert_eq!(obj["rust_ns"], 1.0);
+        assert_eq!(obj["speedup"], 2.5);
+
+        let roundtrip: BenchRow = serde_json::from_value(healthy_json).unwrap();
+        assert!(!roundtrip.failing && !roundtrip.untimed && roundtrip.reason.is_none());
+
+        let legacy_failing = BenchRow {
+            failing: true,
+            ..row("triple", 0.01)
+        };
+        let legacy_json = serde_json::to_value(&legacy_failing).unwrap();
+        assert_eq!(legacy_json["failing"], true);
+        assert!(legacy_json.get("untimed").is_none());
+        assert!(legacy_json.get("original_ns").is_some());
+
+        let untimed = BenchRow::untimed_failing(
+            "adler32".into(),
+            188,
+            "crash: SIGABRT (1 of 188 recorded cases failed)".into(),
+        );
+        let untimed_json = serde_json::to_value(&untimed).unwrap();
+        let uobj = untimed_json.as_object().unwrap();
+        assert_eq!(uobj["fn"], "adler32");
+        assert_eq!(uobj["cases"], 188);
+        assert_eq!(uobj["failing"], true);
+        assert_eq!(uobj["untimed"], true);
+        assert_eq!(
+            uobj["reason"],
+            "crash: SIGABRT (1 of 188 recorded cases failed)"
+        );
+        assert!(!uobj.contains_key("original_ns"));
+        assert!(!uobj.contains_key("rust_ns"));
+        assert!(!uobj.contains_key("speedup"));
+
+        let uround: BenchRow = serde_json::from_value(untimed_json).unwrap();
+        assert!(uround.failing && uround.untimed);
+        assert_eq!(
+            uround.reason.as_deref(),
+            Some("crash: SIGABRT (1 of 188 recorded cases failed)")
+        );
+        let v = verdict(&[untimed, row("fnv1a", 4.0)], crate::lang::Lang::C);
+        assert_eq!(v.left_out, ["adler32"]);
+        assert!((v.speedup - 4.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn raw_crash_reasons_survive_known_diffs_settlement() {
+        let dir = crate::app::temp_dir("raw-crash").unwrap();
+        let manifest = Manifest {
+            schema: String::new(),
+            root: dir.clone(),
+            root_written: None,
+            unit: "checksum.c".into(),
+            language: crate::lang::Lang::C,
+            kind: Kind::CAbi,
+            crate_name: "checksum-rs".into(),
+            exports: Vec::new(),
+            classes: Vec::new(),
+            js_only: Vec::new(),
+            batches: Vec::new(),
+            allocator: Default::default(),
+            float_tolerance: None,
+            ignore_key_order: false,
+            messages: false,
+            end_state: None,
+        };
+        let known = json!([{
+            "fn": "adler32",
+            "args": [""],
+            "actual": {"error": "crash: SIGABRT"},
+            "reason": "accepted crash in test"
+        }]);
+        let exact = DiffOutcome {
+            total: 2,
+            passed: 1,
+            failed: 1,
+            mismatches: vec![json!({
+                "fn": "adler32",
+                "args": [""],
+                "expected": {"ok": 1},
+                "actual": {"error": "crash: SIGABRT"}
+            })],
+            ..Default::default()
+        };
+        let raw = raw_crash_reasons(&exact, &manifest);
+        assert_eq!(
+            raw.get("adler32").map(String::as_str),
+            Some("crash: SIGABRT")
+        );
+        let settled = crate::recording::apply_known(exact, known.as_array().unwrap());
+        assert_eq!(settled.failed, 0);
+        let counts = BTreeMap::from([("adler32".to_string(), (2usize, 2usize))]);
+        assert_eq!(
+            failure_reason("adler32", &counts, &raw),
+            "crash: SIGABRT (unsafe to time)"
+        );
+        let swift_manifest = Manifest {
+            language: crate::lang::Lang::Swift,
+            kind: Kind::Ffi,
+            ..manifest
+        };
+        let swift_exact = DiffOutcome {
+            total: 1,
+            passed: 0,
+            failed: 1,
+            mismatches: vec![json!({
+                "fn": "parse",
+                "args": [0],
+                "expected": {"ok": 1},
+                "actual": {"error": "Fatal error: boom", "error_type": "trap"}
+            })],
+            ..Default::default()
+        };
+        assert_eq!(
+            raw_crash_reasons(&swift_exact, &swift_manifest)
+                .get("parse")
+                .map(String::as_str),
+            Some("trap: Fatal error: boom")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `bench` now checks built-library freshness and runs correctness preflight before timing,
+  excluding functions with failing, crashing, or missing recorded cases as untimed rows with a
+  reason instead of timing stale builds or aborting before healthy siblings can report, and uses
+  per-function recovery when a native C benchmark binary aborts or times out (follow-up to #341
+  and #470).
+
 - `app record --normalize name=regex` refuses, before it runs the app, a pattern that matches the
   empty string (`id=`, as from an unset `$PATTERN`, or `id=\d*`), an empty name (`=abc`) and the
   name of a built-in normalizer (`timestamps=x`). Before, the pattern was saved as given and

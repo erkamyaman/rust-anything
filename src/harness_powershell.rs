@@ -166,7 +166,21 @@ pub fn diff(crate_dir: &Path, m: &Manifest) -> Result<DiffOutcome> {
 }
 
 pub fn bench(crate_dir: &Path, m: &Manifest, min_ms: u64) -> Result<Vec<BenchRow>> {
-    let cases = need_cases(crate_dir)?;
+    bench_cases(crate_dir, m, &need_cases(crate_dir)?, min_ms)
+}
+
+pub(crate) fn bench_cases(
+    crate_dir: &Path,
+    m: &Manifest,
+    cases: &Path,
+    min_ms: u64,
+) -> Result<Vec<BenchRow>> {
+    if !cases.exists() {
+        bail!(
+            "no {CASES} in {} (run `rust-anything record` first)",
+            crate_dir.display()
+        );
+    }
     let mut timings = Vec::new();
     for rust in [false, true] {
         let out = crate_dir.join(WORK_DIR).join(if rust {
@@ -175,7 +189,7 @@ pub fn bench(crate_dir: &Path, m: &Manifest, min_ms: u64) -> Result<Vec<BenchRow
             "bench-original.json"
         });
         timings.push(crate::harness_c::timings(&out, || {
-            driver(crate_dir, m, "bench", &cases, &out, min_ms, rust)
+            driver(crate_dir, m, "bench", cases, &out, min_ms, rust)
         })?);
     }
     Ok(crate::harness::bench_rows(m, &timings[0], &timings[1]))

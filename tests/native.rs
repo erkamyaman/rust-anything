@@ -2839,3 +2839,431 @@ fn kotlin_jni_library_changes_the_callers_list_and_prints_through_the_caller() {
     );
     std::fs::remove_dir_all(root).unwrap();
 }
+
+fn copy_tree_skipping_build(src: &Path, dst: &Path) {
+    std::fs::create_dir_all(dst).unwrap();
+    for entry in std::fs::read_dir(src).unwrap().flatten() {
+        let name = entry.file_name();
+        if matches!(name.to_str(), Some("target" | ".rust-anything")) {
+            continue;
+        }
+        let from = entry.path();
+        let to = dst.join(name);
+        if from.is_dir() {
+            copy_tree_skipping_build(&from, &to);
+        } else {
+            std::fs::copy(&from, &to).unwrap();
+        }
+    }
+}
+
+fn copy_checksum_fixture(name: &str) -> (common::Scratch, PathBuf) {
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let root = common::Scratch::new(std::env::temp_dir().join(format!(
+        "rust-anything-native-{name}-{}",
+        std::process::id()
+    )));
+    let unit = root.join("demo/fixtures/c-checksum-rs");
+    let c_src = root.join("tests/fixtures/c");
+    copy_tree_skipping_build(&manifest_dir.join("demo/fixtures/c-checksum-rs"), &unit);
+    copy_tree_skipping_build(&manifest_dir.join("tests/fixtures/c"), &c_src);
+    (root, unit)
+}
+
+#[test]
+fn c_bench_preserves_healthy_siblings_when_one_function_aborts() {
+    if cfg!(windows) || !common::have("cc") || !common::have("python3") || !common::have("cargo") {
+        return;
+    }
+    let (_scratch, unit) = copy_checksum_fixture("c-bench-mixed-abort");
+    harness::build(&unit).unwrap();
+
+    // Existing healthy behavior: all five functions return timed rows without failing metadata.
+    let base_rows = harness::bench(&harness::BenchOptions {
+        crate_dir: &unit,
+        min_ms: 1,
+        resolve_from: None,
+        node_args: &[],
+    })
+    .unwrap();
+    let base_names: Vec<&str> = base_rows.iter().map(|r| r.name.as_str()).collect();
+    assert_eq!(base_names, ["adler32", "fnv1a", "clamp", "gcd", "mean3"]);
+    assert!(
+        base_rows
+            .iter()
+            .all(|r| !r.failing && r.original_ns > 0.0 && r.rust_ns > 0.0)
+    );
+    let base_json = serde_json::to_value(&base_rows).unwrap();
+    for item in base_json.as_array().unwrap() {
+        let obj = item.as_object().unwrap();
+        assert_eq!(obj.len(), 5, "healthy BenchRow keeps exact 5 keys: {item}");
+    }
+
+    // UB-free defined-input panic in adler32("") (recorded valid `ok: 1`).
+    let port_path = unit.join("src/port.rs");
+    let original_port = std::fs::read_to_string(&port_path).unwrap();
+    let panicking_port = original_port.replacen(
+        "let Some(data) = data else { return 0 };",
+        "assert!(!matches!(data, Some(bytes) if bytes.is_empty()), \"fixture abort\");\n    let Some(data) = data else { return 0 };",
+        1,
+    );
+    assert_ne!(panicking_port, original_port);
+    std::fs::write(&port_path, panicking_port).unwrap();
+    harness::build(&unit).unwrap();
+
+    let rows = harness::bench(&harness::BenchOptions {
+        crate_dir: &unit,
+        min_ms: 1,
+        resolve_from: None,
+        node_args: &[],
+    })
+    .unwrap();
+    let summary: Vec<(&str, bool)> = rows.iter().map(|r| (r.name.as_str(), r.failing)).collect();
+    assert_eq!(
+        summary,
+        [
+            ("adler32", true),
+            ("fnv1a", false),
+            ("clamp", false),
+            ("gcd", false),
+            ("mean3", false),
+        ],
+        "{rows:?}"
+    );
+    for r in &rows[1..] {
+        assert!(
+            r.original_ns > 0.0 && r.rust_ns > 0.0 && r.speedup > 0.0,
+            "{r:?}"
+        );
+    }
+    let verdict = harness::verdict(&rows, rust_anything::lang::Lang::C);
+    assert_eq!(verdict.left_out, ["adler32"]);
+    assert!(
+        verdict.speedup > 0.0 && verdict.speedup.is_finite(),
+        "{verdict:?}"
+    );
+
+    // CLI `--json` parity
+    let out_json = common::cli()
+        .args(["bench", "--min-ms", "1", "--json"])
+        .arg(&unit)
+        .output()
+        .unwrap();
+    assert!(
+        out_json.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out_json.stderr)
+    );
+    let json_rows: Vec<serde_json::Value> = serde_json::from_slice(&out_json.stdout).unwrap();
+    assert_eq!(json_rows.len(), 5, "{json_rows:?}");
+    assert_eq!(json_rows[0]["fn"], "adler32");
+    assert_eq!(json_rows[0]["failing"], true);
+    assert_eq!(json_rows[0]["untimed"], true);
+    assert!(
+        json_rows[0]["reason"]
+            .as_str()
+            .is_some_and(|s| s.contains("SIGABRT")),
+        "{:?}",
+        json_rows[0]
+    );
+    assert!(
+        json_rows[0].get("original_ns").is_none(),
+        "{:?}",
+        json_rows[0]
+    );
+    assert!(json_rows[0].get("rust_ns").is_none(), "{:?}", json_rows[0]);
+    assert!(json_rows[0].get("speedup").is_none(), "{:?}", json_rows[0]);
+    for healthy in &json_rows[1..] {
+        assert!(healthy.get("failing").is_none(), "{healthy:?}");
+        assert!(healthy.get("untimed").is_none(), "{healthy:?}");
+        assert!(healthy["rust_ns"].as_f64().is_some_and(|v| v > 0.0));
+    }
+
+    // CLI human table output parity
+    let out_text = common::cli()
+        .args(["bench", "--min-ms", "1"])
+        .arg(&unit)
+        .output()
+        .unwrap();
+    assert!(
+        out_text.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out_text.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out_text.stdout);
+    assert!(
+        stdout.contains("adler32") && stdout.contains("skipped"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("SIGABRT"), "{stdout}");
+    assert!(
+        stdout.contains("Left out of the overall: adler32"),
+        "{stdout}"
+    );
+    assert!(!stdout.contains("1000000000"), "{stdout}");
+
+    // MCP `bench` tool parity
+    let mut child = common::cli()
+        .arg("mcp")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    {
+        use std::io::Write as _;
+        let stdin = child.stdin.as_mut().unwrap();
+        let reqs = format!(
+            "{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{{}},\"clientInfo\":{{\"name\":\"test\",\"version\":\"0\"}}}}}}\n\
+             {{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{{\"name\":\"bench\",\"arguments\":{{\"crate\":{},\"min_ms\":1}}}}}}\n",
+            serde_json::to_string(&unit).unwrap()
+        );
+        stdin.write_all(reqs.as_bytes()).unwrap();
+    }
+    let mcp_out = child.wait_with_output().unwrap();
+    assert!(mcp_out.status.success());
+    let mcp_stdout = String::from_utf8(mcp_out.stdout).unwrap();
+    let resp: serde_json::Value = mcp_stdout
+        .lines()
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .find(|m| m["id"] == 2)
+        .expect("MCP bench response");
+    assert_ne!(resp["result"]["isError"], true, "{resp}");
+    let sc = &resp["result"]["structuredContent"];
+    assert_eq!(
+        sc["verdict"]["left_out"],
+        serde_json::json!(["adler32"]),
+        "{sc}"
+    );
+    assert_eq!(sc["rows"].as_array().map(Vec::len), Some(5), "{sc}");
+    assert_eq!(sc["rows"][0]["untimed"], true, "{sc}");
+
+    // Fresh non-legacy C unit for `card::report` and all-functions-failing verification.
+    let c_project = project(
+        "c-report-mixed",
+        &[(
+            "ops.c",
+            "int add_one(int x) { return x + 1; }\nint check_pos(int x) { return x >= 0 ? x : -1; }\n",
+        )],
+    );
+    let crate_dir = c_project.join("port");
+    bridge::bridge(&bridge::Options {
+        root: &c_project,
+        unit: "ops.c",
+        kind: Some(Kind::CAbi),
+        out: Some(crate_dir.clone()),
+        name: None,
+        force: false,
+        keep: Vec::new(),
+        lang: None,
+        batch: Vec::new(),
+        as_json: Vec::new(),
+        allocator: Default::default(),
+    })
+    .unwrap();
+    let inputs = c_project.join("inputs.jsonl");
+    std::fs::write(
+        &inputs,
+        "{\"fn\":\"add_one\",\"args\":[5]}\n{\"fn\":\"check_pos\",\"args\":[1]}\n{\"fn\":\"check_pos\",\"args\":[-2]}\n",
+    )
+    .unwrap();
+    harness::record(&RecordOptions {
+        crate_dir: &crate_dir,
+        count: 0,
+        inputs: Some(&inputs),
+        module: None,
+        resolve_from: None,
+        node_args: &[],
+        sandbox: false,
+    })
+    .unwrap();
+    std::fs::write(
+        crate_dir.join("src/port.rs"),
+        "#![forbid(unsafe_code)]\nuse std::ffi::c_int;\n\
+         pub fn add_one(x: c_int) -> c_int { x.wrapping_add(1) }\n\
+         pub fn check_pos(x: c_int) -> c_int { assert!(x >= 0, \"negative\"); x }\n",
+    )
+    .unwrap();
+    harness::build(&crate_dir).unwrap();
+    let card = rust_anything::card::report(&rust_anything::card::Options {
+        crate_dir: &crate_dir,
+        out: None,
+        min_ms: 1,
+        node_args: &[],
+        resolve_from: None,
+    })
+    .unwrap();
+    assert_eq!(card.bench.len(), 2);
+    assert!(!card.bench[0].failing && card.bench[1].failing);
+    let md = std::fs::read_to_string(&card.markdown).unwrap();
+    assert!(md.contains("| `check_pos` | 2 | – | – | left out:"), "{md}");
+    assert!(md.contains("SIGABRT"), "{md}");
+    assert!(md.contains("| `add_one` | 1 |"), "{md}");
+
+    // All functions failing preflight: no timing harness built, honest "nothing to compare" verdict.
+    let _ = std::fs::remove_file(crate_dir.join(".rust-anything/bench.c"));
+    let _ = std::fs::remove_file(crate_dir.join(".rust-anything/bench"));
+    std::fs::write(
+        crate_dir.join("src/port.rs"),
+        "#![forbid(unsafe_code)]\nuse std::ffi::c_int;\n\
+         pub fn add_one(x: c_int) -> c_int { panic!(\"bad add_one {x}\") }\n\
+         pub fn check_pos(x: c_int) -> c_int { assert!(x >= 0, \"negative\"); x }\n",
+    )
+    .unwrap();
+    harness::build(&crate_dir).unwrap();
+    let all_bad = harness::bench(&harness::BenchOptions {
+        crate_dir: &crate_dir,
+        min_ms: 1,
+        resolve_from: None,
+        node_args: &[],
+    })
+    .unwrap();
+    assert_eq!(all_bad.len(), 2);
+    assert!(all_bad.iter().all(|r| r.failing), "{all_bad:?}");
+    assert!(
+        !crate_dir.join(".rust-anything/bench.c").exists(),
+        "bench must not compile or run C timer when every function failed preflight"
+    );
+    let v_all = harness::verdict(&all_bad, rust_anything::lang::Lang::C);
+    assert!(
+        v_all
+            .advice
+            .starts_with("Nothing to compare: no function matches"),
+        "{v_all:?}"
+    );
+}
+
+#[test]
+fn c_bench_contains_timing_only_native_abort_per_function() {
+    if cfg!(windows) || !common::have("cc") || !common::have("python3") || !common::have("cargo") {
+        return;
+    }
+    let (_scratch, unit) = copy_checksum_fixture("c-bench-timing-only-abort");
+    let port_path = unit.join("src/port.rs");
+    let original_port = std::fs::read_to_string(&port_path).unwrap();
+    let delayed_abort = original_port.replacen(
+        "pub fn adler32(data: Option<&[u8]>) -> u32 {\n    let Some(data) = data else { return 0 };",
+        "static BENCH_CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);\n\n\
+         pub fn adler32(data: Option<&[u8]>) -> u32 {\n\
+             if BENCH_CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= 5 { panic!(\"delayed abort\"); }\n\
+             let Some(data) = data else { return 0 };",
+        1,
+    );
+    assert_ne!(delayed_abort, original_port);
+    std::fs::write(&port_path, delayed_abort).unwrap();
+    harness::build(&unit).unwrap();
+
+    // Forked diff runs one call per child process, so preflight sees zero failures.
+    let diff = harness::diff(&DiffOptions {
+        crate_dir: &unit,
+        module: None,
+        ignore_key_order: false,
+        node_args: &[],
+        float_tolerance: None,
+    })
+    .unwrap();
+    assert_eq!(diff.passed, diff.total, "{:?}", diff.mismatches);
+
+    // Multi-function timing hits call >= 5 in `adler32`, recovers per function, and preserves siblings.
+    let rows = harness::bench(&harness::BenchOptions {
+        crate_dir: &unit,
+        min_ms: 1,
+        resolve_from: None,
+        node_args: &[],
+    })
+    .unwrap();
+    let summary: Vec<(&str, bool)> = rows.iter().map(|r| (r.name.as_str(), r.failing)).collect();
+    assert_eq!(
+        summary,
+        [
+            ("adler32", true),
+            ("fnv1a", false),
+            ("clamp", false),
+            ("gcd", false),
+            ("mean3", false),
+        ],
+        "{rows:?}"
+    );
+    for r in &rows[1..] {
+        assert!(
+            r.original_ns > 0.0 && r.rust_ns > 0.0 && r.speedup > 0.0,
+            "{r:?}"
+        );
+    }
+    let json_rows = serde_json::to_value(&rows).unwrap();
+    assert_eq!(json_rows[0]["untimed"], true, "{json_rows}");
+    assert!(
+        json_rows[0]["reason"]
+            .as_str()
+            .is_some_and(|s| s.contains("SIGABRT")
+                || s.contains("signal")
+                || s.contains("aborted")),
+        "{:?}",
+        json_rows[0]
+    );
+    let verdict = harness::verdict(&rows, rust_anything::lang::Lang::C);
+    assert_eq!(verdict.left_out, ["adler32"]);
+
+    // Single-function C crate hitting timing-only abort also degrades cleanly instead of aborting CLI.
+    let solo = project(
+        "c-solo-timing-abort",
+        &[("solo.c", "int inc(int x) { return x + 1; }\n")],
+    );
+    let solo_crate = solo.join("port");
+    bridge::bridge(&bridge::Options {
+        root: &solo,
+        unit: "solo.c",
+        kind: Some(Kind::CAbi),
+        out: Some(solo_crate.clone()),
+        name: None,
+        force: false,
+        keep: Vec::new(),
+        lang: None,
+        batch: Vec::new(),
+        as_json: Vec::new(),
+        allocator: Default::default(),
+    })
+    .unwrap();
+    let solo_inputs = solo.join("inputs.jsonl");
+    std::fs::write(
+        &solo_inputs,
+        "{\"fn\":\"inc\",\"args\":[1]}\n{\"fn\":\"inc\",\"args\":[2]}\n{\"fn\":\"inc\",\"args\":[3]}\n",
+    )
+    .unwrap();
+    harness::record(&RecordOptions {
+        crate_dir: &solo_crate,
+        count: 0,
+        inputs: Some(&solo_inputs),
+        module: None,
+        resolve_from: None,
+        node_args: &[],
+        sandbox: false,
+    })
+    .unwrap();
+    std::fs::write(
+        solo_crate.join("src/port.rs"),
+        "#![forbid(unsafe_code)]\nuse std::ffi::c_int;\n\
+         static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);\n\
+         pub fn inc(x: c_int) -> c_int {\n\
+             if CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= 1 { panic!(\"solo timing abort\"); }\n\
+             x.wrapping_add(1)\n\
+         }\n",
+    )
+    .unwrap();
+    harness::build(&solo_crate).unwrap();
+    let solo_rows = harness::bench(&harness::BenchOptions {
+        crate_dir: &solo_crate,
+        min_ms: 1,
+        resolve_from: None,
+        node_args: &[],
+    })
+    .unwrap();
+    assert_eq!(solo_rows.len(), 1);
+    assert!(solo_rows[0].failing, "{solo_rows:?}");
+    let solo_json = serde_json::to_value(&solo_rows).unwrap();
+    assert_eq!(solo_json[0]["untimed"], true, "{solo_json}");
+    let v_solo = harness::verdict(&solo_rows, rust_anything::lang::Lang::C);
+    assert!(
+        v_solo.advice.starts_with("Nothing to compare"),
+        "{v_solo:?}"
+    );
+}

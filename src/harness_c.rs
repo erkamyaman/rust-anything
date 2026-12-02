@@ -275,7 +275,15 @@ pub fn diff(crate_dir: &Path, manifest: &Manifest) -> Result<DiffOutcome> {
 }
 
 pub fn bench(crate_dir: &Path, manifest: &Manifest, min_ms: u64) -> Result<Vec<BenchRow>> {
-    let cases_path = crate_dir.join(CASES);
+    bench_cases(crate_dir, manifest, &crate_dir.join(CASES), min_ms)
+}
+
+pub(crate) fn bench_cases(
+    crate_dir: &Path,
+    manifest: &Manifest,
+    cases_path: &Path,
+    min_ms: u64,
+) -> Result<Vec<BenchRow>> {
     if !cases_path.exists() {
         bail!(
             "no {CASES} in {} (run `rust-anything record` first)",
@@ -285,13 +293,18 @@ pub fn bench(crate_dir: &Path, manifest: &Manifest, min_ms: u64) -> Result<Vec<B
     let rust = built_library(crate_dir, manifest)?.canonical()?;
     let work = crate_dir.canonical()?.join(WORK_DIR);
     std::fs::create_dir_all(&work)?;
-    let cases: Vec<Value> = std::fs::read_to_string(&cases_path)?
+    let _lock = driver_lock(crate_dir)?;
+    let cases: Vec<Value> = std::fs::read_to_string(cases_path)?
         .lines()
         .filter(|l| !l.trim().is_empty())
-        .map(serde_json::from_str)
-        .collect::<Result<_, _>>()?;
+        .map(crate::harness::parse_deep)
+        .collect::<serde_json::Result<Vec<_>>>()?;
+    let (c_src, compiled_rows) = bench_c(manifest, &cases, min_ms);
+    if compiled_rows.is_empty() {
+        return Ok(Vec::new());
+    }
     let source = work.join("bench.c");
-    std::fs::write(&source, bench_c(manifest, &cases, min_ms))?;
+    std::fs::write(&source, c_src)?;
     // The original, its functions renamed `<name>__original`, and the Rust library, whose
     // `rust_anything_<name>` aliases are the port: both called directly from one C program.
     let (sources, include_dirs) = original_sources(manifest)?;
@@ -312,27 +325,258 @@ pub fn bench(crate_dir: &Path, manifest: &Manifest, min_ms: u64) -> Result<Vec<B
         .arg("-lm");
     run(&mut cmd, "cc (bench)")?;
     let out = work.join("bench.json");
+    let combined_timeout = bench_timeout(min_ms, compiled_rows.len());
+    match run_c_bench(&bin, &out, None, combined_timeout)? {
+        BenchRun::Timings(timings)
+            if compiled_rows
+                .iter()
+                .all(|(name, _)| timings.contains_key(name)) =>
+        {
+            Ok(build_c_rows(&compiled_rows, &timings))
+        }
+        BenchRun::Timings(partial) => {
+            if compiled_rows.len() == 1 {
+                let (name, n) = &compiled_rows[0];
+                Ok(vec![BenchRow::untimed_failing(
+                    name.clone(),
+                    *n,
+                    "bench wrote no timing for export".to_string(),
+                )])
+            } else {
+                recover_per_function(&bin, &out, &compiled_rows, min_ms, Some(partial), None)
+            }
+        }
+        BenchRun::Aborted {
+            reason,
+            runtime_abort,
+            loader_error,
+            err_msg,
+        } => {
+            if loader_error {
+                bail!("{err_msg}");
+            }
+            if compiled_rows.len() == 1 {
+                if runtime_abort {
+                    let (name, n) = &compiled_rows[0];
+                    return Ok(vec![BenchRow::untimed_failing(name.clone(), *n, reason)]);
+                }
+                bail!("{err_msg}");
+            }
+            recover_per_function(&bin, &out, &compiled_rows, min_ms, None, Some(&err_msg))
+        }
+    }
+}
+
+fn bench_timeout(min_ms: u64, count: usize) -> std::time::Duration {
+    let per_fn_ms = min_ms.saturating_mul(2);
+    let total_ms = per_fn_ms
+        .saturating_mul((count as u64).max(1))
+        .saturating_add(30_000);
+    std::time::Duration::from_millis(total_ms)
+}
+
+enum BenchRun {
+    Timings(serde_json::Map<String, Value>),
+    Aborted {
+        reason: String,
+        runtime_abort: bool,
+        loader_error: bool,
+        err_msg: String,
+    },
+}
+
+fn signal_label(status: std::process::ExitStatus) -> Option<String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt as _;
+        if let Some(sig) = status.signal() {
+            let name = match sig {
+                4 => "SIGILL",
+                6 => "SIGABRT",
+                #[cfg(target_os = "linux")]
+                7 => "SIGBUS",
+                #[cfg(target_os = "macos")]
+                10 => "SIGBUS",
+                8 => "SIGFPE",
+                9 => "SIGKILL",
+                11 => "SIGSEGV",
+                _ => return Some(format!("signal {sig}")),
+            };
+            return Some(name.to_string());
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = status;
+    None
+}
+
+fn run_c_bench(
+    bin: &Path,
+    out: &Path,
+    only: Option<&str>,
+    timeout: std::time::Duration,
+) -> Result<BenchRun> {
     // A run that ends early must not leave the previous timings to be read as its own.
-    let _ = std::fs::remove_file(&out);
-    run(Command::new(&bin).arg(&out), "bench")?;
-    let timings: serde_json::Map<String, Value> =
-        serde_json::from_str(&std::fs::read_to_string(&out)?)?;
-    Ok(manifest
-        .exports
+    let _ = std::fs::remove_file(out);
+    let mut cmd = Command::new(bin);
+    cmd.arg(out);
+    if let Some(name) = only {
+        cmd.arg(name);
+    }
+    let _scratch = crate::harness::scratch_cwd(&mut cmd)?;
+    let output = match crate::process::output(&mut cmd, timeout) {
+        Ok(output) => output,
+        Err(err) => {
+            let _ = std::fs::remove_file(out);
+            if crate::mcp::cancelled() || err.downcast_ref::<crate::process::SpawnError>().is_some()
+            {
+                return Err(err);
+            }
+            let msg = err.to_string();
+            return Ok(BenchRun::Aborted {
+                reason: "timed out during benchmark".to_string(),
+                runtime_abort: true,
+                loader_error: false,
+                err_msg: msg,
+            });
+        }
+    };
+    if output.status.success() {
+        let text = match std::fs::read_to_string(out) {
+            Ok(text) => text,
+            Err(err) => {
+                return Ok(BenchRun::Aborted {
+                    reason: "wrote no benchmark timings".to_string(),
+                    runtime_abort: false,
+                    loader_error: false,
+                    err_msg: format!("reading {}: {err}", out.display()),
+                });
+            }
+        };
+        let _ = std::fs::remove_file(out);
+        let timings: serde_json::Map<String, Value> = serde_json::from_str(&text)
+            .with_context(|| format!("parsing benchmark timings in {}", out.display()))?;
+        return Ok(BenchRun::Timings(timings));
+    }
+    let _ = std::fs::remove_file(out);
+    if crate::mcp::cancelled() {
+        bail!("the benchmark was stopped: the call was cancelled");
+    }
+    let stderr = output.stderr_text();
+    let tail: Vec<&str> = stderr.lines().rev().take(25).collect();
+    let err_msg = format!(
+        "bench failed ({}):\n{}",
+        output.status,
+        tail.into_iter().rev().collect::<Vec<_>>().join("\n")
+    );
+    let loader_error = stderr.contains("error while loading shared libraries")
+        || stderr.contains("dyld:")
+        || stderr.contains("dyld[")
+        || stderr.contains("cannot open shared object file")
+        || stderr.contains("symbol lookup error");
+    let has_panic =
+        stderr.contains("panicked at") || stderr.contains("panic in a function that cannot unwind");
+    let sig = signal_label(output.status);
+    let runtime_abort = !loader_error && (sig.is_some() || has_panic);
+    let reason = if let Some(sig) = sig {
+        format!("bench aborted ({sig})")
+    } else if has_panic {
+        "bench panicked".to_string()
+    } else {
+        format!("bench exited ({})", output.status)
+    };
+    Ok(BenchRun::Aborted {
+        reason,
+        runtime_abort,
+        loader_error,
+        err_msg,
+    })
+}
+
+fn c_row_from_map(name: &str, timings: &serde_json::Map<String, Value>) -> Option<BenchRow> {
+    let t = timings.get(name)?;
+    let (o, n) = (t["original_ns"].as_f64()?, t["rust_ns"].as_f64()?);
+    Some(BenchRow {
+        failing: false,
+        untimed: false,
+        reason: None,
+        name: name.to_string(),
+        cases: usize::try_from(t["cases"].as_u64().unwrap_or(0)).unwrap_or(0),
+        original_ns: o,
+        rust_ns: n,
+        speedup: o / n,
+    })
+}
+
+fn build_c_rows(
+    compiled_rows: &[(String, usize)],
+    timings: &serde_json::Map<String, Value>,
+) -> Vec<BenchRow> {
+    compiled_rows
         .iter()
-        .filter_map(|f| {
-            let t = timings.get(&f.name)?;
-            let (o, n) = (t["original_ns"].as_f64()?, t["rust_ns"].as_f64()?);
-            Some(BenchRow {
-                failing: false,
-                name: f.name.clone(),
-                cases: usize::try_from(t["cases"].as_u64().unwrap_or(0)).unwrap_or(0),
-                original_ns: o,
-                rust_ns: n,
-                speedup: o / n,
-            })
-        })
-        .collect())
+        .filter_map(|(name, _)| c_row_from_map(name, timings))
+        .collect()
+}
+
+fn recover_per_function(
+    bin: &Path,
+    out: &Path,
+    compiled_rows: &[(String, usize)],
+    min_ms: u64,
+    initial_partial: Option<serde_json::Map<String, Value>>,
+    combined_err: Option<&str>,
+) -> Result<Vec<BenchRow>> {
+    let single_timeout = bench_timeout(min_ms, 1);
+    let mut rows = Vec::with_capacity(compiled_rows.len());
+    let mut any_timed = false;
+    let mut any_runtime_abort = false;
+    let mut first_err: Option<String> = combined_err.map(str::to_string);
+    for (name, cases) in compiled_rows {
+        if let Some(partial) = &initial_partial
+            && let Some(row) = c_row_from_map(name, partial)
+        {
+            any_timed = true;
+            rows.push(row);
+            continue;
+        }
+        match run_c_bench(bin, out, Some(name), single_timeout)? {
+            BenchRun::Timings(map) => {
+                if let Some(row) = c_row_from_map(name, &map) {
+                    any_timed = true;
+                    rows.push(row);
+                } else {
+                    rows.push(BenchRow::untimed_failing(
+                        name.clone(),
+                        *cases,
+                        "bench wrote no timing for export".to_string(),
+                    ));
+                }
+            }
+            BenchRun::Aborted {
+                reason,
+                runtime_abort,
+                loader_error,
+                err_msg,
+            } => {
+                if loader_error {
+                    bail!("{err_msg}");
+                }
+                any_runtime_abort |= runtime_abort;
+                if first_err.is_none() {
+                    first_err = Some(err_msg);
+                }
+                rows.push(BenchRow::untimed_failing(name.clone(), *cases, reason));
+            }
+        }
+    }
+    if any_timed || any_runtime_abort {
+        Ok(rows)
+    } else {
+        bail!(
+            "{}",
+            first_err.unwrap_or_else(|| "bench produced no timings".to_string())
+        )
+    }
 }
 
 pub(crate) fn driver_lock(crate_dir: &Path) -> Result<std::fs::File> {
@@ -593,7 +837,7 @@ fn c_call(
 }
 
 /// A C program that times each function's recorded calls on the original and on the port.
-fn bench_c(m: &Manifest, cases: &[Value], min_ms: u64) -> String {
+fn bench_c(m: &Manifest, cases: &[Value], min_ms: u64) -> (String, Vec<(String, usize)>) {
     use std::fmt::Write as _;
     let mut out = String::from(
         "#include <stdbool.h>\n#include <stddef.h>\n#include <stdint.h>\n#include <stdio.h>\n#include <string.h>\n\
@@ -605,13 +849,8 @@ fn bench_c(m: &Manifest, cases: &[Value], min_ms: u64) -> String {
     out.push_str(&crate::codegen_c::c_struct_defs(m));
     let mut rows = Vec::new();
     for f in &m.exports {
-        let _ = writeln!(
-            out,
-            "{};\n{};",
-            crate::codegen_c::c_prototype(f, &format!("{}__original", f.name)),
-            crate::codegen_c::c_prototype(f, &format!("rust_anything_{}", f.name))
-        );
         let mut calls = Vec::new();
+        let mut call_globals = String::new();
         for (k, c) in cases
             .iter()
             .filter(|c| c["fn"] == f.name.as_str() && c.get("error").is_none())
@@ -619,13 +858,20 @@ fn bench_c(m: &Manifest, cases: &[Value], min_ms: u64) -> String {
         {
             let args = c["args"].as_array().cloned().unwrap_or_default();
             if let Some((globals, setup, exprs)) = c_call(f, &args, &format!("{}_{k}", f.name)) {
-                out.push_str(&globals);
+                call_globals.push_str(&globals);
                 calls.push((setup, exprs));
             }
         }
         if calls.is_empty() {
             continue;
         }
+        let _ = writeln!(
+            out,
+            "{};\n{};",
+            crate::codegen_c::c_prototype(f, &format!("{}__original", f.name)),
+            crate::codegen_c::c_prototype(f, &format!("rust_anything_{}", f.name))
+        );
+        out.push_str(&call_globals);
         let void = f.native_return.as_deref() == Some("void");
         let first_field = crate::codegen_c::c_struct(&f.returns)
             .and_then(|s| s.fields.first().map(|(_, n)| n.clone()));
@@ -656,18 +902,21 @@ fn bench_c(m: &Manifest, cases: &[Value], min_ms: u64) -> String {
         out,
         "static double timed(void (*pass)(void), int calls) {{\n    pass();\n    double start = now_ns(), elapsed;\n    long passes = 0;\n\
          \x20   do {{ pass(); passes++; elapsed = now_ns() - start; }} while (elapsed < {min_ms} * 1e6);\n    return elapsed / ((double)passes * calls);\n}}\n\n\
-         int main(int argc, char **argv) {{\n    FILE *out = fopen(argv[1], \"w\");\n    fputs(\"{{\", out);"
+         int main(int argc, char **argv) {{\n    FILE *out = fopen(argv[1], \"w\");\n    if (!out) return 1;\n    const char *only = argc > 2 ? argv[2] : NULL;\n    fputs(\"{{\", out);\n    int first = 1;"
     );
-    for (i, (name, n)) in rows.iter().enumerate() {
+    for (name, n) in &rows {
         let _ = writeln!(
             out,
-            "    fprintf(out, \"{}\\\"{name}\\\": {{\\\"cases\\\": {n}, \\\"original_ns\\\": %f, \\\"rust_ns\\\": %f}}\", \
-             timed(pass_{name}_original, {n}), timed(pass_{name}_rust, {n}));",
-            if i == 0 { "" } else { "," }
+            "    if (!only || strcmp(only, \"{name}\") == 0) {{\n\
+             \x20       double orig = timed(pass_{name}_original, {n});\n\
+             \x20       double rust = timed(pass_{name}_rust, {n});\n\
+             \x20       fprintf(out, \"%s\\\"{name}\\\": {{\\\"cases\\\": {n}, \\\"original_ns\\\": %f, \\\"rust_ns\\\": %f}}\", first ? \"\" : \",\", orig, rust);\n\
+             \x20       first = 0;\n\
+             \x20   }}"
         );
     }
     out.push_str("    fputs(\"}\", out);\n    fclose(out);\n    return 0;\n}\n");
-    out
+    (out, rows)
 }
 
 const DRIVER_C_PY: &str = r#"

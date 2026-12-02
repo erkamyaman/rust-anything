@@ -1120,6 +1120,30 @@ fn say_replay(replay: &app::ReplayOutcome) {
     say!("Report: {}", replay.report.display());
 }
 
+/// One row in the `bench` table.
+fn bench_row_line(r: &harness::BenchRow) -> String {
+    if r.untimed {
+        let why = r.reason.as_deref().unwrap_or("cases do not match");
+        return format!(
+            "{:<24} {:>6} {:>12} {:>12} {:>12}  {why}",
+            r.name, r.cases, "-", "-", "skipped"
+        );
+    }
+    let mark = if r.failing {
+        "  cases do not match"
+    } else {
+        ""
+    };
+    format!(
+        "{:<24} {:>6} {:>12.0} {:>12.0} {:>12}{mark}",
+        r.name,
+        r.cases,
+        r.original_ns,
+        r.rust_ns,
+        harness::speed_phrase(r.speedup)
+    )
+}
+
 /// Summary lines printed below the `bench` table.
 fn bench_summary_lines(rows: &[harness::BenchRow], v: &harness::Verdict) -> Vec<String> {
     let compared = rows.len().saturating_sub(v.left_out.len());
@@ -1134,8 +1158,15 @@ fn bench_summary_lines(rows: &[harness::BenchRow], v: &harness::Verdict) -> Vec<
         ));
     }
     if !v.left_out.is_empty() {
+        let all_untimed =
+            rows.iter().any(|r| r.untimed) && !rows.iter().any(|r| r.failing && !r.untimed);
+        let note = if all_untimed {
+            "not timed; their recorded cases do not all match or timing aborted; run `diff`"
+        } else {
+            "their recorded cases do not all match, so their time is the cost of failing, not of the work; run `diff`"
+        };
         lines.push(format!(
-            "Left out of the overall: {} (their recorded cases do not all match, so their time is the cost of failing, not of the work; run `diff`).",
+            "Left out of the overall: {} ({note}).",
             v.left_out.join(", ")
         ));
     }
@@ -1889,19 +1920,7 @@ fn run() -> Result<ExitCode> {
                     "speedup"
                 );
                 for r in &rows {
-                    let mark = if r.failing {
-                        "  cases do not match"
-                    } else {
-                        ""
-                    };
-                    say!(
-                        "{:<24} {:>6} {:>12.0} {:>12.0} {:>12}{mark}",
-                        r.name,
-                        r.cases,
-                        r.original_ns,
-                        r.rust_ns,
-                        harness::speed_phrase(r.speedup)
-                    );
+                    say!("{}", bench_row_line(r));
                 }
                 let lang = bridge::Manifest::load(&crate_dir)
                     .map(|m| m.language)
@@ -3065,7 +3084,8 @@ fn rules_empty_hint(root: &std::path::Path, file: &std::path::Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        bench_summary_lines, diff_group_lines, group_lines, recorded_summary, rules_empty_hint,
+        bench_row_line, bench_summary_lines, diff_group_lines, group_lines, recorded_summary,
+        rules_empty_hint,
     };
     use rust_anything::harness::{BenchRow, DiffOutcome, verdict};
     use rust_anything::lang::Lang;
@@ -3081,6 +3101,8 @@ mod tests {
             rust_ns: 100.0,
             speedup,
             failing,
+            untimed: false,
+            reason: None,
         }
     }
 
@@ -3153,6 +3175,29 @@ mod tests {
                 "Left out of the overall: broken (their recorded cases do not all match, so their time is the cost of failing, not of the work; run `diff`).".to_string(),
                 "Ship the faster functions. Keep the slower one in the original (`bridge --keep`) or move its callers to Rust too: triple.".to_string(),
             ]
+        );
+
+        let untimed = BenchRow {
+            name: "adler32".into(),
+            cases: 188,
+            original_ns: 0.0,
+            rust_ns: 0.0,
+            speedup: 0.0,
+            failing: true,
+            untimed: true,
+            reason: Some("crash: SIGABRT (1 of 188 recorded cases failed)".into()),
+        };
+        let row_line = bench_row_line(&untimed);
+        assert!(row_line.contains("adler32"));
+        assert!(row_line.contains("skipped"));
+        assert!(row_line.contains("crash: SIGABRT"));
+        assert!(!row_line.contains("1000000000"));
+        let mixed_untimed = vec![bench_row("fnv1a", 3.0, false), untimed];
+        let v_untimed = verdict(&mixed_untimed, Lang::C);
+        let untimed_summary = bench_summary_lines(&mixed_untimed, &v_untimed);
+        assert_eq!(
+            untimed_summary[2],
+            "Left out of the overall: adler32 (not timed; their recorded cases do not all match or timing aborted; run `diff`)."
         );
     }
 

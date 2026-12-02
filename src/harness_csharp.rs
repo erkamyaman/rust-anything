@@ -262,7 +262,21 @@ pub fn diff(crate_dir: &Path, m: &Manifest) -> Result<DiffOutcome> {
 }
 
 pub fn bench(crate_dir: &Path, m: &Manifest, min_ms: u64) -> Result<Vec<BenchRow>> {
-    let cases = need_cases(crate_dir)?;
+    bench_cases(crate_dir, m, &need_cases(crate_dir)?, min_ms)
+}
+
+pub(crate) fn bench_cases(
+    crate_dir: &Path,
+    m: &Manifest,
+    cases: &Path,
+    min_ms: u64,
+) -> Result<Vec<BenchRow>> {
+    if !cases.exists() {
+        bail!(
+            "no {CASES} in {} (run `rust-anything record` first)",
+            crate_dir.display()
+        );
+    }
     let _lock = crate::harness_c::driver_lock(crate_dir)?;
     let mut timings = Vec::new();
     for rust in [false, true] {
@@ -273,7 +287,7 @@ pub fn bench(crate_dir: &Path, m: &Manifest, min_ms: u64) -> Result<Vec<BenchRow
             "bench-original.json"
         });
         timings.push(crate::harness_c::timings(&out, || {
-            let mut cmd = driver_command(crate_dir, m, &driver, "bench", &cases, &out, min_ms)?;
+            let mut cmd = driver_command(crate_dir, m, &driver, "bench", cases, &out, min_ms)?;
             run(&mut cmd, "C# driver (bench)")
         })?);
     }

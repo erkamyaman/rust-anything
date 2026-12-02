@@ -4632,3 +4632,102 @@ fn csharp_value_tuples_bridge_record_and_diff() {
     assert_eq!(outcome.failed, 0, "{:?}", outcome.mismatches);
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn python_bench_skips_failing_functions_and_preserves_healthy_rows() {
+    if common::python().is_none() {
+        return;
+    }
+    let root = common::Scratch::new(
+        std::env::temp_dir().join(format!("rust-anything-py-bench-mix-{}", std::process::id())),
+    );
+    std::fs::write(
+        root.join("pyproject.toml"),
+        "[project]\nname = \"calc\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("calc.py"),
+        "def double(n: int) -> int:\n    return n * 2\n\n\
+         def triple(n: int) -> int:\n    return n * 3\n",
+    )
+    .unwrap();
+    let dir = root.join("bridge");
+    bridge::bridge(&bridge::Options {
+        root: &root,
+        unit: "calc.py",
+        kind: Some(Kind::Pyo3),
+        out: Some(dir.clone()),
+        name: None,
+        force: false,
+        keep: Vec::new(),
+        lang: None,
+        batch: Vec::new(),
+        as_json: Vec::new(),
+        allocator: Default::default(),
+    })
+    .unwrap();
+    let cases_text =
+        "{\"fn\":\"double\",\"args\":[2],\"ok\":4}\n{\"fn\":\"triple\",\"args\":[2],\"ok\":6}\n";
+    std::fs::write(dir.join(harness::CASES), cases_text).unwrap();
+    let manifest = Manifest::load(&dir).unwrap();
+    let pkg_dir = dir.join("python").join(manifest.lib_name());
+    std::fs::create_dir_all(&pkg_dir).unwrap();
+    std::fs::write(
+        pkg_dir.join("__init__.py"),
+        "def double(n):\n    return n * 2\n\n\
+         def triple(n):\n    raise ValueError('not implemented')\n",
+    )
+    .unwrap();
+    common::mark_built(&dir);
+
+    let rows = harness::bench(&harness::BenchOptions {
+        crate_dir: &dir,
+        min_ms: 1,
+        resolve_from: None,
+        node_args: &[],
+    })
+    .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(dir.join(harness::CASES)).unwrap(),
+        cases_text,
+        "bench must never alter cases.jsonl"
+    );
+    let failing: Vec<(&str, bool)> = rows.iter().map(|r| (r.name.as_str(), r.failing)).collect();
+    assert_eq!(failing, [("double", false), ("triple", true)], "{rows:?}");
+    assert!(rows[0].original_ns > 0.0 && rows[0].rust_ns > 0.0);
+    assert!(rows[0].speedup.is_finite() && rows[0].speedup > 0.0);
+
+    let verdict = harness::verdict(&rows, rust_anything::lang::Lang::Python);
+    assert_eq!(verdict.left_out, ["triple"]);
+    assert!(
+        (verdict.speedup - rows[0].speedup).abs() < 1e-9,
+        "{verdict:?}"
+    );
+
+    let cli_json = common::cli()
+        .args(["bench", "--min-ms", "1", "--json"])
+        .arg(&dir)
+        .output()
+        .unwrap();
+    assert!(
+        cli_json.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cli_json.stderr)
+    );
+    let parsed: Vec<serde_json::Value> = serde_json::from_slice(&cli_json.stdout).unwrap();
+    assert_eq!(parsed.len(), 2, "{parsed:?}");
+    assert_eq!(parsed[0]["fn"], "double");
+    assert!(parsed[0]["original_ns"].as_f64().is_some_and(|v| v > 0.0));
+    assert!(parsed[0].get("untimed").is_none());
+    assert_eq!(parsed[1]["fn"], "triple");
+    assert_eq!(parsed[1]["failing"], true);
+    assert_eq!(parsed[1]["untimed"], true);
+    assert!(
+        parsed[1]["reason"].as_str().is_some_and(|s| !s.is_empty()),
+        "{parsed:?}"
+    );
+    assert!(parsed[1].get("original_ns").is_none(), "{parsed:?}");
+    assert!(parsed[1].get("rust_ns").is_none(), "{parsed:?}");
+    assert!(parsed[1].get("speedup").is_none(), "{parsed:?}");
+}

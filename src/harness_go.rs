@@ -237,7 +237,15 @@ pub fn diff(crate_dir: &Path, m: &Manifest) -> Result<DiffOutcome> {
 }
 
 pub fn bench(crate_dir: &Path, m: &Manifest, min_ms: u64) -> Result<Vec<BenchRow>> {
-    let cases = crate_dir.join(CASES);
+    bench_cases(crate_dir, m, &crate_dir.join(CASES), min_ms)
+}
+
+pub(crate) fn bench_cases(
+    crate_dir: &Path,
+    m: &Manifest,
+    cases: &Path,
+    min_ms: u64,
+) -> Result<Vec<BenchRow>> {
     if !cases.exists() {
         bail!(
             "no {CASES} in {} (run `rust-anything record` first)",
@@ -258,7 +266,7 @@ pub fn bench(crate_dir: &Path, m: &Manifest, min_ms: u64) -> Result<Vec<BenchRow
             run(
                 driver_command(crate_dir, &bin)
                     .arg("bench")
-                    .arg(&cases)
+                    .arg(cases)
                     .arg(&out)
                     .arg(min_ms.to_string()),
                 "Go driver (bench)",

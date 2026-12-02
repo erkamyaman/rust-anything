@@ -540,3 +540,120 @@ fn a_fuzz_run_that_compared_nothing_is_not_reported_as_a_pass() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn bench_refuses_a_stale_library_before_timing() {
+    let dir = stale_crate(
+        "bench-c",
+        "c",
+        "c-abi",
+        "target/release/libtest_rs.so",
+        false,
+    );
+    let err = harness::bench(&BenchOptions {
+        crate_dir: &dir,
+        min_ms: 1,
+        resolve_from: None,
+        node_args: &[],
+    })
+    .unwrap_err()
+    .to_string();
+    let bench_c_exists = dir.join(".rust-anything/bench.c").exists();
+    let bench_bin_exists = dir.join(".rust-anything/bench").exists();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        err.contains("older than the crate's sources") && err.contains("rust-anything build"),
+        "{err}"
+    );
+    assert!(
+        !bench_c_exists && !bench_bin_exists,
+        "stale bench must stop before generating or compiling `.rust-anything/bench`"
+    );
+
+    if common::python().is_none() {
+        return;
+    }
+    let root = common::Scratch::new(std::env::temp_dir().join(format!(
+        "rust-anything-stale-bench-py-{}",
+        std::process::id()
+    )));
+    let sentinel = root.join("bench_imported_sentinel");
+    std::fs::write(
+        root.join("pyproject.toml"),
+        "[project]\nname = \"stalebench\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("calc.py"),
+        format!(
+            "import pathlib\npathlib.Path(r\"{}\").write_text(\"ran\")\ndef double(n: int) -> int:\n    return n * 2\n",
+            sentinel.display()
+        ),
+    )
+    .unwrap();
+    let py_dir = root.join("rust");
+    bridge::bridge(&bridge::Options {
+        root: &root,
+        unit: "calc.py",
+        kind: Some(Kind::Pyo3),
+        out: Some(py_dir.clone()),
+        name: None,
+        force: false,
+        keep: Vec::new(),
+        lang: None,
+        batch: Vec::new(),
+        as_json: Vec::new(),
+        allocator: Default::default(),
+    })
+    .unwrap();
+    std::fs::write(
+        py_dir.join(harness::CASES),
+        "{\"fn\":\"double\",\"args\":[2],\"ok\":4}\n",
+    )
+    .unwrap();
+    let manifest = bridge::Manifest::load(&py_dir).unwrap();
+    let pkg_dir = py_dir.join("python").join(manifest.lib_name());
+    std::fs::create_dir_all(&pkg_dir).unwrap();
+    std::fs::write(
+        pkg_dir.join("__init__.py"),
+        "def double(n):\n    return n * 2\n",
+    )
+    .unwrap();
+    common::mark_built(&py_dir);
+    let native = if cfg!(windows) {
+        pkg_dir.join("_native.pyd")
+    } else {
+        pkg_dir.join("_native.abi3.so")
+    };
+    let now = std::time::SystemTime::now();
+    let minute = std::time::Duration::from_secs(60);
+    let set = |path: &Path, at: std::time::SystemTime| {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(at)
+            .unwrap();
+    };
+    set(&native, now - minute);
+    for old in ["Cargo.toml", "rust-anything.json"] {
+        set(&py_dir.join(old), now - 2 * minute);
+    }
+    set(&py_dir.join("src/port.rs"), now);
+
+    let err = harness::bench(&BenchOptions {
+        crate_dir: &py_dir,
+        min_ms: 1,
+        resolve_from: None,
+        node_args: &[],
+    })
+    .unwrap_err()
+    .to_string();
+    let ran = sentinel.exists();
+    drop(root);
+    assert!(
+        err.contains("older than the crate's sources") && err.contains("rust-anything build"),
+        "{err}"
+    );
+    assert!(!ran, "stale bench imported Python module before failing");
+}

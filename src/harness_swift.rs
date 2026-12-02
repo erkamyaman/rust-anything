@@ -505,10 +505,18 @@ pub fn diff(crate_dir: &Path, m: &Manifest) -> Result<DiffOutcome> {
 }
 
 pub fn bench(crate_dir: &Path, m: &Manifest, min_ms: u64) -> Result<Vec<BenchRow>> {
+    bench_cases(crate_dir, m, &crate_dir.join(CASES), min_ms)
+}
+
+pub(crate) fn bench_cases(
+    crate_dir: &Path,
+    m: &Manifest,
+    path: &Path,
+    min_ms: u64,
+) -> Result<Vec<BenchRow>> {
     // Two runs of the same driver: once against the original, once through the Rust library, as the
     // C# and PHP harnesses do. The driver's third argument puts it in bench mode and names how long
     // to keep calling for (issue #1052).
-    let path = crate_dir.join(CASES);
     if !path.exists() {
         bail!(
             "no {CASES} in {} (run `rust-anything record` first)",
@@ -518,7 +526,7 @@ pub fn bench(crate_dir: &Path, m: &Manifest, min_ms: u64) -> Result<Vec<BenchRow
     // The driver reads one JSON array, while `cases.jsonl` holds one case per line. A case the
     // original trapped on cannot be timed: the trap ends the whole process, which is why `diff`
     // restarts the driver after one (review of #1052).
-    let cases: Vec<serde_json::Value> = std::fs::read_to_string(&path)?
+    let cases: Vec<serde_json::Value> = std::fs::read_to_string(path)?
         .lines()
         .filter(|l| !l.trim().is_empty())
         .map(crate::harness::parse_deep)
