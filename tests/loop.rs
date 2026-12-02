@@ -184,6 +184,28 @@ fn refresh_keeps_the_doc_name_of_a_python_function_that_is_not_an_export() {
 }
 
 #[test]
+fn refresh_does_not_let_a_python_helper_replace_a_name_the_loader_uses() {
+    let (_root, dir) = bridged_file(
+        "underscore-py",
+        "mathx.py",
+        "def scale(x: float, k: float) -> float:\n    return x * k\n",
+    );
+    let port = dir.join("src/port.rs");
+    let source = std::fs::read_to_string(&port).unwrap();
+    std::fs::write(
+        &port,
+        source
+            + "\npub fn _native(x: i64) -> Result<i64, String> {\n    Ok(x)\n}\n\
+               \npub fn helper_extra(x: i64) -> Result<i64, String> {\n    Ok(x)\n}\n",
+    )
+    .unwrap();
+    assert_eq!(
+        refresh_tool(&dir)["functions"],
+        serde_json::json!(["scale", "Native", "helper_extra"])
+    );
+}
+
+#[test]
 fn refresh_names_a_function_that_is_not_an_export_in_snake_case_for_ruby_and_camel_case_for_ts() {
     let (_root, dir) = bridged_file(
         "not-an-export-rb",

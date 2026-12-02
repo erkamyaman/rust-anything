@@ -1694,12 +1694,11 @@ fn loader_file(m: &Manifest, api: &codegen::PortApi) -> (String, String) {
 /// A port function whose doc line does not name an export (`/// Port of \`Integer.toString\``)
 /// takes the name of the export it was generated for, matched by its Rust name. One that matches
 /// no export and has no doc name keeps its Rust name in Python and Ruby, whose callers write
-/// snake_case, instead of the camelCase default.
+/// snake_case, instead of the camelCase default. Python's loader has `_names` of its own, so a
+/// helper named like one keeps the default there.
 pub fn match_export_names(m: &Manifest, api: &mut codegen::PortApi) {
-    let snake = matches!(
-        m.language,
-        crate::lang::Lang::Python | crate::lang::Lang::Ruby
-    );
+    let python = m.language == crate::lang::Lang::Python;
+    let snake = python || m.language == crate::lang::Lang::Ruby;
     for f in &mut api.functions {
         if m.exports.iter().any(|e| e.name == f.js_name) {
             continue;
@@ -1711,7 +1710,10 @@ pub fn match_export_names(m: &Manifest, api: &mut codegen::PortApi) {
             .find(|e| snake_case(&e.name).trim_start_matches("r#") == rust)
         {
             f.js_name = e.name.clone();
-        } else if snake && !api.doc_named.contains(&f.rust_name) {
+        } else if snake
+            && !api.doc_named.contains(&f.rust_name)
+            && !(python && rust.starts_with('_'))
+        {
             f.js_name = rust.to_string();
         }
     }
