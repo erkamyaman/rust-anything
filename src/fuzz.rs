@@ -726,6 +726,9 @@ pub struct HeldOutOutcome {
     pub perturbed_failed: usize,
     /// Exports the port does not provide.
     pub missing: Vec<String>,
+    /// Inputs whose difference `known-diffs.jsonl` explains: not in `fresh_failed` or
+    /// `perturbed_failed`.
+    pub accepted: usize,
     /// Every mismatch, the one with the shortest arguments first.
     pub mismatches: Vec<Value>,
     /// Inputs left out because an argument does not fit its parameter's declared type (a
@@ -1089,6 +1092,7 @@ pub fn held_out(opts: &HeldOutOptions) -> Result<HeldOutOutcome> {
         perturbed: 0,
         perturbed_failed: 0,
         missing: Vec::new(),
+        accepted: 0,
         mismatches: Vec::new(),
         ill_typed: 0,
     };
@@ -1152,6 +1156,7 @@ pub fn held_out(opts: &HeldOutOptions) -> Result<HeldOutOutcome> {
         }
     }
     outcome.missing = d.missing;
+    outcome.accepted = d.accepted;
     outcome.mismatches = d.mismatches;
     outcome
         .mismatches

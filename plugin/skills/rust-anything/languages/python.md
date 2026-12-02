@@ -21,6 +21,11 @@ else `serde_json::Value`. `*args`, `**kwargs` and generators keep a function in 
   crosses as `{"$int": "digits"}`, and `crate::pynum::Num` turns ints beyond `i64` into floats. Ints the
   original passes through must come back as ints: compute int-or-float values with
   `crate::pynum::Num` (`true_div`, `modulo`, `max`, `min`), not `f64` or `serde_json::Value`.
+  When the user decides `i64` is enough for the real inputs, one line in `known-diffs.jsonl` says
+  so for the whole function: `{"fn": "add", "when": "int-beyond-i64", "reason": "..."}`, with no
+  `args` or `actual`. It explains every mismatch of that function whose original result holds an
+  int outside `i64` (a `{"$int": "..."}` that does not fit), including the ones `gate`'s `held-out`
+  draws; a mismatch whose result fits in `i64` still fails.
 - **Strings**: `len`, indexes and slices count code points: use `chars()`, never byte offsets.
 - **Collections**: `dict` keeps insertion order (`indexmap` where order reaches output). Tuples,
   sets, bytes and dicts with non-string keys cross as `$tuple`, `$set`, `$bytes` and `$dict`

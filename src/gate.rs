@@ -2079,11 +2079,7 @@ fn run(crate_dir: &Path, node_args: &[String], opts: &GateOptions) -> Result<Gat
                             if d.stale_known.len() == 1 { "s" } else { "" },
                             d.stale_known
                                 .iter()
-                                .map(|e| format!(
-                                    "{}({})",
-                                    e["fn"].as_str().unwrap_or("?"),
-                                    e["args"]
-                                ))
+                                .map(crate::recording::entry_label)
                                 .collect::<Vec<_>>()
                                 .join(", ")
                         ),
@@ -2181,9 +2177,18 @@ fn held_out_check(
              recording, so only the recorded cases were checked{left_out}"
         ));
     }
+    let explained = if outcome.accepted == 0 {
+        String::new()
+    } else {
+        format!(
+            ", {} accepted as known differences in {}",
+            outcome.accepted,
+            crate::recording::KNOWN_DIFFS
+        )
+    };
     if failed == 0 && outcome.missing.is_empty() {
         return skipped(format!(
-            "{} fresh and {} perturbed inputs match the original (seed {}, {secs:.1}s){left_out}",
+            "{} fresh and {} perturbed inputs match the original{explained} (seed {}, {secs:.1}s){left_out}",
             outcome.fresh, outcome.perturbed, outcome.seed
         ));
     }
@@ -2216,7 +2221,7 @@ fn held_out_check(
         ),
     };
     detail.push_str(&format!(
-        "\n{} of {} fresh and {} of {} perturbed inputs differ (seed {}, {secs:.1}s){left_out}",
+        "\n{} of {} fresh and {} of {} perturbed inputs differ{explained} (seed {}, {secs:.1}s){left_out}",
         outcome.fresh_failed,
         outcome.fresh,
         outcome.perturbed_failed,

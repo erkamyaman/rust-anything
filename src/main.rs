@@ -1613,10 +1613,9 @@ fn run() -> Result<ExitCode> {
                 }
                 for e in &d.stale_known {
                     say!(
-                        "Known diff no longer happens, remove it from {}: {}({})",
+                        "Known diff no longer happens, remove it from {}: {}",
                         rust_anything::recording::KNOWN_DIFFS,
-                        e["fn"].as_str().unwrap_or_default(),
-                        e.get("args").unwrap_or(&e["case"])
+                        rust_anything::recording::entry_label(e)
                     );
                 }
                 if !d.missing.is_empty() {

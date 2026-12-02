@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- A `known-diffs.jsonl` entry can cover a class of inputs, not one argument list:
+  `{"fn": "add", "when": "int-beyond-i64", "reason": "..."}` explains every mismatch of `add`
+  whose original result holds a Python int outside `i64` (a `{"$int": "..."}` that does not fit),
+  and one whose result fits still fails. Before, a Python port that keeps `int` as `i64` could not
+  say so once: `i64::MAX` is in the pool of every `int` parameter, so `gate`'s `held-out` check
+  drew an overflowing input on nearly every run, and an entry only matched one exact argument
+  list. The held-out line now counts the inputs such an entry accepted (#1162).
 - PyO3 bindings convert large structured values faster (#1072). A result is turned into Python
   objects while it is taken apart, so it is freed as it goes instead of in a second pass over
   the whole tree, and tuples are filled in place. Arguments no longer copy each value twice:

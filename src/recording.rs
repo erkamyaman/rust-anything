@@ -930,8 +930,13 @@ fn trend(passed: Vec<usize>, total: usize) -> Trend {
     }
 }
 
+/// The one `when` an entry may name: every mismatch of `fn` whose original result holds a Python
+/// int outside the `i64` range (`{"$int": "..."}`), whatever the arguments were.
+pub const INT_BEYOND_I64: &str = "int-beyond-i64";
+
 /// The entries of `known-diffs.jsonl`: `{"fn", "args", "actual", "reason"}` per line, `actual`
-/// being the port's result as `diff --json` prints it. An entry without a reason is refused.
+/// being the port's result as `diff --json` prints it, or `{"fn", "when", "reason"}` for a class
+/// of inputs (see [`INT_BEYOND_I64`]). An entry without a reason is refused.
 pub fn known_diffs(crate_dir: &Path) -> Result<Vec<Value>> {
     let path = crate_dir.join(KNOWN_DIFFS);
     let Ok(text) = std::fs::read_to_string(&path) else {
@@ -945,13 +950,34 @@ pub fn known_diffs(crate_dir: &Path) -> Result<Vec<Value>> {
         }
         let entry: Value = serde_json::from_str(line)
             .with_context(|| format!("{}:{}: not JSON", path.display(), i + 1))?;
-        for key in ["fn", "args", "actual"] {
+        if let Some(when) = entry.get("when") {
             anyhow::ensure!(
-                entry.get(key).is_some(),
-                "{}:{}: an entry needs `{key}`",
+                entry.get("fn").is_some(),
+                "{}:{}: an entry needs `fn`",
                 path.display(),
                 i + 1
             );
+            anyhow::ensure!(
+                when.as_str() == Some(INT_BEYOND_I64),
+                "{}:{}: `when` can only be \"{INT_BEYOND_I64}\"",
+                path.display(),
+                i + 1
+            );
+            anyhow::ensure!(
+                entry.get("args").is_none() && entry.get("actual").is_none(),
+                "{}:{}: an entry with `when` covers a class of inputs: drop its `args` and `actual`",
+                path.display(),
+                i + 1
+            );
+        } else {
+            for key in ["fn", "args", "actual"] {
+                anyhow::ensure!(
+                    entry.get(key).is_some(),
+                    "{}:{}: an entry needs `{key}`",
+                    path.display(),
+                    i + 1
+                );
+            }
         }
         anyhow::ensure!(
             entry["reason"]
@@ -966,9 +992,49 @@ pub fn known_diffs(crate_dir: &Path) -> Result<Vec<Value>> {
     Ok(entries)
 }
 
+/// How an entry is named in a message: `f(args)`, or `f when int-beyond-i64`. A stale entry as
+/// `--redact` leaves it has a `case` hash in place of its arguments.
+pub fn entry_label(entry: &Value) -> String {
+    let name = entry["fn"].as_str().unwrap_or("?");
+    match entry.get("when").and_then(Value::as_str) {
+        Some(when) => format!("{name} when {when}"),
+        None => format!("{name}({})", entry.get("args").unwrap_or(&entry["case"])),
+    }
+}
+
+/// Whether `v` holds an int outside the `i64` range, which a Python result writes as
+/// `{"$int": "digits"}` (ints beyond 2**53 cross that way, so one that fits in `i64` does not count).
+fn holds_int_beyond_i64(v: &Value) -> bool {
+    match v {
+        Value::Object(o) if o.len() == 1 && o.contains_key("$int") => {
+            o["$int"].as_str().is_some_and(|digits| {
+                let n = digits.strip_prefix('-').unwrap_or(digits);
+                !n.is_empty()
+                    && n.bytes().all(|b| b.is_ascii_digit())
+                    && digits.parse::<i64>().is_err()
+            })
+        }
+        Value::Object(o) => o.values().any(holds_int_beyond_i64),
+        Value::Array(a) => a.iter().any(holds_int_beyond_i64),
+        _ => false,
+    }
+}
+
+fn explains(entry: &Value, mismatch: &Value) -> bool {
+    if entry["fn"] != mismatch["fn"] {
+        return false;
+    }
+    if entry.get("when").is_some() {
+        return holds_int_beyond_i64(&mismatch["expected"]);
+    }
+    entry["args"] == mismatch["args"] && entry["actual"] == mismatch["actual"]
+}
+
 /// Counts the mismatches a known-diffs entry explains as passed (in `accepted`), and records the
 /// entries no mismatch matched (in `stale_known`). A mismatch is explained only when the port
-/// gives exactly the entry's `actual`: a different wrong result still fails. `accepted` counts
+/// gives exactly the entry's `actual`: a different wrong result still fails. An entry with `when`
+/// explains every mismatch of its function, whatever the arguments, whose expected result holds an
+/// int beyond `i64`; one whose expected result fits still fails. `accepted` counts
 /// cases, not entries: one entry explains every recorded copy of its case, and every entry that
 /// matches a mismatch is in use.
 pub fn apply_known(mut outcome: DiffOutcome, entries: &[Value]) -> DiffOutcome {
@@ -980,7 +1046,7 @@ pub fn apply_known(mut outcome: DiffOutcome, entries: &[Value]) -> DiffOutcome {
     outcome.mismatches.retain(|m| {
         let mut explained = false;
         for (e, u) in entries.iter().zip(used.iter_mut()) {
-            if e["fn"] == m["fn"] && e["args"] == m["args"] && e["actual"] == m["actual"] {
+            if explains(e, m) {
                 *u = true;
                 explained = true;
             }
@@ -995,7 +1061,10 @@ pub fn apply_known(mut outcome: DiffOutcome, entries: &[Value]) -> DiffOutcome {
         .iter()
         .zip(&used)
         .filter(|(_, u)| !**u)
-        .map(|(e, _)| json!({ "fn": e["fn"], "args": e["args"], "reason": e["reason"] }))
+        .map(|(e, _)| match e.get("when") {
+            Some(when) => json!({ "fn": e["fn"], "when": when, "reason": e["reason"] }),
+            None => json!({ "fn": e["fn"], "args": e["args"], "reason": e["reason"] }),
+        })
         .collect();
     outcome
 }
@@ -1135,6 +1204,100 @@ mod tests {
         let out = apply_known(twice(), &[entry.clone(), entry]);
         assert_eq!((out.passed, out.failed, out.accepted), (3, 0, 2));
         assert!(out.stale_known.is_empty());
+    }
+
+    #[test]
+    fn an_int_beyond_i64_entry_explains_a_mismatch_whose_expected_result_holds_such_an_int() {
+        let entry = json!({"fn": "add", "when": "int-beyond-i64", "reason": "i64 is enough"});
+        let mismatch = |expected: Value| json!({"fn": "add", "args": [9223372036854775807i64, 41], "expected": expected, "actual": {"ok": -9223372036854775768i64}});
+        let outcome = |mismatches: Vec<Value>| DiffOutcome {
+            total: 4,
+            passed: 4 - mismatches.len(),
+            failed: mismatches.len(),
+            mismatches,
+            ..DiffOutcome::default()
+        };
+        let beyond = |digits: &str| json!({"$int": digits});
+        for expected in [
+            beyond("9223372036854775848"),
+            json!({"ok": beyond("9223372036854775848")}),
+            json!({"ok": [1, {"n": beyond("-9223372036854775809")}]}),
+        ] {
+            let out = apply_known(
+                outcome(vec![mismatch(expected.clone())]),
+                std::slice::from_ref(&entry),
+            );
+            assert_eq!(
+                (out.passed, out.failed, out.accepted),
+                (4, 0, 1),
+                "{expected}"
+            );
+            assert!(out.stale_known.is_empty(), "{expected}");
+        }
+        for expected in [
+            json!(5),
+            json!({"ok": 5}),
+            json!({"ok": beyond("9223372036854775807")}),
+            json!({"ok": beyond("-9223372036854775808")}),
+            json!({"ok": "9223372036854775848"}),
+            json!({"ok": {"$int": "9223372036854775848", "other": 1}}),
+        ] {
+            let out = apply_known(
+                outcome(vec![mismatch(expected.clone())]),
+                std::slice::from_ref(&entry),
+            );
+            assert_eq!(
+                (out.passed, out.failed, out.accepted),
+                (3, 1, 0),
+                "{expected}"
+            );
+            assert_eq!(out.stale_known.len(), 1, "{expected}");
+        }
+        let other_fn = json!({"fn": "sub", "args": [], "expected": beyond("9223372036854775848"), "actual": 1});
+        let out = apply_known(outcome(vec![other_fn]), std::slice::from_ref(&entry));
+        assert_eq!((out.failed, out.accepted), (1, 0));
+    }
+
+    #[test]
+    fn an_entry_with_a_when_needs_a_known_class_and_no_args() {
+        let dir = std::env::temp_dir().join(format!("ra-known-when-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let read = |line: &str| {
+            std::fs::write(dir.join(KNOWN_DIFFS), line).unwrap();
+            known_diffs(&dir)
+        };
+        let ok = read("{\"fn\": \"add\", \"when\": \"int-beyond-i64\", \"reason\": \"r\"}\n");
+        let unknown = read("{\"fn\": \"add\", \"when\": \"big\", \"reason\": \"r\"}\n");
+        let mixed = read(
+            "{\"fn\": \"add\", \"when\": \"int-beyond-i64\", \"args\": [1], \"reason\": \"r\"}\n",
+        );
+        let reasonless = read("{\"fn\": \"add\", \"when\": \"int-beyond-i64\"}\n");
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(ok.unwrap().len(), 1);
+        let unknown = format!("{:#}", unknown.unwrap_err());
+        assert!(unknown.contains("int-beyond-i64"), "{unknown}");
+        let mixed = format!("{:#}", mixed.unwrap_err());
+        assert!(
+            mixed.contains("`when`") && mixed.contains("`args`"),
+            "{mixed}"
+        );
+        let reasonless = format!("{:#}", reasonless.unwrap_err());
+        assert!(reasonless.contains("reason"), "{reasonless}");
+    }
+
+    #[test]
+    fn an_unused_when_entry_is_stale_and_keeps_its_name_through_redact() {
+        let entry = json!({"fn": "add", "when": "int-beyond-i64", "reason": "i64 is enough"});
+        let out = apply_known(outcome(), std::slice::from_ref(&entry));
+        assert_eq!(out.stale_known.len(), 1);
+        assert_eq!(entry_label(&out.stale_known[0]), "add when int-beyond-i64");
+        let mut redacted = out;
+        crate::mismatch::redact_diff(&mut redacted);
+        assert_eq!(redacted.stale_known[0]["when"], "int-beyond-i64");
+        assert_eq!(
+            entry_label(&redacted.stale_known[0]),
+            "add when int-beyond-i64"
+        );
     }
 
     #[test]

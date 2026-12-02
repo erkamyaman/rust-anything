@@ -381,7 +381,9 @@ checks for each of these.
   float tolerance, key order and `known-diffs.jsonl` apply), and the failing input with the
   shortest arguments is printed with what each side returned, the seed, how long the check took
   and the commands that replay the draw (`gate --held-out-seed`, and `fuzz --seed` for the fresh
-  half). Nothing is added to `cases.jsonl`. If every generated input is already recorded, the
+  half). A difference that a `known-diffs.jsonl` entry explains (an `int-beyond-i64` entry for a
+  Python function, say) does not fail the check, and the verdict says how many inputs it accepted.
+  Nothing is added to `cases.jsonl`. If every generated input is already recorded, the
   check passes and says that nothing new was tried. If inputs were generated and none could be
   recorded (the original timed out on each, or its result could not be encoded), it fails. The
   port's run on them is stopped after twelve case timeouts (two minutes by default; a valid
