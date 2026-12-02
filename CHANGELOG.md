@@ -11,7 +11,7 @@
   original returned; the Python guide says how to carry the string instead (an untyped parameter
   or `serde_json::Value`, which receive `{"$utf16": [...]}`). `refresh` regenerates the bindings
   (#1074).
-- A descendant that leaves its process group and keeps a command's stdout or stderr open without writing no longer leaves the capture reader blocked after the command is taken or dropped: Unix reads poll the stream with a shutdown pipe, and Windows reads use overlapped I/O. Capture still runs to the end of a stream that closes normally (#1120).
+- A descendant that leaves its process group and keeps a command's stdout or stderr open without writing no longer leaves the capture reader blocked after the command is taken or dropped: Unix reads poll the stream with a shutdown pipe, and Windows reads use overlapped I/O. Capture still runs to the end of a stream that closes normally, and a stream still open at the command deadline makes the run time out rather than return success with partial output (#1120).
 - A Python parameter whose default is neither `None` nor a literal (`def to_az_el(dec, ha,
   lat=LAT)`) tells an explicit `None` from an argument left out: the PyO3 binding reads it with
   `from_py_with`, so `to_az_el(1, 0, None)` reaches `port.rs` as `Some(Value::Null)` and
