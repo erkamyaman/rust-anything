@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `rules` and every agent prompt now read a rule in `RULES.md` whole when it was written by hand:
+  an indented line under a bullet continues it, `* ` bullets count like `- `, and whitespace is
+  collapsed as `--add` collapses it. Before, a wrapped rule was cut at its first line, a `* `
+  rule was dropped, and `--add` of a rule written with two spaces added it a second time
+  (#1192 by @ifaizk5).
 - `app record --float-tolerance` above `1e-6` now needs `--allow-large-tolerance`, like
   `record`, and the MCP `app_record` tool takes `allow_large_tolerance`. Before, `app record`
   saved any tolerance below 1, so a recording made with `0.5` let `app replay` pass a build
