@@ -146,7 +146,7 @@ pub(crate) mod unix {
             match stream.poll_readiness(&wake) {
                 Some(Ok(Readiness::Stream)) => {}
                 Some(Ok(Readiness::Stop)) => return true,
-                Some(Err(Errno::AGAIN)) => {
+                Some(Err(Errno::AGAIN | Errno::INTR)) => {
                     // Temporary resource exhaustion is not end of stream. The short sleep keeps
                     // shutdown stop-aware because the top of this loop checks the flag next.
                     std::thread::sleep(std::time::Duration::from_millis(1));
