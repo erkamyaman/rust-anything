@@ -1692,8 +1692,14 @@ fn loader_file(m: &Manifest, api: &codegen::PortApi) -> (String, String) {
 }
 
 /// A port function whose doc line does not name an export (`/// Port of \`Integer.toString\``)
-/// takes the name of the export it was generated for, matched by its Rust name.
+/// takes the name of the export it was generated for, matched by its Rust name. One that matches
+/// no export and has no doc name keeps its Rust name in Python and Ruby, whose callers write
+/// snake_case, instead of the camelCase default.
 pub fn match_export_names(m: &Manifest, api: &mut codegen::PortApi) {
+    let snake = matches!(
+        m.language,
+        crate::lang::Lang::Python | crate::lang::Lang::Ruby
+    );
     for f in &mut api.functions {
         if m.exports.iter().any(|e| e.name == f.js_name) {
             continue;
@@ -1705,8 +1711,19 @@ pub fn match_export_names(m: &Manifest, api: &mut codegen::PortApi) {
             .find(|e| snake_case(&e.name).trim_start_matches("r#") == rust)
         {
             f.js_name = e.name.clone();
+        } else if snake && f.js_name == codegen::camel_case(&f.rust_name) {
+            f.js_name = rust.to_string();
         }
     }
+}
+
+/// The Rust names of the port functions that match no export of the original.
+fn not_exports(m: &Manifest, api: &codegen::PortApi) -> Vec<String> {
+    api.functions
+        .iter()
+        .filter(|f| !m.exports.iter().any(|e| e.name == f.js_name))
+        .map(|f| f.rust_name.clone())
+        .collect()
 }
 
 /// What `refresh` rewrote.
@@ -1714,6 +1731,9 @@ pub fn match_export_names(m: &Manifest, api: &mut codegen::PortApi) {
 pub struct Refreshed {
     pub functions: Vec<String>,
     pub files: Vec<String>,
+    /// Bound functions that match no export of the original, by Rust name: a `pub` helper in
+    /// `port.rs` that is now part of the bridged API.
+    pub not_exports: Vec<String>,
 }
 
 /// Regenerates the binding layer (`lib.rs`, `index.cjs`, `js.rs`) from the signatures in
@@ -1735,6 +1755,7 @@ pub fn refresh(crate_dir: &Path) -> Result<Refreshed> {
         return Ok(Refreshed {
             functions: manifest.exports.iter().map(|f| f.name.clone()).collect(),
             files: files.into_iter().map(|(p, _)| p).collect(),
+            not_exports: Vec::new(),
         });
     }
     if manifest.kind == Kind::Ffi {
@@ -1758,6 +1779,7 @@ pub fn refresh(crate_dir: &Path) -> Result<Refreshed> {
         return Ok(Refreshed {
             functions: api.functions.iter().map(|f| f.js_name.clone()).collect(),
             files: files.into_iter().map(|(p, _)| p).collect(),
+            not_exports: not_exports(&manifest, &api),
         });
     }
     let port =
@@ -1806,6 +1828,7 @@ pub fn refresh(crate_dir: &Path) -> Result<Refreshed> {
             .chain(fns.classes.iter().map(|c| format!("class {}", c.js_name)))
             .collect(),
         files: files.into_iter().map(|(p, _)| p).collect(),
+        not_exports: not_exports(&manifest, &fns),
     })
 }
 

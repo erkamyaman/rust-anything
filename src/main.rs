@@ -1577,6 +1577,15 @@ fn run() -> Result<ExitCode> {
                 r.files.join(", "),
                 r.functions.join(", ")
             );
+            if !r.not_exports.is_empty() {
+                let unit = bridge::Manifest::load(&crate_dir)?.unit;
+                for name in &r.not_exports {
+                    say!(
+                        "`{name}` is not an export of `{unit}` and is now part of the bridged API; \
+                         make it private (`fn`) if it is a helper"
+                    );
+                }
+            }
         }
         Cmd::Build {
             crate_dir,

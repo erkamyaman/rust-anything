@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `refresh` prints a line for each `pub fn` in `port.rs` that matches no export of the original,
+  since it is now part of the bridged API: "`helper_extra` is not an export of `mathx.py` and is
+  now part of the bridged API; make it private (`fn`) if it is a helper". The MCP `refresh` result
+  lists them in `not_exports`. In a Python or Ruby crate such a function keeps its Rust name,
+  `helper_extra`. Before, it was bound as `helperExtra`, a name no Python or Ruby caller writes,
+  and showed up only in the "Regenerated ... for ..." list (#1200).
 - A `known-diffs.jsonl` that is not UTF-8, such as the UTF-16 file Windows PowerShell 5's `>` and
   `Out-File` write, now stops `diff`, `gate`, `enable`, `card` and `report` with an error that
   names the file. Before, it read as an empty list, so its entries were dropped without a word

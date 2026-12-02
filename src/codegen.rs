@@ -636,7 +636,7 @@ fn split_top(text: &str) -> Vec<&str> {
     out
 }
 
-fn camel_case(name: &str) -> String {
+pub(crate) fn camel_case(name: &str) -> String {
     let name = name.trim_start_matches("r#");
     let mut out = String::new();
     let mut upper = false;
