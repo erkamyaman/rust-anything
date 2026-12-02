@@ -1888,8 +1888,13 @@ fn lift_app_dir(opts: &LiftOptions) -> Result<LiftOutcome> {
                     String::new()
                 } else {
                     format!(
-                        ", and skips the {} cases a normalizer that spans lines rewrote",
-                        across.len()
+                        ", and skips the {} cases a normalizer that spans lines rewrote{}",
+                        across.len(),
+                        if config.as_ref().is_some_and(|c| c.across_lines.is_none()) {
+                            " (this recording did not keep which cases those are, so it skips every case with a `[..]`: record again to skip only them)"
+                        } else {
+                            ""
+                        }
                     )
                 }
             )
