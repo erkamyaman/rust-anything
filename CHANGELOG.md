@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- A `known-diffs.jsonl` that is not UTF-8, such as the UTF-16 file Windows PowerShell 5's `>` and
+  `Out-File` write, now stops `diff`, `gate`, `enable`, `card` and `report` with an error that
+  names the file. Before, it read as an empty list, so its entries were dropped without a word
+  (#1202 by @ifaizk5).
 - `app record --float-tolerance` above `1e-6` now needs `--allow-large-tolerance`, like
   `record`, and the MCP `app_record` tool takes `allow_large_tolerance`. Before, `app record`
   saved any tolerance below 1, so a recording made with `0.5` let `app replay` pass a build
