@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `app record --float-tolerance` above `1e-6` now needs `--allow-large-tolerance`, like
+  `record`, and the MCP `app_record` tool takes `allow_large_tolerance`. Before, `app record`
+  saved any tolerance below 1, so a recording made with `0.5` let `app replay` pass a build
+  whose numbers were a third off. A recording that already holds a large tolerance still loads
+  (#1203).
 - `gate` no longer calls a `known-diffs.jsonl` entry unused when only its `held-out` draws need
   it. An `int-beyond-i64` entry for a function whose recording holds no overflowing int failed
   `known diffs` ("no longer differs: remove"), and removing it failed `held-out`; an entry that

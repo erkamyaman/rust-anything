@@ -352,7 +352,7 @@ rebuild, since `app front-door` never overwrites an existing `rust/app`.
 | `http.ready_request` | `--ready` | Replaces if passed; keeps saved (cannot be cleared via CLI) |
 | `http.fresh` / `fresh` | `--fresh` | Replaces if passed; `--no-fresh` clears it and removes the saved snapshot; keeps saved otherwise |
 | `effects` | `--effects`, `--effect-env`, `--effect-response`, `--db-reset`, `--db-dump` | Merges with saved sink and database settings; `--effect-response` replaces the saved rules |
-| `float_tolerance` | `--float-tolerance` | Replaces if passed; `--float-tolerance 0` clears it |
+| `float_tolerance` | `--float-tolerance` | Replaces if passed; above `1e-6` needs `--allow-large-tolerance`; `--float-tolerance 0` clears it |
 | `float_files` | `--float-file` | Replaces if passed; keeps saved otherwise |
 | `unordered` | *(written by `app record`)* | Recomputed from `order` noise; tells `replay` to compare those lines in any order |
 | `recorded` | *(written by `app record`)* | Tracks generated case names so stale cases are cleaned up on the next `app record` |
