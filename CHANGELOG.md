@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- PyO3 bindings convert large structured values faster (#1072). A result is turned into Python
+  objects while it is taken apart, so it is freed as it goes instead of in a second pass over
+  the whole tree, and tuples are filled in place. Arguments no longer copy each value twice:
+  `json!` re-serialized every list, tuple, set and instance's fields put into a marker, and a
+  dict cloned each value to keep a `$dict` fallback. A tokenizer returning 1.09M tuples from a
+  3.9 MB string: converting the result went from 205 ms to 142 ms and the call from 374 ms to
+  275 ms (the original takes 413 ms on Python 3.9); passing those tuples back as an argument went
+  from 290 ms to 195 ms, and a 200k-entry nested dict from 455 ms to 140 ms. Ports and what
+  `diff` compares are unchanged; the rest of the cost is the port building `serde_json::Value`s
+  and Python creating its objects.
 - `gate`'s `held-out` check runs for Python PyO3 ports, not only TypeScript/JavaScript napi
   ones: a Python port that matches every recorded case and differs on other inputs now fails
   `gate`, and `selftest` catches its two Python rows that only `fuzz` used to find (#1094).

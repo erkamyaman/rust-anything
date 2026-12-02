@@ -210,7 +210,7 @@ fn py_ret(f: &PortFn) -> String {
 /// How the `#[pyfunction]` hands back the `_inner` result.
 fn py_out(f: &PortFn) -> &'static str {
     match wire(&f.ret) {
-        Wire::Json => ".map_err(error).and_then(|v| crate::pyconv::ToPy::to_py(&v, py))",
+        Wire::Json => ".map_err(error).and_then(|v| crate::pyconv::ToPy::into_py(v, py))",
         _ => ".map_err(error)",
     }
 }
@@ -335,10 +335,10 @@ fn to_py_expr(ty: &str, x: &str) -> String {
         return "Ok(py.None())".into();
     }
     if wire(ty) != Wire::Json || direct(ty) {
-        format!("crate::pyconv::ToPy::to_py(&{x}, py).map_err(|e| e.to_string())")
+        format!("crate::pyconv::ToPy::into_py({x}, py).map_err(|e| e.to_string())")
     } else {
         format!(
-            "serde_json::to_value(&{x}).map_err(|e| e.to_string()).and_then(|v| crate::pyconv::to_py(py, &v).map_err(|e| e.to_string()))"
+            "serde_json::to_value(&{x}).map_err(|e| e.to_string()).and_then(|v| crate::pyconv::into_py(py, v).map_err(|e| e.to_string()))"
         )
     }
 }
@@ -961,8 +961,17 @@ fn float(x: f64) -> Value {
     }
 }
 
+/// `{key: inner}`, without the copy `json!` makes of a value put in it.
+fn marked(key: &str, inner: Value) -> Value {
+    Value::Object(Map::from_iter([(key.to_string(), inner)]))
+}
+
 fn items(obj: &Bound<'_, PyAny>) -> Result<Vec<Value>, String> {
-    let mut out = Vec::new();
+    let size = match obj.cast::<PyList>() {
+        Ok(list) => list.len(),
+        Err(_) => obj.cast::<PyTuple>().map_or(0, |t| t.len()),
+    };
+    let mut out = Vec::with_capacity(size);
     for item in obj.try_iter().map_err(|e| e.to_string())? {
         out.push(from_py(&item.map_err(|e| e.to_string())?)?);
     }
@@ -1074,30 +1083,34 @@ pub fn from_py(obj: &Bound<'_, PyAny>) -> Result<Value, String> {
         let Some(_guard) = enter_cycle(obj.as_ptr() as usize) else {
             return Ok(json!({"$cycle": true}));
         };
-        return Ok(json!({"$tuple": items(obj)?}));
+        return Ok(marked("$tuple", Value::Array(items(obj)?)));
     }
     if obj.is_instance_of::<PyDict>() {
         let Some(_guard) = enter_cycle(obj.as_ptr() as usize) else {
             return Ok(json!({"$cycle": true}));
         };
         let dict = obj.cast::<PyDict>().map_err(|e| e.to_string())?;
-        let mut map = Map::new();
-        let mut pairs = Vec::new();
-        let mut string_keys = true;
+        let mut entries: Vec<(Result<String, Value>, Value)> = Vec::with_capacity(dict.len());
         for (k, v) in dict.iter() {
             let value = from_py(&v)?;
-            if let Ok(key) = k.extract::<String>() {
-                map.insert(key.clone(), value.clone());
-                pairs.push(json!([key, value]));
-            } else {
-                string_keys = false;
-                pairs.push(json!([from_py(&k)?, value]));
-            }
+            let key = match k.extract::<String>() {
+                Ok(key) => Ok(key),
+                Err(_) => Err(from_py(&k)?),
+            };
+            entries.push((key, value));
         }
-        return Ok(if string_keys { Value::Object(map) } else { json!({"$dict": pairs}) });
+        return Ok(if entries.iter().all(|(k, _)| k.is_ok()) {
+            Value::Object(entries.into_iter().filter_map(|(k, v)| Some((k.ok()?, v))).collect::<Map<_, _>>())
+        } else {
+            let pairs: Vec<Value> = entries
+                .into_iter()
+                .map(|(k, v)| Value::Array(vec![k.map_or_else(|k| k, Value::String), v]))
+                .collect();
+            marked("$dict", Value::Array(pairs))
+        });
     }
     if obj.is_instance_of::<PySet>() || obj.is_instance_of::<PyFrozenSet>() {
-        return Ok(json!({"$set": items(obj)?}));
+        return Ok(marked("$set", Value::Array(items(obj)?)));
     }
     if let Some(bytes) = extract_bytes(obj) {
         return Ok(json!({"$bytes": bytes?}));
@@ -1121,7 +1134,10 @@ pub fn from_py(obj: &Bound<'_, PyAny>) -> Result<Value, String> {
         };
         let attrs = from_py(&fields)?;
         let name = obj.get_type().name().map_err(|e| e.to_string())?;
-        return Ok(json!({"$object": name.to_string(), "attrs": attrs}));
+        return Ok(Value::Object(Map::from_iter([
+            ("$object".to_string(), Value::String(name.to_string())),
+            ("attrs".to_string(), attrs),
+        ])));
     }
     Err(type_error(obj))
 }
@@ -1192,6 +1208,14 @@ pub trait FromPy: Sized {
 /// A Rust result as a Python object, without going through JSON.
 pub trait ToPy {
     fn to_py(&self, py: Python<'_>) -> PyResult<Py<PyAny>>;
+
+    /// `to_py` for a value the caller is done with: each part is freed as soon as it is converted.
+    fn into_py(self, py: Python<'_>) -> PyResult<Py<PyAny>>
+    where
+        Self: Sized,
+    {
+        self.to_py(py)
+    }
 }
 
 macro_rules! extract {
@@ -1261,6 +1285,10 @@ impl ToPy for Value {
     fn to_py(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         to_py(py, self)
     }
+
+    fn into_py(self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        into_py(py, self)
+    }
 }
 
 impl<T: FromPy> FromPy for Option<T> {
@@ -1273,6 +1301,13 @@ impl<T: ToPy> ToPy for Option<T> {
     fn to_py(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         match self {
             Some(v) => v.to_py(py),
+            None => Ok(py.None()),
+        }
+    }
+
+    fn into_py(self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        match self {
+            Some(v) => v.into_py(py),
             None => Ok(py.None()),
         }
     }
@@ -1320,6 +1355,11 @@ impl<T: ToPy> ToPy for Vec<T> {
         let items: PyResult<Vec<Py<PyAny>>> = self.iter().map(|x| x.to_py(py)).collect();
         Ok(PyList::new(py, items?)?.into_any().unbind())
     }
+
+    fn into_py(self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let items: PyResult<Vec<Py<PyAny>>> = self.into_iter().map(|x| x.into_py(py)).collect();
+        Ok(PyList::new(py, items?)?.into_any().unbind())
+    }
 }
 
 impl<T: FromPy> FromPy for std::collections::HashMap<String, T> {
@@ -1338,6 +1378,14 @@ impl<T: ToPy> ToPy for std::collections::HashMap<String, T> {
         let dict = PyDict::new(py);
         for (k, v) in self {
             dict.set_item(k, v.to_py(py)?)?;
+        }
+        Ok(dict.into_any().unbind())
+    }
+
+    fn into_py(self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let dict = PyDict::new(py);
+        for (k, v) in self {
+            dict.set_item(k, v.into_py(py)?)?;
         }
         Ok(dict.into_any().unbind())
     }
@@ -1360,6 +1408,32 @@ macro_rules! tuples {
 }
 tuples!((A 0, B 1), (A 0, B 1, C 2), (A 0, B 1, C 2, D 3));
 
+/// A tuple element, converted as `PyTuple::new` fills the tuple.
+struct Item<'a>(&'a Value);
+
+impl<'py> IntoPyObject<'py> for Item<'_> {
+    type Target = PyAny;
+    type Output = Bound<'py, PyAny>;
+    type Error = PyErr;
+
+    fn into_pyobject(self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        to_py(py, self.0).map(|o| o.into_bound(py))
+    }
+}
+
+/// An owned tuple element, freed once converted.
+struct Owned(Value);
+
+impl<'py> IntoPyObject<'py> for Owned {
+    type Target = PyAny;
+    type Output = Bound<'py, PyAny>;
+    type Error = PyErr;
+
+    fn into_pyobject(self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        into_py(py, self.0).map(|o| o.into_bound(py))
+    }
+}
+
 /// A JSON value as a Python object; markers become the Python types they stand for.
 pub fn to_py(py: Python<'_>, v: &Value) -> PyResult<Py<PyAny>> {
     let list = |items: &[Value]| -> PyResult<Vec<Py<PyAny>>> { items.iter().map(|x| to_py(py, x)).collect() };
@@ -1377,63 +1451,7 @@ pub fn to_py(py: Python<'_>, v: &Value) -> PyResult<Py<PyAny>> {
         Value::Array(items) => PyList::new(py, list(items)?)?.into_any().unbind(),
         Value::Object(o) if o.len() == 1 => {
             let (key, inner) = o.iter().next().expect("one entry");
-            let items = || inner.as_array().map(Vec::as_slice).unwrap_or_default();
-            match key.as_str() {
-                "$tuple" => PyTuple::new(py, list(items())?)?.into_any().unbind(),
-                "$set" => PySet::new(py, list(items())?)?.into_any().unbind(),
-                "$bytes" => {
-                    let bytes: Vec<u8> = items().iter().filter_map(|b| b.as_u64()).map(|b| b as u8).collect();
-                    PyBytes::new(py, &bytes).into_any().unbind()
-                }
-                "$path" => marked_path(py, inner)?,
-                "$int" => py
-                    .import("builtins")?
-                    .getattr("int")?
-                    .call1((inner.as_str().unwrap_or("0"),))?
-                    .unbind(),
-                "$float" => PyFloat::new(py, inner.as_str().and_then(|s| s.parse().ok()).unwrap_or(f64::NAN)).into_any().unbind(),
-                "$num" => PyFloat::new(
-                    py,
-                    match inner.as_str() {
-                        Some("Infinity") => f64::INFINITY,
-                        Some("-Infinity") => f64::NEG_INFINITY,
-                        Some("-0") => -0.0,
-                        _ => f64::NAN,
-                    },
-                )
-                .into_any()
-                .unbind(),
-                "$dict" => {
-                    let dict = PyDict::new(py);
-                    for pair in items() {
-                        if let Some([k, v]) = pair.as_array().map(Vec::as_slice) {
-                            dict.set_item(to_py(py, k)?, to_py(py, v)?)?;
-                        }
-                    }
-                    dict.into_any().unbind()
-                }
-                "$utf16" => match inner.as_array() {
-                    Some(units) if units.iter().all(|u| u.as_u64().is_some_and(|u| u <= 0xFFFF)) => {
-                        let mut raw = Vec::with_capacity(units.len() * 2);
-                        for unit in units {
-                            raw.extend_from_slice(&(unit.as_u64().expect("checked") as u16).to_le_bytes());
-                        }
-                        PyBytes::new(py, &raw)
-                            .call_method1("decode", ("utf-16-le", "surrogatepass"))?
-                            .unbind()
-                    }
-                    _ => {
-                        let dict = PyDict::new(py);
-                        dict.set_item(key, to_py(py, inner)?)?;
-                        dict.into_any().unbind()
-                    }
-                },
-                _ => {
-                    let dict = PyDict::new(py);
-                    dict.set_item(key, to_py(py, inner)?)?;
-                    dict.into_any().unbind()
-                }
-            }
+            entry(py, key, inner)?
         }
         Value::Object(o) => {
             let dict = PyDict::new(py);
@@ -1442,6 +1460,99 @@ pub fn to_py(py: Python<'_>, v: &Value) -> PyResult<Py<PyAny>> {
             }
             dict.into_any().unbind()
         }
+    })
+}
+
+/// A one-entry object: a marker's Python value, or a dict with that entry.
+fn entry(py: Python<'_>, key: &str, inner: &Value) -> PyResult<Py<PyAny>> {
+    let list = |items: &[Value]| -> PyResult<Vec<Py<PyAny>>> { items.iter().map(|x| to_py(py, x)).collect() };
+    let items = || inner.as_array().map(Vec::as_slice).unwrap_or_default();
+    Ok(match key {
+        "$tuple" => PyTuple::new(py, items().iter().map(Item))?.into_any().unbind(),
+        "$set" => PySet::new(py, list(items())?)?.into_any().unbind(),
+        "$bytes" => {
+            let bytes: Vec<u8> = items().iter().filter_map(|b| b.as_u64()).map(|b| b as u8).collect();
+            PyBytes::new(py, &bytes).into_any().unbind()
+        }
+        "$path" => marked_path(py, inner)?,
+        "$int" => py
+            .import("builtins")?
+            .getattr("int")?
+            .call1((inner.as_str().unwrap_or("0"),))?
+            .unbind(),
+        "$float" => PyFloat::new(py, inner.as_str().and_then(|s| s.parse().ok()).unwrap_or(f64::NAN)).into_any().unbind(),
+        "$num" => PyFloat::new(
+            py,
+            match inner.as_str() {
+                Some("Infinity") => f64::INFINITY,
+                Some("-Infinity") => f64::NEG_INFINITY,
+                Some("-0") => -0.0,
+                _ => f64::NAN,
+            },
+        )
+        .into_any()
+        .unbind(),
+        "$dict" => {
+            let dict = PyDict::new(py);
+            for pair in items() {
+                if let Some([k, v]) = pair.as_array().map(Vec::as_slice) {
+                    dict.set_item(to_py(py, k)?, to_py(py, v)?)?;
+                }
+            }
+            dict.into_any().unbind()
+        }
+        "$utf16" => match inner.as_array() {
+            Some(units) if units.iter().all(|u| u.as_u64().is_some_and(|u| u <= 0xFFFF)) => {
+                let mut raw = Vec::with_capacity(units.len() * 2);
+                for unit in units {
+                    raw.extend_from_slice(&(unit.as_u64().expect("checked") as u16).to_le_bytes());
+                }
+                PyBytes::new(py, &raw)
+                    .call_method1("decode", ("utf-16-le", "surrogatepass"))?
+                    .unbind()
+            }
+            _ => {
+                let dict = PyDict::new(py);
+                dict.set_item(key, to_py(py, inner)?)?;
+                dict.into_any().unbind()
+            }
+        },
+        _ => {
+            let dict = PyDict::new(py);
+            dict.set_item(key, to_py(py, inner)?)?;
+            dict.into_any().unbind()
+        }
+    })
+}
+
+/// `to_py` for a value the caller is done with: each part is freed as soon as it is converted,
+/// while it is still in the cache, instead of in a separate pass over the whole tree.
+pub fn into_py(py: Python<'_>, v: Value) -> PyResult<Py<PyAny>> {
+    Ok(match v {
+        Value::Array(items) => {
+            let items: PyResult<Vec<Py<PyAny>>> = items.into_iter().map(|x| into_py(py, x)).collect();
+            PyList::new(py, items?)?.into_any().unbind()
+        }
+        Value::Object(o) if o.len() == 1 => {
+            let (key, inner) = o.into_iter().next().expect("one entry");
+            match (key.as_str(), inner) {
+                ("$tuple", Value::Array(items)) => PyTuple::new(py, items.into_iter().map(Owned))?.into_any().unbind(),
+                (marker, inner) if marker.starts_with('$') => entry(py, marker, &inner)?,
+                (_, inner) => {
+                    let dict = PyDict::new(py);
+                    dict.set_item(&key, into_py(py, inner)?)?;
+                    dict.into_any().unbind()
+                }
+            }
+        }
+        Value::Object(o) => {
+            let dict = PyDict::new(py);
+            for (k, x) in o {
+                dict.set_item(k, into_py(py, x)?)?;
+            }
+            dict.into_any().unbind()
+        }
+        v => to_py(py, &v)?,
     })
 }
 "#;

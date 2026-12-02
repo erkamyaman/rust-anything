@@ -518,7 +518,12 @@ fn pyo3_lone_surrogates_round_trip_through_utf16_marker() {
              assert m.tagged({'$utf16': [97]}) == 'a'\n\
              for bad in ([70000], [-1], [True], [70000, 'x']):\n\
              \x20   got = m.tagged({'$utf16': bad})\n\
-             \x20   assert got == {'$utf16': bad}, (bad, got)\n",
+             \x20   assert got == {'$utf16': bad}, (bad, got)\n\
+             assert m.tagged({'$tuple': [1, 'a']}) == (1, 'a')\n\
+             for same in ({'k': (1, [2, (3, 'x')]), 'n': None}, {1: 'a', 'b': (2,)}, {'one': ({'s'},)},\n\
+             \x20            [{'x'}, b'ab', 2 ** 70, -1.5, True], [(i, str(i)) for i in range(3000)]):\n\
+             \x20   got = m.tagged(same)\n\
+             \x20   assert got == same and repr(got) == repr(same), (same, got)\n",
         ])
         .output()
         .unwrap();
