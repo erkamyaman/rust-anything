@@ -27,7 +27,7 @@
   now part of the bridged API; make it private (`fn`) if it is a helper". The MCP `refresh` result
   lists them in `not_exports`. In a Python or Ruby crate such a function keeps its Rust name,
   `helper_extra`. Before, it was bound as `helperExtra`, a name no Python or Ruby caller writes,
-  and showed up only in the "Regenerated ... for ..." list (#1200).
+  and showed up only in the "Regenerated ... for ..." list (#1200, #1232 by @og-orca).
 - `docs/STATUS.md`, `CONTRIBUTING.md` and the site's PHP and C# pages say the macOS CI job
   installs and requires PHP, .NET and Kotlin, so their tests run in CI there and skip on Linux and
   Windows. Before, they said no CI job installed them (#1209, #1219 by @Alkhanizi-hashem).
