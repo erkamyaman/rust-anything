@@ -221,6 +221,9 @@
   (#1337 by @jakalijey).
   from one JVM start to the next. `List.of`, `Collectors.toList`, and a `toMap` or `groupingBy`
   given a `TreeMap` or `LinkedHashMap` supplier are not (#1343 by @jakalijey).
+- Swift: `Set<String>`, `Dictionary<String, Int>` and `Swift.Set<Int>`, and a set or dictionary
+  built by a call (`Set(words)`, `Set<String>(...)`, `Dictionary(grouping:by:)`), are a hash
+  iteration order risk, as a bare `Set`, `Dictionary` or `[K: V]` already were (#1344 by @jakalijey).
 
 ## 5.1.1 (2026-12-02)
 
