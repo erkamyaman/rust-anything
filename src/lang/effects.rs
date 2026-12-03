@@ -164,6 +164,12 @@ fn environment(lang: Lang) -> &'static [&'static str] {
             "os.Getwd(",
             "os.UserHomeDir(",
             "os.Hostname(",
+            // `os.Expand(` stays out: it reads through the mapping function it is given.
+            "os.ExpandEnv(",
+            "os.TempDir(",
+            "os.UserConfigDir(",
+            "os.UserCacheDir(",
+            "os.Executable(",
         ],
         Lang::Java | Lang::Kotlin => &[
             "System.getenv(",
@@ -1455,6 +1461,14 @@ mod tests {
             (
                 Lang::Go,
                 "func F(x string) string { return os.Getenv(\"HOME\") + x }",
+            ),
+            (
+                Lang::Go,
+                "func F(x string) string { return os.ExpandEnv(\"$HOME/\" + x) }",
+            ),
+            (
+                Lang::Go,
+                "func F(x string) string { return os.TempDir() + x }",
             ),
             (
                 Lang::Java,

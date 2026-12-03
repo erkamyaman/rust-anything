@@ -264,6 +264,9 @@
 - PowerShell: a parameter typed `[decimal]`, `[uint64]` or `[ulong]` keeps its function in
   PowerShell, with the reasons C# gives for the same types, instead of bridging it as `f64` or
   `i64`. `[uint32]`, `[double]` and `[single]` bridge as before (#1341 by @jakalijey).
+- Go: `os.ExpandEnv`, `os.TempDir`, `os.UserConfigDir`, `os.UserCacheDir` and `os.Executable`
+  count as reading the environment, as `os.Getenv` and `os.UserHomeDir` already did, in `analyze`
+  and `bridge` (#1405 by @jakalijey).
 
 ## 5.1.1 (2026-12-02)
 
