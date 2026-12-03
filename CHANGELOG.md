@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `gate` refuses `--held-out-seed` together with `--held-out-cases 0` before running any check
+  (the MCP `gate` tool too), instead of passing and ignoring the seed, and `--held-out-cases 0`
+  says the check is off once, in its `held-out` row, not also in a note above the table (#1250 by
+  @jakalijey).
 - The Claude directory copy of the plugin (`directory/`) no longer tells Claude to add the local MCP
   server (`rust-anything mcp`, `rust-anything setup`), which the directory refuses for plugins
   that are not from a Verified organization. It uses the CLI only; the plugin in `plugin/` keeps
