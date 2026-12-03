@@ -5,6 +5,45 @@
 - `doctor --json` has a top-level `"ok"` that matches the exit code, and the text verdict names the
   required checks that failed (`Something required is missing: Claude Code mcp, Claude Code skill.`)
   instead of listing cargo, the MCP server and agent setup whichever one failed (#1262 by @jakalijey).
+- `gate` refuses `--held-out-seed` together with `--held-out-cases 0` before running any check
+  (the MCP `gate` tool too), instead of passing and ignoring the seed, and `--held-out-cases 0`
+  says the check is off once, in its `held-out` row, not also in a note above the table (#1250 by
+  @jakalijey).
+- The website's Coverage and Gate pages say `record` measures lines for Python too, and that gate's
+  `coverage` check fails for an export with no recorded case unless it is waived; the line count
+  stays information only (#1263 by @jakalijey).
+- The website's agent setup and quick start pages name OpenCode with the other four agents, the
+  "Works with" table has an OpenCode row, and the MCP server paragraph names every tool
+  `rust-anything mcp` lists, which `tests/skill.rs` now checks (#1264 by @jakalijey).
+- `llms.txt` and the "What is rust-anything" page name all eleven languages, split into Verified
+  and Tested as the README does, with no "preview", and the page lists OpenCode with the other
+  agents (#1266 by @jakalijey).
+- Java `record`, `diff` and the other commands that compile the driver pass javac the source
+  files in an argument file instead of on the command line, so a project with hundreds of
+  sources no longer fails on Windows with `os error 206` (#1292 by @jakalijey).
+- `diff` no longer calls a library stale on a file system that keeps only whole seconds (a crate
+  on a Windows drive under WSL): a library dated on a whole second is compared with the sources
+  by seconds, so the `Cargo.lock` its build wrote earlier in that second is not newer (#1293 by
+  @jakalijey).
+- Java: a string with a lone UTF-16 surrogate (such as `substring` cutting an emoji in half) is
+  now written as `{"$utf16": [code units]}`, as the other languages do, and the driver accepts
+  that marker as a `String` argument. Before, the driver wrote `\ud83d` on its own, which a strict
+  JSON reader refuses, so `record` ended with `unexpected end of hex escape` and `diff` and
+  `gate` could not read the recording back. This covers a `String`, a `char`, and values inside
+  lists and maps (Kotlin and Android use the same driver). An exception message and a map key
+  stay text, with a lone surrogate replaced by U+FFFD. A recording made before this change still
+  holds the old escapes: record it again (#1291).
+- Ruby: a crate bridged without `--batch` passes `gate`'s clippy check. The generated `src/lib.rs`
+  imported magnus's `Object` and `method`, which only the batch classes use, so clippy with
+  `-D warnings` failed on `unused imports: Object and method` in generated code the port's author
+  cannot edit. They are now imported only when the crate has a batch class (found porting the
+  `text` gem's `soundex.rb` and `levenshtein.rb`, by @cfreyes7).
+- Ruby: `bridge` no longer stops with "`soundex` is defined twice" on a module that declares
+  `module_function :soundex` and then `module_function :soundex_str`. A `module_function` call
+  now matches the symbols it names exactly, `?`, `!` and `=` suffixes and operator names
+  included (`:save!` names `save!`, not `save`; `:+` and `:[]=` stay listed); before,
+  `:soundex_str` also matched `soundex` as a substring, so the export was listed twice (found
+  porting the `text` gem's `soundex.rb`, by @cfreyes7).
 - The Claude directory copy of the plugin (`directory/`) no longer tells Claude to add the local MCP
   server (`rust-anything mcp`, `rust-anything setup`), which the directory refuses for plugins
   that are not from a Verified organization. It uses the CLI only; the plugin in `plugin/` keeps
