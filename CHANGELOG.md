@@ -18,7 +18,7 @@
   failure. Before, clap exited before `run()` and stdout stayed empty. `--help`, `--version` and
   runs without `--json` print what they did before (#1351 by @zichen0116).
 - `--version --json` lists the schemas for `analyze`, `profile`, `obligations`, and the
-  evidence, standing and fallbacks reports (#1350).
+  evidence, standing and fallbacks reports (#1350 by @stack-rishi).
 - Picking at random from a collection counts as randomness: Swift `.shuffled()` and
   `.randomElement()` (the entries never matched, since a name after `.` is skipped), Ruby `.shuffle`
   and `.sample`, and Java and Kotlin `.shuffled()`, `.random()` and `Collections.shuffle(`. Before,
