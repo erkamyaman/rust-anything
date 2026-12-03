@@ -221,6 +221,10 @@
   (#1337 by @jakalijey).
   from one JVM start to the next. `List.of`, `Collectors.toList`, and a `toMap` or `groupingBy`
   given a `TreeMap` or `LinkedHashMap` supplier are not (#1343 by @jakalijey).
+- PowerShell: only `[datetime]::Now`, `UtcNow` and `Today`, and `[datetimeoffset]::Now` and
+  `UtcNow` (with or without `System.`), count as reading the clock. `[datetime]::IsLeapYear`,
+  `DaysInMonth`, `Parse` and the other static members compute from their arguments, so a function
+  that calls one is bridged and `analyze` no longer counts it (#1338 by @jakalijey).
 
 ## 5.1.1 (2026-12-02)
 
