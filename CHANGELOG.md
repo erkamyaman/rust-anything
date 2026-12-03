@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `llms.txt` and the "What is rust-anything" page name all eleven languages, split into Verified
+  and Tested as the README does, with no "preview", and the page lists OpenCode with the other
+  agents (#1266 by @jakalijey).
 - The Claude directory copy of the plugin (`directory/`) no longer tells Claude to add the local MCP
   server (`rust-anything mcp`, `rust-anything setup`), which the directory refuses for plugins
   that are not from a Verified organization. It uses the CLI only; the plugin in `plugin/` keeps
