@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `package` takes `-o` for `--out`, as `analyze` and `bridge` do. Before, `package -o dir` was
+  refused as an unknown argument (#1249 by @jakalijey).
 - The Claude directory copy of the plugin (`directory/`) no longer tells Claude to add the local MCP
   server (`rust-anything mcp`, `rust-anything setup`), which the directory refuses for plugins
   that are not from a Verified organization. It uses the CLI only; the plugin in `plugin/` keeps

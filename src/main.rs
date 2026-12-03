@@ -513,7 +513,7 @@ enum Cmd {
         #[arg(long)]
         version: Option<String>,
         /// Output folder; defaults to `<crate>/package`.
-        #[arg(long, value_parser = absolute)]
+        #[arg(long, short, value_parser = absolute)]
         out: Option<PathBuf>,
         /// napi: the module to load where no binary fits (defaults to the original file when it
         /// imports nothing).
