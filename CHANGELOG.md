@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Picking at random from a collection counts as randomness: Swift `.shuffled()` and
+  `.randomElement()` (the entries never matched, since a name after `.` is skipped), Ruby `.shuffle`
+  and `.sample`, and Java and Kotlin `.shuffled()`, `.random()` and `Collections.shuffle(`. Before,
+  such a function was bridged with one recorded case the port could never match again (#1257 by
+  @jakalijey).
 - The Claude directory copy of the plugin (`directory/`) no longer tells Claude to add the local MCP
   server (`rust-anything mcp`, `rust-anything setup`), which the directory refuses for plugins
   that are not from a Verified organization. It uses the CLI only; the plugin in `plugin/` keeps

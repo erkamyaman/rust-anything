@@ -218,6 +218,9 @@ fn clock_and_random(lang: Lang) -> &'static [&'static str] {
             "Math.random(",
             "UUID.randomUUID(",
             "Random.",
+            ".shuffled(",
+            ".random(",
+            "Collections.shuffle(",
         ],
         Lang::Ruby => &[
             "Time.now",
@@ -226,6 +229,8 @@ fn clock_and_random(lang: Lang) -> &'static [&'static str] {
             "rand(",
             "Random.",
             "SecureRandom",
+            ".shuffle",
+            ".sample",
         ],
         Lang::Php => &[
             "time(",
@@ -249,8 +254,8 @@ fn clock_and_random(lang: Lang) -> &'static [&'static str] {
             "Date.now",
             ".random",
             "UUID()",
-            "randomElement(",
-            "shuffled(",
+            ".randomElement(",
+            ".shuffled(",
         ],
         Lang::C => &["time(", "rand(", "clock("],
     }
@@ -1388,6 +1393,42 @@ mod tests {
     fn scans_list_environment_clock_and_hash_order_in_every_spelling() {
         use crate::risks::Risk;
         let cases: &[(Lang, &str, &str, Risk)] = &[
+            (
+                Lang::Swift,
+                "Deck.swift",
+                "let suits = [\"hearts\", \"spades\"]\npublic func shuffledSuits() -> [String] {\n    return suits.shuffled()\n}\n",
+                Risk::ClockAndRandom,
+            ),
+            (
+                Lang::Ruby,
+                "deck.rb",
+                "module Deck\n  SUITS = %w[hearts spades].freeze\n  def self.shuffled_suits\n    SUITS.shuffle\n  end\nend\n",
+                Risk::ClockAndRandom,
+            ),
+            (
+                Lang::Ruby,
+                "deck.rb",
+                "module Deck\n  SUITS = %w[hearts spades].freeze\n  def self.any_suit\n    SUITS.sample\n  end\nend\n",
+                Risk::ClockAndRandom,
+            ),
+            (
+                Lang::Kotlin,
+                "Deck.kt",
+                "fun shuffledSuits(): List<String> = listOf(\"hearts\", \"spades\").shuffled()\n",
+                Risk::ClockAndRandom,
+            ),
+            (
+                Lang::Kotlin,
+                "Deck.kt",
+                "fun anySuit(): String = listOf(\"hearts\", \"spades\").random()\n",
+                Risk::ClockAndRandom,
+            ),
+            (
+                Lang::Java,
+                "Deck.java",
+                "class Deck { static void f(java.util.List<String> xs) { Collections.shuffle(xs); } }",
+                Risk::ClockAndRandom,
+            ),
             (
                 Lang::Go,
                 "x.go",
