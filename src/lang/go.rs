@@ -262,7 +262,7 @@ pub fn scan(source: &str) -> FileFacts {
             if node.child_by_field_name("right").is_some_and(|r| {
                 let r = text(r, source);
                 let last = r.rsplit('.').next().unwrap_or(r).trim();
-                map_value(r) || maps.contains(last)
+                map_value(r.trim_start_matches(['(', ' '])) || maps.contains(last)
             }) {
                 add(&mut facts, Risk::UnorderedIteration, node);
             }
@@ -1024,6 +1024,15 @@ func F() int {
 func F() int {
 	n := 0
 	for k := range map[string]int{\"a\": 1} {
+		n += len(k)
+	}
+	return n
+}
+",
+            "package x
+func F() int {
+	n := 0
+	for k := range (map[string]int{\"a\": 1}) {
 		n += len(k)
 	}
 	return n
