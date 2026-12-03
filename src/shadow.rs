@@ -47,6 +47,12 @@ pub(crate) fn manual_switch_advice(crate_dir: &Path, manifest: &Manifest) -> Opt
                 .join(crate::codegen_csharp::wrapper_path(manifest))
                 .display()
         ),
+        Lang::C => format!(
+            "C switches at link time: to switch to Rust, link target/release/lib{}.a \
+             (or the .so) instead of the C objects; to run both and compare, run `rust-anything \
+             shadow` and link the shadow with the -D flags in shadow/flags.txt",
+            manifest.lib_name(),
+        ),
         _ => return None,
     };
     Some(advice)
