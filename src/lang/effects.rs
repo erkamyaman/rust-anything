@@ -1554,6 +1554,8 @@ mod tests {
                 "Stamp.cs",
                 "namespace A;\npublic static class S {\n    public static string Tmp(string n) => global::System.IO.Path.GetTempPath() + n;\n}\n",
                 Risk::SharedState,
+            ),
+            (
                 Lang::C,
                 "dice.c",
                 "int roll(void) {\n    return (int)(random() % 6) + 1;\n}\n",
