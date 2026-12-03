@@ -208,6 +208,9 @@ fn clock_and_random(lang: Lang) -> &'static [&'static str] {
             "crypto.randomUUID(",
             "crypto.getRandomValues(",
             "crypto.randomBytes(",
+            "crypto.randomInt(",
+            // Also `process.hrtime.bigint()`.
+            "process.hrtime",
         ],
         Lang::Python => &[
             "time.time(",
@@ -1423,6 +1426,10 @@ mod tests {
         }
         // The clock matters when nothing is passed: one recorded case is one moment.
         assert!(reason(Lang::Python, &[], "def f():\n    return time.time()").is_some());
+        for body in ["process.hrtime.bigint()", "crypto.randomInt(6)"] {
+            let code = format!("export function f() {{\n  return {body}\n}}\n");
+            assert!(reason(Lang::Ts, &[], &code).is_some(), "{body}");
+        }
         assert_eq!(
             reason(
                 Lang::Python,
