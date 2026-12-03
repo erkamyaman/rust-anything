@@ -3186,9 +3186,9 @@ fn original_runtime(repo: &Path, run: &[String]) -> BTreeMap<String, String> {
 /// kept either way).
 const ALLOW_DROPPED_ENV: &str = "RUST_ANYTHING_ALLOW_DROPPED";
 
-/// Why a recording cannot stand: cases that did not answer, or none that did.
-/// Why a recording that left cases out fails, or `None`. `had_recording`: the folder held cases
-/// from an earlier record, which stay; on a first recording there are none to mention.
+/// Why a recording cannot stand: cases that did not answer, or none that did. `had_recording`:
+/// the folder held cases from an earlier record, which stay; on a first recording there are none
+/// to mention.
 pub(crate) fn recording_dropped(outcome: &RecordOutcome, had_recording: bool) -> Option<String> {
     if std::env::var_os(ALLOW_DROPPED_ENV).is_some_and(|v| !v.is_empty() && v != "0") {
         return None;
