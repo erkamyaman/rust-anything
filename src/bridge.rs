@@ -1692,8 +1692,13 @@ fn loader_file(m: &Manifest, api: &codegen::PortApi) -> (String, String) {
 }
 
 /// A port function whose doc line does not name an export (`/// Port of \`Integer.toString\``)
-/// takes the name of the export it was generated for, matched by its Rust name.
+/// takes the name of the export it was generated for, matched by its Rust name. One that matches
+/// no export and has no doc name keeps its Rust name in Python and Ruby, whose callers write
+/// snake_case, instead of the camelCase default. Python's loader has `_names` of its own, so a
+/// helper named like one keeps the default there.
 pub fn match_export_names(m: &Manifest, api: &mut codegen::PortApi) {
+    let python = m.language == crate::lang::Lang::Python;
+    let snake = python || m.language == crate::lang::Lang::Ruby;
     for f in &mut api.functions {
         if m.exports.iter().any(|e| e.name == f.js_name) {
             continue;
@@ -1705,8 +1710,22 @@ pub fn match_export_names(m: &Manifest, api: &mut codegen::PortApi) {
             .find(|e| snake_case(&e.name).trim_start_matches("r#") == rust)
         {
             f.js_name = e.name.clone();
+        } else if snake
+            && !api.doc_named.contains(&f.rust_name)
+            && !(python && rust.starts_with('_'))
+        {
+            f.js_name = rust.to_string();
         }
     }
+}
+
+/// The Rust names of the port functions that match no export of the original.
+fn not_exports(m: &Manifest, api: &codegen::PortApi) -> Vec<String> {
+    api.functions
+        .iter()
+        .filter(|f| !m.exports.iter().any(|e| e.name == f.js_name))
+        .map(|f| f.rust_name.clone())
+        .collect()
 }
 
 /// What `refresh` rewrote.
@@ -1714,6 +1733,9 @@ pub fn match_export_names(m: &Manifest, api: &mut codegen::PortApi) {
 pub struct Refreshed {
     pub functions: Vec<String>,
     pub files: Vec<String>,
+    /// Bound functions that match no export of the original, by Rust name: a `pub` helper in
+    /// `port.rs` that is now part of the bridged API.
+    pub not_exports: Vec<String>,
 }
 
 /// Regenerates the binding layer (`lib.rs`, `index.cjs`, `js.rs`) from the signatures in
@@ -1735,6 +1757,7 @@ pub fn refresh(crate_dir: &Path) -> Result<Refreshed> {
         return Ok(Refreshed {
             functions: manifest.exports.iter().map(|f| f.name.clone()).collect(),
             files: files.into_iter().map(|(p, _)| p).collect(),
+            not_exports: Vec::new(),
         });
     }
     if manifest.kind == Kind::Ffi {
@@ -1758,6 +1781,7 @@ pub fn refresh(crate_dir: &Path) -> Result<Refreshed> {
         return Ok(Refreshed {
             functions: api.functions.iter().map(|f| f.js_name.clone()).collect(),
             files: files.into_iter().map(|(p, _)| p).collect(),
+            not_exports: not_exports(&manifest, &api),
         });
     }
     let port =
@@ -1806,6 +1830,7 @@ pub fn refresh(crate_dir: &Path) -> Result<Refreshed> {
             .chain(fns.classes.iter().map(|c| format!("class {}", c.js_name)))
             .collect(),
         files: files.into_iter().map(|(p, _)| p).collect(),
+        not_exports: not_exports(&manifest, &fns),
     })
 }
 
@@ -2124,6 +2149,18 @@ pub fn bridge(opts: &Options) -> Result<Outcome> {
         &defined.iter().map(|(name, _)| *name).collect::<Vec<_>>(),
         &unit.id,
     )?;
+    if lang != crate::lang::Lang::Ts && !opts.as_json.is_empty() {
+        let tip = if lang == crate::lang::Lang::Python {
+            " The Python bridge already maps generic data to JSON values."
+        } else {
+            ""
+        };
+        bail!(
+            "--as-json is for TS/JS units. {wanted} is {} and uses {}.{tip}",
+            lang.name(),
+            Bridge::for_lang(lang).label()
+        );
+    }
     check_as_json(&opts.as_json, &type_params, &unit.id)?;
     if let Some(pair) = defined.windows(2).find(|w| w[0].0 == w[1].0) {
         bail!(
@@ -2610,6 +2647,11 @@ fn bridge_c(
     for j in kept {
         notes.push(format!("`{}` stays in C: {}.", j.name, j.reason));
     }
+    // Issue #1198: the library has the bridged functions only, and the C objects it replaces
+    // also hold what stays.
+    if let Some(note) = kept_cut_over(kept, "C", Some("link the Rust library")) {
+        notes.push(format!("{note}."));
+    }
     Ok(Outcome {
         crate_dir: crate_dir.to_path_buf(),
         kind: Kind::CAbi,
@@ -2617,6 +2659,65 @@ fn bridge_c(
         exports: manifest.exports.iter().map(|f| f.name.clone()).collect(),
         notes,
     })
+}
+
+/// `a`, `b` and `c`: each item once, in backticks, in the order given.
+fn backticked(items: impl Iterator<Item = impl AsRef<str>>) -> (String, usize) {
+    let mut seen: Vec<String> = Vec::new();
+    for item in items {
+        let item = format!("`{}`", item.as_ref());
+        if !seen.contains(&item) {
+            seen.push(item);
+        }
+    }
+    let text = match seen.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+        _ => seen.concat(),
+    };
+    (text, seen.len())
+}
+
+/// What to do about the functions that stay in the original language where the generated wrapper
+/// (PHP, Swift) or library (C) takes the place of the original file: it defines the bridged
+/// functions only, so what stays has to move out of that file first, or it is gone from the app
+/// (issue #1198). `step` is what the user does next ("require `php/x.php`"); without one the
+/// sentence ends in "first". Nothing kept gives `None`.
+pub fn kept_cut_over(kept: &[JsOnly], original: &str, step: Option<&str>) -> Option<String> {
+    if kept.is_empty() {
+        return None;
+    }
+    let (names, count) = backticked(kept.iter().map(|j| &j.name));
+    let (files, file_count) = backticked(kept.iter().map(|j| &j.file));
+    let (stays, it) = if count == 1 {
+        ("stays", "it")
+    } else {
+        ("stay", "them")
+    };
+    let (a_file, place) = if file_count == 1 {
+        ("a file", "its place")
+    } else {
+        ("files", "their place")
+    };
+    let end = match step {
+        Some(step) => format!("before you {step} in {place}"),
+        None => "first".into(),
+    };
+    Some(format!(
+        "{names} {stays} in {original}: move {it} out of {files} into {a_file} you keep {end}"
+    ))
+}
+
+/// The line a PHP or Swift wrapper's header gets for [`kept_cut_over`]: the names that stay in
+/// the original, so it is visible in the file that replaces it. Empty when nothing stays.
+pub fn kept_header(kept: &[JsOnly], original: &str) -> String {
+    if kept.is_empty() {
+        return String::new();
+    }
+    let (names, _) = backticked(kept.iter().map(|j| &j.name));
+    format!(
+        "// Kept in {original} and not defined here: {names}. Move what is kept out of the original \
+         before this file replaces it.\n"
+    )
 }
 
 fn readme(m: &Manifest) -> String {
@@ -2669,10 +2770,20 @@ fn readme(m: &Manifest) -> String {
         Lang::Php | Lang::Csharp | Lang::Powershell | Lang::Swift => String::new(),
         _ => "rust-anything shadow .   # run both in the app, log mismatches\n".into(),
     };
+    // Issue #1198: the wrapper replaces the original file, so what stays there has to move first.
+    let kept_step = |step: &str| -> String {
+        kept_cut_over(&m.js_only, original, Some(step))
+            .map(|note| format!("{note}.\n"))
+            .unwrap_or_default()
+    };
     let switch = match m.language {
         Lang::Php => format!(
-            "\nPHP has no shadow module: once `diff` passes, require `{}` in place of the original files.\n",
-            crate::codegen_php::wrapper_path(m)
+            "\nPHP has no shadow module: once `diff` passes, require `{}` in place of the original files.\n{}",
+            crate::codegen_php::wrapper_path(m),
+            kept_step(&format!(
+                "require `{}`",
+                crate::codegen_php::wrapper_path(m)
+            ))
         ),
         Lang::Powershell => format!(
             "\nPowerShell has no shadow module: once `diff` passes, `rust-anything enable .` \
@@ -2690,8 +2801,12 @@ fn readme(m: &Manifest) -> String {
             "\nSwift has no shadow module: once `diff` passes, compile `{}` into the target in place \
              of the original file, with `swift/` on the import path (`-I swift`) and the built \
              library on the link path (`-L swift`). A Rust panic stops the program, as a Swift \
-             trap does.\n",
-            crate::codegen_swift::wrapper_path(m)
+             trap does.\n{}",
+            crate::codegen_swift::wrapper_path(m),
+            kept_step(&format!(
+                "compile `{}`",
+                crate::codegen_swift::wrapper_path(m)
+            ))
         ),
         _ => String::new(),
     };
@@ -2913,6 +3028,48 @@ mod tests {
         );
         assert!(!out.exists());
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn bridge_refuses_as_json_for_python_units() {
+        let dir = crate::app::temp_dir("bridge-python-as-json").unwrap();
+        std::fs::write(
+            dir.join("gen.py"),
+            "from typing import TypeVar\nT = TypeVar('T')\n\
+             def first(xs: list[T]) -> T:\n    return xs[0]\n",
+        )
+        .unwrap();
+        let run = |as_json, keep| {
+            bridge(&Options {
+                root: &dir,
+                unit: "gen.py",
+                kind: None,
+                out: None,
+                name: None,
+                force: false,
+                lang: None,
+                keep,
+                batch: vec![],
+                allocator: Allocator::default(),
+                as_json,
+            })
+        };
+        let refused = run(vec!["T".into()], vec![]);
+        let bad_keep = run(vec!["T".into()], vec!["missing".into()]);
+        let wrote_rust = dir.join("rust").exists();
+        let default = run(vec![], vec![]);
+        let port = std::fs::read_to_string(dir.join("rust/gen-rs/src/port.rs"));
+        std::fs::remove_dir_all(dir).unwrap();
+
+        let err = format!("{:#}", refused.unwrap_err());
+        assert!(err.contains("--as-json is for TS/JS units"), "{err}");
+        assert!(err.contains("gen.py is Python"), "{err}");
+        assert!(err.contains("JSON values"), "{err}");
+        assert!(!wrote_rust);
+        let err = format!("{:#}", bad_keep.unwrap_err());
+        assert!(err.contains("--keep `missing`"), "{err}");
+        assert!(default.is_ok(), "{default:?}");
+        assert!(port.unwrap().contains("Vec<serde_json::Value>"));
     }
 
     #[test]
@@ -3436,6 +3593,64 @@ mod tests {
         assert!(!cs.contains("rust-anything shadow") && cs.contains("C# has no shadow module"));
         let php = readme(&manifest("php", "ffi"));
         assert!(!php.contains("rust-anything shadow") && php.contains("PHP has no shadow module"));
+    }
+
+    #[test]
+    fn the_cut_over_line_names_what_stays_in_the_original() {
+        // Issue #1198: the wrapper replaces the original file, so a function kept there goes with it.
+        let manifest = |language: &str, unit: &str, kept: &[(&str, &str)]| -> Manifest {
+            let js_only: Vec<String> = kept
+                .iter()
+                .map(|(name, file)| {
+                    format!(
+                        r#"{{"name": "{name}", "file": "{file}", "line": 3, "reason": "variadic"}}"#
+                    )
+                })
+                .collect();
+            serde_json::from_str(&format!(
+                r#"{{"schema": "rust-anything/bridge@1", "root": ".", "unit": "{unit}", "language": "{language}", "kind": "ffi", "crate_name": "text-rs", "exports": [], "js_only": [{}]}}"#,
+                js_only.join(", ")
+            ))
+            .unwrap()
+        };
+        let php = readme(&manifest(
+            "php",
+            "src/text.php",
+            &[("total", "src/text.php")],
+        ));
+        assert!(
+            php.contains(
+                "`total` stays in PHP: move it out of `src/text.php` into a file you keep before \
+                 you require `php/text_rs.php` in its place.\n"
+            ),
+            "{php}"
+        );
+        let swift = readme(&manifest(
+            "swift",
+            "Sources/Text",
+            &[
+                ("total", "Sources/Text/Calc.swift"),
+                ("mean", "Sources/Text/Calc.swift"),
+                ("join", "Sources/Text/Words.swift"),
+            ],
+        ));
+        assert!(
+            swift.contains(
+                "`total`, `mean` and `join` stay in Swift: move them out of \
+                 `Sources/Text/Calc.swift` and `Sources/Text/Words.swift` into files you keep \
+                 before you compile `swift/TextRs.swift` in their place.\n"
+            ),
+            "{swift}"
+        );
+        // Nothing kept: the line is as it was.
+        for (language, unit) in [("php", "src/text.php"), ("swift", "Sources/Text")] {
+            let plain = readme(&manifest(language, unit, &[]));
+            assert!(plain.contains("has no shadow module"), "{plain}");
+            assert!(!plain.contains("move"), "{plain}");
+        }
+        // A language with a shadow module re-exports what stays, so it gets no such line.
+        let ts = readme(&manifest("ts", "src/text.ts", &[("total", "src/text.ts")]));
+        assert!(ts.contains("## Kept in TS") && !ts.contains("move"), "{ts}");
     }
 
     fn local_type(name: &str, text: &str) -> LocalType {
