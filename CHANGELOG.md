@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Kotlin: a call of `HashMap(...)`, `HashSet(...)`, `hashMapOf(...)` or `hashSetOf(...)` is a hash
+  iteration order risk, with no import needed, and only `java.util.HashMap`/`HashSet` and
+  `kotlin.collections.HashMap`/`HashSet` imports count. Before, only an import line was read, so
+  `hashSetOf()` went unseen while `import java.util.LinkedHashMap` was reported (#1254 by @jakalijey).
 - The Claude directory copy of the plugin (`directory/`) no longer tells Claude to add the local MCP
   server (`rust-anything mcp`, `rust-anything setup`), which the directory refuses for plugins
   that are not from a Verified organization. It uses the CLI only; the plugin in `plugin/` keeps
