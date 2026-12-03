@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- When cases do not answer, `app record` says "The 1 that did is written" for one case, and says
+  "the cases recorded before were kept" only when the folder had a recording before this run
+  (#1259 by @jakalijey).
 - The Claude directory copy of the plugin (`directory/`) no longer tells Claude to add the local MCP
   server (`rust-anything mcp`, `rust-anything setup`), which the directory refuses for plugins
   that are not from a Verified organization. It uses the CLI only; the plugin in `plugin/` keeps
