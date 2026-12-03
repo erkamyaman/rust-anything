@@ -896,8 +896,26 @@ fn unordered_factory(node: Node, source: &str, name: &str) -> bool {
     match class {
         "Set" => matches!(name, "of" | "copyOf"),
         "Map" => matches!(name, "of" | "ofEntries" | "copyOf"),
-        "Collectors" => matches!(name, "toSet" | "toMap" | "groupingBy"),
+        "Collectors" => match name {
+            "toSet" => true,
+            "toMap" | "groupingBy" => !ordered_map_supplier(node, source, name),
+            _ => false,
+        },
         _ => false,
+    }
+}
+
+fn ordered_map_supplier(node: Node, source: &str, name: &str) -> bool {
+    let args = node
+        .child_by_field_name("arguments")
+        .map(named_children)
+        .unwrap_or_default();
+    let (count, at) = if name == "toMap" { (4, 3) } else { (3, 1) };
+    args.len() == count && {
+        let supplier = text(args[at], source);
+        ["TreeMap", "LinkedHashMap", "EnumMap", "SkipListMap"]
+            .iter()
+            .any(|m| supplier.contains(m))
     }
 }
 
@@ -1071,6 +1089,8 @@ public class Totals {
             "xs.stream().collect(Collectors.toMap(x -> x, x -> 1))",
             "xs.stream().collect(Collectors.groupingBy(String::length))",
             "xs.stream().collect(java.util.stream.Collectors.toSet())",
+            "xs.stream().collect(Collectors.toMap(x -> x, x -> 1, (a, b) -> a))",
+            "xs.stream().collect(Collectors.groupingBy(String::length, java.util.HashMap::new, Collectors.toList()))",
         ] {
             let source = format!(
                 "package a;\npublic class A {{\n  Object f(java.util.List<String> xs, java.util.Map<String, Integer> m) {{ return {call}; }}\n}}\n"
@@ -1087,6 +1107,8 @@ public class Totals {
             "xs.stream().collect(Collectors.toList())",
             "Optional.of(\"a\")",
             "xs.of(\"a\")",
+            "xs.stream().collect(Collectors.groupingBy(String::length, java.util.TreeMap::new, Collectors.toList()))",
+            "xs.stream().collect(Collectors.toMap(x -> x, x -> 1, (a, b) -> a, java.util.LinkedHashMap::new))",
         ] {
             let source = format!(
                 "package a;\npublic class A {{\n  Object f(java.util.List<String> xs) {{ return {call}; }}\n}}\n"

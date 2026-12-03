@@ -215,6 +215,8 @@
   `Time.new()`, `Time.new.year`, `Time.new(in: "+09:00")`). `Time.new(2000, 1, 1)` builds a fixed
   date, so a function that calls it is bridged, and `analyze` no longer counts it as a clock risk
   (#1337 by @jakalijey).
+  from one JVM start to the next. `List.of`, `Collectors.toList`, and a `toMap` or `groupingBy`
+  given a `TreeMap` or `LinkedHashMap` supplier are not (#1343 by @jakalijey).
 
 ## 5.1.1 (2026-12-02)
 
