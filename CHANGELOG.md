@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Every command that takes a crate folder (`diff`, `gate`, `record`, `build`, `fuzz`, `bench`,
+  `report`, `shadow`, `enable`, `disable`, `refresh` and `package`) says ``no folder <path> (run
+  `rust-anything bridge` first)`` for a folder that is not there and ``no rust-anything.json in
+  <path> (run `rust-anything bridge` first)`` for one with no manifest, on one line with no
+  operating system error. A manifest that exists but cannot be read keeps its error. Before, they
+  said ``reading <path>/rust-anything.json (run `rust-anything bridge` first): No such file or
+  directory (os error 2)`` or ``resolving <path> (...): No such file or directory (os error 2)``
+  (#1355 by @kolinabir).
 - Picking at random from a collection counts as randomness: Swift `.shuffled()` and
   `.randomElement()` (the entries never matched, since a name after `.` is skipped), Ruby `.shuffle`
   and `.sample`, and Java and Kotlin `.shuffled()`, `.random()` and `Collections.shuffle(`. Before,
