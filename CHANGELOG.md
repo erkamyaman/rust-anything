@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The website's agent setup and quick start pages name OpenCode with the other four agents, the
+  "Works with" table has an OpenCode row, and the MCP server paragraph names every tool
+  `rust-anything mcp` lists, which `tests/skill.rs` now checks (#1264 by @jakalijey).
 - The Claude directory copy of the plugin (`directory/`) no longer tells Claude to add the local MCP
   server (`rust-anything mcp`, `rust-anything setup`), which the directory refuses for plugins
   that are not from a Verified organization. It uses the CLI only; the plugin in `plugin/` keeps
