@@ -1293,7 +1293,39 @@ fn main() -> ExitCode {
 }
 
 fn run() -> Result<ExitCode> {
-    match Cli::parse().command {
+    // Parse with `try_parse()` so a usage error under `--json` can be reported
+    // as error JSON on stdout, like every other failure (#1351). `Cli::parse()`
+    // exits the process before `main()` gets a chance to do that.
+    let command = match Cli::try_parse() {
+        Ok(cli) => cli.command,
+        Err(e) => {
+            use clap::error::ErrorKind::{DisplayHelp, DisplayVersion};
+            match e.kind() {
+                // Not errors: print exactly what `Cli::parse()` prints today.
+                DisplayHelp | DisplayVersion => {
+                    let _ = e.print();
+                    return Ok(ExitCode::SUCCESS);
+                }
+                _ => {
+                    if wants_json() {
+                        let rendered = e.to_string();
+                        let first_line = rendered.lines().next().unwrap_or_default();
+                        let message = first_line.strip_prefix("error: ").unwrap_or(first_line);
+                        println!(
+                            "{}",
+                            serde_json::json!({
+                                "schema": rust_anything::state::schema("error"),
+                                "error": { "code": "usage", "message": message },
+                            })
+                        );
+                    }
+                    let _ = e.print();
+                    return Ok(ExitCode::from(2));
+                }
+            }
+        }
+    };
+    match command {
         Cmd::Analyze {
             root,
             json,
