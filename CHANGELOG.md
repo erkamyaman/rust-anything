@@ -264,6 +264,9 @@
 - PowerShell: a parameter typed `[decimal]`, `[uint64]` or `[ulong]` keeps its function in
   PowerShell, with the reasons C# gives for the same types, instead of bridging it as `f64` or
   `i64`. `[uint32]`, `[double]` and `[single]` bridge as before (#1341 by @jakalijey).
+- Ruby: `Dir.tmpdir`, `Dir.mktmpdir`, `Socket.gethostname`, `Process.pid`, `Process.uid` and
+  `Gem.user_home` count as reading the environment, as `Dir.home` already did, in `analyze` and
+  `bridge` (#1411 by @jakalijey).
 
 ## 5.1.1 (2026-12-02)
 
