@@ -84,7 +84,7 @@ fn compile(crate_dir: &Path, m: &Manifest, rust: bool) -> Result<PathBuf> {
         );
     }
     let mut javac = Command::new("javac");
-    javac.args(["-encoding", "UTF-8", "-nowarn"]);
+    javac.args(["-J-Dfile.encoding=UTF-8", "-encoding", "UTF-8", "-nowarn"]);
     let user = user_classpath();
     if !user.is_empty() {
         javac.arg("-cp").arg(std::env::join_paths(user)?);
