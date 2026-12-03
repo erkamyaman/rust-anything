@@ -157,6 +157,10 @@
   fails. Before, a Python unit built on `BeautifulSoup(html, "html.parser")`, which no crate
   reproduces, could only meet the cap by dropping behavior. The skill and TASK.md tell the agent
   to ask the user instead of writing one (#1189 by @sungkilhan221).
+- Java: `Set.of`, `Set.copyOf`, `Map.of`, `Map.ofEntries`, `Map.copyOf`, `Collectors.toSet`,
+  `Collectors.toMap` and `Collectors.groupingBy` (with or without their package) are a hash iteration
+  order risk, as `new HashSet` already was. `Set.of` and `Map.of` order their elements differently
+  from one JVM start to the next. `List.of` and `Collectors.toList` are not (#1343 by @jakalijey).
 
 ## 5.1.1 (2026-12-02)
 
