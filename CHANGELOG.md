@@ -6,6 +6,25 @@
   on a Windows drive under WSL): a library dated on a whole second is compared with the sources
   by seconds, so the `Cargo.lock` its build wrote earlier in that second is not newer (#1293 by
   @jakalijey).
+- Java: a string with a lone UTF-16 surrogate (such as `substring` cutting an emoji in half) is
+  now written as `{"$utf16": [code units]}`, as the other languages do, and the driver accepts
+  that marker as a `String` argument. Before, the driver wrote `\ud83d` on its own, which a strict
+  JSON reader refuses, so `record` ended with `unexpected end of hex escape` and `diff` and
+  `gate` could not read the recording back. This covers a `String`, a `char`, and values inside
+  lists and maps (Kotlin and Android use the same driver). An exception message and a map key
+  stay text, with a lone surrogate replaced by U+FFFD. A recording made before this change still
+  holds the old escapes: record it again (#1291).
+- Ruby: a crate bridged without `--batch` passes `gate`'s clippy check. The generated `src/lib.rs`
+  imported magnus's `Object` and `method`, which only the batch classes use, so clippy with
+  `-D warnings` failed on `unused imports: Object and method` in generated code the port's author
+  cannot edit. They are now imported only when the crate has a batch class (found porting the
+  `text` gem's `soundex.rb` and `levenshtein.rb`, by @cfreyes7).
+- Ruby: `bridge` no longer stops with "`soundex` is defined twice" on a module that declares
+  `module_function :soundex` and then `module_function :soundex_str`. A `module_function` call
+  now matches the symbols it names exactly, `?`, `!` and `=` suffixes and operator names
+  included (`:save!` names `save!`, not `save`; `:+` and `:[]=` stay listed); before,
+  `:soundex_str` also matched `soundex` as a substring, so the export was listed twice (found
+  porting the `text` gem's `soundex.rb`, by @cfreyes7).
 - The Claude directory copy of the plugin (`directory/`) no longer tells Claude to add the local MCP
   server (`rust-anything mcp`, `rust-anything setup`), which the directory refuses for plugins
   that are not from a Verified organization. It uses the CLI only; the plugin in `plugin/` keeps
