@@ -2713,10 +2713,7 @@ pub fn record(opts: &RecordOptions) -> Result<RecordOutcome> {
     for n in opts.normalize {
         custom_normalizer(n)?;
     }
-    let repo = opts
-        .repo
-        .canonical()
-        .with_context(|| format!("no folder {}", opts.repo.display()))?;
+    let repo = crate::walk::resolve_root(opts.repo)?;
     let _record_lock = AppRecordLock::take(&repo)?;
     let existing = Config::load(&repo)?;
     let previous_skips = crate::lift::previous_cases_test_skips(&repo, existing.as_ref());
@@ -4477,10 +4474,7 @@ pub(crate) fn replay_unwritten(opts: &ReplayOptions) -> Result<ReplayOutcome> {
 
 fn replay_cases(opts: &ReplayOptions) -> Result<ReplayOutcome> {
     check_timeout(opts.timeout_secs)?;
-    let repo = opts
-        .repo
-        .canonical()
-        .with_context(|| format!("no folder {}", opts.repo.display()))?;
+    let repo = crate::walk::resolve_root(opts.repo)?;
     let dir = cases_dir(&repo);
     let config = Config::load(&repo)?;
     if config.is_none()

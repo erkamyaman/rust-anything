@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Result, bail};
 use toml_edit::{Array, ArrayOfTables, DocumentMut, Item, Table, value};
 
 use super::super::evidence::{Opened, open};
@@ -19,14 +19,11 @@ use super::super::{Completeness, Family, stays_inside};
 use super::decisions::{self, DECISIONS_FILE};
 use super::fallbacks::Class;
 use super::{World, adr};
-use crate::walk::Canonical;
 
 const LOCK_FILE: &str = "rust/.rust-anything/obligations.lock";
 
 pub(super) fn lock(repo: &Path) -> Result<fs::File> {
-    let root = repo
-        .canonical()
-        .with_context(|| format!("no folder {}", repo.display()))?;
+    let root = crate::walk::resolve_root(repo)?;
     check_target(&root, LOCK_FILE)?;
     let path = root.join(LOCK_FILE);
     if let Some(dir) = path.parent() {

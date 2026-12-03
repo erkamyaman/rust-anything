@@ -41,7 +41,8 @@ rust-anything setup
 ## Claude Code 外掛
 
 ```text
-/plugin install rust-anything --marketplace erkamyaman/rust-anything
+/plugin marketplace add erkamyaman/rust-anything
+/plugin install rust-anything@rust-anything
 ```
 
 此外掛包含 MCP 伺服器與技能；CLI 必須在你的 `PATH` 上。

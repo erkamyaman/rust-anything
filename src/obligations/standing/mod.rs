@@ -18,13 +18,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use serde::Serialize;
 
 use super::evidence::{self, Evidence, Lens, Sources};
 use super::{Completeness, Family, Ledger};
 use crate::lang::Lang;
-use crate::walk::Canonical;
 
 mod act;
 mod adr;
@@ -188,9 +187,7 @@ impl World {
     /// computation), then the registry with the detected language, the evidence and the cases.
     /// The language is never forced: `lift` does not force it either.
     pub(super) fn load(repo: &Path) -> Result<Self> {
-        let root = repo
-            .canonical()
-            .with_context(|| format!("no folder {}", repo.display()))?;
+        let root = crate::walk::resolve_root(repo)?;
         let decisions = decisions::read(&root)?;
         let ledger = super::ledger(&root, None)?;
         let evidence = evidence::evidence(&root, &ledger)?;
@@ -476,9 +473,7 @@ pub fn standing(repo: &Path) -> Result<Standing> {
 /// The ids waived by `rust/obligations-decisions.toml` of the repository `repo`, for `gate`. A
 /// missing file waives nothing; a bad file is an error.
 pub(crate) fn waived_ids(repo: &Path) -> Result<BTreeSet<String>> {
-    let root = repo
-        .canonical()
-        .with_context(|| format!("no folder {}", repo.display()))?;
+    let root = crate::walk::resolve_root(repo)?;
     Ok(decisions::read(&root)?
         .waived()
         .keys()
@@ -487,9 +482,7 @@ pub(crate) fn waived_ids(repo: &Path) -> Result<BTreeSet<String>> {
 }
 
 pub(crate) fn size_allowance(repo: &Path, unit: &str) -> Result<Option<Size>> {
-    let root = repo
-        .canonical()
-        .with_context(|| format!("no folder {}", repo.display()))?;
+    let root = crate::walk::resolve_root(repo)?;
     Ok(decisions::read(&root)?.size(unit).cloned())
 }
 

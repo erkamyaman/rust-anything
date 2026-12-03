@@ -41,7 +41,8 @@ rust-anything setup
 ## Claude Code 插件
 
 ```text
-/plugin install rust-anything --marketplace erkamyaman/rust-anything
+/plugin marketplace add erkamyaman/rust-anything
+/plugin install rust-anything@rust-anything
 ```
 
 该插件包含 MCP 服务器和技能；CLI 必须位于 `PATH` 中。
