@@ -1514,25 +1514,9 @@ mod tests {
     #[test]
     fn hash_order_comes_from_hash_collections_only() {
         let unordered = |src: &str| scan(src).risks.contains_key(&Risk::UnorderedIteration);
-        let hashed = "package demo
-
-fun uniqueTags(tags: List<String>): List<String> {
-    val seen = hashSetOf<String>()
-    for (t in tags) seen.add(t.lowercase())
-    return seen.toList()
-}
-";
+        let hashed = "package demo\n\nfun uniqueTags(tags: List<String>): List<String> {\n    val seen = hashSetOf<String>()\n    for (t in tags) seen.add(t.lowercase())\n    return seen.toList()\n}\n";
         assert!(unordered(hashed), "hashSetOf needs no import");
-        let linked = "package demo
-
-import java.util.LinkedHashMap
-
-fun firstSeen(tags: List<String>): List<String> {
-    val seen = LinkedHashMap<String, Int>()
-    for (t in tags) seen.putIfAbsent(t, 1)
-    return seen.keys.toList()
-}
-";
+        let linked = "package demo\n\nimport java.util.LinkedHashMap\n\nfun firstSeen(tags: List<String>): List<String> {\n    val seen = LinkedHashMap<String, Int>()\n    for (t in tags) seen.putIfAbsent(t, 1)\n    return seen.keys.toList()\n}\n";
         assert!(!unordered(linked), "LinkedHashMap keeps insertion order");
         for call in [
             "HashMap<String, Int>()",
@@ -1540,35 +1524,17 @@ fun firstSeen(tags: List<String>): List<String> {
             "hashMapOf(\"a\" to 1)",
             "java.util.HashSet<Int>()",
         ] {
-            assert!(
-                unordered(&format!(
-                    "fun f() = {call}
-"
-                )),
-                "{call}"
-            );
+            assert!(unordered(&format!("fun f() = {call}\n")), "{call}");
         }
         for call in [
             "mutableMapOf(\"a\" to 1)",
             "mutableSetOf(1)",
             "LinkedHashSet<Int>()",
         ] {
-            assert!(
-                !unordered(&format!(
-                    "fun f() = {call}
-"
-                )),
-                "{call}"
-            );
+            assert!(!unordered(&format!("fun f() = {call}\n")), "{call}");
         }
-        assert!(unordered(
-            "import java.util.HashMap
-"
-        ));
-        assert!(!unordered(
-            "import java.util.LinkedHashSet
-"
-        ));
+        assert!(unordered("import java.util.HashMap\n"));
+        assert!(!unordered("import java.util.LinkedHashSet\n"));
     }
 
     #[test]
