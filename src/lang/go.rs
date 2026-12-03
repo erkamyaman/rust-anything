@@ -256,11 +256,13 @@ pub fn scan(source: &str) -> FileFacts {
         "range_clause" => {
             facts.loops += 1;
             // `range counts` where `counts := map[string]int{}`: the text of the operand does not
-            // say "map", the name's declaration does. `range s.items` names the field.
+            // say "map", the name's declaration does. `range s.items` names the field. Only a map
+            // literal, a `maps.` call or a name declared as a map counts: `range bitmap` over a
+            // slice has "map" in its name and ranges in index order.
             if node.child_by_field_name("right").is_some_and(|r| {
                 let r = text(r, source);
                 let last = r.rsplit('.').next().unwrap_or(r).trim();
-                r.contains("map") || maps.contains(last)
+                map_value(r) || maps.contains(last)
             }) {
                 add(&mut facts, Risk::UnorderedIteration, node);
             }
@@ -974,6 +976,73 @@ fn unquote_go_string(node: Node, source: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn range_is_unordered_only_over_a_map() {
+        let unordered = |src: &str| scan(src).risks.contains_key(&Risk::UnorderedIteration);
+        let bitmap = "package bits
+
+// CountSet counts the set bits in a bitmap.
+func CountSet(bitmap []uint8) int {
+	n := 0
+	for _, b := range bitmap {
+		for b != 0 {
+			n += int(b & 1)
+			b >>= 1
+		}
+	}
+	return n
+}
+";
+        assert!(!unordered(bitmap), "range over a []uint8 named bitmap");
+        for slice in ["roadmap", "sitemap", "mapping", "heatmaps"] {
+            let src = format!(
+                "package x
+func F({slice} []string) int {{
+	n := 0
+	for range {slice} {{
+		n++
+	}}
+	return n
+}}
+"
+            );
+            assert!(!unordered(&src), "range over a slice named {slice}");
+        }
+        for map in [
+            "package x
+func F() int {
+	counts := map[string]int{}
+	n := 0
+	for k, v := range counts {
+		n += len(k) + v
+	}
+	return n
+}
+",
+            "package x
+func F() int {
+	n := 0
+	for k := range map[string]int{\"a\": 1} {
+		n += len(k)
+	}
+	return n
+}
+",
+            "package x
+import \"maps\"
+func F(m map[string]int) int {
+	n := 0
+	for k := range maps.Keys(m) {
+		n += len(k)
+	}
+	return n
+}
+",
+        ] {
+            assert!(unordered(map), "{map}");
+        }
+    }
 
     #[test]
     fn maps_types() {

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Go: a `range` is a hash iteration order risk only over a map literal, a `maps.` call or a name
+  declared as a map. Before, any operand with `map` in its text counted, so ranging over a slice
+  named `bitmap`, `roadmap` or `mapping` was reported as a high-severity risk (#1255 by @jakalijey).
 - The Claude directory copy of the plugin (`directory/`) no longer tells Claude to add the local MCP
   server (`rust-anything mcp`, `rust-anything setup`), which the directory refuses for plugins
   that are not from a Verified organization. It uses the CLI only; the plugin in `plugin/` keeps
