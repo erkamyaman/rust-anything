@@ -221,6 +221,10 @@
   (#1337 by @jakalijey).
   from one JVM start to the next. `List.of`, `Collectors.toList`, and a `toMap` or `groupingBy`
   given a `TreeMap` or `LinkedHashMap` supplier are not (#1343 by @jakalijey).
+- C#: a method whose parameter default is not a literal (`int width = Width`, `Pad.Width`,
+  `Width * 2`) stays in C# with the reason, as PHP does for a class constant: the wrapper is another
+  class, so the name did not compile there. Numbers, strings, chars, `true`, `false`, `null` and
+  `default` are still copied (#1335 by @jakalijey).
 
 ## 5.1.1 (2026-12-02)
 
