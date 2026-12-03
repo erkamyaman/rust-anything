@@ -205,7 +205,13 @@ pub fn scan(source: &str) -> FileFacts {
                 s if s.starts_with("java.util.regex") || s.starts_with("kotlin.text.Regex") => {
                     add(&mut facts, Risk::RegexSyntax, node)
                 }
-                s if HASH_IMPORTS.contains(&s.split_whitespace().next().unwrap_or("")) => {
+                s if HASH_IMPORTS.contains(
+                    &s.split_whitespace()
+                        .next()
+                        .unwrap_or("")
+                        .trim_end_matches(';'),
+                ) =>
+                {
                     add(&mut facts, Risk::UnorderedIteration, node)
                 }
                 _ => {}
@@ -266,8 +272,13 @@ pub fn scan(source: &str) -> FileFacts {
                     add(&mut facts, Risk::AppState, node);
                 }
                 // `hashSetOf<String>()`, `HashMap()`, `java.util.HashSet(xs)`: Kotlin has them
-                // without an import, so the call is what to look for.
-                let name = call.split('<').next().unwrap_or("");
+                // without an import, so the call is what to look for. A callee with a call in it
+                // (`hashSetOf<Int>().toList`) is another call on the result, counted once already.
+                let name = if call.contains('(') {
+                    ""
+                } else {
+                    call.split('<').next().unwrap_or("")
+                };
                 let short = name
                     .strip_prefix("java.util.")
                     .or_else(|| name.strip_prefix("kotlin.collections."))
@@ -1534,6 +1545,14 @@ mod tests {
             assert!(!unordered(&format!("fun f() = {call}\n")), "{call}");
         }
         assert!(unordered("import java.util.HashMap\n"));
+        assert!(unordered("import java.util.HashMap;\n"));
+        let chained = scan("fun f() = hashSetOf<Int>().toList()\n");
+        assert_eq!(
+            chained.risks.get(&Risk::UnorderedIteration).map(Vec::len),
+            Some(1),
+            "one construction, one risk: {:?}",
+            chained.risks
+        );
         assert!(!unordered("import java.util.LinkedHashSet\n"));
     }
 
