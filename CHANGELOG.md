@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `app drift` lists a case whose recording was edited, marked skipped or removed under "Recording
+  changed" (verdict `recording edited`, `recording skipped` or `recording removed`, and `recording`
+  in `--json`), not as "original changed": it says to record again or restore the files, and
+  `drifted` stays true (#1258 by @jakalijey).
 - The Claude directory copy of the plugin (`directory/`) no longer tells Claude to add the local MCP
   server (`rust-anything mcp`, `rust-anything setup`), which the directory refuses for plugins
   that are not from a Verified organization. It uses the CLI only; the plugin in `plugin/` keeps

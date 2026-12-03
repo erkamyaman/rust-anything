@@ -1691,6 +1691,87 @@ fn app_replay_with_a_port_on_a_cli_recording_fails_before_running() {
 }
 
 #[test]
+fn drift_lists_an_edited_or_removed_recording_apart_from_upstream_changes() {
+    let Some(python) = common::python() else {
+        return;
+    };
+    let repo = one_off(
+        "drift-recording",
+        &[
+            ("cli.py", "import sys\nprint(sys.argv[1].upper())\n"),
+            (
+                "inputs.jsonl",
+                "{\"name\":\"hi\",\"args\":[\"hi\"]}\n{\"name\":\"bye\",\"args\":[\"bye\"]}\n",
+            ),
+        ],
+    );
+    let inputs = repo.join("inputs.jsonl");
+    app::record(&RecordOptions {
+        repo: &repo,
+        run: &[python.to_string(), "cli.py".to_string()],
+        inputs: Some(&inputs),
+        normalize: &[],
+        name: None,
+        traps: false,
+        timeout_secs: None,
+        http: None,
+        server_args: None,
+        fresh: None,
+        pace_ms: None,
+        port: None,
+        float_tolerance: None,
+        float_files: &[],
+        effects: None,
+        ready_secs: None,
+        ready_request: None,
+        sandbox: false,
+    })
+    .unwrap();
+    let dir = app::cases_dir(&repo);
+    std::fs::write(dir.join("hi.stdout"), "HELLO\n").unwrap();
+    for entry in std::fs::read_dir(&dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.starts_with("bye."))
+        {
+            std::fs::remove_file(path).unwrap();
+        }
+    }
+    let out = drift::drift(&DriftOptions {
+        repo: &repo,
+        build: None,
+        timeout_secs: None,
+    })
+    .unwrap();
+    let report = std::fs::read_to_string(&out.report).unwrap();
+    std::fs::remove_dir_all(&repo).unwrap();
+
+    assert!(out.drifted, "{out:?}");
+    assert!(
+        out.changed.is_empty(),
+        "the original did not change: {out:?}"
+    );
+    let verdicts: Vec<(&str, &str)> = out
+        .recording
+        .iter()
+        .map(|d| (d.case.as_str(), d.verdict.as_str()))
+        .collect();
+    assert!(
+        verdicts.contains(&("hi", "recording edited")),
+        "{verdicts:?}"
+    );
+    assert!(
+        verdicts.contains(&("bye", "recording removed")),
+        "{verdicts:?}"
+    );
+    assert!(report.contains("## Recording changed"), "{report}");
+    assert!(!report.contains("## Changed upstream"), "{report}");
+    assert!(!report.contains("original changed"), "{report}");
+}
+
+#[test]
 fn drift_finds_upstream_changes_and_new_examples() {
     if !common::have("node") {
         return;
