@@ -801,7 +801,8 @@ enum AppCmd {
         /// Leave out the semantic-trap inputs.
         #[arg(long)]
         no_traps: bool,
-        /// Seconds before a run is killed (default 30).
+        /// Seconds before a run is killed. Saved with the cases and used by replay; a later record
+        /// keeps the saved one (30 seconds unless it was changed).
         #[arg(long)]
         timeout: Option<u64>,
         /// The app is a server: the command starts it, taking its port from PORT or `{port}`;

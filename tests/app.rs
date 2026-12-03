@@ -1611,6 +1611,43 @@ fn a_library_front_door_prints_one_export_in_the_singular() {
 }
 
 #[test]
+fn app_record_keeps_a_saved_timeout_when_none_is_passed() {
+    let Some(python) = common::python() else {
+        return;
+    };
+    let repo = one_off(
+        "keeps-timeout",
+        &[("cli.py", "import sys\nprint('hello', *sys.argv[1:])\n")],
+    );
+    let record = |extra: &[&str], run: &[&str]| {
+        let out = common::cli()
+            .args(["app", "record", ".", "--no-traps"])
+            .args(extra)
+            .args(run)
+            .current_dir(&repo)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    let saved = || -> serde_json::Value {
+        serde_json::from_str(
+            &std::fs::read_to_string(app::cases_dir(&repo).join("rust-anything.json")).unwrap(),
+        )
+        .unwrap()
+    };
+    record(&["--timeout", "5"], &["--", python, "cli.py"]);
+    assert_eq!(saved()["timeout_secs"], 5);
+    // Without `--timeout` (and without the command, which is saved too), the saved one stays.
+    record(&[], &[]);
+    assert_eq!(saved()["timeout_secs"], 5, "{}", saved());
+    std::fs::remove_dir_all(&repo).unwrap();
+}
+
+#[test]
 fn app_record_and_replay_cli_reject_zero_timeout_without_touching_cases() {
     let repo = one_off("zero-timeout-cli", &[("cli.py", "print('hi')\n")]);
     let cases_dir = repo.join("rust/app-cases");
