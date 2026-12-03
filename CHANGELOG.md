@@ -221,6 +221,10 @@
   (#1337 by @jakalijey).
   from one JVM start to the next. `List.of`, `Collectors.toList`, and a `toMap` or `groupingBy`
   given a `TreeMap` or `LinkedHashMap` supplier are not (#1343 by @jakalijey).
+- `app front-door` on a CLI whose recorded cases name no command says which name answers the
+  root (`commands: none (the root command is `cli`)`) and ends with the `app wire ... --command cli`
+  that works, where it said `--command <name>` and `app wire` refused every name but that one.
+  With recorded commands, and under `--json`, nothing changes (#1357 by @jakalijey).
 
 ## 5.1.1 (2026-12-02)
 
