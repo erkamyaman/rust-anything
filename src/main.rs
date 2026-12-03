@@ -1152,6 +1152,35 @@ fn counted(n: usize, word: &str) -> String {
     }
 }
 
+/// `fuzz`'s mismatch lines, ending with `- ... and N more` when it failed more cases than it kept,
+/// as `app replay` does.
+fn fuzz_mismatch_lines(f: &rust_anything::fuzz::FuzzOutcome) -> Vec<String> {
+    let mut lines: Vec<String> = f
+        .mismatches
+        .iter()
+        .map(|m| {
+            format!(
+                "- {}({}): expected {}, got {}",
+                m["fn"].as_str().unwrap_or_default(),
+                m["args"]
+                    .as_array()
+                    .map(|a| a
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>()
+                        .join(", "))
+                    .unwrap_or_default(),
+                m["expected"],
+                m["actual"]
+            )
+        })
+        .collect();
+    if f.failed > f.mismatches.len() {
+        lines.push(format!("- ... and {} more", f.failed - f.mismatches.len()));
+    }
+    lines
+}
+
 /// What `app record` prints when it finishes: every count singular for one, so a one-trap
 /// recording does not say "1 traps".
 #[allow(clippy::too_many_arguments)]
@@ -1835,21 +1864,8 @@ fn run() -> Result<ExitCode> {
                 if !f.missing.is_empty() {
                     say!("Missing exports: {}", f.missing.join(", "));
                 }
-                for m in &f.mismatches {
-                    say!(
-                        "- {}({}): expected {}, got {}",
-                        m["fn"].as_str().unwrap_or_default(),
-                        m["args"]
-                            .as_array()
-                            .map(|a| a
-                                .iter()
-                                .map(ToString::to_string)
-                                .collect::<Vec<_>>()
-                                .join(", "))
-                            .unwrap_or_default(),
-                        m["expected"],
-                        m["actual"]
-                    );
+                for line in fuzz_mismatch_lines(&f) {
+                    say!("{line}");
                 }
                 if f.kept > 0 {
                     let case_noun = if f.kept == 1 { "case" } else { "cases" };
@@ -3065,7 +3081,8 @@ fn rules_empty_hint(root: &std::path::Path, file: &std::path::Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        bench_summary_lines, diff_group_lines, group_lines, recorded_summary, rules_empty_hint,
+        bench_summary_lines, diff_group_lines, fuzz_mismatch_lines, group_lines, recorded_summary,
+        rules_empty_hint,
     };
     use rust_anything::harness::{BenchRow, DiffOutcome, verdict};
     use rust_anything::lang::Lang;
@@ -3094,6 +3111,33 @@ mod tests {
             cases,
             example: json!({}),
         }
+    }
+
+    #[test]
+    fn fuzz_says_how_many_mismatches_it_left_out() {
+        let outcome = |shown: usize, failed: usize| {
+            rust_anything::fuzz::FuzzOutcome {
+            seed: 7,
+            rounds: 1,
+            cases: 79,
+            passed: 79 - failed,
+            failed,
+            missing: Vec::new(),
+            mismatches: (0..shown)
+                .map(|i| json!({"fn": "add", "args": [i, 1], "expected": {"ok": i + 1}, "actual": {"ok": i + 2}}))
+                .collect(),
+            kept: 0,
+            recording: Path::new("cases.jsonl").to_path_buf(),
+            dropped: 0,
+        }
+        };
+        let lines = fuzz_mismatch_lines(&outcome(20, 49));
+        assert_eq!(lines.len(), 21);
+        assert_eq!(lines[0], r#"- add(0, 1): expected {"ok":1}, got {"ok":2}"#);
+        assert_eq!(lines.last().unwrap(), "- ... and 29 more");
+        let lines = fuzz_mismatch_lines(&outcome(3, 3));
+        assert_eq!(lines.len(), 3);
+        assert!(lines.iter().all(|l| !l.contains("more")), "{lines:?}");
     }
 
     #[test]

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `fuzz` ends its list of mismatches with `- ... and N more` when more cases failed than it shows,
+  as `app replay` does. Before, the first 20 read as all of them (#1261 by @jakalijey).
 - The Claude directory copy of the plugin (`directory/`) no longer tells Claude to add the local MCP
   server (`rust-anything mcp`, `rust-anything setup`), which the directory refuses for plugins
   that are not from a Verified organization. It uses the CLI only; the plugin in `plugin/` keeps
