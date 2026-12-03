@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `doctor --json` has a top-level `"ok"` that matches the exit code, and the text verdict names the
+  required checks that failed (`Something required is missing: Claude Code mcp, Claude Code skill.`)
+  instead of listing cargo, the MCP server and agent setup whichever one failed (#1262 by @jakalijey).
 - The Claude directory copy of the plugin (`directory/`) no longer tells Claude to add the local MCP
   server (`rust-anything mcp`, `rust-anything setup`), which the directory refuses for plugins
   that are not from a Verified organization. It uses the CLI only; the plugin in `plugin/` keeps
