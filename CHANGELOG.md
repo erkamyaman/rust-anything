@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The website's Shadow page names Kotlin with Java and says what PHP, C#, PowerShell and Swift do
+  instead of a shadow module, and the Analyze page says which languages `profile` runs and the
+  profiler to use for the others. `tests/skill.rs` checks both pages (#1267 by @jakalijey).
 - The Claude directory copy of the plugin (`directory/`) no longer tells Claude to add the local MCP
   server (`rust-anything mcp`, `rust-anything setup`), which the directory refuses for plugins
   that are not from a Verified organization. It uses the CLI only; the plugin in `plugin/` keeps
