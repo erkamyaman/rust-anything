@@ -157,6 +157,10 @@
   fails. Before, a Python unit built on `BeautifulSoup(html, "html.parser")`, which no crate
   reproduces, could only meet the cap by dropping behavior. The skill and TASK.md tell the agent
   to ask the user instead of writing one (#1189 by @sungkilhan221).
+- PHP: `shuffle()`, `str_shuffle()`, `array_rand()`, `random_bytes()` and `lcg_value()` count as
+  randomness, so `bridge` keeps a function that calls one in PHP and `analyze` lists it as a clock
+  and random risk. Before, such a function was bridged as pure, with one recorded draw no port could
+  repeat (#1340 by @jakalijey).
 
 ## 5.1.1 (2026-12-02)
 
