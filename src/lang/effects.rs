@@ -192,7 +192,17 @@ fn environment(lang: Lang) -> &'static [&'static str] {
             "NSTemporaryDirectory(",
             "getenv(",
         ],
-        Lang::C => &["getenv(", "getcwd("],
+        Lang::C => &[
+            "getenv(",
+            "getcwd(",
+            "secure_getenv(",
+            "gethostname(",
+            "getlogin(",
+            "getlogin_r(",
+            "getpid(",
+            "getuid(",
+            "uname(",
+        ],
     }
 }
 
@@ -1463,6 +1473,18 @@ mod tests {
             (Lang::Ruby, "def self.f(x)\n  ENV.fetch('HOME') + x\nend"),
             (Lang::Php, "function f($x) { return getenv('HOME') . $x; }"),
             (Lang::Powershell, "function F { param($X) $env:HOME + $X }"),
+            (
+                Lang::C,
+                "int f(int x) {\n    return getenv(\"HOME\") ? x : 0;\n}",
+            ),
+            (
+                Lang::C,
+                "int f(int x) {\n    return secure_getenv(\"HOME\") ? x : 0;\n}",
+            ),
+            (
+                Lang::C,
+                "int f(int x) {\n    char buf[64];\n    gethostname(buf, sizeof buf);\n    return buf[0] + x;\n}",
+            ),
         ];
         for (lang, code) in env {
             let why = reason(*lang, &["x"], code);
