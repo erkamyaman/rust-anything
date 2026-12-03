@@ -25,7 +25,8 @@ npm JavaScript долбоорлору үчүн ошол эле бинардык 
 macOS, Linux жана Windows үчүн даяр бинардык файлдар ар бир [GitHub release](https://github.com/erkamyaman/rust-anything/releases) барагына тиркелген. Claude Code ичинде аны плагин катары да орнотсоңуз болот (MCP сервер жана skill; CLI сиздин `PATH` ичинде болушу керек):
 
 ```text
-/plugin install rust-anything --marketplace erkamyaman/rust-anything
+/plugin marketplace add erkamyaman/rust-anything
+/plugin install rust-anything@rust-anything
 ```
 
 ## Баштапкы коддон

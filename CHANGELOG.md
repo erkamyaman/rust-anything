@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Every command that takes a crate folder (`diff`, `gate`, `record`, `build`, `fuzz`, `bench`,
+  `report`, `shadow`, `enable`, `disable`, `refresh` and `package`) says ``no folder <path> (run
+  `rust-anything bridge` first)`` for a folder that is not there and ``no rust-anything.json in
+  <path> (run `rust-anything bridge` first)`` for one with no manifest, on one line with no
+  operating system error. A manifest that exists but cannot be read keeps its error. Before, they
+  said ``reading <path>/rust-anything.json (run `rust-anything bridge` first): No such file or
+  directory (os error 2)`` or ``resolving <path> (...): No such file or directory (os error 2)``
+  (#1355 by @kolinabir).
+- PHP: `shuffle()`, `str_shuffle()`, `array_rand()`, `random_bytes()` and `lcg_value()` count as
+  randomness, as `rand()` does. Before, a function that picked or shuffled with them was bridged as
+  pure, and each recorded case was one draw no port could repeat (#1340 by @Alkhanizi-hashem).
 - Picking at random from a collection counts as randomness: Swift `.shuffled()` and
   `.randomElement()` (the entries never matched, since a name after `.` is skipped), Ruby `.shuffle`
   and `.sample`, and Java and Kotlin `.shuffled()`, `.random()` and `Collections.shuffle(`. Before,
@@ -85,6 +96,13 @@
   run talks to it; the two answers then differed everywhere and the case was saved as `[..]`,
   which accepts any one-line body. A body that is random by design records with
   `--normalize name=regex` for the part that changes (#1268, reported by @AyhamJo7).
+- The MCP server (`rust-anything mcp`) speaks protocol revision 2026-07-28 alongside the
+  `initialize` handshake. It answers `server/discover` with the versions it supports, and a
+  request that carries `io.modelcontextprotocol/protocolVersion` in `_meta` is served without
+  `initialize`: its result has `resultType`, the server's name in `_meta`, and `ttlMs` and
+  `cacheScope` on lists. A version it does not speak gets error `-32022` with the supported
+  versions, and a missing `_meta` field gets `-32602`. Clients that send `initialize` still
+  negotiate 2025-06-18, 2025-03-26 or 2024-11-05 as before (#1247, reported by @bbudiono).
 - Ruby: a crate bridged without `--batch` passes `gate`'s clippy check. The generated `src/lib.rs`
   imported magnus's `Object` and `method`, which only the batch classes use, so clippy with
   `-D warnings` failed on `unused imports: Object and method` in generated code the port's author
@@ -96,6 +114,19 @@
   included (`:save!` names `save!`, not `save`; `:+` and `:[]=` stay listed); before,
   `:soundex_str` also matched `soundex` as a substring, so the export was listed twice (found
   porting the `text` gem's `soundex.rb`, by @cfreyes7).
+- `app record --http` says "nothing checks what it shows" for one README `curl` line it cannot read,
+  not "what it show" (#1260 by @jakalijey).
+- Kotlin: a call of `HashMap(...)`, `HashSet(...)`, `hashMapOf(...)` or `hashSetOf(...)` is a hash
+  iteration order risk, with no import needed, and only `java.util.HashMap`/`HashSet` and
+  `kotlin.collections.HashMap`/`HashSet` imports count. Before, only an import line was read, so
+  `hashSetOf()` went unseen while `import java.util.LinkedHashMap` was reported (#1254 by @jakalijey).
+- The website's Shadow page names Kotlin with Java and says what PHP, C#, PowerShell and Swift do
+  instead of a shadow module, and the Analyze page says which languages `profile` runs and the
+  profiler to use for the others. `tests/skill.rs` checks both pages (#1267 by @jakalijey).
+- Every `app` subcommand, `spec`, `map` and the `obligations` commands say `no folder <path>` for a
+  folder that does not exist, with no operating system error after it, as `analyze` does. They
+  check through `walk::resolve_root`, so a folder that exists but cannot be read is no longer
+  called missing (#1248 by @jakalijey).
 - Java: the wrapper and shadow classes import `ArrayList`, `LinkedList`, `HashMap`, `LinkedHashMap`,
   `TreeMap`, `OptionalInt`, `OptionalLong` and `OptionalDouble` when a signature uses them. Before,
   `bridge` accepted those types and generated a wrapper `javac` refused (#1253 by @jakalijey).
@@ -160,6 +191,15 @@
 - Java and Kotlin: `ThreadLocalRandom.`, `SecureRandom(` and a full `new java.util.Random(` count
   as randomness, so `bridge` keeps a function that rolls with one of them and `analyze` lists it as
   a clock and random risk. Before, only `new Random(` and `Random.` were seen (#1339 by @jakalijey).
+- Swift: `NSHomeDirectory()`, `NSTemporaryDirectory()`, `getenv()` and
+  `FileManager.default.homeDirectoryForCurrentUser` count as reading the environment, so `bridge`
+  keeps a function that reads one in Swift and `analyze` lists it. Before, only `ProcessInfo` and
+  the current directory were seen, and the recording held this machine's folders and variables
+  (#1348 by @jakalijey).
+- C#: `Directory.GetCurrentDirectory()` and `Path.GetTempPath()` count as reading the environment,
+  as `Environment.CurrentDirectory` already did, so `bridge` keeps a function that builds a path from
+  one in C# and `analyze` lists it. Before, its recording held this machine's folders (#1347 by
+  @jakalijey).
 
 ## 5.1.1 (2026-12-02)
 

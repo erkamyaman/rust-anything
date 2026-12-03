@@ -41,7 +41,8 @@ MCP sunucusunu bunun yerine tek bir projeye elle eklemek için:
 ## Claude Code plugin'i
 
 ```text
-/plugin install rust-anything --marketplace erkamyaman/rust-anything
+/plugin marketplace add erkamyaman/rust-anything
+/plugin install rust-anything@rust-anything
 ```
 
 Plugin, MCP sunucusunu ve skill'i getirir; CLI'ın `PATH` içinde olması gerekir.

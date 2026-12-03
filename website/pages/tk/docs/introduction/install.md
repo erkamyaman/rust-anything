@@ -25,7 +25,8 @@ npm JavaScript taslamalary üçin şol bir binar faýly gurnaýar.
 macOS, Linux we Windows üçin taýýar binar faýllar her [GitHub release](https://github.com/erkamyaman/rust-anything/releases) sahypasyna goşulan. Claude Code-da ony plugin hökmünde hem gurnap bilersiňiz (MCP serwer we skill; CLI siziň `PATH` içiňizde bolmaly):
 
 ```text
-/plugin install rust-anything --marketplace erkamyaman/rust-anything
+/plugin marketplace add erkamyaman/rust-anything
+/plugin install rust-anything@rust-anything
 ```
 
 ## Çeşme kodundan

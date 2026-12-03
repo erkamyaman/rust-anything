@@ -41,7 +41,8 @@ Le skill de workflow ([`skills/rust-anything/SKILL.md`](https://github.com/erkam
 ## Plugin Claude Code
 
 ```text
-/plugin install rust-anything --marketplace erkamyaman/rust-anything
+/plugin marketplace add erkamyaman/rust-anything
+/plugin install rust-anything@rust-anything
 ```
 
 Le plugin apporte le serveur MCP et le skill ; la CLI doit être dans votre `PATH`.

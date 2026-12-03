@@ -41,7 +41,8 @@ Workflow skill ([`skills/rust-anything/SKILL.md`](https://github.com/erkamyaman/
 ## Claude Code плагини
 
 ```text
-/plugin install rust-anything --marketplace erkamyaman/rust-anything
+/plugin marketplace add erkamyaman/rust-anything
+/plugin install rust-anything@rust-anything
 ```
 
 Плагин MCP серверди жана skill'ди алып келет; CLI сиздин `PATH` ичинде болушу керек.
