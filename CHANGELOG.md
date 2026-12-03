@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `diff` no longer calls a library stale on a file system that keeps only whole seconds (a crate
+  on a Windows drive under WSL): a library dated on a whole second is compared with the sources
+  by seconds, so the `Cargo.lock` its build wrote earlier in that second is not newer (#1293 by
+  @jakalijey).
 - The Claude directory copy of the plugin (`directory/`) no longer tells Claude to add the local MCP
   server (`rust-anything mcp`, `rust-anything setup`), which the directory refuses for plugins
   that are not from a Verified organization. It uses the CLI only; the plugin in `plugin/` keeps
