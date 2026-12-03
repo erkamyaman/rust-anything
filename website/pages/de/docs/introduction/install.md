@@ -25,7 +25,8 @@ npm installiert dieselbe Binary, für JavaScript-Projekte.
 Vorkompilierte Binaries für macOS, Linux und Windows hängen an jedem [GitHub-Release](https://github.com/erkamyaman/rust-anything/releases). In Claude Code kannst du es auch als Plugin installieren (der MCP-Server und der Skill; die CLI muss in deinem `PATH` liegen):
 
 ```text
-/plugin install rust-anything --marketplace erkamyaman/rust-anything
+/plugin marketplace add erkamyaman/rust-anything
+/plugin install rust-anything@rust-anything
 ```
 
 ## Aus dem Quellcode

@@ -25,7 +25,8 @@ npm 安裝的是同一個執行檔，方便 JavaScript 專案使用。
 macOS、Linux 與 Windows 的預先建置執行檔附在每個 [GitHub release](https://github.com/erkamyaman/rust-anything/releases) 中。在 Claude Code 中也可以將它安裝為外掛（包含 MCP 伺服器與技能；CLI 必須在你的 `PATH` 上）：
 
 ```text
-/plugin install rust-anything --marketplace erkamyaman/rust-anything
+/plugin marketplace add erkamyaman/rust-anything
+/plugin install rust-anything@rust-anything
 ```
 
 ## 從原始碼安裝

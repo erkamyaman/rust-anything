@@ -179,9 +179,19 @@ fn environment(lang: Lang) -> &'static [&'static str] {
             "Environment.MachineName",
             "Environment.UserName",
             "Environment.GetFolderPath",
+            "Directory.GetCurrentDirectory(",
+            "Path.GetTempPath(",
         ],
         Lang::Powershell => &["$env:", "[environment]::", "get-location", "$pwd", "$home"],
-        Lang::Swift => &["ProcessInfo", "FileManager.default.currentDirectoryPath"],
+        Lang::Swift => &[
+            "ProcessInfo",
+            "FileManager.default.currentDirectoryPath",
+            // In full: a name after `.` is skipped, so `homeDirectoryForCurrentUser` alone never matches.
+            "FileManager.default.homeDirectoryForCurrentUser",
+            "NSHomeDirectory(",
+            "NSTemporaryDirectory(",
+            "getenv(",
+        ],
         Lang::C => &["getenv(", "getcwd("],
     }
 }
@@ -223,6 +233,12 @@ fn clock_and_random(lang: Lang) -> &'static [&'static str] {
             "Collections.shuffle(",
             // `java.util.Collections.shuffle(`: a name after `.` is skipped unless the entry starts with one.
             ".Collections.shuffle(",
+            // `Random.` and `new Random(` do not match inside a longer name or a full one.
+            "ThreadLocalRandom.",
+            "SecureRandom(",
+            ".Random(",
+            ".ThreadLocalRandom.",
+            ".SecureRandom(",
         ],
         Lang::Ruby => &[
             "Time.now",
@@ -242,6 +258,11 @@ fn clock_and_random(lang: Lang) -> &'static [&'static str] {
             "microtime(",
             "random_int(",
             "uniqid(",
+            "shuffle(",
+            "str_shuffle(",
+            "array_rand(",
+            "random_bytes(",
+            "lcg_value(",
         ],
         Lang::Csharp => &[
             "DateTime.Now",
@@ -1472,6 +1493,42 @@ mod tests {
                 Risk::ClockAndRandom,
             ),
             (
+                Lang::Java,
+                "Dice.java",
+                "class Dice { static int f() { return ThreadLocalRandom.current().nextInt(1, 7); } }",
+                Risk::ClockAndRandom,
+            ),
+            (
+                Lang::Java,
+                "Dice.java",
+                "class Dice { static int f() { return new SecureRandom().nextInt(6) + 1; } }",
+                Risk::ClockAndRandom,
+            ),
+            (
+                Lang::Java,
+                "Dice.java",
+                "class Dice { static int f() { return new java.util.Random().nextInt(6) + 1; } }",
+                Risk::ClockAndRandom,
+            ),
+            (
+                Lang::Java,
+                "Dice.java",
+                "class Dice { static int f() { return java.util.concurrent.ThreadLocalRandom.current().nextInt(1, 7); } }",
+                Risk::ClockAndRandom,
+            ),
+            (
+                Lang::Java,
+                "Dice.java",
+                "class Dice { static int f() { return new java.security.SecureRandom().nextInt(6) + 1; } }",
+                Risk::ClockAndRandom,
+            ),
+            (
+                Lang::Kotlin,
+                "Dice.kt",
+                "fun roll(): Int = ThreadLocalRandom.current().nextInt(6)\n",
+                Risk::ClockAndRandom,
+            ),
+            (
                 Lang::Go,
                 "x.go",
                 "package x\nfunc F() string { return os.Getenv(\"A\") }\n",
@@ -1556,6 +1613,48 @@ mod tests {
                 Risk::ClockAndRandom,
             ),
             (
+                Lang::Php,
+                "deck.php",
+                "<?php\nfunction f(array $a) { return $a[array_rand($a)]; }\n",
+                Risk::ClockAndRandom,
+            ),
+            (
+                Lang::Php,
+                "deck.php",
+                "<?php\nfunction f(array $a) { shuffle($a); return $a; }\n",
+                Risk::ClockAndRandom,
+            ),
+            (
+                Lang::Php,
+                "deck.php",
+                "<?php\nfunction f() { return str_shuffle('abcdef'); }\n",
+                Risk::ClockAndRandom,
+            ),
+            (
+                Lang::Php,
+                "deck.php",
+                "<?php\nfunction f() { return bin2hex(random_bytes(8)); }\n",
+                Risk::ClockAndRandom,
+            ),
+            (
+                Lang::Php,
+                "deck.php",
+                "<?php\nfunction f() { return lcg_value(); }\n",
+                Risk::ClockAndRandom,
+            ),
+            (
+                Lang::Csharp,
+                "X.cs",
+                "class X { static string F(string n) { return Path.Combine(Directory.GetCurrentDirectory(), n); } }",
+                Risk::SharedState,
+            ),
+            (
+                Lang::Csharp,
+                "X.cs",
+                "class X { static string F(string n) { return Path.Combine(Path.GetTempPath(), n); } }",
+                Risk::SharedState,
+            ),
+            (
                 Lang::Csharp,
                 "X.cs",
                 "class X { static int F() { return DateTime.Now.Year; } }",
@@ -1584,6 +1683,18 @@ mod tests {
                 "x.swift",
                 "func f() -> Date { return Date() }\n",
                 Risk::ClockAndRandom,
+            ),
+            (
+                Lang::Swift,
+                "x.swift",
+                "public func configPath(_ name: String) -> String {\n    return NSHomeDirectory() + \"/\" + name\n}\n",
+                Risk::SharedState,
+            ),
+            (
+                Lang::Swift,
+                "x.swift",
+                "public func home() -> String {\n    guard let value = getenv(\"HOME\") else { return \"\" }\n    return String(cString: value)\n}\n",
+                Risk::SharedState,
             ),
         ];
         for (lang, path, code, risk) in cases {

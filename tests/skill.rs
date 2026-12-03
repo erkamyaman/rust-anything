@@ -334,6 +334,10 @@ fn the_languages_shadow_refuses_are_named_where_the_docs_tell_you_to_run_it() {
         .lines()
         .find(|l| l.starts_with("| 4. Shadow |"))
         .expect("how-it-works.md has a Shadow row");
+    let page = std::fs::read_to_string(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("website/pages/en/docs/concepts/shadow.md"),
+    )
+    .unwrap();
     for (language, name) in [
         ("php", "PHP"),
         ("csharp", "C#"),
@@ -361,6 +365,10 @@ fn the_languages_shadow_refuses_are_named_where_the_docs_tell_you_to_run_it() {
             row.contains(name),
             "the Shadow row does not name {name}: {row}"
         );
+        assert!(
+            page.contains(name),
+            "website/pages/en/docs/concepts/shadow.md does not name {name}"
+        );
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -377,6 +385,19 @@ fn the_skill_names_every_language_profile_refuses() {
         .and_then(|rest| rest.split("\n\n").next())
         .expect("SKILL.md describes what profile runs");
     let words: Vec<&str> = paragraph
+        .split_whitespace()
+        .map(|w| w.trim_matches(|c| ",.;:()`".contains(c)))
+        .collect();
+    let page = std::fs::read_to_string(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("website/pages/en/docs/concepts/analyze.md"),
+    )
+    .unwrap();
+    let section = page
+        .split("`profile` runs a real workload")
+        .nth(1)
+        .and_then(|rest| rest.split("\n\n").next())
+        .expect("analyze.md describes what profile runs");
+    let page_words: Vec<&str> = section
         .split_whitespace()
         .map(|w| w.trim_matches(|c| ",.;:()`".contains(c)))
         .collect();
@@ -400,6 +421,11 @@ fn the_skill_names_every_language_profile_refuses() {
         assert!(
             words.contains(&lang.name()),
             "the skill's profile paragraph does not name {}: {paragraph}",
+            lang.name()
+        );
+        assert!(
+            page_words.contains(&lang.name()),
+            "the profile paragraph of website/pages/en/docs/concepts/analyze.md does not name {}: {section}",
             lang.name()
         );
     }
