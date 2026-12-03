@@ -146,6 +146,9 @@ impl PortMap {
 }
 
 pub fn map(root: &Path, extra: &[PathBuf]) -> Result<PortMap> {
+    // `no folder <root>` for a missing folder, as `analyze` says it. The paths in the map keep
+    // `std::fs::canonicalize`'s form, as the `--crates` folders below do.
+    crate::walk::resolve_root(root)?;
     let root =
         std::fs::canonicalize(root).with_context(|| format!("mapping {}", root.display()))?;
     // A file is not a repository: `analyze` says so, and a map over a file used to come out empty

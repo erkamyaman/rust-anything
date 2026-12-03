@@ -163,6 +163,17 @@ fn join(dir: &str, rest: &str) -> String {
 
 // ---- risks and imports -----------------------------------------------------------------------
 
+/// Imports of the hash collections, matched whole: `LinkedHashMap` keeps insertion order.
+const HASH_IMPORTS: [&str; 4] = [
+    "java.util.HashMap",
+    "java.util.HashSet",
+    "kotlin.collections.HashMap",
+    "kotlin.collections.HashSet",
+];
+
+/// Calls that build a collection iterated in hash order.
+const HASH_BUILDERS: [&str; 4] = ["HashMap", "HashSet", "hashMapOf", "hashSetOf"];
+
 pub fn scan(source: &str) -> FileFacts {
     let mut facts = FileFacts {
         loc: syntax::loc(source, crate::lang::Lang::Kotlin),
@@ -194,7 +205,13 @@ pub fn scan(source: &str) -> FileFacts {
                 s if s.starts_with("java.util.regex") || s.starts_with("kotlin.text.Regex") => {
                     add(&mut facts, Risk::RegexSyntax, node)
                 }
-                s if s.contains("HashMap") || s.contains("HashSet") => {
+                s if HASH_IMPORTS.contains(
+                    &s.split_whitespace()
+                        .next()
+                        .unwrap_or("")
+                        .trim_end_matches(';'),
+                ) =>
+                {
                     add(&mut facts, Risk::UnorderedIteration, node)
                 }
                 _ => {}
@@ -253,6 +270,21 @@ pub fn scan(source: &str) -> FileFacts {
                 let call: String = text(head, source).split_whitespace().collect();
                 if super::is_singleton_call(&call) {
                     add(&mut facts, Risk::AppState, node);
+                }
+                // `hashSetOf<String>()`, `HashMap()`, `java.util.HashSet(xs)`: Kotlin has them
+                // without an import, so the call is what to look for. A callee with a call in it
+                // (`hashSetOf<Int>().toList`) is another call on the result, counted once already.
+                let name = if call.contains('(') {
+                    ""
+                } else {
+                    call.split('<').next().unwrap_or("")
+                };
+                let short = name
+                    .strip_prefix("java.util.")
+                    .or_else(|| name.strip_prefix("kotlin.collections."))
+                    .unwrap_or(name);
+                if HASH_BUILDERS.contains(&short) {
+                    add(&mut facts, Risk::UnorderedIteration, node);
                 }
             }
             if callee.contains("Regex(") {
@@ -1488,6 +1520,40 @@ mod tests {
         assert!(facts.risks.contains_key(&Risk::DivisionSemantics));
         assert_eq!(facts.imports.len(), 1, "{:?}", facts.imports);
         assert_eq!(facts.parse_errors, 0);
+    }
+
+    #[test]
+    fn hash_order_comes_from_hash_collections_only() {
+        let unordered = |src: &str| scan(src).risks.contains_key(&Risk::UnorderedIteration);
+        let hashed = "package demo\n\nfun uniqueTags(tags: List<String>): List<String> {\n    val seen = hashSetOf<String>()\n    for (t in tags) seen.add(t.lowercase())\n    return seen.toList()\n}\n";
+        assert!(unordered(hashed), "hashSetOf needs no import");
+        let linked = "package demo\n\nimport java.util.LinkedHashMap\n\nfun firstSeen(tags: List<String>): List<String> {\n    val seen = LinkedHashMap<String, Int>()\n    for (t in tags) seen.putIfAbsent(t, 1)\n    return seen.keys.toList()\n}\n";
+        assert!(!unordered(linked), "LinkedHashMap keeps insertion order");
+        for call in [
+            "HashMap<String, Int>()",
+            "HashSet<Int>()",
+            "hashMapOf(\"a\" to 1)",
+            "java.util.HashSet<Int>()",
+        ] {
+            assert!(unordered(&format!("fun f() = {call}\n")), "{call}");
+        }
+        for call in [
+            "mutableMapOf(\"a\" to 1)",
+            "mutableSetOf(1)",
+            "LinkedHashSet<Int>()",
+        ] {
+            assert!(!unordered(&format!("fun f() = {call}\n")), "{call}");
+        }
+        assert!(unordered("import java.util.HashMap\n"));
+        assert!(unordered("import java.util.HashMap;\n"));
+        let chained = scan("fun f() = hashSetOf<Int>().toList()\n");
+        assert_eq!(
+            chained.risks.get(&Risk::UnorderedIteration).map(Vec::len),
+            Some(1),
+            "one construction, one risk: {:?}",
+            chained.risks
+        );
+        assert!(!unordered("import java.util.LinkedHashSet\n"));
     }
 
     #[test]

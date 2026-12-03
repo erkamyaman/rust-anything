@@ -25,17 +25,19 @@ pub(crate) fn manual_switch_advice(crate_dir: &Path, manifest: &Manifest) -> Opt
     let advice = match manifest.language {
         Lang::Php => format!(
             "PHP cannot redefine a function once the original is loaded, so there is no shadow \
-             module for PHP yet; once `diff` passes, require {} in place of the original files",
+             module for PHP yet; once `diff` passes, require {} in place of the original files{}",
             crate_dir
                 .join(crate::codegen_php::wrapper_path(manifest))
-                .display()
+                .display(),
+            kept_first(manifest)
         ),
         Lang::Swift => format!(
             "Swift binds calls when it compiles, so there is no shadow module for Swift yet; once \
-             `diff` passes, compile {} into the target in place of the original file",
+             `diff` passes, compile {} into the target in place of the original file{}",
             crate_dir
                 .join(crate::codegen_swift::wrapper_path(manifest))
-                .display()
+                .display(),
+            kept_first(manifest)
         ),
         Lang::Csharp => format!(
             "C# binds calls when it compiles, so there is no shadow module for C# yet; once `diff` \
@@ -410,6 +412,14 @@ pub fn shadow(crate_dir: &Path, out: Option<&Path>) -> Result<ShadowOutcome> {
 
 /// Makes the shadow honor the unit's kill switch, `RUST_ANYTHING_UNIT_<NAME>=original`, before
 /// `RUST_ANYTHING_MODE`: the original package can send one unit back on its own.
+/// What a refusal adds when the wrapper it points to leaves out functions that stay in the
+/// original file (issue #1198); empty when none stay.
+fn kept_first(manifest: &Manifest) -> String {
+    crate::bridge::kept_cut_over(&manifest.js_only, manifest.language.name(), None)
+        .map(|note| format!("; {note}"))
+        .unwrap_or_default()
+}
+
 fn with_kill_switch(text: &str, crate_name: &str) -> String {
     let switch = crate::front_door::kill_switch(crate_name);
     text.replacen(
@@ -738,6 +748,33 @@ mod tests {
         })
         .unwrap();
         (root, crate_dir)
+    }
+
+    #[test]
+    fn the_php_refusal_names_what_stays_in_php() {
+        // Issue #1198: requiring the wrapper in place of the original drops what stayed there.
+        let source = "<?php\nfunction slugify(string $s): string { return strtolower($s); }\n\
+                      function total(int ...$xs): int { return array_sum($xs); }\n";
+        let (root, crate_dir) = bridged("php-kept", "text.php", source);
+        let refused = super::shadow(&crate_dir, None).unwrap_err().to_string();
+        assert!(refused.contains("no shadow module for PHP"), "{refused}");
+        assert!(
+            refused.contains(
+                "in place of the original files; `total` stays in PHP: move it out of `text.php` \
+                 into a file you keep first"
+            ),
+            "{refused}"
+        );
+        let _ = std::fs::remove_dir_all(root);
+
+        let source = "<?php\nfunction slugify(string $s): string { return strtolower($s); }\n";
+        let (root, crate_dir) = bridged("php-none-kept", "text.php", source);
+        let refused = super::shadow(&crate_dir, None).unwrap_err().to_string();
+        assert!(
+            refused.ends_with("in place of the original files"),
+            "{refused}"
+        );
+        let _ = std::fs::remove_dir_all(root);
     }
 
     fn python() -> Option<&'static str> {

@@ -1,6 +1,8 @@
 //! `disable`, `report` and `shadow` on a crate folder that does not exist name the folder and
 //! say to run `bridge` first, like the commands that read the manifest straight away.
 
+mod common;
+
 use std::path::PathBuf;
 
 use rust_anything::{card, enable, harness, shadow};
@@ -140,4 +142,24 @@ fn bench_on_missing_resolve_from_names_the_folder() {
         msg.contains(&format!("resolving {}", resolve_dir.display())),
         "{msg}"
     );
+}
+
+#[test]
+fn app_spec_map_and_obligations_name_a_missing_folder_once() {
+    // The words `analyze` uses (#948): `no folder <path>`, with no operating system error after.
+    let dir = missing("no-folder");
+    let path = dir.display().to_string();
+    for args in [
+        vec!["app", "replay", &path],
+        vec!["app", "lift", &path],
+        vec!["spec", "check", &path],
+        vec!["map", &path],
+        vec!["obligations", &path],
+        vec!["obligations", "--check", &path],
+    ] {
+        let out = common::cli().args(&args).output().unwrap();
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(err.trim(), format!("error: no folder {path}"), "{args:?}");
+    }
 }

@@ -16,7 +16,6 @@ use crate::app::{self, Config, Failure, Normalizers, Problem};
 use crate::effects::EffectsConfig;
 use crate::http::{self, Launch, Req, Resp, Server};
 use crate::mismatch::{At, Group, text_at};
-use crate::walk::Canonical;
 
 pub const SHADOW_DIR: &str = "shadow";
 pub const MISMATCHES_FILE: &str = "mismatches.jsonl";
@@ -156,10 +155,7 @@ fn upstream_addr(text: &str) -> Result<SocketAddr> {
 pub fn shadow(opts: &ShadowOptions) -> Result<ShadowOutcome> {
     app::check_timeout(opts.timeout_secs)?;
     ensure!(opts.requests != Some(0), "--requests must be at least 1");
-    let repo = opts
-        .repo
-        .canonical()
-        .with_context(|| format!("no folder {}", opts.repo.display()))?;
+    let repo = crate::walk::resolve_root(opts.repo)?;
     let dir = app::cases_dir(&repo);
     let Some(config) = Config::load(&repo)? else {
         bail!(
