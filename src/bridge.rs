@@ -2647,6 +2647,11 @@ fn bridge_c(
     for j in kept {
         notes.push(format!("`{}` stays in C: {}.", j.name, j.reason));
     }
+    // Issue #1198: the library has the bridged functions only, and the C objects it replaces
+    // also hold what stays.
+    if let Some(note) = kept_cut_over(kept, "C", Some("link the Rust library")) {
+        notes.push(format!("{note}."));
+    }
     Ok(Outcome {
         crate_dir: crate_dir.to_path_buf(),
         kind: Kind::CAbi,
@@ -2654,6 +2659,65 @@ fn bridge_c(
         exports: manifest.exports.iter().map(|f| f.name.clone()).collect(),
         notes,
     })
+}
+
+/// `a`, `b` and `c`: each item once, in backticks, in the order given.
+fn backticked(items: impl Iterator<Item = impl AsRef<str>>) -> (String, usize) {
+    let mut seen: Vec<String> = Vec::new();
+    for item in items {
+        let item = format!("`{}`", item.as_ref());
+        if !seen.contains(&item) {
+            seen.push(item);
+        }
+    }
+    let text = match seen.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+        _ => seen.concat(),
+    };
+    (text, seen.len())
+}
+
+/// What to do about the functions that stay in the original language where the generated wrapper
+/// (PHP, Swift) or library (C) takes the place of the original file: it defines the bridged
+/// functions only, so what stays has to move out of that file first, or it is gone from the app
+/// (issue #1198). `step` is what the user does next ("require `php/x.php`"); without one the
+/// sentence ends in "first". Nothing kept gives `None`.
+pub fn kept_cut_over(kept: &[JsOnly], original: &str, step: Option<&str>) -> Option<String> {
+    if kept.is_empty() {
+        return None;
+    }
+    let (names, count) = backticked(kept.iter().map(|j| &j.name));
+    let (files, file_count) = backticked(kept.iter().map(|j| &j.file));
+    let (stays, it) = if count == 1 {
+        ("stays", "it")
+    } else {
+        ("stay", "them")
+    };
+    let (a_file, place) = if file_count == 1 {
+        ("a file", "its place")
+    } else {
+        ("files", "their place")
+    };
+    let end = match step {
+        Some(step) => format!("before you {step} in {place}"),
+        None => "first".into(),
+    };
+    Some(format!(
+        "{names} {stays} in {original}: move {it} out of {files} into {a_file} you keep {end}"
+    ))
+}
+
+/// The line a PHP or Swift wrapper's header gets for [`kept_cut_over`]: the names that stay in
+/// the original, so it is visible in the file that replaces it. Empty when nothing stays.
+pub fn kept_header(kept: &[JsOnly], original: &str) -> String {
+    if kept.is_empty() {
+        return String::new();
+    }
+    let (names, _) = backticked(kept.iter().map(|j| &j.name));
+    format!(
+        "// Kept in {original} and not defined here: {names}. Move what is kept out of the original \
+         before this file replaces it.\n"
+    )
 }
 
 fn readme(m: &Manifest) -> String {
@@ -2706,10 +2770,20 @@ fn readme(m: &Manifest) -> String {
         Lang::Php | Lang::Csharp | Lang::Powershell | Lang::Swift => String::new(),
         _ => "rust-anything shadow .   # run both in the app, log mismatches\n".into(),
     };
+    // Issue #1198: the wrapper replaces the original file, so what stays there has to move first.
+    let kept_step = |step: &str| -> String {
+        kept_cut_over(&m.js_only, original, Some(step))
+            .map(|note| format!("{note}.\n"))
+            .unwrap_or_default()
+    };
     let switch = match m.language {
         Lang::Php => format!(
-            "\nPHP has no shadow module: once `diff` passes, require `{}` in place of the original files.\n",
-            crate::codegen_php::wrapper_path(m)
+            "\nPHP has no shadow module: once `diff` passes, require `{}` in place of the original files.\n{}",
+            crate::codegen_php::wrapper_path(m),
+            kept_step(&format!(
+                "require `{}`",
+                crate::codegen_php::wrapper_path(m)
+            ))
         ),
         Lang::Powershell => format!(
             "\nPowerShell has no shadow module: once `diff` passes, `rust-anything enable .` \
@@ -2727,8 +2801,12 @@ fn readme(m: &Manifest) -> String {
             "\nSwift has no shadow module: once `diff` passes, compile `{}` into the target in place \
              of the original file, with `swift/` on the import path (`-I swift`) and the built \
              library on the link path (`-L swift`). A Rust panic stops the program, as a Swift \
-             trap does.\n",
-            crate::codegen_swift::wrapper_path(m)
+             trap does.\n{}",
+            crate::codegen_swift::wrapper_path(m),
+            kept_step(&format!(
+                "compile `{}`",
+                crate::codegen_swift::wrapper_path(m)
+            ))
         ),
         _ => String::new(),
     };
@@ -3515,6 +3593,64 @@ mod tests {
         assert!(!cs.contains("rust-anything shadow") && cs.contains("C# has no shadow module"));
         let php = readme(&manifest("php", "ffi"));
         assert!(!php.contains("rust-anything shadow") && php.contains("PHP has no shadow module"));
+    }
+
+    #[test]
+    fn the_cut_over_line_names_what_stays_in_the_original() {
+        // Issue #1198: the wrapper replaces the original file, so a function kept there goes with it.
+        let manifest = |language: &str, unit: &str, kept: &[(&str, &str)]| -> Manifest {
+            let js_only: Vec<String> = kept
+                .iter()
+                .map(|(name, file)| {
+                    format!(
+                        r#"{{"name": "{name}", "file": "{file}", "line": 3, "reason": "variadic"}}"#
+                    )
+                })
+                .collect();
+            serde_json::from_str(&format!(
+                r#"{{"schema": "rust-anything/bridge@1", "root": ".", "unit": "{unit}", "language": "{language}", "kind": "ffi", "crate_name": "text-rs", "exports": [], "js_only": [{}]}}"#,
+                js_only.join(", ")
+            ))
+            .unwrap()
+        };
+        let php = readme(&manifest(
+            "php",
+            "src/text.php",
+            &[("total", "src/text.php")],
+        ));
+        assert!(
+            php.contains(
+                "`total` stays in PHP: move it out of `src/text.php` into a file you keep before \
+                 you require `php/text_rs.php` in its place.\n"
+            ),
+            "{php}"
+        );
+        let swift = readme(&manifest(
+            "swift",
+            "Sources/Text",
+            &[
+                ("total", "Sources/Text/Calc.swift"),
+                ("mean", "Sources/Text/Calc.swift"),
+                ("join", "Sources/Text/Words.swift"),
+            ],
+        ));
+        assert!(
+            swift.contains(
+                "`total`, `mean` and `join` stay in Swift: move them out of \
+                 `Sources/Text/Calc.swift` and `Sources/Text/Words.swift` into files you keep \
+                 before you compile `swift/TextRs.swift` in their place.\n"
+            ),
+            "{swift}"
+        );
+        // Nothing kept: the line is as it was.
+        for (language, unit) in [("php", "src/text.php"), ("swift", "Sources/Text")] {
+            let plain = readme(&manifest(language, unit, &[]));
+            assert!(plain.contains("has no shadow module"), "{plain}");
+            assert!(!plain.contains("move"), "{plain}");
+        }
+        // A language with a shadow module re-exports what stays, so it gets no such line.
+        let ts = readme(&manifest("ts", "src/text.ts", &[("total", "src/text.ts")]));
+        assert!(ts.contains("## Kept in TS") && !ts.contains("move"), "{ts}");
     }
 
     fn local_type(name: &str, text: &str) -> LocalType {

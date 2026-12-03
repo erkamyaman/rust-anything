@@ -2,6 +2,38 @@
 
 ## Unreleased
 
+- Picking at random from a collection counts as randomness: Swift `.shuffled()` and
+  `.randomElement()` (the entries never matched, since a name after `.` is skipped), Ruby `.shuffle`
+  and `.sample`, and Java and Kotlin `.shuffled()`, `.random()` and `Collections.shuffle(`. Before,
+  such a function was bridged with one recorded case the port could never match again (#1257 by
+  @jakalijey).
+- The website home page lists Swift: in the language grid (Tested), the hero animation's "also"
+  line, the page description and the languages without batches, and the stat says 11 languages
+  (#1265 by @jakalijey).
+- `map --help` and `docs/how-it-works.md` say that `map --check` also exits 1 when a recording
+  cannot be trusted (fingerprint missing, cases edited, removed or dropped), not only when an
+  original changed (#1252 by @jakalijey).
+- `fuzz` ends its list of mismatches with `- ... and N more` when more cases failed than it shows,
+  as `app replay` does. Before, the first 20 read as all of them (#1261 by @jakalijey).
+- Go: a `range` is a hash iteration order risk only over a map literal, a `maps.` call or a name
+  declared as a map. Before, any operand with `map` in its text counted, so ranging over a slice
+  named `bitmap`, `roadmap` or `mapping` was reported as a high-severity risk (#1255 by @jakalijey).
+- C#: `DateTimeOffset.Now` and `DateTimeOffset.UtcNow` count as reading the clock, as `DateTime.Now`
+  does. Before, a function that read the clock through `DateTimeOffset` was bridged as pure, and its
+  one recorded case was one moment that `diff` never matched again (#1256 by @jakalijey).
+- `package` takes `-o` for `--out`, as `analyze` and `bridge` do. Before, `package -o dir` was
+  refused as an unknown argument (#1249 by @jakalijey).
+- PHP, Swift and C: when a unit has functions that stay in the original language (a variadic one,
+  one with a pointer parameter, one named with `--keep`), the cut-over advice names them and says
+  to move them out of the original file first: in the crate's README and the wrapper's header for
+  PHP and Swift, in the `shadow` refusal, and in what `bridge` prints for C. Before, the advice
+  was to load the wrapper (or link the library) in place of the original, which also removed the
+  kept functions from the app: PHP failed with `Call to undefined function`, Swift did not compile
+  and C did not link (#1198, #1240 by @boracomet).
+- On Linux, checking whether a port is free no longer opens a listener. While another thread was
+  starting a process, such a listener could stay open after the check, so the server then started
+  on that port failed with `Address already in use`, or a client got `Connection reset by peer`
+  (#1239).
 - `analyze` no longer reports "Hash iteration order" for a Python set that is tested where it
   is written (`c in {'a', 'b'}`, `c not in set(x)`): no code can see its order. A set held by a
   name is reported as before (#1235).
@@ -48,6 +80,11 @@
   lists and maps (Kotlin and Android use the same driver). An exception message and a map key
   stay text, with a lone surrogate replaced by U+FFFD. A recording made before this change still
   holds the old escapes: record it again (#1291).
+- `app record` on a server refuses a case whose body the two runs share nothing of, and names
+  it. Another program can take the port after the check and before the server listens, so one
+  run talks to it; the two answers then differed everywhere and the case was saved as `[..]`,
+  which accepts any one-line body. A body that is random by design records with
+  `--normalize name=regex` for the part that changes (#1268, reported by @AyhamJo7).
 - Ruby: a crate bridged without `--batch` passes `gate`'s clippy check. The generated `src/lib.rs`
   imported magnus's `Object` and `method`, which only the batch classes use, so clippy with
   `-D warnings` failed on `unused imports: Object and method` in generated code the port's author
