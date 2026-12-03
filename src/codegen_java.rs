@@ -782,6 +782,14 @@ fn imports_of(m: &Manifest) -> String {
                 "NavigableSet",
                 "TreeSet",
                 "LinkedHashSet",
+                "ArrayList",
+                "LinkedList",
+                "HashMap",
+                "LinkedHashMap",
+                "TreeMap",
+                "OptionalInt",
+                "OptionalLong",
+                "OptionalDouble",
             ] {
                 if t.split(|c: char| !c.is_alphanumeric()).any(|w| w == name)
                     && !names.contains(&name)
@@ -2628,6 +2636,58 @@ public class Sets {
                 "missing {imp} in:\n{wrapper_src}"
             );
         }
+    }
+
+    #[test]
+    fn concrete_collections_and_primitive_optionals_are_imported_in_the_wrapper() {
+        let src = "package demo;\nimport java.util.*;\npublic class Stats {\n    public static int total(ArrayList<Integer> xs) { int s = 0; for (int x : xs) s += x; return s; }\n    public static int width(TreeMap<String, Integer> m) { return m.size(); }\n    public static OptionalInt first(List<Integer> xs) { return xs.isEmpty() ? OptionalInt.empty() : OptionalInt.of(xs.get(0)); }\n}\n";
+        let exports = crate::lang::java::exports("demo/Stats.java", src);
+        assert!(exports.iter().all(|f| f.blocker.is_none()), "{exports:?}");
+        let manifest = Manifest {
+            schema: String::new(),
+            root: std::path::PathBuf::new(),
+            root_written: None,
+            unit: "demo/Stats.java".into(),
+            language: crate::lang::Lang::Java,
+            kind: crate::bridge::Kind::Ffi,
+            crate_name: "stats-rs".into(),
+            exports,
+            classes: vec![],
+            js_only: vec![],
+            batches: vec![],
+            allocator: Default::default(),
+            float_tolerance: None,
+            ignore_key_order: false,
+            messages: false,
+            end_state: None,
+        };
+        let imports = imports_of(&manifest);
+        assert_eq!(
+            imports,
+            "import java.util.ArrayList;\nimport java.util.List;\nimport java.util.OptionalInt;\nimport java.util.TreeMap;\n\n"
+        );
+        let mut api = crate::codegen::parse_port(&crate::codegen::port_rs(&manifest));
+        crate::bridge::match_export_names(&manifest, &mut api);
+        let wrappers = wrappers(&manifest, &api);
+        for imp in [
+            "import java.util.ArrayList;",
+            "import java.util.TreeMap;",
+            "import java.util.OptionalInt;",
+        ] {
+            assert!(
+                wrappers[0].1.contains(imp),
+                "missing {imp} in:\n{}",
+                wrappers[0].1
+            );
+        }
+
+        // `List` alone imports `List` only.
+        let mut only_list = manifest.clone();
+        only_list.exports.retain(|f| f.name == "first");
+        for f in &mut only_list.exports {
+            f.native_return = Some("int".into());
+        }
+        assert_eq!(imports_of(&only_list), "import java.util.List;\n\n");
     }
 
     #[test]
