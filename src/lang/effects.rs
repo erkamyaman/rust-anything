@@ -601,11 +601,27 @@ fn find_all<'a>(hay: &'a str, needle: &'a str) -> impl Iterator<Item = usize> + 
         let before = hay[..i].chars().next_back();
         let first = needle.chars().next().unwrap_or(' ');
         // `pprint(` is not `print(`, `x.print(` is not a global print.
-        let continues = before.is_some_and(|c| (is_ident(first) && is_ident(c)) || c == '.');
+        let continues = before.is_some_and(|c| (is_ident(first) && is_ident(c)) || c == '.')
+            && !after_system_namespace(&hay[..i]);
         let rest = &hay[i + needle.len()..];
         let longer = (method || now) && rest.starts_with(is_ident);
         let fixed = now && passes_arguments(rest);
         ((!continues || needle.starts_with('$')) && !longer && !fixed).then_some(i)
+    })
+}
+
+/// Whether `before` ends with a .NET `System` namespace written in full (`System.`,
+/// `System.IO.`, `global::System.`): `System.DateTime.Now` is `DateTime.Now`, while `x.Now` and
+/// `obj.Random` after any other name are members of something else.
+fn after_system_namespace(before: &str) -> bool {
+    ["System.IO.", "System."].iter().any(|ns| {
+        before.strip_suffix(ns).is_some_and(|head| {
+            head.strip_suffix("global::").is_some()
+                || !head
+                    .chars()
+                    .next_back()
+                    .is_some_and(|c| is_ident(c) || c == '.' || c == ':')
+        })
     })
 }
 
@@ -1423,6 +1439,21 @@ mod tests {
         }
         // The clock matters when nothing is passed: one recorded case is one moment.
         assert!(reason(Lang::Python, &[], "def f():\n    return time.time()").is_some());
+        assert!(
+            reason(
+                Lang::Csharp,
+                &[],
+                "public static long Ticks() => global::System.DateTime.UtcNow.Ticks;"
+            )
+            .is_some()
+        );
+        // A member of something else that is not the `System` namespace is not the clock.
+        for code in [
+            "public static long Ticks() => clock.DateTime.Now.Ticks;",
+            "public static long Ticks() => MySystem.DateTime.Now.Ticks;",
+        ] {
+            assert_eq!(reason(Lang::Csharp, &[], code), None, "{code}");
+        }
         assert_eq!(
             reason(
                 Lang::Python,
@@ -1454,6 +1485,30 @@ mod tests {
     fn scans_list_environment_clock_and_hash_order_in_every_spelling() {
         use crate::risks::Risk;
         let cases: &[(Lang, &str, &str, Risk)] = &[
+            (
+                Lang::Csharp,
+                "Stamp.cs",
+                "namespace A;\npublic static class S {\n    public static long Full() => System.DateTime.Now.Ticks;\n}\n",
+                Risk::ClockAndRandom,
+            ),
+            (
+                Lang::Csharp,
+                "Stamp.cs",
+                "namespace A;\npublic static class S {\n    public static string Home(string n) => System.Environment.GetEnvironmentVariable(\"HOME\") + n;\n}\n",
+                Risk::SharedState,
+            ),
+            (
+                Lang::Csharp,
+                "Stamp.cs",
+                "namespace A;\npublic static class S {\n    public static string Here(string n) => System.IO.Directory.GetCurrentDirectory() + n;\n}\n",
+                Risk::SharedState,
+            ),
+            (
+                Lang::Csharp,
+                "Stamp.cs",
+                "namespace A;\npublic static class S {\n    public static string Tmp(string n) => global::System.IO.Path.GetTempPath() + n;\n}\n",
+                Risk::SharedState,
+            ),
             (
                 Lang::Swift,
                 "Deck.swift",

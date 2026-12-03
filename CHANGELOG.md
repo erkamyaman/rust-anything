@@ -221,6 +221,10 @@
   (#1337 by @jakalijey).
   from one JVM start to the next. `List.of`, `Collectors.toList`, and a `toMap` or `groupingBy`
   given a `TreeMap` or `LinkedHashMap` supplier are not (#1343 by @jakalijey).
+- C#: a clock or environment call written with its `System` namespace in full
+  (`System.DateTime.Now`, `System.Environment.GetEnvironmentVariable`,
+  `System.IO.Directory.GetCurrentDirectory()`, `global::System.IO.Path.GetTempPath()`) is found
+  like the short spelling, in `analyze` and `bridge` (#1373 by @jakalijey).
 
 ## 5.1.1 (2026-12-02)
 
