@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `app record --timeout` help and the MCP `app_record` tool say the timeout is saved with the cases
+  and kept by a later record, 30 seconds unless it was changed, instead of "default 30" (#1251 by
+  @jakalijey).
 - The Claude directory copy of the plugin (`directory/`) no longer tells Claude to add the local MCP
   server (`rust-anything mcp`, `rust-anything setup`), which the directory refuses for plugins
   that are not from a Verified organization. It uses the CLI only; the plugin in `plugin/` keeps
