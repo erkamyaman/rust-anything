@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The website's Coverage and Gate pages say `record` measures lines for Python too, and that gate's
+  `coverage` check fails for an export with no recorded case unless it is waived; the line count
+  stays information only (#1263 by @jakalijey).
 - The Claude directory copy of the plugin (`directory/`) no longer tells Claude to add the local MCP
   server (`rust-anything mcp`, `rust-anything setup`), which the directory refuses for plugins
   that are not from a Verified organization. It uses the CLI only; the plugin in `plugin/` keeps
