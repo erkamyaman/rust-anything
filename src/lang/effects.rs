@@ -541,14 +541,17 @@ fn is_ident(c: char) -> bool {
     c.is_alphanumeric() || c == '_' || c == '$'
 }
 
-/// Positions of `needle` in `hay` that do not continue a longer name before them.
+/// Positions of `needle` in `hay` that do not continue a longer name before them, nor, for a
+/// method name such as `.sample`, after them (`.sample_rate`, `.samples`).
 fn find_all<'a>(hay: &'a str, needle: &'a str) -> impl Iterator<Item = usize> + 'a {
+    let method = needle.starts_with('.') && needle.chars().next_back().is_some_and(is_ident);
     hay.match_indices(needle).filter_map(move |(i, _)| {
         let before = hay[..i].chars().next_back();
         let first = needle.chars().next().unwrap_or(' ');
         // `pprint(` is not `print(`, `x.print(` is not a global print.
         let continues = before.is_some_and(|c| (is_ident(first) && is_ident(c)) || c == '.');
-        (!continues || needle.starts_with('$')).then_some(i)
+        let longer = method && hay[i + needle.len()..].starts_with(is_ident);
+        ((!continues || needle.starts_with('$')) && !longer).then_some(i)
     })
 }
 
@@ -1547,6 +1550,30 @@ mod tests {
         // An instance variable is a class's own state, not a risk of the file.
         let facts = crate::lang::scan(Lang::Ruby, "x.rb", "class A\n  def f\n    @x\n  end\nend\n");
         assert!(!facts.risks.contains_key(&Risk::SharedState));
+        for code in [
+            "module A\n  def self.rate\n    Audio.sample_rate\n  end\nend\n",
+            "module A\n  def self.n\n    DATA.samples.size\n  end\nend\n",
+        ] {
+            let facts = crate::lang::scan(Lang::Ruby, "x.rb", code);
+            assert!(
+                !facts.risks.contains_key(&Risk::ClockAndRandom),
+                "{code}: {:?}",
+                facts.risks
+            );
+        }
+        let facts = crate::lang::scan(
+            Lang::Ruby,
+            "x.rb",
+            "module A\n  def self.f\n    SUITS.dup.shuffle!\n  end\nend\n",
+        );
+        assert!(facts.risks.contains_key(&Risk::ClockAndRandom));
+        assert!(reason(Lang::Ruby, &[], "def self.rate\n  Audio.sample_rate\nend\n").is_none());
+        let facts = crate::lang::scan(
+            Lang::Swift,
+            "x.swift",
+            "func f() -> String? { return [\"a\", \"b\"].randomElement() }\n",
+        );
+        assert!(facts.risks.contains_key(&Risk::ClockAndRandom));
     }
 
     #[test]
