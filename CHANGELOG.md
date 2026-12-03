@@ -224,6 +224,9 @@
 - `new` ends with a `spec approve` command that names the app's folder, quoted when it needs to
   be, and with the paths of `spec/SPEC.md` and `spec/cases` in that folder, so the printed command
   works from where `new` was run (#1358 by @jakalijey).
+- PowerShell: a parameter typed `[decimal]`, `[uint64]` or `[ulong]` keeps its function in
+  PowerShell, with the reasons C# gives for the same types, instead of bridging it as `f64` or
+  `i64`. `[uint32]`, `[double]` and `[single]` bridge as before (#1341 by @jakalijey).
 
 ## 5.1.1 (2026-12-02)
 
