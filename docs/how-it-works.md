@@ -610,7 +610,8 @@ ports it, the functions in Rust and kept in the original, the cases and the last
 whole app's glue (Rust only, or still handing cases to the original), the units not ported yet,
 and every port whose original changed since it was recorded. `map --write` saves it as
 `rust/PORT_MAP.md`; committed, it shows each upstream change as a diff. `map --check` exits 1
-while any recording is stale, for CI.
+while any recording is stale, for CI: when an original changed since it was recorded, or when a
+recording cannot be trusted (fingerprint missing, cases edited, removed or dropped).
 
 After an upstream change: pull it, run `map`, and for each port marked **changed** run `record`
 again, then `diff`. The new mismatches are exactly what changed upstream; port those.

@@ -574,7 +574,8 @@ enum Cmd {
         /// Write the map to rust/PORT_MAP.md in the repository instead of printing it.
         #[arg(long, conflicts_with = "json")]
         write: bool,
-        /// Exit 1 when the original changed since any port was recorded.
+        /// Exit 1 when the original changed since any port was recorded, or when a recording
+        /// cannot be trusted (fingerprint missing, cases edited, removed or dropped).
         #[arg(long)]
         check: bool,
         /// Print the machine-readable report as JSON.

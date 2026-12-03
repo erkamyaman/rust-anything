@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `map --help` and `docs/how-it-works.md` say that `map --check` also exits 1 when a recording
+  cannot be trusted (fingerprint missing, cases edited, removed or dropped), not only when an
+  original changed (#1252 by @jakalijey).
 - The Claude directory copy of the plugin (`directory/`) no longer tells Claude to add the local MCP
   server (`rust-anything mcp`, `rust-anything setup`), which the directory refuses for plugins
   that are not from a Verified organization. It uses the CLI only; the plugin in `plugin/` keeps
