@@ -76,6 +76,11 @@ const LANGS: Lang[] = [
     file: 'Words.psm1',
     bridge: 'P/Invoke',
   },
+  {
+    name: 'Swift',
+    file: 'Words.swift',
+    bridge: 'C ABI',
+  },
 ]
 
 const SHOWN = [0, 2, 3, 5]
