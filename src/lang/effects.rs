@@ -221,6 +221,8 @@ fn clock_and_random(lang: Lang) -> &'static [&'static str] {
             ".shuffled(",
             ".random(",
             "Collections.shuffle(",
+            // `java.util.Collections.shuffle(`: a name after `.` is skipped unless the entry starts with one.
+            ".Collections.shuffle(",
         ],
         Lang::Ruby => &[
             "Time.now",
@@ -1427,6 +1429,12 @@ mod tests {
                 Lang::Java,
                 "Deck.java",
                 "class Deck { static void f(java.util.List<String> xs) { Collections.shuffle(xs); } }",
+                Risk::ClockAndRandom,
+            ),
+            (
+                Lang::Java,
+                "Deck.java",
+                "class Deck { static java.util.List<String> f() { java.util.List<String> xs = new java.util.ArrayList<>(java.util.List.of(\"a\", \"b\")); java.util.Collections.shuffle(xs); return xs; } }",
                 Risk::ClockAndRandom,
             ),
             (
