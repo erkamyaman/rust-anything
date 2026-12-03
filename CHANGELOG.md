@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `app record --http` says "nothing checks what it shows" for one README `curl` line it cannot read,
+  not "what it show" (#1260 by @jakalijey).
 - The Claude directory copy of the plugin (`directory/`) no longer tells Claude to add the local MCP
   server (`rust-anything mcp`, `rust-anything setup`), which the directory refuses for plugins
   that are not from a Verified organization. It uses the CLI only; the plugin in `plugin/` keeps
