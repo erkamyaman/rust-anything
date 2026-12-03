@@ -41,7 +41,8 @@ rust-anything setup
 ## Claude Code プラグイン
 
 ```text
-/plugin install rust-anything --marketplace erkamyaman/rust-anything
+/plugin marketplace add erkamyaman/rust-anything
+/plugin install rust-anything@rust-anything
 ```
 
 プラグインには MCP サーバーとスキルが含まれます。CLI が `PATH` に通っている必要があります。

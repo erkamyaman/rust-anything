@@ -41,7 +41,8 @@ A skill do fluxo de trabalho ([`skills/rust-anything/SKILL.md`](https://github.c
 ## Plugin do Claude Code
 
 ```text
-/plugin install rust-anything --marketplace erkamyaman/rust-anything
+/plugin marketplace add erkamyaman/rust-anything
+/plugin install rust-anything@rust-anything
 ```
 
 O plugin traz o servidor MCP e a skill; a CLI tem de estar no seu `PATH`.

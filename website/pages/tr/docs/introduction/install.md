@@ -25,7 +25,8 @@ npm, JavaScript projeleri için aynı binary'yi kurar.
 macOS, Linux ve Windows için hazır derlenmiş binary'ler her [GitHub release](https://github.com/erkamyaman/rust-anything/releases)'e eklenmiştir. Claude Code'da bunu bir plugin olarak da kurabilirsiniz (MCP sunucusu ve skill; CLI'ın `PATH` içinde olması gerekir):
 
 ```text
-/plugin install rust-anything --marketplace erkamyaman/rust-anything
+/plugin marketplace add erkamyaman/rust-anything
+/plugin install rust-anything@rust-anything
 ```
 
 ## Kaynaktan

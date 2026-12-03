@@ -25,7 +25,8 @@ npm встановлює той самий бінарник, для проєкт
 Готові бінарники для macOS, Linux і Windows додано до кожного [релізу на GitHub](https://github.com/erkamyaman/rust-anything/releases). У Claude Code його також можна встановити як плагін (сервер MCP і навичка; CLI має бути у вашому `PATH`):
 
 ```text
-/plugin install rust-anything --marketplace erkamyaman/rust-anything
+/plugin marketplace add erkamyaman/rust-anything
+/plugin install rust-anything@rust-anything
 ```
 
 ## Із вихідного коду

@@ -25,7 +25,8 @@ JavaScript projects-க்கு npm அதே binary-ஐ install பண்ண�
 macOS, Linux மற்றும் Windows-க்கான prebuilt binaries ஒவ்வொரு [GitHub release](https://github.com/erkamyaman/rust-anything/releases)-லயும் இணைக்கப்பட்டிருக்கு. Claude Code-ல இதை ஒரு plugin-ஆவும் install பண்ணலாம் (MCP server மற்றும் skill கிடைக்கும்; CLI உங்க `PATH`-ல இருக்கணும்):
 
 ```text
-/plugin install rust-anything --marketplace erkamyaman/rust-anything
+/plugin marketplace add erkamyaman/rust-anything
+/plugin install rust-anything@rust-anything
 ```
 
 ## Source-ல இருந்து

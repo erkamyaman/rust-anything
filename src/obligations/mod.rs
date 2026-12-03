@@ -338,9 +338,7 @@ pub fn ledger_with(root: &Path, lang: Option<Lang>, detector: Detector) -> Resul
 }
 
 fn build(root: &Path, lang: Option<Lang>, injected: Option<Detector>) -> Result<Ledger> {
-    let root = root
-        .canonical()
-        .with_context(|| format!("listing the obligations of {}", root.display()))?;
+    let root = crate::walk::resolve_root(root)?;
     // `analyze` recurses into the files: on the calling thread, a file with a chain of tens of
     // thousands of links overflows the stack. So the analysis runs on a thread whose stack
     // follows the biggest file of the repository; nothing is written before the end.
