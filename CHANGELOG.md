@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- C#: `DateTimeOffset.Now` and `DateTimeOffset.UtcNow` count as reading the clock, as `DateTime.Now`
+  does. Before, a function that read the clock through `DateTimeOffset` was bridged as pure, and its
+  one recorded case was one moment that `diff` never matched again (#1256 by @jakalijey).
 - The Claude directory copy of the plugin (`directory/`) no longer tells Claude to add the local MCP
   server (`rust-anything mcp`, `rust-anything setup`), which the directory refuses for plugins
   that are not from a Verified organization. It uses the CLI only; the plugin in `plugin/` keeps
