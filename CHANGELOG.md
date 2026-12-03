@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- HTTP recordings can opt into response bindings: capture a generated resource ID and use it
+  in later request paths. Response references check that later requests reached the same resource;
+  replaying one flow case includes its preceding state changes. Existing recordings are unchanged.
 - The Claude directory copy of the plugin (`directory/`) no longer tells Claude to add the local MCP
   server (`rust-anything mcp`, `rust-anything setup`), which the directory refuses for plugins
   that are not from a Verified organization. It uses the CLI only; the plugin in `plugin/` keeps
