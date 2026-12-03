@@ -13,6 +13,10 @@
 - PHP: `shuffle()`, `str_shuffle()`, `array_rand()`, `random_bytes()` and `lcg_value()` count as
   randomness, as `rand()` does. Before, a function that picked or shuffled with them was bridged as
   pure, and each recorded case was one draw no port could repeat (#1340 by @Alkhanizi-hashem).
+- A usage error under `--json` (a bad flag value, an unknown option, a missing argument) prints
+  the error JSON on stdout with code `usage` and clap's first line as the message, like every other
+  failure. Before, clap exited before `run()` and stdout stayed empty. `--help`, `--version` and
+  runs without `--json` print what they did before (#1351 by @zichen0116).
 - Picking at random from a collection counts as randomness: Swift `.shuffled()` and
   `.randomElement()` (the entries never matched, since a name after `.` is skipped), Ruby `.shuffle`
   and `.sample`, and Java and Kotlin `.shuffled()`, `.random()` and `Collections.shuffle(`. Before,
