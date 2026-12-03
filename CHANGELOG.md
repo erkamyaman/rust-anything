@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The website home page lists Swift: in the language grid (Tested), the hero animation's "also"
+  line, the page description and the languages without batches, and the stat says 11 languages
+  (#1265 by @jakalijey).
 - The Claude directory copy of the plugin (`directory/`) no longer tells Claude to add the local MCP
   server (`rust-anything mcp`, `rust-anything setup`), which the directory refuses for plugins
   that are not from a Verified organization. It uses the CLI only; the plugin in `plugin/` keeps
