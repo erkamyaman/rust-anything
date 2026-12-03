@@ -245,7 +245,7 @@ fn report(
         diffs(&mut out, &outcome.changed, original);
     }
     if !outcome.recording.is_empty() {
-        out += "\n## Recording changed\n\nThese cases' files in the recording were edited, marked skipped or removed, so the original was not compared with what `record` wrote. Record them again (`rust-anything app record`) or restore the files; there is no upstream change to port.\n";
+        out += "\n## Recording changed\n\nThese cases' files in the recording were edited, marked skipped or removed, so the original was not compared with what `record` wrote, and whether it changed upstream is not known. Restore the files and run `app drift` again, or record them again (`rust-anything app record`) after checking what the original gives.\n";
         diffs(&mut out, &outcome.recording, original);
     }
     if let Some(p) = port
