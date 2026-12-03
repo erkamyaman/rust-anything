@@ -157,6 +157,9 @@
   fails. Before, a Python unit built on `BeautifulSoup(html, "html.parser")`, which no crate
   reproduces, could only meet the cap by dropping behavior. The skill and TASK.md tell the agent
   to ask the user instead of writing one (#1189 by @sungkilhan221).
+- Java and Kotlin: `ThreadLocalRandom.`, `SecureRandom(` and a full `new java.util.Random(` count
+  as randomness, so `bridge` keeps a function that rolls with one of them and `analyze` lists it as
+  a clock and random risk. Before, only `new Random(` and `Random.` were seen (#1339 by @jakalijey).
 
 ## 5.1.1 (2026-12-02)
 

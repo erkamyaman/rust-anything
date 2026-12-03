@@ -223,6 +223,10 @@ fn clock_and_random(lang: Lang) -> &'static [&'static str] {
             "Collections.shuffle(",
             // `java.util.Collections.shuffle(`: a name after `.` is skipped unless the entry starts with one.
             ".Collections.shuffle(",
+            // `Random.` and `new Random(` do not match inside a longer name or a full one.
+            "ThreadLocalRandom.",
+            "SecureRandom(",
+            ".Random(",
         ],
         Lang::Ruby => &[
             "Time.now",
@@ -1440,6 +1444,30 @@ mod tests {
                 Lang::Java,
                 "Deck.java",
                 "class Deck { static java.util.List<String> f() { java.util.List<String> xs = new java.util.ArrayList<>(java.util.List.of(\"a\", \"b\")); java.util.Collections.shuffle(xs); return xs; } }",
+                Risk::ClockAndRandom,
+            ),
+            (
+                Lang::Java,
+                "Dice.java",
+                "class Dice { static int f() { return ThreadLocalRandom.current().nextInt(1, 7); } }",
+                Risk::ClockAndRandom,
+            ),
+            (
+                Lang::Java,
+                "Dice.java",
+                "class Dice { static int f() { return new SecureRandom().nextInt(6) + 1; } }",
+                Risk::ClockAndRandom,
+            ),
+            (
+                Lang::Java,
+                "Dice.java",
+                "class Dice { static int f() { return new java.util.Random().nextInt(6) + 1; } }",
+                Risk::ClockAndRandom,
+            ),
+            (
+                Lang::Kotlin,
+                "Dice.kt",
+                "fun roll(): Int = ThreadLocalRandom.current().nextInt(6)\n",
                 Risk::ClockAndRandom,
             ),
             (
