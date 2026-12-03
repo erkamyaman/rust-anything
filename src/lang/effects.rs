@@ -181,7 +181,15 @@ fn environment(lang: Lang) -> &'static [&'static str] {
             "Environment.GetFolderPath",
         ],
         Lang::Powershell => &["$env:", "[environment]::", "get-location", "$pwd", "$home"],
-        Lang::Swift => &["ProcessInfo", "FileManager.default.currentDirectoryPath"],
+        Lang::Swift => &[
+            "ProcessInfo",
+            "FileManager.default.currentDirectoryPath",
+            // In full: a name after `.` is skipped, so `homeDirectoryForCurrentUser` alone never matches.
+            "FileManager.default.homeDirectoryForCurrentUser",
+            "NSHomeDirectory(",
+            "NSTemporaryDirectory(",
+            "getenv(",
+        ],
         Lang::C => &["getenv(", "getcwd("],
     }
 }
@@ -1537,6 +1545,18 @@ mod tests {
                 "x.swift",
                 "func f() -> Date { return Date() }\n",
                 Risk::ClockAndRandom,
+            ),
+            (
+                Lang::Swift,
+                "x.swift",
+                "public func configPath(_ name: String) -> String {\n    return NSHomeDirectory() + \"/\" + name\n}\n",
+                Risk::SharedState,
+            ),
+            (
+                Lang::Swift,
+                "x.swift",
+                "public func home() -> String {\n    guard let value = getenv(\"HOME\") else { return \"\" }\n    return String(cString: value)\n}\n",
+                Risk::SharedState,
             ),
         ];
         for (lang, path, code, risk) in cases {

@@ -157,6 +157,11 @@
   fails. Before, a Python unit built on `BeautifulSoup(html, "html.parser")`, which no crate
   reproduces, could only meet the cap by dropping behavior. The skill and TASK.md tell the agent
   to ask the user instead of writing one (#1189 by @sungkilhan221).
+- Swift: `NSHomeDirectory()`, `NSTemporaryDirectory()`, `getenv()` and
+  `FileManager.default.homeDirectoryForCurrentUser` count as reading the environment, so `bridge`
+  keeps a function that reads one in Swift and `analyze` lists it. Before, only `ProcessInfo` and
+  the current directory were seen, and the recording held this machine's folders and variables
+  (#1348 by @jakalijey).
 
 ## 5.1.1 (2026-12-02)
 
