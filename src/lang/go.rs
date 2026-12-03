@@ -980,74 +980,19 @@ mod tests {
     #[test]
     fn range_is_unordered_only_over_a_map() {
         let unordered = |src: &str| scan(src).risks.contains_key(&Risk::UnorderedIteration);
-        let bitmap = "package bits
-
-// CountSet counts the set bits in a bitmap.
-func CountSet(bitmap []uint8) int {
-	n := 0
-	for _, b := range bitmap {
-		for b != 0 {
-			n += int(b & 1)
-			b >>= 1
-		}
-	}
-	return n
-}
-";
+        let bitmap = "package bits\n\n// CountSet counts the set bits in a bitmap.\nfunc CountSet(bitmap []uint8) int {\n\tn := 0\n\tfor _, b := range bitmap {\n\t\tfor b != 0 {\n\t\t\tn += int(b & 1)\n\t\t\tb >>= 1\n\t\t}\n\t}\n\treturn n\n}\n";
         assert!(!unordered(bitmap), "range over a []uint8 named bitmap");
         for slice in ["roadmap", "sitemap", "mapping", "heatmaps"] {
             let src = format!(
-                "package x
-func F({slice} []string) int {{
-	n := 0
-	for range {slice} {{
-		n++
-	}}
-	return n
-}}
-"
+                "package x\nfunc F({slice} []string) int {{\n\tn := 0\n\tfor range {slice} {{\n\t\tn++\n\t}}\n\treturn n\n}}\n"
             );
             assert!(!unordered(&src), "range over a slice named {slice}");
         }
         for map in [
-            "package x
-func F() int {
-	counts := map[string]int{}
-	n := 0
-	for k, v := range counts {
-		n += len(k) + v
-	}
-	return n
-}
-",
-            "package x
-func F() int {
-	n := 0
-	for k := range map[string]int{\"a\": 1} {
-		n += len(k)
-	}
-	return n
-}
-",
-            "package x
-func F() int {
-	n := 0
-	for k := range (map[string]int{\"a\": 1}) {
-		n += len(k)
-	}
-	return n
-}
-",
-            "package x
-import \"maps\"
-func F(m map[string]int) int {
-	n := 0
-	for k := range maps.Keys(m) {
-		n += len(k)
-	}
-	return n
-}
-",
+            "package x\nfunc F() int {\n\tcounts := map[string]int{}\n\tn := 0\n\tfor k, v := range counts {\n\t\tn += len(k) + v\n\t}\n\treturn n\n}\n",
+            "package x\nfunc F() int {\n\tn := 0\n\tfor k := range map[string]int{\"a\": 1} {\n\t\tn += len(k)\n\t}\n\treturn n\n}\n",
+            "package x\nfunc F() int {\n\tn := 0\n\tfor k := range (map[string]int{\"a\": 1}) {\n\t\tn += len(k)\n\t}\n\treturn n\n}\n",
+            "package x\nimport \"maps\"\nfunc F(m map[string]int) int {\n\tn := 0\n\tfor k := range maps.Keys(m) {\n\t\tn += len(k)\n\t}\n\treturn n\n}\n",
         ] {
             assert!(unordered(map), "{map}");
         }
