@@ -304,7 +304,7 @@ bad it usually is and gives one example. The severities are the ones `analyze` s
 | Already compiled (numba, Cython, JAX) | medium | Python: decorated code that is not plain Python any more |
 | numpy array parameters | high | Python: `np.ndarray` arguments and returns |
 | Platform-specific C (asm, volatile, bitfields, packing) | high | C: `asm`, `volatile`, `:3` bitfields, `#pragma pack` |
-| Clock and random numbers | low | TS/JS `Date.now`/`Math.random`, Python `time.time`/`random`/`os.urandom` (also `from time import time`), Go `time.Now`/`rand`, Java `System.currentTimeMillis`, Ruby `Time.now`, PHP `date`/`time`, C# `DateTime.Now`, Swift `Date()`, PowerShell `Get-Date`/`Get-Random`/`New-Guid`: `record --pin-clock` covers TS/JS with the napi bridge and Python; elsewhere compare by hand |
+| Clock and random numbers | low | TS/JS `Date.now`/`Math.random`, Python `time.time`/`random`/`os.urandom` (also `from time import time`), Go `time.Now`/`rand`, Java `System.currentTimeMillis`, Java and Kotlin `.shuffled()`/`.random()`/`Collections.shuffle`, Ruby `Time.now`/`.shuffle`/`.sample`, PHP `date`/`time`, C# `DateTime.Now`, Swift `Date()`/`.shuffled()`/`.randomElement()`, PowerShell `Get-Date`/`Get-Random`/`New-Guid`: `record --pin-clock` covers TS/JS with the napi bridge and Python; elsewhere compare by hand |
 | Implicit output and the pipeline | medium | PowerShell: `Write-Output`, `echo` and values left uncaptured go to the pipeline |
 | Case-insensitive comparison | medium | PowerShell `-eq`, `-like`, `-match`, `-contains` and `switch` ignore case |
 | Implicit type conversion | medium | PowerShell: casts such as `[int]"abc"`, and `/` on integers giving a double |
@@ -613,7 +613,8 @@ ports it, the functions in Rust and kept in the original, the cases and the last
 whole app's glue (Rust only, or still handing cases to the original), the units not ported yet,
 and every port whose original changed since it was recorded. `map --write` saves it as
 `rust/PORT_MAP.md`; committed, it shows each upstream change as a diff. `map --check` exits 1
-while any recording is stale, for CI.
+while any recording is stale, for CI: when an original changed since it was recorded, or when a
+recording cannot be trusted (fingerprint missing, cases edited, removed or dropped).
 
 After an upstream change: pull it, run `map`, and for each port marked **changed** run `record`
 again, then `diff`. The new mismatches are exactly what changed upstream; port those.

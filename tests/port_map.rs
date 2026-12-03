@@ -454,6 +454,18 @@ fn map_check_fails_for_a_recording_whose_fingerprint_file_is_gone() {
         .arg(&repo)
         .output()
         .unwrap();
-    assert!(!out.status.success(), "map --check must fail");
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "map --check must exit 1, not 2 for an error: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     std::fs::remove_dir_all(&repo).unwrap();
+
+    let help = common::cli().args(["map", "--help"]).output().unwrap();
+    let help = String::from_utf8_lossy(&help.stdout);
+    assert!(
+        help.contains("a recording cannot be trusted"),
+        "map --help must say an untrusted recording fails --check: {help}"
+    );
 }
