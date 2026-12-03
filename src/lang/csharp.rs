@@ -924,8 +924,6 @@ fn collect(node: Node, namespace: &str, path: &str, source: &str, out: &mut Vec<
     }
 }
 
-/// `public static` methods of the file's public classes. `prototype` holds the declaring class's
-/// fully qualified name and the signature: `Acme.Text.Slug.Slugify(string text)`.
 /// Whether a parameter's default can be copied into the wrapper as it is written: a number (a
 /// negative one too), a string, a char, `true`, `false`, `null` or `default`.
 fn literal_default(node: Node) -> bool {
@@ -937,8 +935,10 @@ fn literal_default(node: Node) -> bool {
         | "raw_string_literal"
         | "character_literal"
         | "boolean_literal"
-        | "null_literal"
-        | "default_expression" => true,
+        | "null_literal" => true,
+        "default_expression" => named_children(node)
+            .iter()
+            .all(|t| t.kind() == "predefined_type"),
         "prefix_unary_expression" => {
             let operand = named_children(node);
             operand.len() == 1
@@ -951,6 +951,8 @@ fn literal_default(node: Node) -> bool {
     }
 }
 
+/// `public static` methods of the file's public classes. `prototype` holds the declaring class's
+/// fully qualified name and the signature: `Acme.Text.Slug.Slugify(string text)`.
 pub fn exports(path: &str, source: &str) -> Vec<ExportedFn> {
     if !path.ends_with(".cs") {
         return Vec::new();
@@ -1105,6 +1107,8 @@ mod tests {
                    public static int Twice(int n = Width * 2) => n;\n\
                    public static string Name(string @event, int @params = 0) => @event;\n\
                    public static string Lit(int n = 0, string s = \"a\", bool b = false, double d = -1.5, int m = -3, string? t = null, int z = default, long l = 10L, string v = @\"x\\y\") => s;\n\
+                   public static int Typed(int n = default(int)) => n;\n\
+                   public static int Hidden(System.Collections.Generic.List<int> xs = default(Inner)) => 1;\n\
                    }\n";
         let fns = exports("src/Text/Pad.cs", src);
         let blocker = |name: &str| {
@@ -1131,6 +1135,14 @@ mod tests {
         );
         assert_eq!(blocker("Name"), None);
         assert_eq!(blocker("Lit"), None);
+        assert_eq!(blocker("Typed"), None);
+        assert!(
+            blocker("Hidden")
+                .as_deref()
+                .is_some_and(|b| b.contains("`default(Inner)`")),
+            "{:?}",
+            blocker("Hidden")
+        );
         let lit = fns.iter().find(|f| f.name == "Lit").unwrap();
         assert_eq!(lit.params[0].default.as_deref(), Some("0"));
         assert_eq!(lit.params[3].default.as_deref(), Some("-1.5"));
