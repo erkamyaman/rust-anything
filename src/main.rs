@@ -2542,7 +2542,10 @@ fn run() -> Result<ExitCode> {
                     say!("  {file}");
                 }
                 say!(
-                    "Next: write what the app does in spec/SPEC.md and its cases in spec/cases (hello is an example to replace), then approve them with `rust-anything spec approve`."
+                    "Next: write what the app does in {} and its cases in {} (hello is an example to replace), then approve them with `rust-anything spec approve {}`.",
+                    dir.join("spec").join("SPEC.md").display(),
+                    dir.join("spec").join("cases").display(),
+                    rust_anything::app::cli_path(&dir)
                 );
             }
         }
