@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Every `app` subcommand, `spec`, `map` and the `obligations` commands say `no folder <path>` for a
+  folder that does not exist, with no operating system error after it, as `analyze` does. They
+  check through `walk::resolve_root`, so a folder that exists but cannot be read is no longer
+  called missing (#1248 by @jakalijey).
 - The Claude directory copy of the plugin (`directory/`) no longer tells Claude to add the local MCP
   server (`rust-anything mcp`, `rust-anything setup`), which the directory refuses for plugins
   that are not from a Verified organization. It uses the CLI only; the plugin in `plugin/` keeps

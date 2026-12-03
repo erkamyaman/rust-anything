@@ -848,10 +848,7 @@ pub struct FrontDoorOutcome {
 }
 
 pub fn front_door(opts: &FrontDoorOptions) -> Result<FrontDoorOutcome> {
-    let repo = opts
-        .repo
-        .canonical()
-        .with_context(|| format!("no folder {}", opts.repo.display()))?;
+    let repo = crate::walk::resolve_root(opts.repo)?;
     let dir = repo.join(APP_DIR);
     ensure!(
         !dir.exists(),
@@ -1242,10 +1239,7 @@ pub fn wire(opts: &WireOptions) -> Result<WireOutcome> {
 }
 
 fn wire_unit(opts: &WireOptions) -> Result<WireOutcome> {
-    let repo = opts
-        .repo
-        .canonical()
-        .with_context(|| format!("no folder {}", opts.repo.display()))?;
+    let repo = crate::walk::resolve_root(opts.repo)?;
     let mut state = State::load(&repo)?;
     ensure!(
         !state.lifted,
