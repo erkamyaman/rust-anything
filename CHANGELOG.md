@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Java `record`, `diff` and the other commands that compile the driver pass javac the source
+  files in an argument file instead of on the command line, so a project with hundreds of
+  sources no longer fails on Windows with `os error 206` (#1292 by @jakalijey).
 - The Claude directory copy of the plugin (`directory/`) no longer tells Claude to add the local MCP
   server (`rust-anything mcp`, `rust-anything setup`), which the directory refuses for plugins
   that are not from a Verified organization. It uses the CLI only; the plugin in `plugin/` keeps
