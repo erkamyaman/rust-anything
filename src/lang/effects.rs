@@ -282,7 +282,22 @@ fn clock_and_random(lang: Lang) -> &'static [&'static str] {
             ".randomElement(",
             ".shuffled(",
         ],
-        Lang::C => &["time(", "rand(", "clock("],
+        Lang::C => &[
+            "time(",
+            "rand(",
+            "clock(",
+            "random(",
+            "arc4random(",
+            "arc4random_uniform(",
+            "arc4random_buf(",
+            "drand48(",
+            "erand48(",
+            "lrand48(",
+            "nrand48(",
+            "mrand48(",
+            "jrand48(",
+            "rand_r(",
+        ],
     }
 }
 
@@ -1423,6 +1438,14 @@ mod tests {
         }
         // The clock matters when nothing is passed: one recorded case is one moment.
         assert!(reason(Lang::Python, &[], "def f():\n    return time.time()").is_some());
+        assert!(
+            reason(
+                Lang::C,
+                &[],
+                "int pick(void) {\n    return (int)arc4random_uniform(6) + 1;\n}\n"
+            )
+            .is_some()
+        );
         assert_eq!(
             reason(
                 Lang::Python,
@@ -1454,6 +1477,18 @@ mod tests {
     fn scans_list_environment_clock_and_hash_order_in_every_spelling() {
         use crate::risks::Risk;
         let cases: &[(Lang, &str, &str, Risk)] = &[
+            (
+                Lang::C,
+                "dice.c",
+                "int roll(void) {\n    return (int)(random() % 6) + 1;\n}\n",
+                Risk::ClockAndRandom,
+            ),
+            (
+                Lang::C,
+                "dice.c",
+                "double unit(void) {\n    return drand48();\n}\n",
+                Risk::ClockAndRandom,
+            ),
             (
                 Lang::Swift,
                 "Deck.swift",
