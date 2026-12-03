@@ -1672,16 +1672,8 @@ fn run() -> Result<ExitCode> {
             if let Some(t) = float_tolerance {
                 rust_anything::tolerance::check_bounded(t, allow_large_tolerance)?;
             }
-            // The same missing-folder hint the other commands give before they
-            // read the manifest. Otherwise a missing crate reaches the harness
-            // and reports "run record first", which cannot work yet.
-            let manifest_path = crate_dir.join(rust_anything::bridge::MANIFEST);
-            if !manifest_path.exists() {
-                anyhow::bail!(
-                    "reading {} (run `rust-anything bridge` first)",
-                    manifest_path.display()
-                );
-            }
+            // Before the harness, which would otherwise say "run record first" for a crate that is not there.
+            rust_anything::bridge::Manifest::load(&crate_dir)?;
             let opts = harness::DiffOptions {
                 crate_dir: &crate_dir,
                 module: module.as_deref(),

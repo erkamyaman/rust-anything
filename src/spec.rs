@@ -8,7 +8,6 @@ use sha2::{Digest, Sha256};
 use crate::app::{self, Failure, ReplayOptions};
 use crate::gate::Check;
 use crate::recording::Trend;
-use crate::walk::Canonical;
 
 pub const CASES: &str = "spec/cases";
 pub const SPEC: &str = "spec/SPEC.md";
@@ -22,9 +21,7 @@ pub fn is_new_app(root: &Path) -> bool {
 }
 
 fn ensure_new_app(dir: &Path) -> Result<PathBuf> {
-    let dir = dir
-        .canonical()
-        .with_context(|| format!("no folder {}", dir.display()))?;
+    let dir = crate::walk::resolve_root(dir)?;
     ensure!(
         is_new_app(&dir),
         "{} has no {CASES}/{}: start the app with `rust-anything new`",

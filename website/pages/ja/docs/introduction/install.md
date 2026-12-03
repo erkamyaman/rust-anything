@@ -25,7 +25,8 @@ npm は JavaScript プロジェクト向けに同じバイナリをインスト�
 macOS、Linux、Windows 向けのビルド済みバイナリは、各 [GitHub リリース](https://github.com/erkamyaman/rust-anything/releases)に添付されています。Claude Code ではプラグインとしてインストールすることもできます（MCP サーバーとスキル。CLI が `PATH` に通っている必要があります）:
 
 ```text
-/plugin install rust-anything --marketplace erkamyaman/rust-anything
+/plugin marketplace add erkamyaman/rust-anything
+/plugin install rust-anything@rust-anything
 ```
 
 ## ソースから

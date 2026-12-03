@@ -41,7 +41,8 @@ rust-anything setup
 ## Плагин для Claude Code
 
 ```text
-/plugin install rust-anything --marketplace erkamyaman/rust-anything
+/plugin marketplace add erkamyaman/rust-anything
+/plugin install rust-anything@rust-anything
 ```
 
 Плагин приносит MCP-сервер и навык; CLI должен быть в вашем `PATH`.

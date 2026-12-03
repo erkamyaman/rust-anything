@@ -9,7 +9,6 @@ use anyhow::{Context, Result, bail};
 use serde::Serialize;
 
 use crate::app::{self, Config, Failure, ReplayOptions, ReplayOutcome};
-use crate::walk::Canonical;
 
 pub const REPORT_FILE: &str = "drift-report.md";
 
@@ -63,10 +62,7 @@ fn failed(outcome: &ReplayOutcome) -> BTreeSet<&str> {
 
 pub fn drift(opts: &DriftOptions) -> Result<DriftOutcome> {
     app::check_timeout(opts.timeout_secs)?;
-    let repo = opts
-        .repo
-        .canonical()
-        .with_context(|| format!("no folder {}", opts.repo.display()))?;
+    let repo = crate::walk::resolve_root(opts.repo)?;
     let dir = app::cases_dir(&repo);
     let Some(config) = Config::load(&repo)? else {
         if let Ok(state) = crate::front_door::State::load(&repo)

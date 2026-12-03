@@ -1589,10 +1589,7 @@ pub fn lift(opts: &LiftOptions) -> Result<LiftOutcome> {
 }
 
 fn lift_app_dir(opts: &LiftOptions) -> Result<LiftOutcome> {
-    let repo = opts
-        .repo
-        .canonical()
-        .with_context(|| format!("no folder {}", opts.repo.display()))?;
+    let repo = crate::walk::resolve_root(opts.repo)?;
     let _lock = front_door::WireLock::take(&repo)?;
     if let Some(mut journal) = Journal::load(&repo)? {
         let binary = commit(&repo, &mut journal)?;

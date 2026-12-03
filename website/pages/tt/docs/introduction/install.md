@@ -25,7 +25,8 @@ npm JavaScript проектлары өчен шул ук бинар файлны
 macOS, Linux һәм Windows өчен әзер бинар файллар һәр [GitHub релизына](https://github.com/erkamyaman/rust-anything/releases) беркетелгән. Claude Code'та аны плагин итеп тә урнаштырып була (MCP сервер һәм skill; CLI сезнең `PATH` эчендә булырга тиеш):
 
 ```text
-/plugin install rust-anything --marketplace erkamyaman/rust-anything
+/plugin marketplace add erkamyaman/rust-anything
+/plugin install rust-anything@rust-anything
 ```
 
 ## Чыганак коддан
