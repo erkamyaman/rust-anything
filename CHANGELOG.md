@@ -157,6 +157,10 @@
   fails. Before, a Python unit built on `BeautifulSoup(html, "html.parser")`, which no crate
   reproduces, could only meet the cap by dropping behavior. The skill and TASK.md tell the agent
   to ask the user instead of writing one (#1189 by @sungkilhan221).
+- C#: `Directory.GetCurrentDirectory()` and `Path.GetTempPath()` count as reading the environment,
+  as `Environment.CurrentDirectory` already did, so `bridge` keeps a function that builds a path from
+  one in C# and `analyze` lists it. Before, its recording held this machine's folders (#1347 by
+  @jakalijey).
 
 ## 5.1.1 (2026-12-02)
 

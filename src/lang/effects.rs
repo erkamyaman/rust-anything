@@ -179,6 +179,8 @@ fn environment(lang: Lang) -> &'static [&'static str] {
             "Environment.MachineName",
             "Environment.UserName",
             "Environment.GetFolderPath",
+            "Directory.GetCurrentDirectory(",
+            "Path.GetTempPath(",
         ],
         Lang::Powershell => &["$env:", "[environment]::", "get-location", "$pwd", "$home"],
         Lang::Swift => &["ProcessInfo", "FileManager.default.currentDirectoryPath"],
@@ -1507,6 +1509,18 @@ mod tests {
                 "x.php",
                 "<?php\nfunction f() { return date('Y'); }\n",
                 Risk::ClockAndRandom,
+            ),
+            (
+                Lang::Csharp,
+                "X.cs",
+                "class X { static string F(string n) { return Path.Combine(Directory.GetCurrentDirectory(), n); } }",
+                Risk::SharedState,
+            ),
+            (
+                Lang::Csharp,
+                "X.cs",
+                "class X { static string F(string n) { return Path.Combine(Path.GetTempPath(), n); } }",
+                Risk::SharedState,
             ),
             (
                 Lang::Csharp,
