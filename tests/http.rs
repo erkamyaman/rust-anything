@@ -1698,6 +1698,102 @@ fn a_server_listening_only_on_ipv6_loopback_is_recorded_and_replayed() {
     std::fs::remove_dir_all(repo).unwrap();
 }
 
+const SLOW_TO_BIND: &str = r#"import http.server, os, time
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        body = b"original\n"
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+    def log_message(self, *args):
+        pass
+open("started", "w").close()
+deadline = time.time() + 60
+while not os.path.exists("released") and time.time() < deadline:
+    time.sleep(0.05)
+http.server.HTTPServer(("127.0.0.1", int(os.environ["PORT"])), H).serve_forever()
+"#;
+
+#[test]
+fn a_body_another_program_answered_in_one_run_is_refused_not_recorded_as_noise() {
+    use std::io::{Read, Write};
+    let Some(python) = common::python() else {
+        return;
+    };
+    let repo = std::env::temp_dir().join(format!(
+        "rust-anything-http-port-taken-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&repo);
+    std::fs::create_dir_all(&repo).unwrap();
+    std::fs::write(repo.join("server.py"), SLOW_TO_BIND).unwrap();
+    let port = rust_anything::http::free_port().unwrap();
+    let dir = repo.clone();
+    let other = std::thread::spawn(move || {
+        let started = std::time::Instant::now();
+        while !dir.join("started").exists() {
+            assert!(started.elapsed() < std::time::Duration::from_secs(60));
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let listener = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let mut request = Vec::new();
+            let mut buf = [0u8; 1024];
+            while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+                match stream.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => request.extend_from_slice(&buf[..n]),
+                }
+            }
+            if request.is_empty() {
+                continue;
+            }
+            let body = b"another program\n";
+            write!(
+                stream,
+                "HTTP/1.0 200 OK\r\nContent-Length: {}\r\n\r\n",
+                body.len()
+            )
+            .unwrap();
+            stream.write_all(body).unwrap();
+            break;
+        }
+        drop(listener);
+        std::fs::write(dir.join("released"), "").unwrap();
+    });
+    let out = app::record(&RecordOptions {
+        repo: &repo,
+        run: &[python.to_string(), "server.py".to_string()],
+        inputs: None,
+        normalize: &[],
+        name: None,
+        traps: false,
+        timeout_secs: None,
+        http: Some(true),
+        server_args: None,
+        fresh: None,
+        pace_ms: None,
+        port: Some(port),
+        float_tolerance: None,
+        float_files: &[],
+        effects: None,
+        ready_secs: None,
+        ready_request: None,
+        sandbox: false,
+    });
+    other.join().unwrap();
+    let written = repo.join("rust/app-cases/http").exists();
+    let _ = std::fs::remove_dir_all(&repo);
+    let Err(err) = out else {
+        panic!("the recording was saved");
+    };
+    let err = format!("{err:#}");
+    assert!(err.contains("bodies that have nothing in common"), "{err}");
+    assert!(!written, "cases were written: {err}");
+}
+
 const PLAIN_SERVER: &str = r#"import http.server, os
 class H(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
@@ -2591,9 +2687,9 @@ fn shadow_names_a_request_the_original_did_not_answer() {
         "{}",
         String::from_utf8_lossy(&recorded.stderr)
     );
-    let down = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let upstream = down.local_addr().unwrap().to_string();
-    drop(down);
+    // A fixed port stays this test's: one from port 0 can go to another test's server, which then
+    // answers for the original that should be down.
+    let upstream = format!("127.0.0.1:{}", common::fixed_port());
     let port = common::fixed_port();
     let build = format!("{python} server.py");
     let shadow = {

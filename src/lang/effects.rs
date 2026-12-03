@@ -218,6 +218,11 @@ fn clock_and_random(lang: Lang) -> &'static [&'static str] {
             "Math.random(",
             "UUID.randomUUID(",
             "Random.",
+            ".shuffled(",
+            ".random(",
+            "Collections.shuffle(",
+            // `java.util.Collections.shuffle(`: a name after `.` is skipped unless the entry starts with one.
+            ".Collections.shuffle(",
         ],
         Lang::Ruby => &[
             "Time.now",
@@ -226,6 +231,8 @@ fn clock_and_random(lang: Lang) -> &'static [&'static str] {
             "rand(",
             "Random.",
             "SecureRandom",
+            ".shuffle",
+            ".sample",
         ],
         Lang::Php => &[
             "time(",
@@ -240,6 +247,8 @@ fn clock_and_random(lang: Lang) -> &'static [&'static str] {
             "DateTime.Now",
             "DateTime.UtcNow",
             "DateTime.Today",
+            "DateTimeOffset.Now",
+            "DateTimeOffset.UtcNow",
             "Random",
             "Guid.NewGuid",
         ],
@@ -249,8 +258,8 @@ fn clock_and_random(lang: Lang) -> &'static [&'static str] {
             "Date.now",
             ".random",
             "UUID()",
-            "randomElement(",
-            "shuffled(",
+            ".randomElement(",
+            ".shuffled(",
         ],
         Lang::C => &["time(", "rand(", "clock("],
     }
@@ -532,14 +541,17 @@ fn is_ident(c: char) -> bool {
     c.is_alphanumeric() || c == '_' || c == '$'
 }
 
-/// Positions of `needle` in `hay` that do not continue a longer name before them.
+/// Positions of `needle` in `hay` that do not continue a longer name before them, nor, for a
+/// method name such as `.sample`, after them (`.sample_rate`, `.samples`).
 fn find_all<'a>(hay: &'a str, needle: &'a str) -> impl Iterator<Item = usize> + 'a {
+    let method = needle.starts_with('.') && needle.chars().next_back().is_some_and(is_ident);
     hay.match_indices(needle).filter_map(move |(i, _)| {
         let before = hay[..i].chars().next_back();
         let first = needle.chars().next().unwrap_or(' ');
         // `pprint(` is not `print(`, `x.print(` is not a global print.
         let continues = before.is_some_and(|c| (is_ident(first) && is_ident(c)) || c == '.');
-        (!continues || needle.starts_with('$')).then_some(i)
+        let longer = method && hay[i + needle.len()..].starts_with(is_ident);
+        ((!continues || needle.starts_with('$')) && !longer).then_some(i)
     })
 }
 
@@ -1389,6 +1401,48 @@ mod tests {
         use crate::risks::Risk;
         let cases: &[(Lang, &str, &str, Risk)] = &[
             (
+                Lang::Swift,
+                "Deck.swift",
+                "let suits = [\"hearts\", \"spades\"]\npublic func shuffledSuits() -> [String] {\n    return suits.shuffled()\n}\n",
+                Risk::ClockAndRandom,
+            ),
+            (
+                Lang::Ruby,
+                "deck.rb",
+                "module Deck\n  SUITS = %w[hearts spades].freeze\n  def self.shuffled_suits\n    SUITS.shuffle\n  end\nend\n",
+                Risk::ClockAndRandom,
+            ),
+            (
+                Lang::Ruby,
+                "deck.rb",
+                "module Deck\n  SUITS = %w[hearts spades].freeze\n  def self.any_suit\n    SUITS.sample\n  end\nend\n",
+                Risk::ClockAndRandom,
+            ),
+            (
+                Lang::Kotlin,
+                "Deck.kt",
+                "fun shuffledSuits(): List<String> = listOf(\"hearts\", \"spades\").shuffled()\n",
+                Risk::ClockAndRandom,
+            ),
+            (
+                Lang::Kotlin,
+                "Deck.kt",
+                "fun anySuit(): String = listOf(\"hearts\", \"spades\").random()\n",
+                Risk::ClockAndRandom,
+            ),
+            (
+                Lang::Java,
+                "Deck.java",
+                "class Deck { static void f(java.util.List<String> xs) { Collections.shuffle(xs); } }",
+                Risk::ClockAndRandom,
+            ),
+            (
+                Lang::Java,
+                "Deck.java",
+                "class Deck { static java.util.List<String> f() { java.util.List<String> xs = new java.util.ArrayList<>(java.util.List.of(\"a\", \"b\")); java.util.Collections.shuffle(xs); return xs; } }",
+                Risk::ClockAndRandom,
+            ),
+            (
                 Lang::Go,
                 "x.go",
                 "package x\nfunc F() string { return os.Getenv(\"A\") }\n",
@@ -1461,6 +1515,12 @@ mod tests {
                 Risk::ClockAndRandom,
             ),
             (
+                Lang::Csharp,
+                "X.cs",
+                "class X { static long F() { return DateTimeOffset.UtcNow.ToUnixTimeSeconds(); } }",
+                Risk::ClockAndRandom,
+            ),
+            (
                 Lang::Kotlin,
                 "X.kt",
                 "fun f(): String? = System.getenv(\"A\")\n",
@@ -1490,6 +1550,30 @@ mod tests {
         // An instance variable is a class's own state, not a risk of the file.
         let facts = crate::lang::scan(Lang::Ruby, "x.rb", "class A\n  def f\n    @x\n  end\nend\n");
         assert!(!facts.risks.contains_key(&Risk::SharedState));
+        for code in [
+            "module A\n  def self.rate\n    Audio.sample_rate\n  end\nend\n",
+            "module A\n  def self.n\n    DATA.samples.size\n  end\nend\n",
+        ] {
+            let facts = crate::lang::scan(Lang::Ruby, "x.rb", code);
+            assert!(
+                !facts.risks.contains_key(&Risk::ClockAndRandom),
+                "{code}: {:?}",
+                facts.risks
+            );
+        }
+        let facts = crate::lang::scan(
+            Lang::Ruby,
+            "x.rb",
+            "module A\n  def self.f\n    SUITS.dup.shuffle!\n  end\nend\n",
+        );
+        assert!(facts.risks.contains_key(&Risk::ClockAndRandom));
+        assert!(reason(Lang::Ruby, &[], "def self.rate\n  Audio.sample_rate\nend\n").is_none());
+        let facts = crate::lang::scan(
+            Lang::Swift,
+            "x.swift",
+            "func f() -> String? { return [\"a\", \"b\"].randomElement() }\n",
+        );
+        assert!(facts.risks.contains_key(&Risk::ClockAndRandom));
     }
 
     #[test]

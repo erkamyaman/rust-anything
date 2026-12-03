@@ -66,7 +66,9 @@ so it replaces the original file rather than joining it. Whatever else that file
 along: a class the bridge keeps in PHP (an instance method, a non-final class or an unsupported
 default, say), functions the bridge keeps in PHP (a `callable` or `Closure` parameter, say), and
 top-level statements such as `define('FEATURE_ENABLED', true)` are not in the wrapper, and
-requiring both files redeclares the bridged functions. Keep those in a file that stays required.
+requiring both files redeclares the bridged functions. Keep those in a file that stays required:
+the crate's README, the wrapper's header and the `shadow` refusal name the kept functions and the
+files to move them out of.
 Each
 call crosses as JSON, about 1 µs, so `bench` shows small functions slower than PHP; there is no `shadow` for PHP yet
 ([issue #200](https://github.com/erkamyaman/rust-anything/issues/200)).
@@ -108,7 +110,9 @@ text form of a `Double`. A file's top-level functions with `String`, integer, `D
 a C module map (`swiftc` on PATH to record and diff; Xcode or a Swift 5.9+ toolchain). Once `diff`
 passes, compile the generated `swift/<Crate>.swift` (`foo-rs` gives `swift/FooRs.swift`) into the
 target in place of the original file, with `-I swift` for the module map in
-`swift/<Crate>Native/` and `-L swift` for the built library. The crate builds with
+`swift/<Crate>Native/` and `-L swift` for the built library. A function kept in Swift (a variadic
+one, say) is not in the wrapper: the crate's README and the wrapper's header name it, and it has to
+move out of the original file into one that stays in the target first. The crate builds with
 `overflow-checks = true`, so a port's `+` panics where Swift traps, and the wrapper turns a Rust
 panic into `fatalError`: `diff` compares a trap with a trap. A port's `Err("Type: message")` is
 thrown as `<Crate>Error` with that type name and message, and `diff` compares both with the

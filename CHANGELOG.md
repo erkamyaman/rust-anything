@@ -2,6 +2,53 @@
 
 ## Unreleased
 
+- Picking at random from a collection counts as randomness: Swift `.shuffled()` and
+  `.randomElement()` (the entries never matched, since a name after `.` is skipped), Ruby `.shuffle`
+  and `.sample`, and Java and Kotlin `.shuffled()`, `.random()` and `Collections.shuffle(`. Before,
+  such a function was bridged with one recorded case the port could never match again (#1257 by
+  @jakalijey).
+- The website home page lists Swift: in the language grid (Tested), the hero animation's "also"
+  line, the page description and the languages without batches, and the stat says 11 languages
+  (#1265 by @jakalijey).
+- `map --help` and `docs/how-it-works.md` say that `map --check` also exits 1 when a recording
+  cannot be trusted (fingerprint missing, cases edited, removed or dropped), not only when an
+  original changed (#1252 by @jakalijey).
+- `fuzz` ends its list of mismatches with `- ... and N more` when more cases failed than it shows,
+  as `app replay` does. Before, the first 20 read as all of them (#1261 by @jakalijey).
+- Go: a `range` is a hash iteration order risk only over a map literal, a `maps.` call or a name
+  declared as a map. Before, any operand with `map` in its text counted, so ranging over a slice
+  named `bitmap`, `roadmap` or `mapping` was reported as a high-severity risk (#1255 by @jakalijey).
+- C#: `DateTimeOffset.Now` and `DateTimeOffset.UtcNow` count as reading the clock, as `DateTime.Now`
+  does. Before, a function that read the clock through `DateTimeOffset` was bridged as pure, and its
+  one recorded case was one moment that `diff` never matched again (#1256 by @jakalijey).
+- `package` takes `-o` for `--out`, as `analyze` and `bridge` do. Before, `package -o dir` was
+  refused as an unknown argument (#1249 by @jakalijey).
+- PHP, Swift and C: when a unit has functions that stay in the original language (a variadic one,
+  one with a pointer parameter, one named with `--keep`), the cut-over advice names them and says
+  to move them out of the original file first: in the crate's README and the wrapper's header for
+  PHP and Swift, in the `shadow` refusal, and in what `bridge` prints for C. Before, the advice
+  was to load the wrapper (or link the library) in place of the original, which also removed the
+  kept functions from the app: PHP failed with `Call to undefined function`, Swift did not compile
+  and C did not link (#1198, #1240 by @boracomet).
+- On Linux, checking whether a port is free no longer opens a listener. While another thread was
+  starting a process, such a listener could stay open after the check, so the server then started
+  on that port failed with `Address already in use`, or a client got `Connection reset by peer`
+  (#1239).
+- `analyze` no longer reports "Hash iteration order" for a Python set that is tested where it
+  is written (`c in {'a', 'b'}`, `c not in set(x)`): no code can see its order. A set held by a
+  name is reported as before (#1235).
+- `bridge --as-json` explains its TS/JS scope when used on another language. The CLI and MCP help
+  name that scope as well (#1201, #1226 by @Plastic-time).
+- `app drift` lists a case whose recording was edited, marked skipped or removed under "Recording
+  changed" (verdict `recording edited`, `recording skipped` or `recording removed`, and `recording`
+  in `--json`), not as "original changed": it says to record again or restore the files, and
+  `drifted` stays true (#1258 by @jakalijey).
+- When cases do not answer, `app record` says "The 1 that did is written" for one case, and says
+  "the cases recorded before were kept" only when the folder had a recording before this run
+  (#1259 by @jakalijey).
+- `app record --timeout` help and the MCP `app_record` tool say the timeout is saved with the cases
+  and kept by a later record, 30 seconds unless it was changed, instead of "default 30" (#1251 by
+  @jakalijey).
 - `doctor --json` has a top-level `"ok"` that matches the exit code, and the text verdict names the
   required checks that failed (`Something required is missing: Claude Code mcp, Claude Code skill.`)
   instead of listing cargo, the MCP server and agent setup whichever one failed (#1262 by @jakalijey).
@@ -33,6 +80,18 @@
   lists and maps (Kotlin and Android use the same driver). An exception message and a map key
   stay text, with a lone surrogate replaced by U+FFFD. A recording made before this change still
   holds the old escapes: record it again (#1291).
+- `app record` on a server refuses a case whose body the two runs share nothing of, and names
+  it. Another program can take the port after the check and before the server listens, so one
+  run talks to it; the two answers then differed everywhere and the case was saved as `[..]`,
+  which accepts any one-line body. A body that is random by design records with
+  `--normalize name=regex` for the part that changes (#1268, reported by @AyhamJo7).
+- The MCP server (`rust-anything mcp`) speaks protocol revision 2026-07-28 alongside the
+  `initialize` handshake. It answers `server/discover` with the versions it supports, and a
+  request that carries `io.modelcontextprotocol/protocolVersion` in `_meta` is served without
+  `initialize`: its result has `resultType`, the server's name in `_meta`, and `ttlMs` and
+  `cacheScope` on lists. A version it does not speak gets error `-32022` with the supported
+  versions, and a missing `_meta` field gets `-32602`. Clients that send `initialize` still
+  negotiate 2025-06-18, 2025-03-26 or 2024-11-05 as before (#1247, reported by @bbudiono).
 - Ruby: a crate bridged without `--batch` passes `gate`'s clippy check. The generated `src/lib.rs`
   imported magnus's `Object` and `method`, which only the batch classes use, so clippy with
   `-D warnings` failed on `unused imports: Object and method` in generated code the port's author
@@ -44,6 +103,22 @@
   included (`:save!` names `save!`, not `save`; `:+` and `:[]=` stay listed); before,
   `:soundex_str` also matched `soundex` as a substring, so the export was listed twice (found
   porting the `text` gem's `soundex.rb`, by @cfreyes7).
+- `app record --http` says "nothing checks what it shows" for one README `curl` line it cannot read,
+  not "what it show" (#1260 by @jakalijey).
+- Kotlin: a call of `HashMap(...)`, `HashSet(...)`, `hashMapOf(...)` or `hashSetOf(...)` is a hash
+  iteration order risk, with no import needed, and only `java.util.HashMap`/`HashSet` and
+  `kotlin.collections.HashMap`/`HashSet` imports count. Before, only an import line was read, so
+  `hashSetOf()` went unseen while `import java.util.LinkedHashMap` was reported (#1254 by @jakalijey).
+- The website's Shadow page names Kotlin with Java and says what PHP, C#, PowerShell and Swift do
+  instead of a shadow module, and the Analyze page says which languages `profile` runs and the
+  profiler to use for the others. `tests/skill.rs` checks both pages (#1267 by @jakalijey).
+- Every `app` subcommand, `spec`, `map` and the `obligations` commands say `no folder <path>` for a
+  folder that does not exist, with no operating system error after it, as `analyze` does. They
+  check through `walk::resolve_root`, so a folder that exists but cannot be read is no longer
+  called missing (#1248 by @jakalijey).
+- Java: the wrapper and shadow classes import `ArrayList`, `LinkedList`, `HashMap`, `LinkedHashMap`,
+  `TreeMap`, `OptionalInt`, `OptionalLong` and `OptionalDouble` when a signature uses them. Before,
+  `bridge` accepted those types and generated a wrapper `javac` refused (#1253 by @jakalijey).
 - The Claude directory copy of the plugin (`directory/`) no longer tells Claude to add the local MCP
   server (`rust-anything mcp`, `rust-anything setup`), which the directory refuses for plugins
   that are not from a Verified organization. It uses the CLI only; the plugin in `plugin/` keeps
@@ -55,13 +130,22 @@
   name of a built-in normalizer (`timestamps=x`). Before, the pattern was saved as given and
   matched at every position, so every output was recorded with `[..]` between its characters and
   the original failed its own recording (#1205, #1220 by @Alkhanizi-hashem).
+- `enable` points to the generated wrapper for PHP, C# and Swift and gives the same manual switching
+  advice as `shadow` (#1195, #1227 by @Plastic-time).
 - `rules` and every agent prompt now read a rule in `RULES.md` whole when it was written by hand:
   an indented line under a bullet continues it, `* ` bullets count like `- `, and whitespace is
   collapsed as `--add` collapses it. Before, a wrapped rule was cut at its first line, a `* `
   rule was dropped, and `--add` of a rule written with two spaces added it a second time
   (#1192, #1225 by @ifaizk5).
+- `analyze --lang` for a language the folder lacks says so once and ends with the fix, such as
+  `drop --lang, or pass --lang ts`, with the `--lang` value of the language it found. Before, it
+  repeated the mixed-folder warning, whose advice was to pass `--lang` (#1206, #1229 by
+  @XiaoBinGan).
 - `app front-door` names the folder it read as a library when it finds no exports. It shows how to
   record a CLI or server first and asks library users to check the root folder (#1194, #1222 by
+  @Plastic-time).
+- The English language overview lists all eleven supported languages. The PHP and C# pages
+  describe unit bridges and the overview lists the verified runs for both (#1196, #1230 by
   @Plastic-time).
 - A `known-diffs.jsonl` that is not UTF-8, such as the UTF-16 file Windows PowerShell 5's `>` and
   `Out-File` write, now stops `diff`, `gate`, `enable`, `card` and `report` with an error that
@@ -70,9 +154,20 @@
 - The MCP `bridge` tool describes the generated bindings for every supported language. Its `unit`
   description and `bridge --help` also mention bridging a single source file (#1199, #1223 by
   @Plastic-time).
+- `refresh` prints a line for each `pub fn` in `port.rs` that matches no export of the original,
+  since it is now part of the bridged API: "`helper_extra` is not an export of `mathx.py` and is
+  now part of the bridged API; make it private (`fn`) if it is a helper". The MCP `refresh` result
+  lists them in `not_exports`. In a Python or Ruby crate such a function keeps its Rust name,
+  `helper_extra`. Before, it was bound as `helperExtra`, a name no Python or Ruby caller writes,
+  and showed up only in the "Regenerated ... for ..." list (#1200, #1232 by @og-orca).
 - `docs/STATUS.md`, `CONTRIBUTING.md` and the site's PHP and C# pages say the macOS CI job
   installs and requires PHP, .NET and Kotlin, so their tests run in CI there and skip on Linux and
   Windows. Before, they said no CI job installed them (#1209, #1219 by @Alkhanizi-hashem).
+- The risk guide under `analyze` words "Division and modulo" and "Number semantics" for the
+  language analyzed: the floor fix is for Python and Ruby only, and C# `decimal`, PHP `/` and
+  Python bitwise operators get their own advice. Before, every language read Python's `//` advice
+  and the JS number advice, so a Go user who followed it broke a port that was right (#1197 by
+  @og-orca).
 - The contributor guide lists every integration suite. A test checks the list for missing entries
   (#1193, #1224 by @Plastic-time).
 - `gate`'s `size` check can allow one unit more than 3x the original's lines, with a reason a

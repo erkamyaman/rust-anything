@@ -163,6 +163,74 @@ fn every_command_the_skill_names_exists() {
 }
 
 #[test]
+fn english_website_language_overview_matches_the_status_table() {
+    let overview = include_str!("../website/pages/en/docs/languages/overview.md");
+    let status = include_str!("../docs/STATUS.md");
+    let (front, body) = overview.split_once("\n---\n").unwrap();
+    let intro = body
+        .lines()
+        .find(|line| !line.is_empty() && !line.starts_with('#'))
+        .unwrap();
+    let mut gaps = Vec::new();
+
+    for language in rust_anything::lang::Lang::ALL {
+        let name = language.name();
+        if !front.contains(name) || !intro.contains(name) {
+            gaps.push(format!(
+                "{name} is missing from the introduction or metadata"
+            ));
+        }
+        let source_label = format!("| {name} |");
+        let expected = status
+            .lines()
+            .find(|line| line.starts_with(&source_label))
+            .and_then(|line| line.split('|').nth(2))
+            .map(str::trim)
+            .unwrap();
+        let website_link = format!("| [{name}](");
+        let shown = body
+            .lines()
+            .find(|line| line.starts_with(&source_label) || line.starts_with(&website_link))
+            .and_then(|line| line.split('|').nth(2))
+            .map(str::trim);
+        if shown != Some(expected) {
+            gaps.push(format!("{name} should be listed as {expected}"));
+        }
+    }
+
+    assert!(gaps.is_empty(), "{}", gaps.join("\n"));
+}
+
+#[test]
+fn english_website_php_and_csharp_pages_describe_unit_bridges() {
+    for (language, page) in [
+        (
+            "PHP",
+            include_str!("../website/pages/en/docs/languages/php.md"),
+        ),
+        (
+            "C#",
+            include_str!("../website/pages/en/docs/languages/csharp.md"),
+        ),
+    ] {
+        assert!(
+            page.lines()
+                .any(|line| line == format!("title: {language}")),
+            "{language} has an outdated title"
+        );
+        assert!(page.lines().any(|line| line == format!("# {language}")));
+        let today = page
+            .lines()
+            .find(|line| line.starts_with("| Today |"))
+            .unwrap();
+        assert!(
+            today.contains("Unit bridges") && today.contains("whole apps"),
+            "{language} omits a supported workflow: {today}"
+        );
+    }
+}
+
+#[test]
 fn links_between_skill_files_resolve() {
     let mut broken = Vec::new();
     for (file, text) in skill_files() {
@@ -266,6 +334,10 @@ fn the_languages_shadow_refuses_are_named_where_the_docs_tell_you_to_run_it() {
         .lines()
         .find(|l| l.starts_with("| 4. Shadow |"))
         .expect("how-it-works.md has a Shadow row");
+    let page = std::fs::read_to_string(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("website/pages/en/docs/concepts/shadow.md"),
+    )
+    .unwrap();
     for (language, name) in [
         ("php", "PHP"),
         ("csharp", "C#"),
@@ -293,6 +365,10 @@ fn the_languages_shadow_refuses_are_named_where_the_docs_tell_you_to_run_it() {
             row.contains(name),
             "the Shadow row does not name {name}: {row}"
         );
+        assert!(
+            page.contains(name),
+            "website/pages/en/docs/concepts/shadow.md does not name {name}"
+        );
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -309,6 +385,19 @@ fn the_skill_names_every_language_profile_refuses() {
         .and_then(|rest| rest.split("\n\n").next())
         .expect("SKILL.md describes what profile runs");
     let words: Vec<&str> = paragraph
+        .split_whitespace()
+        .map(|w| w.trim_matches(|c| ",.;:()`".contains(c)))
+        .collect();
+    let page = std::fs::read_to_string(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("website/pages/en/docs/concepts/analyze.md"),
+    )
+    .unwrap();
+    let section = page
+        .split("`profile` runs a real workload")
+        .nth(1)
+        .and_then(|rest| rest.split("\n\n").next())
+        .expect("analyze.md describes what profile runs");
+    let page_words: Vec<&str> = section
         .split_whitespace()
         .map(|w| w.trim_matches(|c| ",.;:()`".contains(c)))
         .collect();
@@ -332,6 +421,11 @@ fn the_skill_names_every_language_profile_refuses() {
         assert!(
             words.contains(&lang.name()),
             "the skill's profile paragraph does not name {}: {paragraph}",
+            lang.name()
+        );
+        assert!(
+            page_words.contains(&lang.name()),
+            "the profile paragraph of website/pages/en/docs/concepts/analyze.md does not name {}: {section}",
             lang.name()
         );
     }
