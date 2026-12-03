@@ -791,9 +791,12 @@ pub fn exports(path: &str, source: &str) -> Vec<ExportedFn> {
 /// generic arguments and the `Swift.` module: Swift seeds their hash per process, so their order
 /// changes from one run to the next.
 fn hashed(name: &str) -> bool {
-    let name = name.split('<').next().unwrap_or(name).trim();
+    let name = name.trim();
     let name = name.strip_prefix("Swift.").unwrap_or(name);
-    matches!(name, "Set" | "Dictionary")
+    let base = name.split('<').next().unwrap_or(name).trim_end();
+    let args = name[base.len()..].trim_start();
+    matches!(base, "Set" | "Dictionary")
+        && (args.is_empty() || (args.starts_with('<') && args.ends_with('>')))
 }
 
 #[cfg(test)]
@@ -977,6 +980,8 @@ extension S { func more() {} }
             "let xs: [String] = []\n    return xs.count",
             "let n: Settings = Settings()\n    return n.count",
             "return Array(words).count",
+            "let e: Set<Int>.Element = 1\n    return e",
+            "let i: Dictionary<String, Int>.Index? = nil\n    return i == nil ? 0 : 1",
         ] {
             let src = format!("func f(_ words: [String]) -> Int {{\n    {body}\n}}\n");
             let facts = scan(&src);
