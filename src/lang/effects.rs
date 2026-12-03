@@ -237,6 +237,8 @@ fn clock_and_random(lang: Lang) -> &'static [&'static str] {
             "ThreadLocalRandom.",
             "SecureRandom(",
             ".Random(",
+            ".ThreadLocalRandom.",
+            ".SecureRandom(",
         ],
         Lang::Ruby => &[
             "Time.now",
@@ -1477,6 +1479,18 @@ mod tests {
                 Lang::Java,
                 "Dice.java",
                 "class Dice { static int f() { return new java.util.Random().nextInt(6) + 1; } }",
+                Risk::ClockAndRandom,
+            ),
+            (
+                Lang::Java,
+                "Dice.java",
+                "class Dice { static int f() { return java.util.concurrent.ThreadLocalRandom.current().nextInt(1, 7); } }",
+                Risk::ClockAndRandom,
+            ),
+            (
+                Lang::Java,
+                "Dice.java",
+                "class Dice { static int f() { return new java.security.SecureRandom().nextInt(6) + 1; } }",
                 Risk::ClockAndRandom,
             ),
             (

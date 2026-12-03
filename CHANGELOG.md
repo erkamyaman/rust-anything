@@ -200,6 +200,10 @@
   as `Environment.CurrentDirectory` already did, so `bridge` keeps a function that builds a path from
   one in C# and `analyze` lists it. Before, its recording held this machine's folders (#1347 by
   @jakalijey).
+- Java and Kotlin: `ThreadLocalRandom.` and `SecureRandom(`, with or without their package, and a
+  full `new java.util.Random(` count as randomness, so `bridge` keeps a function that rolls with one
+  of them and `analyze` lists it as a clock and random risk. Before, only `new Random(` and
+  `Random.` were seen (#1339 by @jakalijey).
 
 ## 5.1.1 (2026-12-02)
 
