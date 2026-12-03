@@ -157,6 +157,9 @@
   fails. Before, a Python unit built on `BeautifulSoup(html, "html.parser")`, which no crate
   reproduces, could only meet the cap by dropping behavior. The skill and TASK.md tell the agent
   to ask the user instead of writing one (#1189 by @sungkilhan221).
+- Ruby: `Time.new` counts as reading the clock only with no arguments (`Time.new`, `Time.new()`,
+  `Time.new.year`). `Time.new(2000, 1, 1)` builds a fixed date, so a function that calls it is
+  bridged, and `analyze` no longer counts it as a clock risk (#1337 by @jakalijey).
 
 ## 5.1.1 (2026-12-02)
 
