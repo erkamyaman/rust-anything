@@ -570,12 +570,16 @@ const NOW_WITHOUT_ARGUMENTS: &[&str] = &["Time.new"];
 /// `2000, 1, 1` with no parentheses. `()`, `.year`, the end of the line and a keyword such as
 /// `if` pass none.
 fn passes_arguments(rest: &str) -> bool {
-    if let Some(inside) = rest.strip_prefix('(') {
-        return !inside.trim_start().starts_with(')');
-    }
     let spaced = rest.trim_start_matches([' ', '\t']);
-    if spaced.len() == rest.len() {
+    if let Some(inside) = spaced.strip_prefix('(') {
+        let inside = inside.trim_start();
+        return !inside.starts_with(')') && !inside.starts_with("in:");
+    }
+    if spaced.len() == rest.len() || spaced.starts_with("in:") {
         return false;
+    }
+    if let Some(after) = spaced.strip_prefix('-') {
+        return after.starts_with(|c: char| !c.is_whitespace());
     }
     let word: String = spaced.chars().take_while(|&c| is_ident(c)).collect();
     if matches!(
@@ -1601,6 +1605,18 @@ mod tests {
                 Risk::ClockAndRandom,
             ),
             (
+                Lang::Ruby,
+                "x.rb",
+                "module M\n  def self.f\n    Time.new - 60\n  end\nend\n",
+                Risk::ClockAndRandom,
+            ),
+            (
+                Lang::Ruby,
+                "x.rb",
+                "module M\n  def self.f\n    Time.new(in: '+09:00').hour\n  end\nend\n",
+                Risk::ClockAndRandom,
+            ),
+            (
                 Lang::Php,
                 "x.php",
                 "<?php\nfunction f() { return getenv('A'); }\n",
@@ -1714,6 +1730,7 @@ mod tests {
             "module A\n  def self.y2k_weekday\n    Time.new(2000, 1, 1).wday\n  end\nend\n",
             "module A\n  def self.weekday(y, m, d)\n    Time.new(y, m, d).wday\n  end\nend\n",
             "module A\n  def self.y2k\n    Time.new 2000, 1, 1\n  end\nend\n",
+            "module A\n  def self.y2k\n    Time.new (2000)\n  end\nend\n",
         ] {
             let facts = crate::lang::scan(Lang::Ruby, "x.rb", code);
             assert!(

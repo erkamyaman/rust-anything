@@ -207,6 +207,10 @@
   full `new java.util.Random(` count as randomness, so `bridge` keeps a function that rolls with one
   of them and `analyze` lists it as a clock and random risk. Before, only `new Random(` and
   `Random.` were seen (#1339 by @jakalijey).
+- Ruby: `Time.new` counts as reading the clock only with no arguments or a zone alone (`Time.new`,
+  `Time.new()`, `Time.new.year`, `Time.new(in: "+09:00")`). `Time.new(2000, 1, 1)` builds a fixed
+  date, so a function that calls it is bridged, and `analyze` no longer counts it as a clock risk
+  (#1337 by @jakalijey).
 
 ## 5.1.1 (2026-12-02)
 
