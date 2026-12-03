@@ -49,6 +49,7 @@ const LANGS = [
   { key: 'csharp', name: 'C#' },
   { key: 'kotlin', name: 'Kotlin', tested: true },
   { key: 'powershell', name: 'PowerShell', tested: true },
+  { key: 'swift', name: 'Swift', tested: true },
 ] as const
 
 const CODERABBIT = 'https://coderabbit.link/er-kam'

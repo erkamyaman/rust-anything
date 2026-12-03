@@ -343,6 +343,26 @@ fn package_dry_run_names_what_it_counts() {
         rest[expected_word.len()..].starts_with(" for add-rs@1.0.0 in "),
         "{first}"
     );
+
+    // -o is --out, as for analyze, bridge, report and shadow.
+    let short_out = root.join("short-out");
+    let out = common::cli()
+        .args(["package", "--dry-run", "-o"])
+        .arg(&short_out)
+        .arg(&dir)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let first = stdout.lines().next().unwrap_or("");
+    assert!(
+        first.ends_with(&format!(" in {}:", short_out.display())),
+        "{first}"
+    );
     std::fs::remove_dir_all(root).unwrap();
 }
 
