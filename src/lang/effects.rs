@@ -240,6 +240,8 @@ fn clock_and_random(lang: Lang) -> &'static [&'static str] {
             "DateTime.Now",
             "DateTime.UtcNow",
             "DateTime.Today",
+            "DateTimeOffset.Now",
+            "DateTimeOffset.UtcNow",
             "Random",
             "Guid.NewGuid",
         ],
@@ -1458,6 +1460,12 @@ mod tests {
                 Lang::Csharp,
                 "X.cs",
                 "class X { static int F() { return DateTime.Now.Year; } }",
+                Risk::ClockAndRandom,
+            ),
+            (
+                Lang::Csharp,
+                "X.cs",
+                "class X { static long F() { return DateTimeOffset.UtcNow.ToUnixTimeSeconds(); } }",
                 Risk::ClockAndRandom,
             ),
             (

@@ -96,8 +96,8 @@ enum Cmd {
         /// Rust, on all cores (what `profile` recommends for leaves called in loops).
         #[arg(long)]
         batch: Vec<String>,
-        /// Bridge a type parameter as JSON values (`--as-json T`) when the app only fills it
-        /// with data, instead of keeping the generic export in TS. Repeatable.
+        /// TS/JS units: bridge a type parameter as JSON values (`--as-json T`) when the app only
+        /// fills it with data, instead of keeping the generic export in TS. Repeatable.
         #[arg(long, value_name = "TYPE_PARAM")]
         as_json: Vec<String>,
         /// Global allocator for crates with batches: `mimalloc` (C; wasm keeps Rust's default)
@@ -513,7 +513,7 @@ enum Cmd {
         #[arg(long)]
         version: Option<String>,
         /// Output folder; defaults to `<crate>/package`.
-        #[arg(long, value_parser = absolute)]
+        #[arg(long, short, value_parser = absolute)]
         out: Option<PathBuf>,
         /// napi: the module to load where no binary fits (defaults to the original file when it
         /// imports nothing).
@@ -802,7 +802,8 @@ enum AppCmd {
         /// Leave out the semantic-trap inputs.
         #[arg(long)]
         no_traps: bool,
-        /// Seconds before a run is killed (default 30).
+        /// Seconds before a run is killed. Saved with the cases and used by replay; a later record
+        /// keeps the saved one (30 seconds unless it was changed).
         #[arg(long)]
         timeout: Option<u64>,
         /// The app is a server: the command starts it, taking its port from PORT or `{port}`;
@@ -1151,6 +1152,35 @@ fn counted(n: usize, word: &str) -> String {
     } else {
         format!("{n} {word}s")
     }
+}
+
+/// `fuzz`'s mismatch lines, ending with `- ... and N more` when it failed more cases than it kept,
+/// as `app replay` does.
+fn fuzz_mismatch_lines(f: &rust_anything::fuzz::FuzzOutcome) -> Vec<String> {
+    let mut lines: Vec<String> = f
+        .mismatches
+        .iter()
+        .map(|m| {
+            format!(
+                "- {}({}): expected {}, got {}",
+                m["fn"].as_str().unwrap_or_default(),
+                m["args"]
+                    .as_array()
+                    .map(|a| a
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>()
+                        .join(", "))
+                    .unwrap_or_default(),
+                m["expected"],
+                m["actual"]
+            )
+        })
+        .collect();
+    if f.failed > f.mismatches.len() {
+        lines.push(format!("- ... and {} more", f.failed - f.mismatches.len()));
+    }
+    lines
 }
 
 /// What `app record` prints when it finishes: every count singular for one, so a one-trap
@@ -1578,6 +1608,15 @@ fn run() -> Result<ExitCode> {
                 r.files.join(", "),
                 r.functions.join(", ")
             );
+            if !r.not_exports.is_empty() {
+                let unit = bridge::Manifest::load(&crate_dir)?.unit;
+                for name in &r.not_exports {
+                    say!(
+                        "`{name}` is not an export of `{unit}` and is now part of the bridged API; \
+                         make it private (`fn`) if it is a helper"
+                    );
+                }
+            }
         }
         Cmd::Build {
             crate_dir,
@@ -1836,21 +1875,8 @@ fn run() -> Result<ExitCode> {
                 if !f.missing.is_empty() {
                     say!("Missing exports: {}", f.missing.join(", "));
                 }
-                for m in &f.mismatches {
-                    say!(
-                        "- {}({}): expected {}, got {}",
-                        m["fn"].as_str().unwrap_or_default(),
-                        m["args"]
-                            .as_array()
-                            .map(|a| a
-                                .iter()
-                                .map(ToString::to_string)
-                                .collect::<Vec<_>>()
-                                .join(", "))
-                            .unwrap_or_default(),
-                        m["expected"],
-                        m["actual"]
-                    );
+                for line in fuzz_mismatch_lines(&f) {
+                    say!("{line}");
                 }
                 if f.kept > 0 {
                     let case_noun = if f.kept == 1 { "case" } else { "cases" };
@@ -1972,9 +1998,9 @@ fn run() -> Result<ExitCode> {
             force,
             json,
         } => {
-            // An unsupported crate gets the shadow-module error before any build or diff.
+            // An unsupported crate gets switching advice before any build or diff.
             let manifest = bridge::Manifest::load(&crate_dir)?;
-            rust_anything::enable::supported(&manifest)?;
+            rust_anything::enable::supported_in(&crate_dir, &manifest)?;
             let _lock = rust_anything::fuzz::RecordingLock::take_recovered(&crate_dir)?;
             let manifest = bridge::Manifest::load(&crate_dir)?;
             // The recording and the cheat guard first, as `gate` reads them: a switch-on must not
@@ -3021,6 +3047,7 @@ fn run_app(command: AppCmd) -> Result<ExitCode> {
                 );
                 for (title, list) in [
                     ("Changed upstream", &outcome.changed),
+                    ("Recording changed", &outcome.recording),
                     ("Port failures", &outcome.failing),
                 ] {
                     if !list.is_empty() {
@@ -3066,7 +3093,8 @@ fn rules_empty_hint(root: &std::path::Path, file: &std::path::Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        bench_summary_lines, diff_group_lines, group_lines, recorded_summary, rules_empty_hint,
+        bench_summary_lines, diff_group_lines, fuzz_mismatch_lines, group_lines, recorded_summary,
+        rules_empty_hint,
     };
     use rust_anything::harness::{BenchRow, DiffOutcome, verdict};
     use rust_anything::lang::Lang;
@@ -3095,6 +3123,33 @@ mod tests {
             cases,
             example: json!({}),
         }
+    }
+
+    #[test]
+    fn fuzz_says_how_many_mismatches_it_left_out() {
+        let outcome = |shown: usize, failed: usize| {
+            rust_anything::fuzz::FuzzOutcome {
+            seed: 7,
+            rounds: 1,
+            cases: 79,
+            passed: 79 - failed,
+            failed,
+            missing: Vec::new(),
+            mismatches: (0..shown)
+                .map(|i| json!({"fn": "add", "args": [i, 1], "expected": {"ok": i + 1}, "actual": {"ok": i + 2}}))
+                .collect(),
+            kept: 0,
+            recording: Path::new("cases.jsonl").to_path_buf(),
+            dropped: 0,
+        }
+        };
+        let lines = fuzz_mismatch_lines(&outcome(20, 49));
+        assert_eq!(lines.len(), 21);
+        assert_eq!(lines[0], r#"- add(0, 1): expected {"ok":1}, got {"ok":2}"#);
+        assert_eq!(lines.last().unwrap(), "- ... and 29 more");
+        let lines = fuzz_mismatch_lines(&outcome(3, 3));
+        assert_eq!(lines.len(), 3);
+        assert!(lines.iter().all(|l| !l.contains("more")), "{lines:?}");
     }
 
     #[test]
