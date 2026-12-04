@@ -470,8 +470,9 @@ enum Cmd {
         /// Extra arguments for node, e.g. `--node-arg=--import=tsx`.
         #[arg(long = "node-arg", allow_hyphen_values = true)]
         node_args: Vec<String>,
-        /// You have read the entries of known-diffs.jsonl (this many): cases they accept count
-        /// as matches. Without it, entries added since the last passing gate fail the gate.
+        /// Number of entries added to known-diffs.jsonl since the last passing gate, or, when
+        /// the entries accept more than a tenth of the cases, the number of cases they accept.
+        /// Without it, those fail the gate.
         #[arg(long, value_name = "N")]
         accept_known_diffs: Option<usize>,
         /// The recording has fewer cases than at the last passing gate, and that is meant.
