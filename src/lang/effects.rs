@@ -310,9 +310,10 @@ fn clock_and_random(lang: Lang) -> &'static [&'static str] {
             "System.nanoTime(",
             ".now(",
             // `java.util.Date` with no argument is the current time: `new Date()` in Java,
-            // `Date()` in Kotlin, and `new java.util.Date()`.
+            // `Date()` in Kotlin, and the full name. Only the full name is listed after a dot, so
+            // a method named `Date` on an object (`Stamp.Date()`) does not match.
             "Date()",
-            ".Date()",
+            "java.util.Date()",
             "new Random(",
             "Math.random(",
             "UUID.randomUUID(",
@@ -1975,6 +1976,15 @@ mod tests {
                 facts.risks
             );
         }
+        // A method named `Date` on an object is not the constructor.
+        assert_eq!(
+            reason(
+                Lang::Java,
+                &[],
+                "class Stamp { static long f() { return Stamp.Date(); } }"
+            ),
+            None
+        );
         // A `Date` built from a value is not the clock.
         assert_eq!(
             reason(
