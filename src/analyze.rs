@@ -369,20 +369,14 @@ pub fn analyze_opts(root: &Path, requested_lang: Option<Lang>) -> Result<Report>
         let parse_as = if is_sfc { "sfc.ts" } else { file.path.as_str() };
         Some((scan::scan(parse_as, &code), lossy))
     };
-    // The C and C# scans keep what earlier files declared (typedefs, shapes) in thread-local
-    // tables, so their order and thread matter; every other scan reads one file alone.
-    let scanned: Vec<Option<(FileFacts, bool)>> = if matches!(lang, Lang::C | Lang::Csharp) {
-        ws.files.iter().map(scan_file).collect()
-    } else {
-        let biggest = ws
-            .files
-            .iter()
-            .filter_map(|f| std::fs::metadata(root.join(&f.path)).ok())
-            .map(|m| usize::try_from(m.len()).unwrap_or(usize::MAX))
-            .max()
-            .unwrap_or(0);
-        par_map(&ws.files, crate::obligations::stack_for(biggest), scan_file)
-    };
+    let biggest = ws
+        .files
+        .iter()
+        .filter_map(|f| std::fs::metadata(root.join(&f.path)).ok())
+        .map(|m| usize::try_from(m.len()).unwrap_or(usize::MAX))
+        .max()
+        .unwrap_or(0);
+    let scanned = par_map(&ws.files, crate::obligations::stack_for(biggest), scan_file);
     // A file read with replacement characters is a file the scan may have misread: count it as
     // a parse error, so its unit is `caution` and says the results are partial.
     let mut not_utf8 = Vec::<String>::new();
