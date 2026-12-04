@@ -148,6 +148,16 @@ fn render(out: &mut String, r: &Report, title: &str) -> std::fmt::Result {
                 out,
                 "No unit to port first: every unit stays in the source language.\n"
             )?;
+        } else if r
+            .units
+            .iter()
+            .any(|u| u.status == Status::Caution && u.exports > 0 && u.bridgeable == 0)
+        {
+            // The units export functions, but `bridge` keeps each one (#1402).
+            writeln!(
+                out,
+                "No unit can be bridged as it is: the units below export functions that stay in the source language, for the reason in each unit's first note.\n"
+            )?;
         } else {
             writeln!(
                 out,
