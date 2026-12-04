@@ -2156,6 +2156,61 @@ fn add_python_module_feature(doc: &mut toml_edit::DocumentMut) -> Result<(), Str
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ts::exports::ExportedClass;
+
+    fn manifest(kind: Kind, exports: Vec<ExportedFn>, classes: Vec<ExportedClass>) -> Manifest {
+        Manifest {
+            schema: "1".into(),
+            root: std::path::PathBuf::from("/tmp"),
+            root_written: None,
+            unit: "a.ts".into(),
+            language: crate::lang::Lang::Ts,
+            kind,
+            crate_name: "a-rs".into(),
+            exports,
+            classes,
+            js_only: Vec::new(),
+            batches: Vec::new(),
+            allocator: Default::default(),
+            float_tolerance: None,
+            ignore_key_order: false,
+            messages: false,
+            end_state: None,
+        }
+    }
+
+    #[test]
+    fn a_class_named_like_a_standard_type_gets_another_rust_name() {
+        for js in ["Box", "String", "Result"] {
+            let class = ExportedClass {
+                name: js.into(),
+                file: "a.ts".into(),
+                line: 1,
+                constructor: Vec::new(),
+                methods: Vec::new(),
+                blocker: None,
+            };
+            for kind in [Kind::Napi, Kind::Wasm] {
+                let m = manifest(kind, Vec::new(), vec![class.clone()]);
+                let port = port_rs(&m);
+                let modules = Modules {
+                    utf16: false,
+                    js: false,
+                };
+                let lib = lib_rs(&m, &parse_port(&port), &modules);
+                for text in [&port, &lib] {
+                    assert!(!text.contains(&format!("pub struct {js} ")), "{text}");
+                    assert!(!text.contains(&format!("impl {js} ")), "{text}");
+                    assert!(text.contains(&format!("pub struct {js}Class ")), "{text}");
+                }
+                assert!(
+                    port.contains(&format!("/// Port of class `{js}` ")),
+                    "{port}"
+                );
+                assert!(lib.contains(&format!("js_name = \"{js}\"")), "{lib}");
+            }
+        }
+    }
 
     #[test]
     fn reads_port_signatures() {
