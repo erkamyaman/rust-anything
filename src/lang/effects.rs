@@ -764,7 +764,7 @@ fn find_all<'a>(hay: &'a str, needle: &'a str) -> impl Iterator<Item = usize> + 
         // `$request->date(` or `ops->time(` (#1397).
         let continues = (before.is_some_and(|c| (is_ident(first) && is_ident(c)) || c == '.')
             || after_member_operator(&hay[..i]))
-            && !after_system_namespace(&hay[..i]);
+            && !after_system_namespace(&hay[..i], whole);
         let rest = &hay[i + needle.len()..];
         let longer = (method || now || whole) && rest.starts_with(is_ident);
         let fixed = now && passes_arguments(rest);
@@ -804,7 +804,13 @@ const SYSTEM_NAMESPACES: &[&str] = &["System.IO.", "System.Diagnostics.", "Syste
 /// `System.IO.`, `System.Diagnostics.`, `global::System.`): `System.DateTime.Now` is
 /// `DateTime.Now`, while `x.Now` and `obj.Random` after any other name are members of something
 /// else.
-fn after_system_namespace(before: &str) -> bool {
+fn after_system_namespace(before: &str, whole_member: bool) -> bool {
+    // `System.` is a .NET namespace, and no .NET type owns a `standardOutput` member: every
+    // whole-member needle is Swift's `FileHandle`, so a user-defined `System.FileHandle` there
+    // must not slip past the left-boundary check just because of the prefix.
+    if whole_member {
+        return false;
+    }
     SYSTEM_NAMESPACES.iter().any(|ns| {
         before.strip_suffix(ns).is_some_and(|head| {
             head.strip_suffix("global::").is_some()
@@ -1757,6 +1763,26 @@ mod tests {
                 Lang::Swift,
                 &[],
                 "func f() -> Int { _ = FileHandle.standardOutputEnabled; return 2 }",
+            )
+            .is_none()
+        );
+        // Reading is not writing, and `standardInput` shares the `FileHandle.standard` prefix
+        // with the two names above without being one of them.
+        assert!(
+            reason(
+                Lang::Swift,
+                &[],
+                "func f() -> Int { _ = FileHandle.standardInput; return 2 }",
+            )
+            .is_none()
+        );
+        // A user-defined `System.FileHandle` is not the standard library's, so the .NET
+        // namespace exemption must not apply to whole-member names.
+        assert!(
+            reason(
+                Lang::Swift,
+                &[],
+                "func f() -> Int { System.FileHandle.standardOutput.write(Data()); return 2 }",
             )
             .is_none()
         );
