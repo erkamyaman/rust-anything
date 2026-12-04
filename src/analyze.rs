@@ -450,9 +450,13 @@ pub fn analyze_opts(root: &Path, requested_lang: Option<Lang>) -> Result<Report>
 
 /// `f` over `items`, in order, on up to 8 threads whose stack is `stack` bytes: the scans go down
 /// a chain of calls one level per link, so a thread must not have less than the caller reserved.
-fn par_map<T: Sync, R: Send>(items: &[T], stack: usize, f: impl Fn(&T) -> R + Sync) -> Vec<R> {
+pub(crate) fn par_map<T: Sync, R: Send>(
+    items: &[T],
+    stack: usize,
+    f: impl Fn(&T) -> R + Sync,
+) -> Vec<R> {
     let threads = std::thread::available_parallelism()
-        .map_or(1, std::num::NonZero::get)
+        .map_or(4, std::num::NonZero::get)
         .clamp(1, 8)
         .min(items.len());
     let next = AtomicUsize::new(0);
