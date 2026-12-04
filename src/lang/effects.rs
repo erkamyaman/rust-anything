@@ -735,12 +735,17 @@ fn passes_arguments(rest: &str) -> bool {
 }
 
 /// Positions of `needle` in `hay` that do not continue a longer name before them, nor, for a
-/// method name such as `.sample`, after them (`.sample_rate`, `.samples`). A call of
-/// `NOW_WITHOUT_ARGUMENTS` that passes an argument is not one.
+/// method name such as `.sample`, after them (`.sample_rate`, `.samples`). A needle ending in `(`
+/// also matches spaces or tabs between the name and `(` (e.g. `getenv ('HOME')`, `time (NULL)`).
+/// A call of `NOW_WITHOUT_ARGUMENTS` that passes an argument is not one.
 fn find_all<'a>(hay: &'a str, needle: &'a str) -> impl Iterator<Item = usize> + 'a {
     let method = needle.starts_with('.') && needle.chars().next_back().is_some_and(is_ident);
     let now = NOW_WITHOUT_ARGUMENTS.contains(&needle);
-    hay.match_indices(needle).filter_map(move |(i, _)| {
+    let (search, call_open) = match needle.strip_suffix('(') {
+        Some(stem) if !stem.is_empty() => (stem, true),
+        _ => (needle, false),
+    };
+    hay.match_indices(search).filter_map(move |(i, _)| {
         let before = hay[..i].chars().next_back();
         let first = needle.chars().next().unwrap_or(' ');
         // `pprint(` is not `print(`, `x.print(` is not a global print, and neither are
@@ -748,10 +753,11 @@ fn find_all<'a>(hay: &'a str, needle: &'a str) -> impl Iterator<Item = usize> + 
         let continues = (before.is_some_and(|c| (is_ident(first) && is_ident(c)) || c == '.')
             || after_member_operator(&hay[..i]))
             && !after_system_namespace(&hay[..i]);
-        let rest = &hay[i + needle.len()..];
+        let rest = &hay[i + search.len()..];
+        let call_ok = !call_open || rest.trim_start_matches([' ', '\t']).starts_with('(');
         let longer = (method || now) && rest.starts_with(is_ident);
         let fixed = now && passes_arguments(rest);
-        ((!continues || needle.starts_with('$')) && !longer && !fixed).then_some(i)
+        ((!continues || needle.starts_with('$')) && call_ok && !longer && !fixed).then_some(i)
     })
 }
 
@@ -1806,6 +1812,7 @@ mod tests {
             (Lang::Ruby, "def self.f(x)\n  File.join(Dir.tmpdir, x)\nend"),
             (Lang::Ruby, "def self.f(x)\n  Socket.gethostname + x\nend"),
             (Lang::Php, "function f($x) { return getenv('HOME') . $x; }"),
+            (Lang::Php, "function f($x) { return getenv ('HOME') . $x; }"),
             (
                 Lang::Php,
                 "function f($x) { return sys_get_temp_dir() . $x; }",
@@ -1827,6 +1834,10 @@ mod tests {
             (
                 Lang::C,
                 "int f(int x) {\n    return getenv(\"HOME\") ? x : 0;\n}",
+            ),
+            (
+                Lang::C,
+                "int f(int x) {\n    return getenv (\"HOME\") ? x : 0;\n}",
             ),
             (
                 Lang::C,
@@ -1926,7 +1937,15 @@ mod tests {
             )
             .is_some()
         );
-        // C's finer clocks (#1319).
+        // C's finer clocks (#1319) and GNU-style space before `(` (#1499).
+        assert!(
+            reason(
+                Lang::C,
+                &[],
+                "long stamp(void) { return (long) time (NULL); }\n"
+            )
+            .is_some()
+        );
         for code in [
             "long now_ns(void) {\n    struct timespec ts;\n    clock_gettime(CLOCK_MONOTONIC, &ts);\n    return ts.tv_sec;\n}\n",
             "long now_us(void) {\n    struct timeval tv;\n    gettimeofday(&tv, 0);\n    return tv.tv_sec;\n}\n",
@@ -2498,6 +2517,12 @@ mod tests {
             "func f() -> String? { return [\"a\", \"b\"].randomElement() }\n",
         );
         assert!(facts.risks.contains_key(&Risk::ClockAndRandom));
+        let facts = crate::lang::scan(
+            Lang::Php,
+            "src/paths.php",
+            "<?php\nfunction home(string $sub): string {\n    return getenv ('HOME') . \"/\" . $sub;\n}\n",
+        );
+        assert_eq!(facts.risks.get(&Risk::SharedState), Some(&vec![3]));
     }
 
     #[test]
