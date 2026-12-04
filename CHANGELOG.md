@@ -4,7 +4,8 @@
 
 - `analyze`, `map` and `obligations` scan the files of a repository on up to 8 threads instead of
   one, and the results come back in the same order. On django, `analyze` went from 2.3 s to 1.0 s
-  and `obligations` from 5.8 s to 4.5 s; `analyze` on typeorm and prettier is 15 to 17% faster.
+  and `obligations` from 5.9 s to 4.6 s; on redis, `analyze` went from 3.7 s to 2.3 s, and
+  `analyze` on typeorm is 14 to 17% faster.
   Each thread gets the stack `obligations` gives the biggest file. `app` shares the same helper
   for its parallel runs.
 - `app wire` and `app lift` say that a CLI unit is reached through whole commands: `app wire`
