@@ -144,7 +144,14 @@ fn prints(lang: Lang) -> &'static [&'static str] {
 /// value (`ENV["HOME"]` was recorded as `/root`), and the port must read the same variable.
 fn environment(lang: Lang) -> &'static [&'static str] {
     match lang {
-        Lang::Ts => &["process.env", "process.cwd(", "os.homedir(", "os.hostname("],
+        Lang::Ts => &[
+            "process.env",
+            "process.cwd(",
+            "os.homedir(",
+            "os.hostname(",
+            "os.tmpdir(",
+            "os.userInfo(",
+        ],
         Lang::Python => &[
             "os.environ",
             "os.getenv(",
@@ -1452,6 +1459,7 @@ mod tests {
                 "def f(x):\n    return os.environ.get('HOME', '') + x",
             ),
             (Lang::Ts, "function f(x){ return process.env.HOME + x }"),
+            (Lang::Ts, "function f(x){ return os.tmpdir() + x }"),
             (
                 Lang::Go,
                 "func F(x string) string { return os.Getenv(\"HOME\") + x }",
