@@ -113,8 +113,9 @@ prints what to use instead.
 | Assembly | no | yes (any program: `app record`/`app replay`) | no | no | no | no | no | no |
 
 A `no` in one column is a scope decision, not a gap in the row: `package` covers napi-rs,
-wasm-bindgen and PyO3 crates plus CLI front doors of Node CLIs only, and says so when handed a `c-abi` crate; `enable`
-switches TS/JS, Python and PowerShell ports in place and points everything else at `shadow`.
+wasm-bindgen and PyO3 crates plus CLI front doors of Node CLIs only, and says so when handed a
+`c-abi` crate; `enable` switches TS/JS, Python and PowerShell ports in place and points everything
+else at `shadow`.
 
 Where the cells come from: entry points in `whole_app.rs`, the unit-bridge guard in `lang/mod.rs`,
 the per-shape branches in `shadow.rs`, `enable.rs`'s `is_supported`, `profile.rs`'s alternatives for
