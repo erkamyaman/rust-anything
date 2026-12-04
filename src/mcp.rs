@@ -567,7 +567,11 @@ const FAILURES: &[FailureKind] = &[
     FailureKind {
         code: "invalid_arguments",
         retryable: false,
-        matches: |t| t.starts_with('`') && t.contains("` must be ") && !t.contains('\n'),
+        matches: |t| {
+            t.starts_with('`')
+                && (t.contains("` must be ") || t.contains("` needs `"))
+                && !t.contains('\n')
+        },
         next: None,
     },
     // Before the other substantive rules: a refusal of `app_lift` also lists other blockers
@@ -1283,6 +1287,18 @@ fn opt_usize(args: &Value, key: &str) -> Result<Option<usize>> {
     }
 }
 
+fn positive_u64(args: &Value, key: &str) -> Result<Option<u64>> {
+    let value = opt_u64(args, key)?;
+    anyhow::ensure!(value != Some(0), "`{key}` must be at least 1, not 0");
+    Ok(value)
+}
+
+fn positive_usize(args: &Value, key: &str) -> Result<Option<usize>> {
+    let value = opt_usize(args, key)?;
+    anyhow::ensure!(value != Some(0), "`{key}` must be at least 1, not 0");
+    Ok(value)
+}
+
 fn opt_u16(args: &Value, key: &str) -> Result<Option<u16>> {
     match opt_u64(args, key)? {
         None => Ok(None),
@@ -1641,11 +1657,12 @@ fn call(name: &str, args: &Value) -> Result<Value> {
             value
         }
         "bench" => {
+            let min_ms = positive_u64(args, "min_ms")?.unwrap_or(200);
             let crate_dir = path("crate")?;
             let resolve_from = opt_path("resolve_from")?;
             let rows = harness::bench(&harness::BenchOptions {
                 crate_dir: &crate_dir,
-                min_ms: opt_u64(args, "min_ms")?.unwrap_or(200),
+                min_ms,
                 resolve_from: resolve_from.as_deref(),
                 node_args: &strings("node_args")?,
             })?;
@@ -1656,6 +1673,7 @@ fn call(name: &str, args: &Value) -> Result<Value> {
             serde_json::json!({ "rows": rows, "verdict": verdict })
         }
         "fuzz" => {
+            let cases = positive_usize(args, "cases")?.unwrap_or(200);
             let crate_dir = path("crate")?;
             let resolve_from = opt_path("resolve_from")?;
             let keep = keep_arg(args)?;
@@ -1672,7 +1690,7 @@ fn call(name: &str, args: &Value) -> Result<Value> {
             };
             serde_json::to_value(crate::fuzz::fuzz(&crate::fuzz::FuzzOptions {
                 crate_dir: &crate_dir,
-                cases: opt_usize(args, "cases")?.unwrap_or(200),
+                cases,
                 seed: opt_u64(args, "seed")?,
                 time,
                 keep,
@@ -1707,14 +1725,17 @@ fn call(name: &str, args: &Value) -> Result<Value> {
             })?)?
         }
         "go" => {
+            let rounds = positive_usize(args, "rounds")?;
+            let agent = opt_string(args, "agent")?;
+            if rounds.is_some() && agent.as_deref().is_none_or(|a| a.trim().is_empty()) {
+                anyhow::bail!("`rounds` needs `agent`");
+            }
             let command = strings("command")?;
             anyhow::ensure!(!command.is_empty(), "missing `command`");
             let lang = lang_arg(args)?;
             let root = path("root")?;
             let count = opt_usize(args, "count")?.unwrap_or(200);
-            let rounds = opt_usize(args, "rounds")?;
             let min_cases = opt_usize(args, "min_cases")?.unwrap_or(crate::go::DEFAULT_MIN_CASES);
-            let agent = opt_string(args, "agent")?;
             let function = opt_string(args, "function")?;
             serde_json::to_value(crate::go::go(&crate::go::Options {
                 root: &root,
@@ -1798,12 +1819,13 @@ fn call(name: &str, args: &Value) -> Result<Value> {
             serde_json::to_value(off)?
         }
         "report" => {
+            let min_ms = positive_u64(args, "min_ms")?.unwrap_or(200);
             let crate_dir = std::path::absolute(path("crate")?)?;
             let out = opt_path("out")?.map(std::path::absolute).transpose()?;
             serde_json::to_value(crate::card::report(&crate::card::Options {
                 crate_dir: &crate_dir,
                 out: out.as_deref(),
-                min_ms: opt_u64(args, "min_ms")?.unwrap_or(200),
+                min_ms,
                 node_args: &strings("node_args")?,
                 resolve_from: opt_path("resolve_from")?.as_deref(),
             })?)?
@@ -2194,6 +2216,59 @@ mod tests {
     }
 
     #[test]
+    fn zero_numeric_tool_arguments_are_named_and_classified_as_invalid_arguments() {
+        let cases = [
+            (
+                "fuzz",
+                json!({ "crate": ".", "cases": 0 }),
+                "`cases` must be at least 1, not 0",
+            ),
+            (
+                "go",
+                json!({ "root": ".", "command": ["true"], "lang": "python", "rounds": 0, "agent": "agent" }),
+                "`rounds` must be at least 1, not 0",
+            ),
+            (
+                "bench",
+                json!({ "crate": ".", "min_ms": 0 }),
+                "`min_ms` must be at least 1, not 0",
+            ),
+            (
+                "report",
+                json!({ "crate": ".", "min_ms": 0 }),
+                "`min_ms` must be at least 1, not 0",
+            ),
+        ];
+
+        for (tool, arguments, expected) in cases {
+            let response = handle(&json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": { "name": tool, "arguments": arguments } }))
+            .unwrap();
+            let result = &response["result"]["structuredContent"];
+            assert_eq!(result["code"], "invalid_arguments", "{tool}: {result}");
+            assert_eq!(result["retryable"], false, "{tool}: {result}");
+            assert_eq!(result["message"], expected, "{tool}: {result}");
+            assert!(
+                !result["message"].as_str().unwrap().contains("--"),
+                "{tool}: {result}"
+            );
+        }
+    }
+
+    #[test]
+    fn go_rounds_without_an_agent_are_invalid_arguments() {
+        let response = handle(&json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": { "name": "go", "arguments": {
+                "root": ".", "command": ["true"], "lang": "python", "rounds": 1
+            } } }))
+        .unwrap();
+        let result = &response["result"]["structuredContent"];
+        assert_eq!(result["code"], "invalid_arguments", "{result}");
+        assert_eq!(result["retryable"], false, "{result}");
+        assert_eq!(result["message"], "`rounds` needs `agent`", "{result}");
+    }
+
+    #[test]
     fn a_bad_enum_value_lang_or_timeout_is_classified_as_invalid_arguments() {
         let dir = std::env::temp_dir().join(format!("ra-mcp-codes-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -2362,7 +2437,7 @@ mod tests {
         )
         .unwrap_err()
         .to_string();
-        assert!(err0.contains("`--rounds` must be at least 1"), "{err0}");
+        assert!(err0.contains("`rounds` must be at least 1"), "{err0}");
 
         let err_no_agent = call(
             "go",
@@ -2371,7 +2446,7 @@ mod tests {
         .unwrap_err()
         .to_string();
         assert!(
-            err_no_agent.contains("rounds are agent turns"),
+            err_no_agent.contains("`rounds` needs `agent`"),
             "{err_no_agent}"
         );
     }
