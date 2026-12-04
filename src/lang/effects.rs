@@ -980,38 +980,53 @@ pub fn reason(lang: Lang, params: &[&str], code: &str) -> Option<String> {
 /// from the clock (#1404). `code` is `raw` blanked and lowered byte for byte, so a quote seen in
 /// `code` opens the literal at the same place in `raw`.
 fn powershell_time_only(raw: &str, code: &str) -> Option<String> {
+    // Arguments may continue on the next line after `(` or `,`.
+    let ws = |s: &str| s.trim_start_matches(char::is_whitespace).len();
     for ty in ["[system.datetime]", "[datetime]"] {
         for (i, _) in code.match_indices(ty) {
             let after = &code[i + ty.len()..];
-            let spaced = after.trim_start_matches([' ', '\t']);
-            let (what, rest) = match spaced.strip_prefix("::") {
+            let spaced = &after[after.len() - ws(after)..];
+            let (what, exact, rest) = match spaced.strip_prefix("::") {
                 Some(member) => {
-                    let member = member.trim_start_matches([' ', '\t']);
+                    let member = &member[member.len() - ws(member)..];
                     let name: String = member.chars().take_while(|&c| is_ident(c)).collect();
                     if name != "parse" && name != "parseexact" {
                         continue;
                     }
-                    let Some(args) = member[name.len()..]
-                        .trim_start_matches([' ', '\t'])
-                        .strip_prefix('(')
-                    else {
+                    let tail = &member[name.len()..];
+                    let Some(args) = tail[tail.len() - ws(tail)..].strip_prefix('(') else {
                         continue;
                     };
                     (
                         format!("{ty}::{name}"),
-                        args.trim_start_matches([' ', '\t']),
+                        name == "parseexact",
+                        &args[args.len() - ws(args)..],
                     )
                 }
-                None => (ty.to_string(), spaced),
+                None => (ty.to_string(), false, spaced),
             };
-            let Some(quote) = rest.chars().next().filter(|c| matches!(c, '\'' | '"')) else {
+            let Some((value, after_value)) = literal_at(raw, code, rest) else {
                 continue;
             };
-            let open = code.len() - rest.len() + 1;
-            let Some(len) = code[open..].find(quote) else {
+            // `NoCurrentDateDefault` fills in 0001-01-01, not today (#1404 review).
+            let call = &after_value[..after_value.find(')').unwrap_or(after_value.len())];
+            if call.contains("nocurrentdatedefault") {
                 continue;
+            }
+            // `ParseExact` says what the string holds in its format; read that when it is written.
+            let time_only = if exact {
+                let next = after_value
+                    .trim_start_matches(char::is_whitespace)
+                    .strip_prefix(',')
+                    .map(|r| &r[r.len() - ws(r)..]);
+                match next.and_then(|r| literal_at(raw, code, r)) {
+                    Some((format, _)) => is_time_only_format(format),
+                    None => is_time_only(value),
+                }
+            } else {
+                is_time_only(value)
             };
-            if raw.get(open..open + len).is_some_and(is_time_only) {
+            if time_only {
                 return Some(what);
             }
         }
@@ -1019,14 +1034,37 @@ fn powershell_time_only(raw: &str, code: &str) -> Option<String> {
     None
 }
 
+/// The string literal that starts `rest` (a tail of `code`), read from `raw` at the same place,
+/// and the part of `code` after its closing quote.
+fn literal_at<'a>(raw: &'a str, code: &'a str, rest: &'a str) -> Option<(&'a str, &'a str)> {
+    let quote = rest.chars().next().filter(|c| matches!(c, '\'' | '"'))?;
+    let open = code.len() - rest.len() + 1;
+    let len = code[open..].find(quote)?;
+    Some((raw.get(open..open + len)?, &code[open + len + 1..]))
+}
+
 /// Whether a date string holds a time and no date: `09:00`, `17:30:15`, but not `2024-02-29 09:00`,
-/// `1/2/2024` or `29.02.2024`.
+/// `1/2/2024`, `29.02.2024` or `20240229 09:00`.
 fn is_time_only(text: &str) -> bool {
     let b = text.trim().as_bytes();
     let date_mark = b.windows(3).any(|w| {
         w[0].is_ascii_digit() && matches!(w[1], b'-' | b'/' | b'.') && w[2].is_ascii_digit()
     });
-    b.contains(&b':') && b.iter().any(u8::is_ascii_digit) && !date_mark
+    // Six digits in a row are a compact date (`20240229`, `240229`).
+    let compact_date = b.split(|c| !c.is_ascii_digit()).any(|run| run.len() >= 6);
+    b.contains(&b':') && b.iter().any(u8::is_ascii_digit) && !date_mark && !compact_date
+}
+
+/// Whether a .NET date format reads a time and no date: `HH:mm`, `HHmm`, `h:mm tt`, or the
+/// standard `t` and `T`. A day, month or year field (`d`, `M`, `y`) or any other standard
+/// format gives a date.
+fn is_time_only_format(format: &str) -> bool {
+    let f = format.trim();
+    if f.chars().count() == 1 {
+        return matches!(f, "t" | "T");
+    }
+    let fields: String = f.chars().filter(char::is_ascii_alphabetic).collect();
+    !fields.contains(['d', 'M', 'y', 'g']) && fields.contains(['H', 'h'])
 }
 
 /// PowerShell allows spaces between `::` and a static member (`[datetime]:: Now`); the lists
@@ -1965,6 +2003,9 @@ mod tests {
             "function F { [datetime]'1/2/2024' }\n",
             "function F($s) { [datetime]::Parse($s) }\n",
             "function F { # [datetime]::Parse('09:00')\n}\n",
+            "function F { [datetime]::ParseExact('20240229 09:00', 'yyyyMMdd HH:mm', $null) }\n",
+            "function F { [datetime]::ParseExact('09:00', 'HH:mm', $null, [Globalization.DateTimeStyles]::NoCurrentDateDefault) }\n",
+            "function F { [datetime]::Parse('20240229 09:00') }\n",
         ] {
             let facts = crate::lang::scan(Lang::Powershell, "x.ps1", code);
             assert!(
@@ -1973,12 +2014,22 @@ mod tests {
                 facts.risks
             );
         }
+        // Arguments on the next line: `bridge` reads the whole function.
+        assert!(
+            reason(
+                Lang::Powershell,
+                &[],
+                "function F {\n  [datetime]::Parse(\n    '09:00')\n}\n"
+            )
+            .is_some_and(|r| r.contains("clock"))
+        );
         // A time with no date takes today's date, and a space after `::` is the same member (#1404).
         for code in [
             "function F { [datetime]::Parse('09:00') }\n",
             "function F { [datetime]'17:30' }\n",
             "function F { [datetime]:: Now }\n",
             "function F { [System.DateTime]::ParseExact(\"17:30:15\", 'HH:mm:ss', $null) }\n",
+            "function F { [datetime]::ParseExact('0900', 'HHmm', $null) }\n",
         ] {
             let facts = crate::lang::scan(Lang::Powershell, "x.ps1", code);
             assert_eq!(
