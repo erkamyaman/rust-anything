@@ -750,7 +750,10 @@ fn find_all<'a>(hay: &'a str, needle: &'a str) -> impl Iterator<Item = usize> + 
         let first = needle.chars().next().unwrap_or(' ');
         // `pprint(` is not `print(`, `x.print(` is not a global print, and neither are
         // `$request->date(` or `ops->time(` (#1397).
+        // A spread (`[...Date()]`) is not a member access.
+        let spread = hay[..i].ends_with("...");
         let continues = (before.is_some_and(|c| (is_ident(first) && is_ident(c)) || c == '.')
+            && !spread
             || after_member_operator(&hay[..i]))
             && !after_system_namespace(&hay[..i]);
         let rest = &hay[i + needle.len()..];
@@ -768,6 +771,10 @@ fn find_all<'a>(hay: &'a str, needle: &'a str) -> impl Iterator<Item = usize> + 
 /// (`{ _ -> Random.nextInt(6) }`), so none of those counts.
 fn after_member_operator(before: &str) -> bool {
     let before = before.trim_end();
+    // `x. Date(`: a `.` with spaces after it is still a member access, but not a spread.
+    if before.ends_with('.') && !before.ends_with("...") {
+        return true;
+    }
     if let Some(head) = before.strip_suffix("->") {
         let code = head.trim_end();
         let gap = &head[code.len()..];
@@ -1972,11 +1979,18 @@ mod tests {
             ),
             None
         );
+        // A method named `Date` on an object, with or without a space after the dot, is not
+        // the global one.
+        for body in ["x.Date()", "x. Date()", "toDate()"] {
+            let code = format!("export function f() {{\n  return {body}\n}}\n");
+            assert_eq!(reason(Lang::Ts, &[], &code), None, "{body}");
+        }
         for body in [
             "process.hrtime.bigint()",
             "crypto.randomInt(6)",
             // #1451
             "Date().slice(4, 15)",
+            "[...Date()].length",
             "Math.floor(process.uptime())",
         ] {
             let code = format!("export function f() {{\n  return {body}\n}}\n");
