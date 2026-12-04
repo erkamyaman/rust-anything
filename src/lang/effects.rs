@@ -276,8 +276,10 @@ fn clock_and_random(lang: Lang) -> &'static [&'static str] {
             "Random",
             "Guid.NewGuid",
         ],
-        // Only these static members of `[datetime]` read the clock; `IsLeapYear`, `DaysInMonth`
-        // and `Parse` compute from their arguments.
+        // Only these static members of `[datetime]` read the clock; `IsLeapYear` and
+        // `DaysInMonth` compute from their arguments, and so does `Parse` when the string has a
+        // date. `Parse` of a time-only string (`'09:00'`) reads today's date: see
+        // `powershell_time_only`.
         Lang::Powershell => &[
             "get-date",
             "get-random",
@@ -973,11 +975,79 @@ pub fn reason(lang: Lang, params: &[&str], code: &str) -> Option<String> {
 
 /// [`reason`] for a top-level function: where the language [`observes`] a call's effects, changing
 /// an argument in place and printing to standard output are not reasons to keep it.
+/// `[datetime]::Parse('09:00')`, `[datetime]::ParseExact('09:00', ...)` and a
+/// `[datetime]'17:30'` cast in PowerShell: a string with a time and no date takes today's date
+/// from the clock (#1404). `code` is `raw` blanked and lowered byte for byte, so a quote seen in
+/// `code` opens the literal at the same place in `raw`.
+fn powershell_time_only(raw: &str, code: &str) -> Option<String> {
+    for ty in ["[system.datetime]", "[datetime]"] {
+        for (i, _) in code.match_indices(ty) {
+            let after = &code[i + ty.len()..];
+            let spaced = after.trim_start_matches([' ', '\t']);
+            let (what, rest) = match spaced.strip_prefix("::") {
+                Some(member) => {
+                    let member = member.trim_start_matches([' ', '\t']);
+                    let name: String = member.chars().take_while(|&c| is_ident(c)).collect();
+                    if name != "parse" && name != "parseexact" {
+                        continue;
+                    }
+                    let Some(args) = member[name.len()..]
+                        .trim_start_matches([' ', '\t'])
+                        .strip_prefix('(')
+                    else {
+                        continue;
+                    };
+                    (
+                        format!("{ty}::{name}"),
+                        args.trim_start_matches([' ', '\t']),
+                    )
+                }
+                None => (ty.to_string(), spaced),
+            };
+            let Some(quote) = rest.chars().next().filter(|c| matches!(c, '\'' | '"')) else {
+                continue;
+            };
+            let open = code.len() - rest.len() + 1;
+            let Some(len) = code[open..].find(quote) else {
+                continue;
+            };
+            if raw.get(open..open + len).is_some_and(is_time_only) {
+                return Some(what);
+            }
+        }
+    }
+    None
+}
+
+/// Whether a date string holds a time and no date: `09:00`, `17:30:15`, but not `2024-02-29 09:00`,
+/// `1/2/2024` or `29.02.2024`.
+fn is_time_only(text: &str) -> bool {
+    let b = text.trim().as_bytes();
+    let date_mark = b.windows(3).any(|w| {
+        w[0].is_ascii_digit() && matches!(w[1], b'-' | b'/' | b'.') && w[2].is_ascii_digit()
+    });
+    b.contains(&b':') && b.iter().any(u8::is_ascii_digit) && !date_mark
+}
+
+/// PowerShell allows spaces between `::` and a static member (`[datetime]:: Now`); the lists
+/// spell it without them.
+fn squeeze_static_members(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(i) = rest.find("::") {
+        out.push_str(&rest[..i + 2]);
+        rest = rest[i + 2..].trim_start_matches([' ', '\t']);
+    }
+    out.push_str(rest);
+    out
+}
+
 pub fn function_reason(lang: Lang, params: &[&str], code: &str) -> Option<String> {
     reason_with(lang, params, code, observes(lang))
 }
 
 fn reason_with(lang: Lang, params: &[&str], code: &str, observed: bool) -> Option<String> {
+    let raw = code;
     let code = blank(lang, code);
     // C records its arguments back after the call (`out` and `buffer` parameters), so only
     // printing is invisible there.
@@ -991,8 +1061,10 @@ fn reason_with(lang: Lang, params: &[&str], code: &str, observed: bool) -> Optio
     }
     let lowered;
     let lower_hay = code.to_ascii_lowercase();
+    let squeezed;
     let state_hay = if lang == Lang::Powershell {
-        &lower_hay
+        squeezed = squeeze_static_members(&lower_hay);
+        &squeezed
     } else {
         &code
     };
@@ -1019,7 +1091,11 @@ fn reason_with(lang: Lang, params: &[&str], code: &str, observed: bool) -> Optio
         ));
     }
     if params.is_empty()
-        && let Some(what) = find(state_hay, clock_and_random(lang))
+        && let Some(what) = find(state_hay, clock_and_random(lang)).or_else(|| {
+            (lang == Lang::Powershell)
+                .then(|| powershell_time_only(raw, &lower_hay))
+                .flatten()
+        })
     {
         return Some(format!(
             "takes nothing and reads the clock or randomness (`{what}`): one recorded case is one moment"
@@ -1077,8 +1153,18 @@ pub fn scan_risks(lang: Lang, source: &str, facts: &mut crate::ts::scan::FileFac
         (state, Risk::SharedState),
         (clock_and_random(lang), Risk::ClockAndRandom),
     ];
+    let raw_lines: Vec<&str> = source.lines().collect();
     for (n, line) in code.lines().enumerate() {
         let line_no = u32::try_from(n + 1).unwrap_or(u32::MAX);
+        let squeezed;
+        let hay = if lang == Lang::Powershell {
+            squeezed = squeeze_static_members(line);
+            squeezed.as_str()
+        } else {
+            line
+        };
+        let time_only = lang == Lang::Powershell
+            && powershell_time_only(raw_lines.get(n).copied().unwrap_or(""), line).is_some();
         for (needles, risk) in &lists {
             let hit = needles.iter().any(|needle| {
                 let needle = if lang == Lang::Powershell {
@@ -1086,8 +1172,8 @@ pub fn scan_risks(lang: Lang, source: &str, facts: &mut crate::ts::scan::FileFac
                 } else {
                     (*needle).to_string()
                 };
-                find_all(line, &needle).next().is_some()
-            });
+                find_all(hay, &needle).next().is_some()
+            }) || (*risk == Risk::ClockAndRandom && time_only);
             if hit {
                 facts.risks.entry(*risk).or_default().push(line_no);
             }
@@ -1875,12 +1961,34 @@ mod tests {
             "function F { [datetime]::DaysInMonth(2024, 2) }\n",
             "function F { [datetime]::Parse('2024-02-29') }\n",
             "function F { [datetime]::MinValue }\n",
+            "function F { [datetime]::Parse('2024-02-29 09:00') }\n",
+            "function F { [datetime]'1/2/2024' }\n",
+            "function F($s) { [datetime]::Parse($s) }\n",
+            "function F { # [datetime]::Parse('09:00')\n}\n",
         ] {
             let facts = crate::lang::scan(Lang::Powershell, "x.ps1", code);
             assert!(
                 !facts.risks.contains_key(&Risk::ClockAndRandom),
                 "{code}: {:?}",
                 facts.risks
+            );
+        }
+        // A time with no date takes today's date, and a space after `::` is the same member (#1404).
+        for code in [
+            "function F { [datetime]::Parse('09:00') }\n",
+            "function F { [datetime]'17:30' }\n",
+            "function F { [datetime]:: Now }\n",
+            "function F { [System.DateTime]::ParseExact(\"17:30:15\", 'HH:mm:ss', $null) }\n",
+        ] {
+            let facts = crate::lang::scan(Lang::Powershell, "x.ps1", code);
+            assert_eq!(
+                facts.risks.get(&Risk::ClockAndRandom),
+                Some(&vec![1]),
+                "{code}"
+            );
+            assert!(
+                reason(Lang::Powershell, &[], code).is_some_and(|r| r.contains("clock")),
+                "{code}"
             );
         }
         let facts = crate::lang::scan(
