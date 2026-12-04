@@ -4243,11 +4243,25 @@ fn csharp_static_methods_bridge_record_and_diff() {
     ] {
         assert!(wrapper.contains(expected), "{expected}\n{wrapper}");
     }
+    let header = wrapper.lines().take(4).collect::<Vec<_>>().join("\n");
+    assert!(header.contains("Acme.Geo.Rust"), "{header}");
+    assert!(
+        header.contains("using Geometry = Acme.Geo.Rust.Geometry;"),
+        "{header}"
+    );
+    assert!(!wrapper.contains("<namespace>"), "{wrapper}");
+    assert!(!wrapper.contains("Acme.Text.Rust"), "{wrapper}");
+    let readme = std::fs::read_to_string(dir.join("README.md")).unwrap();
+    assert!(readme.contains("Acme.Geo.Rust"), "{readme}");
+    assert!(!readme.contains("<namespace>"), "{readme}");
+    assert!(!readme.contains("Acme.Text.Rust"), "{readme}");
     let refused = shadow::shadow(&dir, None).unwrap_err().to_string();
     assert!(
         refused.contains("C# binds calls when it compiles"),
         "{refused}"
     );
+    assert!(refused.contains("Acme.Geo.Rust"), "{refused}");
+    assert!(!refused.contains("<namespace>"), "{refused}");
     if !common::have("dotnet") {
         return;
     }
