@@ -1409,10 +1409,7 @@ pub fn verdict(rows: &[BenchRow], lang: crate::lang::Lang, crate_dir: &std::path
         (rows.iter().map(|r| r.speedup.max(1e-9).ln()).sum::<f64>() / rows.len() as f64).exp()
     };
     let q = crate::app::cli_path(crate_dir);
-    let can_enable = matches!(
-        lang,
-        crate::lang::Lang::Ts | crate::lang::Lang::Python | crate::lang::Lang::Powershell
-    );
+    let can_enable = matches!(lang, crate::lang::Lang::Ts | crate::lang::Lang::Python);
     let only_flags = faster
         .iter()
         .map(|name| format!("--only {name}"))
@@ -5211,6 +5208,17 @@ mod verdict_tests {
                 && mixed_many.advice.ends_with("c."),
             "{}",
             mixed_many.advice
+        );
+        let ps_mixed = verdict(
+            &[row("a", 4.0), row("b", 0.5)],
+            crate::lang::Lang::Powershell,
+            cd,
+        );
+        assert!(
+            ps_mixed.advice.contains("Keep calling the original")
+                && !ps_mixed.advice.contains("enable"),
+            "{}",
+            ps_mixed.advice
         );
         let go_mixed = verdict(&[row("a", 4.0), row("b", 0.5)], crate::lang::Lang::Go, cd);
         assert!(

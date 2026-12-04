@@ -21,6 +21,10 @@
 - CONTRIBUTING's "Set up" table has a Kotlin row (`kotlinc` and a JDK 17+), and its C row says
   the C tests also need Python 3.9+, which calls the library through ctypes. A test checks that
   the table has a row for every language (#1352, #1395 by @iyazici00).
+- `bench` mixed verdicts now recommend `rust-anything enable <crate> --only <faster>` for TS/JS and
+  Python units, the ones `enable` can switch on in part, and tell other languages to keep calling
+  the original for the slower functions, instead of `bridge --keep`, which refuses an existing
+  crate. Its `diff` hints name the crate: `rust-anything diff <crate>` (#1356 by @m3lonxd).
 - `obligations --evidence` ends with `1 of 3 obligations has no recorded case` for a single
   one. With no obligations at all, it and `app record` say that none were listed and point to
   `rust-anything obligations` for the families it could not enumerate, instead of `0 of 0`, which
