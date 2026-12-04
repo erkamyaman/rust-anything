@@ -147,7 +147,17 @@ fn prints(lang: Lang) -> &'static [&'static str] {
             "out-file",
             "[console]::",
         ],
-        Lang::Swift => &["print(", "debugPrint(", "dump(", "NSLog(", "fputs("],
+        // "FileHandle" is how a command line tool writes to standard output
+        // and standard error; the recording keeps the return value only, so these print.
+        Lang::Swift => &[
+            "print(",
+            "debugPrint(",
+            "dump(",
+            "NSLog(",
+            "fputs(",
+            "FileHandle.standardOutput",
+            "FileHandle.standardError",
+        ],
     }
 }
 
@@ -1712,6 +1722,29 @@ mod tests {
         for (lang, param, code) in cases {
             assert_eq!(reason(*lang, &[param], code), None, "{lang:?} {code}");
         }
+    }
+
+    /// A Swift command line tool writes through FileHandle, which the recording does not
+    /// capture: such a function prints, so a port that writes nothing must not pass on its
+    /// return value alone.
+    #[test]
+    fn swift_file_handle_writes_are_prints() {
+        assert!(
+            reason(
+                Lang::Swift,
+                &[],
+                "func f() -> Int { FileHandle.standardOutput.write(Data()); return 2 }",
+            )
+            .is_some()
+        );
+        assert!(
+            reason(
+                Lang::Swift,
+                &[],
+                "func f() -> Int { FileHandle.standardError.write(Data()); return 2 }",
+            )
+            .is_some()
+        );
     }
 
     #[test]
