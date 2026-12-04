@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `new` rejects Cargo-reserved binary names before writing a scaffold.
+
 - `app wire` and `app lift` say that a CLI unit is reached through whole commands: `app wire`
   refuses a `rust/app/src/main.rs` that never calls `units::dispatch` (a command answered in Rust
   before it would never reach the unit), its "name the commands" error and lift's "no unit is

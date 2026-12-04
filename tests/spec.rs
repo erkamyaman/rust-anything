@@ -173,3 +173,17 @@ fn a_name_cargo_would_refuse_is_refused_before_any_file_is_written() {
     assert!(!dir.join("Cargo.toml").exists());
     assert!(spec::new_app(&dir, Some("fast")).is_ok());
 }
+
+#[test]
+fn new_rejects_cargo_reserved_binary_names_before_writing() {
+    let root = temp("reserved-bin");
+    for name in ["deps", "examples", "build", "incremental"] {
+        let dir = root.join(name);
+        for explicit_name in [None, Some(name)] {
+            let error = spec::new_app(&dir, explicit_name).unwrap_err().to_string();
+            assert!(error.contains("--name") && error.contains(name), "{error}");
+            assert!(!dir.exists(), "new wrote to {}", dir.display());
+        }
+        assert!(spec::new_app(&dir, Some("my-tool")).is_ok());
+    }
+}

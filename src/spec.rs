@@ -47,6 +47,10 @@ fn crate_name(name: &str) -> Result<String> {
         ok,
         "`{name}` is not a crate name: use letters, digits, `-` and `_`, starting with a letter (pass --name)"
     );
+    ensure!(
+        !["deps", "examples", "build", "incremental"].contains(&name),
+        "`{name}` conflicts with Cargo's build directory names (pass a different --name)"
+    );
     Ok(name.to_string())
 }
 
