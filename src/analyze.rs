@@ -5,6 +5,8 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, PoisonError};
 
 use anyhow::{Context, Result, bail};
 use serde::Serialize;
@@ -346,44 +348,53 @@ pub fn analyze_opts(root: &Path, requested_lang: Option<Lang>) -> Result<Report>
         Lang::Ts => discover::discover(root)?,
         _ => crate::lang::discover(lang, root)?,
     };
-    let not_utf8 = std::cell::RefCell::new(Vec::<String>::new());
-    let mut facts: Vec<Option<FileFacts>> = ws
-        .files
-        .iter()
-        .map(|file| {
-            let (text, lossy) = read_source(&root.join(&file.path))?;
-            if lossy {
-                not_utf8.borrow_mut().push(file.path.clone());
+    let scan_file = |file: &discover::SourceFile| -> Option<(FileFacts, bool)> {
+        let (text, lossy) = read_source(&root.join(&file.path))?;
+        if lang == Lang::C {
+            let mut facts = crate::lang::scan(lang, &file.path, &text);
+            if let Some(header) = own_header(root, &file.path) {
+                facts
+                    .imports
+                    .extend(crate::lang::scan(lang, &header.0, &header.1).imports);
             }
-            if lang == Lang::C {
-                let mut facts = crate::lang::scan(lang, &file.path, &text);
-                if let Some(header) = own_header(root, &file.path) {
-                    facts
-                        .imports
-                        .extend(crate::lang::scan(lang, &header.0, &header.1).imports);
-                }
-                return Some(facts);
-            }
-            if lang != Lang::Ts {
-                return Some(crate::lang::scan(lang, &file.path, &text));
-            }
-            let code = crate::ts::script_of(&file.path, &text);
-            let is_sfc = [".vue", ".svelte", ".astro"]
-                .iter()
-                .any(|e| file.path.ends_with(e));
-            let parse_as = if is_sfc { "sfc.ts" } else { file.path.as_str() };
-            Some(scan::scan(parse_as, &code))
-        })
-        .collect();
+            return Some((facts, lossy));
+        }
+        if lang != Lang::Ts {
+            return Some((crate::lang::scan(lang, &file.path, &text), lossy));
+        }
+        let code = crate::ts::script_of(&file.path, &text);
+        let is_sfc = [".vue", ".svelte", ".astro"]
+            .iter()
+            .any(|e| file.path.ends_with(e));
+        let parse_as = if is_sfc { "sfc.ts" } else { file.path.as_str() };
+        Some((scan::scan(parse_as, &code), lossy))
+    };
+    // The C and C# scans keep what earlier files declared (typedefs, shapes) in thread-local
+    // tables, so their order and thread matter; every other scan reads one file alone.
+    let scanned: Vec<Option<(FileFacts, bool)>> = if matches!(lang, Lang::C | Lang::Csharp) {
+        ws.files.iter().map(scan_file).collect()
+    } else {
+        let biggest = ws
+            .files
+            .iter()
+            .filter_map(|f| std::fs::metadata(root.join(&f.path)).ok())
+            .map(|m| usize::try_from(m.len()).unwrap_or(usize::MAX))
+            .max()
+            .unwrap_or(0);
+        par_map(&ws.files, crate::obligations::stack_for(biggest), scan_file)
+    };
     // A file read with replacement characters is a file the scan may have misread: count it as
     // a parse error, so its unit is `caution` and says the results are partial.
-    let not_utf8 = not_utf8.into_inner();
-    for (file, f) in ws.files.iter().zip(&mut facts) {
-        if let Some(f) = f
-            && not_utf8.contains(&file.path)
-        {
-            f.parse_errors += 1;
-        }
+    let mut not_utf8 = Vec::<String>::new();
+    let mut facts: Vec<Option<FileFacts>> = Vec::with_capacity(scanned.len());
+    for (file, scan) in ws.files.iter().zip(scanned) {
+        facts.push(scan.map(|(mut f, lossy)| {
+            if lossy {
+                f.parse_errors += 1;
+                not_utf8.push(file.path.clone());
+            }
+            f
+        }));
     }
     let mut report = build(root, &ws, &facts, lang, requested_lang);
     if !not_utf8.is_empty() {
@@ -441,6 +452,50 @@ pub fn analyze_opts(root: &Path, requested_lang: Option<Lang>) -> Result<Report>
     }
     check_bridgeable(root, &mut report, lang);
     Ok(report)
+}
+
+/// `f` over `items`, in order, on up to 8 threads whose stack is `stack` bytes: the scans go down
+/// a chain of calls one level per link, so a thread must not have less than the caller reserved.
+fn par_map<T: Sync, R: Send>(items: &[T], stack: usize, f: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    let threads = std::thread::available_parallelism()
+        .map_or(1, std::num::NonZero::get)
+        .clamp(1, 8)
+        .min(items.len());
+    let next = AtomicUsize::new(0);
+    let slots: Vec<Mutex<Option<R>>> = items.iter().map(|_| Mutex::new(None)).collect();
+    let call = crate::mcp::this_call();
+    let work = || {
+        call.enter(|| {
+            loop {
+                let i = next.fetch_add(1, Ordering::Relaxed);
+                let Some(item) = items.get(i) else { break };
+                let r = f(item);
+                *slots[i].lock().unwrap_or_else(PoisonError::into_inner) = Some(r);
+            }
+        });
+    };
+    std::thread::scope(|scope| {
+        let started = (0..threads)
+            .filter(|_| {
+                std::thread::Builder::new()
+                    .stack_size(stack)
+                    .spawn_scoped(scope, work)
+                    .is_ok()
+            })
+            .count();
+        // No thread could start: do the work here, as before.
+        if started == 0 {
+            work();
+        }
+    });
+    slots
+        .into_iter()
+        .map(|m| {
+            m.into_inner()
+                .unwrap_or_else(PoisonError::into_inner)
+                .expect("every item is visited before the scope ends")
+        })
+        .collect()
 }
 
 /// A source file's text. A file that is not UTF-8 (Latin-1 Java, UTF-16 PowerShell saved from the
