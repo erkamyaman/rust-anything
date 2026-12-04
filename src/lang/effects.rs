@@ -198,7 +198,17 @@ fn environment(lang: Lang) -> &'static [&'static str] {
             "NSTemporaryDirectory(",
             "getenv(",
         ],
-        Lang::C => &["getenv(", "getcwd("],
+        Lang::C => &[
+            "getenv(",
+            "getcwd(",
+            "secure_getenv(",
+            "gethostname(",
+            "getlogin(",
+            "getlogin_r(",
+            "getpid(",
+            "getuid(",
+            "uname(",
+        ],
     }
 }
 
@@ -281,6 +291,11 @@ fn clock_and_random(lang: Lang) -> &'static [&'static str] {
             "DateTimeOffset.UtcNow",
             "Random",
             "Guid.NewGuid",
+            // Also `Environment.TickCount64`.
+            "Environment.TickCount",
+            "Stopwatch.GetTimestamp(",
+            "Stopwatch.StartNew(",
+            "Stopwatch.GetElapsedTime(",
         ],
         // Only these static members of `[datetime]` read the clock; `IsLeapYear`, `DaysInMonth`
         // and `Parse` compute from their arguments.
@@ -650,11 +665,14 @@ fn find_all<'a>(hay: &'a str, needle: &'a str) -> impl Iterator<Item = usize> + 
     })
 }
 
+const SYSTEM_NAMESPACES: &[&str] = &["System.IO.", "System.Diagnostics.", "System."];
+
 /// Whether `before` ends with a .NET `System` namespace written in full (`System.`,
-/// `System.IO.`, `global::System.`): `System.DateTime.Now` is `DateTime.Now`, while `x.Now` and
-/// `obj.Random` after any other name are members of something else.
+/// `System.IO.`, `System.Diagnostics.`, `global::System.`): `System.DateTime.Now` is
+/// `DateTime.Now`, while `x.Now` and `obj.Random` after any other name are members of something
+/// else.
 fn after_system_namespace(before: &str) -> bool {
-    ["System.IO.", "System."].iter().any(|ns| {
+    SYSTEM_NAMESPACES.iter().any(|ns| {
         before.strip_suffix(ns).is_some_and(|head| {
             head.strip_suffix("global::").is_some()
                 || !head
@@ -1477,6 +1495,18 @@ mod tests {
             (Lang::Ruby, "def self.f(x)\n  ENV.fetch('HOME') + x\nend"),
             (Lang::Php, "function f($x) { return getenv('HOME') . $x; }"),
             (Lang::Powershell, "function F { param($X) $env:HOME + $X }"),
+            (
+                Lang::C,
+                "int f(int x) {\n    return getenv(\"HOME\") ? x : 0;\n}",
+            ),
+            (
+                Lang::C,
+                "int f(int x) {\n    return secure_getenv(\"HOME\") ? x : 0;\n}",
+            ),
+            (
+                Lang::C,
+                "int f(int x) {\n    char buf[64];\n    gethostname(buf, sizeof buf);\n    return buf[0] + x;\n}",
+            ),
         ];
         for (lang, code) in env {
             let why = reason(*lang, &["x"], code);
@@ -1495,6 +1525,12 @@ mod tests {
             )
             .is_some()
         );
+        for code in [
+            "public static long Uptime() => Environment.TickCount64;",
+            "public static long Stamp() => System.Diagnostics.Stopwatch.GetTimestamp();",
+        ] {
+            assert!(reason(Lang::Csharp, &[], code).is_some(), "{code}");
+        }
         // A member of something else that is not the `System` namespace is not the clock.
         for code in [
             "public static long Ticks() => clock.DateTime.Now.Ticks;",
