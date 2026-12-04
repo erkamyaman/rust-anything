@@ -309,6 +309,10 @@ fn clock_and_random(lang: Lang) -> &'static [&'static str] {
             "System.currentTimeMillis(",
             "System.nanoTime(",
             ".now(",
+            // `java.util.Date` with no argument is the current time: `new Date()` in Java,
+            // `Date()` in Kotlin, and `new java.util.Date()`.
+            "Date()",
+            ".Date()",
             "new Random(",
             "Math.random(",
             "UUID.randomUUID(",
@@ -1943,6 +1947,43 @@ mod tests {
             );
         }
         assert!(reason(Lang::Ruby, &[], "def self.roll\n  Random::rand(6)\nend\n").is_some());
+        // `java.util.Date` with no argument is the current time (#1446).
+        for (lang, file, code) in [
+            (
+                Lang::Java,
+                "Stamp.java",
+                "class Stamp { static long f() { return new Date().getTime(); } }",
+            ),
+            (
+                Lang::Java,
+                "Stamp.java",
+                "class Stamp { static long f() { return new java.util.Date().getTime(); } }",
+            ),
+            (
+                Lang::Kotlin,
+                "Clock.kt",
+                "fun epochSeconds(): Long = Date().time / 1000\n",
+            ),
+        ] {
+            assert!(reason(lang, &[], code).is_some(), "{lang:?}: {code}");
+            let facts = crate::lang::scan(lang, file, code);
+            assert!(
+                facts
+                    .risks
+                    .contains_key(&crate::risks::Risk::ClockAndRandom),
+                "{code}: {:?}",
+                facts.risks
+            );
+        }
+        // A `Date` built from a value is not the clock.
+        assert_eq!(
+            reason(
+                Lang::Java,
+                &[],
+                "class Stamp { static long f(long ms) { return new Date(ms).getTime(); } }"
+            ),
+            None
+        );
         for (lang, code) in [
             (
                 Lang::Kotlin,
