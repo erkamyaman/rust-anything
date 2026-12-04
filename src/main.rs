@@ -1242,19 +1242,14 @@ fn wants_json() -> bool {
 
 fn error_code(e: &anyhow::Error) -> &'static str {
     let text = format!("{e:#}");
-    // A missing folder is reported before anything is read, so it wins even when the folder is
-    // named like a note: `analyze 'recorded cases match'` is not a mismatch, it is a typo.
-    if text.starts_with("no folder") || text.contains("No such file or directory") {
-        "not_found"
-    } else if text.contains("recorded cases match") {
-        // `enable` puts a note between `match` and the semicolon when the crate has a
-        // custom batch index (`2/3 recorded cases match (custom batch index differs); switch it`),
-        // so match the part every spelling keeps.
+    if text.contains("recorded cases match") && text.contains("switch it on once they all do") {
         "cases_mismatch"
     } else if text.contains("run `rust-anything bridge` first") {
         "not_bridged"
     } else if text.contains("run `rust-anything record` first") {
         "not_recorded"
+    } else if text.starts_with("no folder") || text.contains("No such file or directory") {
+        "not_found"
     } else {
         "failed"
     }
@@ -3454,28 +3449,26 @@ mod tests {
             error_code(&anyhow::anyhow!("no folder recorded cases match")),
             "not_found"
         );
+        assert_eq!(
+            error_code(&anyhow::anyhow!(
+                "no folder rust/x (run `rust-anything bridge` first)"
+            )),
+            "not_bridged"
+        );
     }
+
     #[test]
     fn a_custom_batch_index_note_keeps_the_cases_mismatch_error_code() {
-        let diff = " (`rust-anything diff x` shows them), or pass --partial / --only / --force";
-        let plain = format!("1/2 recorded cases match; switch it on once they all do",);
-        assert_eq!(
-            error_code(&anyhow::anyhow!("{}{}", plain, diff)),
-            "cases_mismatch"
-        );
-        let differs = format!(
-            "1/2 recorded cases match (custom batch index differs); switch it on once they all do"
-        );
-        assert_eq!(
-            error_code(&anyhow::anyhow!("{}{}", differs, diff)),
-            "cases_mismatch"
-        );
-        let ran = format!(
-            "1/2 recorded cases match (custom batch index check failed to run); switch it on once they all do"
-        );
-        assert_eq!(
-            error_code(&anyhow::anyhow!("{}{}", ran, diff)),
-            "cases_mismatch"
-        );
+        for note in [
+            "",
+            " (custom batch index differs)",
+            " (custom batch index check failed to run)",
+            " (custom batch index differs and check failed to run)",
+        ] {
+            let e = anyhow::anyhow!(
+                "1/2 recorded cases match{note}; switch it on once they all do (`rust-anything diff` shows them), or pass --partial / --only / --force"
+            );
+            assert_eq!(error_code(&e), "cases_mismatch", "{e}");
+        }
     }
 }
