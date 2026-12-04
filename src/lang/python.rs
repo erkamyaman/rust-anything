@@ -1548,6 +1548,11 @@ fn function(
     let name = text(node.child_by_field_name("name")?, source).to_string();
     let (mut params, mut blocker) =
         parameters(node.child_by_field_name("parameters")?, source, method);
+    let is_async = text(node, source).starts_with("async");
+    if is_async && !method {
+        blocker = blocker
+            .or_else(|| Some("async: calling it returns a coroutine, not its result".into()));
+    }
     let body = node.child_by_field_name("body");
     if let Some(body) = body {
         infer_numbers(&mut params, body, source);
@@ -1617,7 +1622,7 @@ fn function(
         line: syntax::line(node),
         params,
         returns,
-        is_async: text(node, source).starts_with("async"),
+        is_async,
         is_generator: generator,
         blocker,
         ..Default::default()
@@ -2229,6 +2234,38 @@ mod tests {
                 .as_deref()
                 .unwrap()
                 .contains("public attribute `x`")
+        );
+    }
+
+    #[test]
+    fn top_level_async_def_gets_a_blocker() {
+        let source = "\
+async def f(x: int) -> int:
+    return x * 2
+
+def g(x: int) -> int:
+    return x * 2
+
+class C:
+    async def m(self, x: int) -> int:
+        return x
+";
+        let (functions, classes) = exports("m.py", source);
+        let f = functions.iter().find(|fun| fun.name == "f").unwrap();
+        let g = functions.iter().find(|fun| fun.name == "g").unwrap();
+        assert!(f.is_async);
+        assert_eq!(
+            f.blocker.as_deref(),
+            Some("async: calling it returns a coroutine, not its result")
+        );
+        assert!(!g.is_async);
+        assert!(g.blocker.is_none());
+        assert!(
+            classes[0]
+                .blocker
+                .as_deref()
+                .unwrap()
+                .contains("async or generator method `m`")
         );
     }
 

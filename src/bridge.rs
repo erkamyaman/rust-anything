@@ -2361,7 +2361,7 @@ pub fn bridge(opts: &Options) -> Result<Outcome> {
             j.reason
         ));
     }
-    if exports.iter().any(codegen::is_async) {
+    if lang == crate::lang::Lang::Ts && exports.iter().any(codegen::is_async) {
         notes.push(
             "Async TS functions are `async fn` in the port; the bindings return promises.".into(),
         );
@@ -4129,5 +4129,80 @@ mod tests {
             format!("{err:#}").contains("both become `str_length` in Rust"),
             "{err:#}"
         );
+    }
+
+    #[test]
+    fn python_async_stays_in_python_and_ts_async_keeps_note() {
+        let base = std::env::temp_dir().join(format!("ra-py-async-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let run = |root: &Path, unit: &str, kind: Option<Kind>| {
+            bridge(&Options {
+                root,
+                unit,
+                kind,
+                out: None,
+                name: None,
+                force: false,
+                keep: Vec::new(),
+                lang: None,
+                batch: Vec::new(),
+                as_json: Vec::new(),
+                allocator: Allocator::default(),
+            })
+        };
+
+        let only_async = base.join("only_async");
+        std::fs::create_dir_all(only_async.join("later")).unwrap();
+        std::fs::write(
+            only_async.join("later/__init__.py"),
+            "async def double(x: int) -> int:\n    return x * 2\n",
+        )
+        .unwrap();
+        let msg = format!("{:#}", run(&only_async, "later", None).unwrap_err());
+        assert!(
+            msg.contains("must stay in Python") && msg.contains("async"),
+            "{msg}"
+        );
+
+        let mixed = base.join("mixed");
+        std::fs::create_dir_all(mixed.join("later")).unwrap();
+        std::fs::write(
+            mixed.join("later/__init__.py"),
+            "async def double(x: int) -> int:\n    return x * 2\n\ndef triple(x: int) -> int:\n    return x * 3\n",
+        )
+        .unwrap();
+        let outcome = run(&mixed, "later", None).unwrap();
+        assert_eq!(outcome.exports, ["triple"]);
+        assert!(
+            outcome
+                .notes
+                .iter()
+                .any(|n| n.contains("`double` stays in Python: async:"))
+        );
+        assert!(
+            !outcome
+                .notes
+                .iter()
+                .any(|n| n.contains("Async TS functions"))
+        );
+
+        let ts_root = base.join("ts_async");
+        std::fs::create_dir_all(ts_root.join("src")).unwrap();
+        std::fs::write(ts_root.join("package.json"), r#"{"name":"ts-async"}"#).unwrap();
+        std::fs::write(
+            ts_root.join("src/later.ts"),
+            "export async function double(x: number): Promise<number> {\n  return x * 2;\n}\n",
+        )
+        .unwrap();
+        let ts_outcome = run(&ts_root, "src/later.ts", Some(Kind::Napi)).unwrap();
+        assert_eq!(ts_outcome.exports, ["double"]);
+        assert!(
+            ts_outcome
+                .notes
+                .iter()
+                .any(|n| n.contains("Async TS functions"))
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
