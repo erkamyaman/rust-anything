@@ -228,7 +228,7 @@ pub fn port_rs(m: &Manifest) -> String {
             "\n/// Port of class `{}` (`{}:{}`): holds the instance state.",
             c.name, c.file, c.line
         );
-        let rust = class_rust_name(&c.name);
+        let rust = class_rust_name(m, &c.name);
         let _ = writeln!(out, "pub struct {rust} {{}}\n");
         let _ = writeln!(out, "impl {rust} {{");
         let ctor = stub_params(m, &c.constructor);
@@ -648,12 +648,17 @@ fn split_top(text: &str) -> Vec<&str> {
 
 /// The Rust struct name of a class. A class named like a standard type would hide it for the rest of
 /// the file (`Box::into_raw`, `Result<T, String>`), so it gets a `Class` suffix; `js_name` keeps the
-/// JavaScript name and `/// Port of class` the original.
-fn class_rust_name(js: &str) -> String {
-    match js {
-        "Box" | "String" | "Result" | "Vec" | "Option" => format!("{js}Class"),
-        _ => js.to_string(),
+/// JavaScript name and `/// Port of class` the original. Another class of the unit that already
+/// has the new name (`BoxClass` next to `Box`) pushes it on to `BoxClassClass`.
+fn class_rust_name(m: &Manifest, js: &str) -> String {
+    let mut rust = js.to_string();
+    if matches!(js, "Box" | "String" | "Result" | "Vec" | "Option") {
+        rust.push_str("Class");
+        while m.classes.iter().any(|o| o.name == rust) {
+            rust.push_str("Class");
+        }
     }
+    rust
 }
 
 fn camel_case(name: &str) -> String {
@@ -2181,7 +2186,7 @@ mod tests {
 
     #[test]
     fn a_class_named_like_a_standard_type_gets_another_rust_name() {
-        for js in ["Box", "String", "Result"] {
+        for js in ["Box", "String", "Result", "Vec", "Option"] {
             let class = ExportedClass {
                 name: js.into(),
                 file: "a.ts".into(),
@@ -2210,6 +2215,30 @@ mod tests {
                 assert!(lib.contains(&format!("js_name = \"{js}\"")), "{lib}");
             }
         }
+    }
+
+    #[test]
+    fn a_class_does_not_take_the_new_name_of_another() {
+        let class = |name: &str| ExportedClass {
+            name: name.into(),
+            file: "a.ts".into(),
+            line: 1,
+            constructor: Vec::new(),
+            methods: Vec::new(),
+            blocker: None,
+        };
+        let m = manifest(
+            Kind::Napi,
+            Vec::new(),
+            vec![class("Box"), class("BoxClass")],
+        );
+        let port = port_rs(&m);
+        assert_eq!(port.matches("pub struct BoxClass ").count(), 1, "{port}");
+        assert_eq!(
+            port.matches("pub struct BoxClassClass ").count(),
+            1,
+            "{port}"
+        );
     }
 
     #[test]
