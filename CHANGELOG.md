@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `bench` mixed verdicts now recommend `rust-anything enable <crate> --only <faster>` for languages that `enable` switches (instead of `bridge --keep`, which refuses an existing crate) and pass the crate folder to `rust-anything diff <crate>` hints (#1356 by @m3lonxd).
 - `obligations --evidence` ends with `1 of 3 obligations has no recorded case` for a single
   one. With no obligations at all, it and `app record` say that none were listed and point to
   `rust-anything obligations` for the families it could not enumerate, instead of `0 of 0`, which

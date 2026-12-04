@@ -1652,7 +1652,7 @@ fn call(name: &str, args: &Value) -> Result<Value> {
             let lang = bridge::Manifest::load(&crate_dir)
                 .map(|m| m.language)
                 .unwrap_or_default();
-            let verdict = harness::verdict(&rows, lang);
+            let verdict = harness::verdict(&rows, lang, &crate_dir);
             serde_json::json!({ "rows": rows, "verdict": verdict })
         }
         "fuzz" => {

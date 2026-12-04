@@ -945,7 +945,7 @@ fn benchmark_marks_functions_whose_cases_do_not_match() {
     let rows = result.unwrap();
     let failing: Vec<(&str, bool)> = rows.iter().map(|r| (r.name.as_str(), r.failing)).collect();
     assert_eq!(failing, [("double", false), ("triple", true)], "{rows:?}");
-    let verdict = harness::verdict(&rows, rust_anything::lang::Lang::Ts);
+    let verdict = harness::verdict(&rows, rust_anything::lang::Lang::Ts, &dir);
     assert_eq!(verdict.left_out, ["triple"]);
     assert!(
         (verdict.speedup - rows[0].speedup).abs() < 1e-9,
