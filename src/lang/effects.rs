@@ -288,7 +288,14 @@ fn clock_and_random(lang: Lang) -> &'static [&'static str] {
         ],
         Lang::Python => &[
             "time.time(",
+            "time.time_ns(",
             "time.monotonic(",
+            "time.monotonic_ns(",
+            "time.perf_counter(",
+            "time.perf_counter_ns(",
+            "os.urandom(",
+            // An aliased import (`from time import time as now_s`) is not seen here: this list
+            // reads the text, and `now_s(` names nothing it knows. `analyze` resolves the alias.
             "datetime.now(",
             "datetime.utcnow(",
             "date.today(",
@@ -1967,6 +1974,11 @@ mod tests {
             ),
             None
         );
+        // #1320
+        for body in ["time.time_ns()", "time.perf_counter()", "os.urandom(8)"] {
+            let code = format!("def f():\n    return {body}\n");
+            assert!(reason(Lang::Python, &[], &code).is_some(), "{body}");
+        }
         for body in ["process.hrtime.bigint()", "crypto.randomInt(6)"] {
             let code = format!("export function f() {{\n  return {body}\n}}\n");
             assert!(reason(Lang::Ts, &[], &code).is_some(), "{body}");
