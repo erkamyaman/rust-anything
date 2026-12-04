@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Python: `diff` compares a mutated keyword argument under its original name. A port that
+  sorts the same list passed as `itemList` now matches even when the binding calls it `item_list`.
+
 - `app wire` and `app lift` say that a CLI unit is reached through whole commands: `app wire`
   refuses a `rust/app/src/main.rs` that never calls `units::dispatch` (a command answered in Rust
   before it would never reach the unit), its "name the commands" error and lift's "no unit is
