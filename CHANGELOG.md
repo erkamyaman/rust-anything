@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `bridge` on a C function named like a Rust keyword (`mod`, `match`, `where`) writes `r#mod` in
+  `port.rs`, in the `port::` calls and for the exported function in `lib.rs`, so the crate builds
+  and still exports the symbol `mod`; it used to write `fn mod` and fail to compile.
 - `obligations --evidence` ends with `1 of 3 obligations has no recorded case` for a single
   one. With no obligations at all, it and `app record` say that none were listed and point to
   `rust-anything obligations` for the families it could not enumerate, instead of `0 of 0`, which
