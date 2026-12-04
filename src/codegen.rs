@@ -645,6 +645,29 @@ fn split_top(text: &str) -> Vec<&str> {
     out
 }
 
+/// The Rust name of an export's binding. `lib.rs` has helpers of its own (`run`, `panic_message`,
+/// `wire_io`) and, for every export `x`, `x_wire` and (wasm) `x_inner`; a binding that would repeat
+/// one of them, or another export's name, gets a trailing `_`. `js_name` keeps the JavaScript name.
+fn binding_name(api: &PortApi, kind: Kind, f: &PortFn) -> String {
+    let others = || api.functions.iter().filter(|g| g.rust_name != f.rust_name);
+    let taken = |n: &str| {
+        n == "wire_io"
+            || (kind == Kind::Napi && matches!(n, "run" | "run_async" | "panic_message"))
+            || others().any(|g| {
+                let base = g.rust_name.trim_start_matches("r#");
+                n == g.rust_name
+                    || n.strip_prefix(base).is_some_and(|rest| {
+                        rest == "_wire" || (kind != Kind::Napi && rest == "_inner")
+                    })
+            })
+    };
+    let mut name = f.rust_name.clone();
+    while taken(&name) {
+        name.push('_');
+    }
+    name
+}
+
 fn camel_case(name: &str) -> String {
     let name = name.trim_start_matches("r#");
     let mut out = String::new();
@@ -1050,7 +1073,7 @@ fn js_value(ty: &str, x: &str, none_is_null: bool) -> String {
 /// `{"ret": .., "after": {"<position>": ..}, "error": null | "..", "stdout": ".."}`, which
 /// `index.cjs` unpacks: it writes each changed argument back into the caller's object, prints
 /// `stdout`, then returns `ret` or throws `error`.
-fn bind_effects(out: &mut String, kind: Kind, f: &PortFn, none_is_null: bool) {
+fn bind_effects(out: &mut String, kind: Kind, f: &PortFn, name: &str, none_is_null: bool) {
     let visible = f.visible();
     let params: Vec<String> = visible
         .iter()
@@ -1141,8 +1164,7 @@ fn bind_effects(out: &mut String, kind: Kind, f: &PortFn, none_is_null: bool) {
             let _ = writeln!(out, "#[napi(js_name = \"{}\")]", f.js_name);
             let _ = writeln!(
                 out,
-                "pub {asyncness}fn {}({}) -> napi::Result<String> {{",
-                f.rust_name,
+                "pub {asyncness}fn {name}({}) -> napi::Result<String> {{",
                 params.join(", ")
             );
             if f.is_async {
@@ -1156,7 +1178,7 @@ fn bind_effects(out: &mut String, kind: Kind, f: &PortFn, none_is_null: bool) {
             out.push_str("}\n");
         }
         Kind::Wasm | Kind::Pyo3 | Kind::CAbi | Kind::Ffi => {
-            let inner = format!("{}_inner", f.rust_name.trim_start_matches("r#"));
+            let inner = format!("{}_inner", name.trim_start_matches("r#"));
             let _ = writeln!(
                 out,
                 "{asyncness}fn {inner}({}) -> Result<String, String> {{\n{}}}\n",
@@ -1166,8 +1188,7 @@ fn bind_effects(out: &mut String, kind: Kind, f: &PortFn, none_is_null: bool) {
             let _ = writeln!(out, "#[wasm_bindgen(js_name = \"{}\")]", f.js_name);
             let _ = writeln!(
                 out,
-                "pub {asyncness}fn {}({}) -> Result<String, JsError> {{",
-                f.rust_name,
+                "pub {asyncness}fn {name}({}) -> Result<String, JsError> {{",
                 params.join(", ")
             );
             let names: Vec<&str> = visible.iter().map(|(n, _, _)| *n).collect();
@@ -1183,8 +1204,9 @@ fn bind_effects(out: &mut String, kind: Kind, f: &PortFn, none_is_null: bool) {
 }
 
 fn bind(out: &mut String, api: &PortApi, kind: Kind, f: &PortFn, none_is_null: bool) {
+    let name = binding_name(api, kind, f);
     if f.has_effects() {
-        bind_effects(out, kind, f, none_is_null);
+        bind_effects(out, kind, f, &name, none_is_null);
         return;
     }
     let params = binding_params(f).join(", ");
@@ -1204,8 +1226,7 @@ fn bind(out: &mut String, api: &PortApi, kind: Kind, f: &PortFn, none_is_null: b
             let _ = writeln!(out, "#[napi(js_name = \"{}\")]", f.js_name);
             let _ = writeln!(
                 out,
-                "pub {asyncness}fn {}({params}) -> napi::Result<{ret}> {{",
-                f.rust_name
+                "pub {asyncness}fn {name}({params}) -> napi::Result<{ret}> {{"
             );
             if f.is_async {
                 let _ = writeln!(
@@ -1220,7 +1241,7 @@ fn bind(out: &mut String, api: &PortApi, kind: Kind, f: &PortFn, none_is_null: b
         // PyO3 bindings come from `codegen_py`.
         Kind::Wasm | Kind::Pyo3 | Kind::CAbi | Kind::Ffi => {
             // `?` needs a function boundary: the body lives in a private helper.
-            let inner = format!("{}_inner", f.rust_name.trim_start_matches("r#"));
+            let inner = format!("{}_inner", name.trim_start_matches("r#"));
             let _ = writeln!(
                 out,
                 "{asyncness}fn {inner}({params}) -> Result<{ret}, String> {{\n{}}}\n",
@@ -1229,8 +1250,7 @@ fn bind(out: &mut String, api: &PortApi, kind: Kind, f: &PortFn, none_is_null: b
             let _ = writeln!(out, "#[wasm_bindgen(js_name = \"{}\")]", f.js_name);
             let _ = writeln!(
                 out,
-                "pub {asyncness}fn {}({params}) -> Result<{ret}, JsError> {{",
-                f.rust_name
+                "pub {asyncness}fn {name}({params}) -> Result<{ret}, JsError> {{"
             );
             let _ = writeln!(
                 out,
