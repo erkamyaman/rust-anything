@@ -2,6 +2,38 @@
 
 ## Unreleased
 
+- `bridge` on a C function named like a Rust keyword (`mod`, `match`, `where`) writes `r#mod` in
+  `port.rs`, in the `port::` calls and for the exported function in `lib.rs`, so the crate builds
+  and still exports the symbol `mod`; it used to write `fn mod` and fail to compile.
+- The MCP `port_unit` prompt takes `"language": "ts"`, the name `analyze --json` reports and every
+  tool's `lang` takes, and adds the TypeScript notes; `typescript` still works. Its argument
+  description and its error list `ts`. Before, `ts` was refused as an invalid parameter.
+- `bench` mixed verdicts now recommend `rust-anything enable <crate> --only <faster>` for languages that `enable` switches (instead of `bridge --keep`, which refuses an existing crate) and pass the crate folder to `rust-anything diff <crate>` hints (#1356 by @m3lonxd).
+- PowerShell keeps functions with `[char]`, `[System.Char]`, or character array parameters in
+  PowerShell. Bridging those parameters as strings produced inputs that failed to bind (#1342).
+- Recorded SMTP attachments preserve literal percent escapes in plain pieces of a split filename
+  (#1314).
+- C# wrapper headers, generated `README.md`, and `shadow` refusals now name the unit's actual `<namespace>.Rust` namespace(s) and first real class alias instead of `<namespace>.Rust` and `Acme.Text.Rust.Slug` (#1381 by @m3lonxd).
+- `gate`'s `accepted diffs` check now prints a single `--accept-known-diffs <N>` command when both rules fail (naming the count that clears both), and updates `fix:`, `gate --help`, and MCP tool documentation to clarify entries vs. accepted cases (#1349 by @m3lonxd).
+- `profile` and `go` on a C repository say they do not run C workloads yet and name Instruments' Time Profiler on macOS alongside `perf record -g` on Linux, matching other unsupported languages (#1398 by @m3lonxd).
+- Python: `time.localtime()`, `time.gmtime()`, `time.strftime()`, `time.ctime()`,
+  `time.asctime()` and `datetime.today()` count as reading the clock in `bridge` and `analyze`.
+  `analyze` also counts `datetime.today()` after `from datetime import datetime`, which resolves to
+  `datetime.datetime.today`. Before, a function that called them was bridged as pure (#1403).
+- PHP: `gmdate()`, `idate()`, `getdate()`, `localtime()`, `mktime()`, `gmmktime()`, `strtotime()`
+  and `gettimeofday()` count as reading the clock, as `date()` and `time()` do. Before, a function
+  that called them was bridged as pure, and `analyze` left them out of "Clock and random numbers"
+  (#1407).
+- CONTRIBUTING's "Set up" table has a Kotlin row (`kotlinc` and a JDK 17+), and its C row says
+  the C tests also need Python 3.9+, which calls the library through ctypes. A test checks that
+  the table has a row for every language (#1352, #1395 by @iyazici00).
+- `bench` mixed verdicts now recommend `rust-anything enable <crate> --only <faster>` for TS/JS and
+  Python units, the ones `enable` can switch on in part, and tell other languages to keep calling
+  the original for the slower functions, instead of `bridge --keep`, which refuses an existing
+  crate. Its `diff` hints name the crate: `rust-anything diff <crate>` (#1356 by @m3lonxd).
+  description and its error list `ts`. Before, `ts` was refused as an invalid parameter (#1329 by
+  and still exports the symbol `mod`; it used to write `fn mod` and fail to compile (#1333 by
+  @nmnhut0208).
 - `obligations --evidence` ends with `1 of 3 obligations has no recorded case` for a single
   one. With no obligations at all, it and `app record` say that none were listed and point to
   `rust-anything obligations` for the families it could not enumerate, instead of `0 of 0`, which
@@ -267,6 +299,45 @@
 - PHP and C: a method reached through `->` or `::` (`$request->date()`, `$config->getenv()`,
   `Calendar::time()`, `ops->time(0)`) is no longer taken for the global function of that name in
   `analyze` and `bridge` (#1397 by @jakalijey).
+- `analyze` counts a Swift or PowerShell clock call once: `Date()`, `.random`, `Get-Date`,
+  `Get-Random` and `New-Guid` were counted by both the syntax scan and the text list, which made
+  one call read "Clock and random numbers (2)" (#1401 by @jakalijey).
+- TS/JS: `bridge` keeps a function that calls `os.tmpdir()` or `os.userInfo()`, and `analyze` flags
+  `process.cwd()`, `os.homedir()`, `os.hostname()`, `os.tmpdir()` and `os.userInfo()` as state
+  outside the arguments, as it did `process.env` (#1408 by @jakalijey).
+- Kotlin: a function that calls `Locale.getDefault`, `TimeZone.getDefault`, `ZoneId.systemDefault`
+  or `Charset.defaultCharset` stays in Kotlin with the reason Java gives, and `analyze` flags those
+  calls as state outside the arguments in Java and Kotlin (#1409 by @jakalijey).
+- Swift: `arc4random`, `arc4random_uniform`, `arc4random_buf`, `drand48`,
+  `CFAbsoluteTimeGetCurrent`, `DispatchTime.now` and `mach_absolute_time` count as clock and
+  randomness reads in `analyze` and `bridge`, as `Date()` and `.random` already did
+  (#1400 by @jakalijey).
+- C: `clock_gettime`, `gettimeofday` and `timespec_get` count as clock reads in `analyze` and
+  `bridge`, as `time` and `clock` already did (#1319 by @jakalijey).
+- `analyze` no longer calls a Python, Go, Java or other non-JS unit "JS-shaped" when every export
+  stays in its language for another reason: the note gives the reason `bridge` gives for the first
+  kept export (`stamp` reads the clock, ...), and "Start here" no longer says such units expose
+  nothing a port could call (#1402 by @jakalijey).
+- Ruby: `Dir.tmpdir`, `Dir.mktmpdir`, `Socket.gethostname`, `Process.pid`, `Process.uid` and
+  `Gem.user_home` count as reading the environment, as `Dir.home` already did, in `analyze` and
+  `bridge` (#1411 by @jakalijey).
+- Go: `os.ExpandEnv`, `os.TempDir`, `os.UserConfigDir`, `os.UserCacheDir` and `os.Executable`
+  count as reading the environment, as `os.Getenv` and `os.UserHomeDir` already did, in `analyze`
+  and `bridge` (#1405 by @jakalijey).
+- C#: `Environment.TickCount`, `Environment.TickCount64`, `Stopwatch.GetTimestamp()`,
+  `Stopwatch.StartNew()` and `Stopwatch.GetElapsedTime()` count as reading the clock, also written
+  with `System.Diagnostics.` in full (#1399 by @jakalijey).
+- C: `secure_getenv`, `gethostname`, `getlogin`, `getlogin_r`, `getpid`, `getuid` and `uname`
+  count as reading the machine or the process, as `getenv` and `getcwd` already did, in `analyze`
+  and `bridge` (#1406 by @jakalijey).
+- Python: a port takes each keyword argument under its name in the original. The package maps
+  `maxLen=5` and `N=2` to the binding's `max_len` and `n` before calling the native function,
+  where it raised `TypeError` in `shadow` and `new` mode. Parameters already in snake_case
+  generate the same code (#1379 by @jakalijey).
+- Ruby: a method whose default names a constant (`sep = SEP`, `Core::SEP`, `DEFAULTS[:sep]`)
+  stays in Ruby with the reason, as PHP does: the wrapper and the shadow define the method outside
+  the original's module, where the constant raised `NameError`. Literal defaults are bridged as
+  before (#1380 by @jakalijey).
 
 ## 5.1.1 (2026-12-02)
 
