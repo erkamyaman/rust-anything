@@ -719,14 +719,17 @@ fn find_all<'a>(hay: &'a str, needle: &'a str) -> impl Iterator<Item = usize> + 
 }
 
 /// Whether `before` ends with a member operator: `->` (PHP and C), or `::` after a class name
-/// (`Calendar::time(` in PHP), with or without spaces around it (`$request-> date(`). A leading
-/// `::` or `\` names the global one, `global::` in C# is the root namespace, and Ruby's
-/// `Kernel::rand` and `Kernel::puts` are the global functions themselves, so none of those
-/// counts.
+/// (`Calendar::time(` in PHP), with or without spaces after it (`$request-> date(`). A leading
+/// `::` or `\` names the global one, `global::` in C# is the root namespace, Ruby's
+/// `Kernel::rand` and `Kernel::puts` are the global functions themselves and `Random::rand` is
+/// `Random.rand`, and a `->` with a space before it on its line is a Kotlin or Java arrow
+/// (`{ _ -> Random.nextInt(6) }`), so none of those counts.
 fn after_member_operator(before: &str) -> bool {
     let before = before.trim_end();
-    if before.ends_with("->") {
-        return true;
+    if let Some(head) = before.strip_suffix("->") {
+        let code = head.trim_end();
+        let gap = &head[code.len()..];
+        return code.is_empty() || gap.is_empty() || gap.contains('\n');
     }
     let Some(head) = before.strip_suffix("::") else {
         return false;
@@ -739,7 +742,7 @@ fn after_member_operator(before: &str) -> bool {
         .last()
         .map_or(head.len(), |(i, _)| i);
     let owner = &head[start..];
-    !owner.is_empty() && owner != "global" && owner != "Kernel"
+    !owner.is_empty() && !matches!(owner, "global" | "Kernel" | "Random")
 }
 const SYSTEM_NAMESPACES: &[&str] = &["System.IO.", "System.Diagnostics.", "System."];
 
@@ -1689,6 +1692,31 @@ mod tests {
                 facts.risks
             );
         }
+        assert!(reason(Lang::Ruby, &[], "def self.roll\n  Random::rand(6)\nend\n").is_some());
+        for (lang, code) in [
+            (
+                Lang::Kotlin,
+                "fun roll(): Int = listOf(6).map { n -> Random.nextInt(n) }.first()\n",
+            ),
+            (
+                Lang::Kotlin,
+                "fun roll(): Int = when (6) {\n    0 -> 0\n    else -> Random.nextInt(6)\n}\n",
+            ),
+            (
+                Lang::Java,
+                "static long stamp() {\n    LongSupplier s = () -> System.currentTimeMillis();\n    return s.getAsLong();\n}\n",
+            ),
+        ] {
+            assert!(reason(lang, &[], code).is_some(), "{lang:?}: {code}");
+        }
+        assert_eq!(
+            reason(
+                Lang::Php,
+                &[],
+                "function stamp(Request $request): string {\n    return $request\n        ->date('from');\n}\n"
+            ),
+            None
+        );
         for body in ["process.hrtime.bigint()", "crypto.randomInt(6)"] {
             let code = format!("export function f() {{\n  return {body}\n}}\n");
             assert!(reason(Lang::Ts, &[], &code).is_some(), "{body}");
