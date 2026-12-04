@@ -304,6 +304,11 @@ fn clock_and_random(lang: Lang) -> &'static [&'static str] {
             "crypto.randomInt(",
             // Also `process.hrtime.bigint()`.
             "process.hrtime",
+            // Seconds since the process started.
+            "process.uptime(",
+            // `Date()` without `new` is the current time as a string. The name boundary skips
+            // `x.Date(` and `toDate(`.
+            "Date(",
         ],
         Lang::Python => &[
             "time.time(",
@@ -2140,7 +2145,13 @@ mod tests {
             let code = format!("def f():\n    return {body}\n");
             assert!(reason(Lang::Python, &[], &code).is_some(), "{body}");
         }
-        for body in ["process.hrtime.bigint()", "crypto.randomInt(6)"] {
+        for body in [
+            "process.hrtime.bigint()",
+            "crypto.randomInt(6)",
+            // #1451
+            "Date().slice(4, 15)",
+            "Math.floor(process.uptime())",
+        ] {
             let code = format!("export function f() {{\n  return {body}\n}}\n");
             assert!(reason(Lang::Ts, &[], &code).is_some(), "{body}");
         }
