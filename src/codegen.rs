@@ -228,8 +228,9 @@ pub fn port_rs(m: &Manifest) -> String {
             "\n/// Port of class `{}` (`{}:{}`): holds the instance state.",
             c.name, c.file, c.line
         );
-        let _ = writeln!(out, "pub struct {} {{}}\n", c.name);
-        let _ = writeln!(out, "impl {} {{", c.name);
+        let rust = class_rust_name(&c.name);
+        let _ = writeln!(out, "pub struct {rust} {{}}\n");
+        let _ = writeln!(out, "impl {rust} {{");
         let ctor = stub_params(m, &c.constructor);
         let _ = writeln!(
             out,
@@ -643,6 +644,16 @@ fn split_top(text: &str) -> Vec<&str> {
     }
     out.push(&text[start..]);
     out
+}
+
+/// The Rust struct name of a class. A class named like a standard type would hide it for the rest of
+/// the file (`Box::into_raw`, `Result<T, String>`), so it gets a `Class` suffix; `js_name` keeps the
+/// JavaScript name and `/// Port of class` the original.
+fn class_rust_name(js: &str) -> String {
+    match js {
+        "Box" | "String" | "Result" | "Vec" | "Option" => format!("{js}Class"),
+        _ => js.to_string(),
+    }
 }
 
 fn camel_case(name: &str) -> String {
