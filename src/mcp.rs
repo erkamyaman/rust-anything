@@ -664,6 +664,7 @@ struct ToolMeta {
     destructive: bool,
     idempotent: bool,
     open_world: bool,
+    open_world_note: &'static str,
 }
 
 const fn meta(
@@ -678,13 +679,21 @@ const fn meta(
         destructive,
         idempotent,
         open_world,
+        open_world_note: "Runs the original's code or commands",
+    }
+}
+
+impl ToolMeta {
+    const fn note(mut self, note: &'static str) -> Self {
+        self.open_world_note = note;
+        self
     }
 }
 
 /// `[readOnly, destructive, idempotent, openWorld]` per tool. Tools that run the original's
-/// code, test commands or cargo are open-world; app_lift, enable, disable and go rewrite files
-/// the user wrote (enable puts a block in the original sources, go enables), so a client that
-/// approves non-destructive tools by itself still asks.
+/// code, test commands, cargo, the built port or formatters are open-world; app_lift, enable,
+/// disable and go rewrite files the user wrote (enable puts a block in the original sources,
+/// go enables), so a client that approves non-destructive tools by itself still asks.
 const TOOL_META: &[ToolMeta] = &[
     meta("analyze", "Analyze repository", [true, false, true, false]),
     meta(
@@ -702,12 +711,13 @@ const TOOL_META: &[ToolMeta] = &[
         "Record original behavior",
         [false, false, false, true],
     ),
-    meta("build", "Build crate", [false, false, true, true]),
+    meta("build", "Build crate", [false, false, true, true]).note("Runs cargo"),
     meta(
         "diff",
         "Diff port against recording",
         [false, false, true, true],
-    ),
+    )
+    .note("Runs the built port against recorded cases"),
     meta("profile", "Profile workload", [false, false, true, true]),
     meta(
         "go",
@@ -727,7 +737,8 @@ const TOOL_META: &[ToolMeta] = &[
         "shadow",
         "Generate shadow module",
         [false, false, false, true],
-    ),
+    )
+    .note("Runs gofmt for generated Go modules"),
     meta(
         "gate",
         "Check definition of done",
@@ -782,7 +793,8 @@ const TOOL_META: &[ToolMeta] = &[
         "spec_check",
         "Check app against spec",
         [false, false, true, true],
-    ),
+    )
+    .note("Runs cargo and the built app against spec cases"),
 ];
 
 fn tools() -> Value {
@@ -798,6 +810,9 @@ fn tools() -> Value {
                 "idempotentHint": m.idempotent,
                 "openWorldHint": m.open_world,
             });
+            if m.open_world {
+                tool["annotations"]["openWorldNote"] = json!(m.open_world_note);
+            }
         }
     }
     tools
@@ -2699,6 +2714,42 @@ mod tests {
             "params": { "protocolVersion": "2026-07-28", "_meta": stateless_meta() } }))
         .unwrap();
         assert_eq!(init["result"]["protocolVersion"], PROTOCOL_VERSION);
+    }
+
+    #[test]
+    fn open_world_notes_name_what_runs() {
+        let list = tools();
+        for (name, expected) in [
+            ("build", "Runs cargo"),
+            ("diff", "Runs the built port against recorded cases"),
+            ("shadow", "Runs gofmt for generated Go modules"),
+            (
+                "spec_check",
+                "Runs cargo and the built app against spec cases",
+            ),
+        ] {
+            let tool = list
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|t| t["name"] == name)
+                .unwrap();
+            assert_eq!(tool["annotations"]["openWorldNote"], expected, "{name}");
+        }
+        for tool in list.as_array().unwrap() {
+            if tool["annotations"]["openWorldHint"] == true
+                && !matches!(
+                    tool["name"].as_str().unwrap(),
+                    "build" | "diff" | "shadow" | "spec_check"
+                )
+            {
+                assert_eq!(
+                    tool["annotations"]["openWorldNote"], "Runs the original's code or commands",
+                    "{}",
+                    tool["name"]
+                );
+            }
+        }
     }
 
     #[test]
