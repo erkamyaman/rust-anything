@@ -847,7 +847,13 @@ def _keywords(fn, names):
 
     @functools.wraps(fn)
     def call(*args, **kwargs):
-        return fn(*args, **{names.get(k, k): v for k, v in kwargs.items()})
+        given = {}
+        for k, v in kwargs.items():
+            name = names.get(k, k)
+            if name in given:
+                raise TypeError(f"{fn.__name__}() got multiple values for argument '{k}'")
+            given[name] = v
+        return fn(*args, **given)
 
     return call
 
@@ -2217,6 +2223,45 @@ mod tests {
             },
         );
         assert!(!plain.contains("_keywords"), "{plain}");
+    }
+
+    #[test]
+    fn a_keyword_given_under_both_names_is_refused() {
+        // `pad("a", maxLen=5, max_len=7)` names one parameter twice: the original raises
+        // TypeError, and the mapped call must not keep whichever came last.
+        let Some(python) = ["python3", "python"].into_iter().find(|p| {
+            std::process::Command::new(p)
+                .arg("--version")
+                .output()
+                .is_ok_and(|o| o.status.success())
+        }) else {
+            return;
+        };
+        let script = format!(
+            "{KEYWORDS_PY}\n\
+             def pad(text, max_len=3):\n    return text * max_len\n\
+             pad = _keywords(pad, {{'maxLen': 'max_len'}})\n\
+             assert pad('a', maxLen=2) == 'aa'\n\
+             assert pad('a', max_len=2) == 'aa'\n\
+             for kwargs in ({{'maxLen': 5, 'max_len': 7}}, {{'max_len': 7, 'maxLen': 5}}):\n\
+             \x20   try:\n\
+             \x20       pad('a', **kwargs)\n\
+             \x20   except TypeError as e:\n\
+             \x20       assert 'multiple values' in str(e), e\n\
+             \x20   else:\n\
+             \x20       raise SystemExit('accepted ' + repr(kwargs))\n\
+             print('ok')\n"
+        );
+        let out = std::process::Command::new(python)
+            .args(["-c", &script])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
     }
 
     #[test]
