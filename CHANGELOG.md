@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The MCP `port_unit` prompt takes `"language": "ts"`, the name `analyze --json` reports and every
+  tool's `lang` takes, and adds the TypeScript notes; `typescript` still works. Its argument
+  description and its error list `ts`. Before, `ts` was refused as an invalid parameter.
 - `obligations --evidence` ends with `1 of 3 obligations has no recorded case` for a single
   one. With no obligations at all, it and `app record` say that none were listed and point to
   `rust-anything obligations` for the families it could not enumerate, instead of `0 of 0`, which
