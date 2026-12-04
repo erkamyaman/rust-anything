@@ -264,6 +264,9 @@
 - PowerShell: a parameter typed `[decimal]`, `[uint64]` or `[ulong]` keeps its function in
   PowerShell, with the reasons C# gives for the same types, instead of bridging it as `f64` or
   `i64`. `[uint32]`, `[double]` and `[single]` bridge as before (#1341 by @jakalijey).
+- Kotlin: a function that calls `Locale.getDefault`, `TimeZone.getDefault`, `ZoneId.systemDefault`
+  or `Charset.defaultCharset` stays in Kotlin with the reason Java gives, and `analyze` flags those
+  calls as state outside the arguments in Java and Kotlin (#1409 by @jakalijey).
 
 ## 5.1.1 (2026-12-02)
 
