@@ -173,6 +173,11 @@ fn environment(lang: Lang) -> &'static [&'static str] {
             "Path.home(",
             "Path.cwd(",
             "expanduser(",
+            "os.path.expanduser(",
+            "os.path.abspath(",
+            "os.getpid(",
+            "getpass.getuser(",
+            "tempfile.gettempdir(",
             "socket.gethostname(",
         ],
         Lang::Go => &[
@@ -1772,6 +1777,20 @@ mod tests {
                 Lang::Python,
                 "def f(x):\n    return os.environ.get('HOME', '') + x",
             ),
+            (
+                Lang::Python,
+                "def f(x):\n    return os.path.expanduser('~/' + x)",
+            ),
+            (Lang::Python, "def f(x):\n    return str(os.getpid()) + x"),
+            (
+                Lang::Python,
+                "def f(x):\n    return os.path.join(tempfile.gettempdir(), x)",
+            ),
+            (
+                Lang::Python,
+                "def f(x):\n    return getpass.getuser() + ':' + x",
+            ),
+            (Lang::Python, "def f(x):\n    return os.path.abspath(x)"),
             (Lang::Ts, "function f(x){ return process.env.HOME + x }"),
             (Lang::Ts, "function f(x){ return os.tmpdir() + x }"),
             (

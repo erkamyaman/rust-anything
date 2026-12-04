@@ -415,6 +415,7 @@
   stays in Ruby with the reason, as PHP does: the wrapper and the shadow define the method outside
   the original's module, where the constant raised `NameError`. Literal defaults are bridged as
   before (#1380 by @jakalijey).
+- Python: `bridge` and `analyze` treat `os.path.expanduser`, `os.path.abspath`, `os.getpid`, `getpass.getuser` and `tempfile.gettempdir` as reads of the environment, so a function that calls one stays in Python (#1452 by @jakalijey).
 
 ## 5.1.1 (2026-12-02)
 
