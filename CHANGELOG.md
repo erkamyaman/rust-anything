@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- C: `putc`, `fputc`, `dprintf`, `vprintf` and `vfprintf` count as printing, as `printf` does,
+  so `bridge` keeps a function that calls one in C with the reason ``prints (`putc`)``. Before, a
+  port that dropped the output passed `diff`. A member call such as `ops->putc(c)` is still not a
+  print (#1500, #1501 by @iyazici00).
 - C#: `Environment.ProcessId`, `Environment.ProcessorCount`, `Environment.OSVersion`,
   `Environment.UserDomainName`, `Environment.GetCommandLineArgs` and `AppContext.BaseDirectory`
   count as reading the environment, as `Environment.CurrentDirectory` does, so `bridge` keeps a
