@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- TS/JS bridge: a class named `Box`, `String`, `Result`, `Vec` or `Option` gives a crate that
+  builds. The Rust struct would hide the standard type for the rest of `port.rs` and `lib.rs`, so
+  it is written as `BoxClass` and so on. JavaScript still sees `Box` through `js_name`, and the
+  doc comment still says ``Port of class `Box` `` (#1495).
 - `app wire` and `app lift` say that a CLI unit is reached through whole commands: `app wire`
   refuses a `rust/app/src/main.rs` that never calls `units::dispatch` (a command answered in Rust
   before it would never reach the unit), its "name the commands" error and lift's "no unit is
