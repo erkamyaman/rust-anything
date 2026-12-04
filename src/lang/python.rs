@@ -1546,6 +1546,7 @@ fn function(
     method: bool,
 ) -> Option<ExportedFn> {
     let name = text(node.child_by_field_name("name")?, source).to_string();
+    let is_async = text(node, source).starts_with("async");
     let (mut params, mut blocker) =
         parameters(node.child_by_field_name("parameters")?, source, method);
     let body = node.child_by_field_name("body");
@@ -1583,6 +1584,10 @@ fn function(
     {
         blocker = blocker.or_else(|| Some(format!("decorated with `@{d}`")));
     }
+    if is_async && !method {
+        blocker = blocker
+            .or_else(|| Some("async: calling it returns a coroutine, not its result".into()));
+    }
     let mut returns: String = node
         .child_by_field_name("return_type")
         .map_or_else(|| "unknown".into(), |r| to_ts_type(text(r, source)));
@@ -1617,7 +1622,7 @@ fn function(
         line: syntax::line(node),
         params,
         returns,
-        is_async: text(node, source).starts_with("async"),
+        is_async,
         is_generator: generator,
         blocker,
         ..Default::default()
@@ -2230,6 +2235,22 @@ mod tests {
                 .unwrap()
                 .contains("public attribute `x`")
         );
+    }
+
+    #[test]
+    fn reads_async_def_blocker() {
+        let (functions, _) = exports(
+            "m.py",
+            "async def f(x: int) -> int:\n    return x\n\ndef g(x: int) -> int:\n    return x\n",
+        );
+        assert_eq!(functions.len(), 2);
+        assert_eq!(
+            functions[0].blocker.as_deref(),
+            Some("async: calling it returns a coroutine, not its result")
+        );
+        assert!(functions[0].is_async);
+        assert!(functions[1].blocker.is_none());
+        assert!(!functions[1].is_async);
     }
 
     #[test]
