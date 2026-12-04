@@ -2165,6 +2165,92 @@ fn add_python_module_feature(doc: &mut toml_edit::DocumentMut) -> Result<(), Str
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ts::exports::{ExportedFn, Param};
+
+    fn manifest(kind: Kind, names: &[&str]) -> Manifest {
+        let exports = names
+            .iter()
+            .map(|name| ExportedFn {
+                name: (*name).into(),
+                file: "a.ts".into(),
+                line: 1,
+                params: vec![Param {
+                    name: "n".into(),
+                    ts_type: "number".into(),
+                    ..Default::default()
+                }],
+                returns: "number".into(),
+                ..Default::default()
+            })
+            .collect();
+        Manifest {
+            schema: "1".into(),
+            root: std::path::PathBuf::from("/tmp"),
+            root_written: None,
+            unit: "a.ts".into(),
+            language: crate::lang::Lang::Ts,
+            kind,
+            crate_name: "a-rs".into(),
+            exports,
+            classes: Vec::new(),
+            js_only: Vec::new(),
+            batches: Vec::new(),
+            allocator: Default::default(),
+            float_tolerance: None,
+            ignore_key_order: false,
+            messages: false,
+            end_state: None,
+        }
+    }
+
+    /// The `lib.rs` of a crate with these exports, wire functions included.
+    fn bindings(kind: Kind, names: &[&str]) -> String {
+        let m = manifest(kind, names);
+        let api = parse_port(&port_rs(&m));
+        let modules = Modules {
+            utf16: false,
+            js: false,
+        };
+        lib_rs(&m, &api, &modules) + &crate::codegen_tswire::napi_rs(&m, &api)
+    }
+
+    /// Every `fn` at the top level of `lib.rs` twice is a compile error.
+    fn assert_no_fn_defined_twice(lib: &str) {
+        let mut seen = std::collections::HashSet::new();
+        for line in lib.lines() {
+            let rest = line.strip_prefix("pub ").unwrap_or(line);
+            let rest = rest.strip_prefix("async ").unwrap_or(rest);
+            let Some(rest) = rest.strip_prefix("fn ") else {
+                continue;
+            };
+            let name: String = rest
+                .chars()
+                .take_while(|c| c.is_alphanumeric() || *c == '_')
+                .collect();
+            assert!(seen.insert(name.clone()), "`{name}` twice in\n{lib}");
+        }
+    }
+
+    #[test]
+    fn a_napi_binding_does_not_take_the_name_of_a_helper() {
+        let lib = bindings(
+            Kind::Napi,
+            &["run", "panicMessage", "wireIo", "area", "areaWire"],
+        );
+        assert_no_fn_defined_twice(&lib);
+        for js in ["run", "panicMessage", "wireIo", "area", "areaWire"] {
+            assert!(lib.contains(&format!("js_name = \"{js}\")]")), "{lib}");
+        }
+    }
+
+    #[test]
+    fn a_wasm_binding_does_not_take_the_name_of_a_helper() {
+        let lib = bindings(Kind::Wasm, &["area", "areaInner", "wireIo"]);
+        assert_no_fn_defined_twice(&lib);
+        for js in ["area", "areaInner", "wireIo"] {
+            assert!(lib.contains(&format!("js_name = \"{js}\")]")), "{lib}");
+        }
+    }
 
     #[test]
     fn reads_port_signatures() {
