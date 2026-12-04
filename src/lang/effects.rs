@@ -634,14 +634,26 @@ fn find_all<'a>(hay: &'a str, needle: &'a str) -> impl Iterator<Item = usize> + 
     hay.match_indices(needle).filter_map(move |(i, _)| {
         let before = hay[..i].chars().next_back();
         let first = needle.chars().next().unwrap_or(' ');
-        // `pprint(` is not `print(`, `x.print(` is not a global print.
-        let continues = before.is_some_and(|c| (is_ident(first) && is_ident(c)) || c == '.')
+        // `pprint(` is not `print(`, `x.print(` is not a global print, and neither are
+        // `$request->date(` or `ops->time(` (#1397).
+        let continues = (before.is_some_and(|c| (is_ident(first) && is_ident(c)) || c == '.')
+            || after_member_operator(&hay[..i]))
             && !after_system_namespace(&hay[..i]);
         let rest = &hay[i + needle.len()..];
         let longer = (method || now) && rest.starts_with(is_ident);
         let fixed = now && passes_arguments(rest);
         ((!continues || needle.starts_with('$')) && !longer && !fixed).then_some(i)
     })
+}
+
+/// Whether `before` ends with a member operator: `->` (PHP and C), or `::` after a class name
+/// (`Calendar::time(` in PHP). A leading `::` or `\` names the global one, and `global::` in C#
+/// is the root namespace, so neither of those counts.
+fn after_member_operator(before: &str) -> bool {
+    before.ends_with("->")
+        || before.strip_suffix("::").is_some_and(|head| {
+            head.chars().next_back().is_some_and(is_ident) && !head.ends_with("global")
+        })
 }
 
 /// Whether `before` ends with a .NET `System` namespace written in full (`System.`,
@@ -1488,6 +1500,31 @@ mod tests {
         ] {
             assert_eq!(reason(Lang::Csharp, &[], code), None, "{code}");
         }
+        // A method reached through `::` or `->` is not the global function (#1397).
+        assert_eq!(
+            reason(
+                Lang::Php,
+                &[],
+                "function stamp(): int {\n    return Calendar::time();\n}\n"
+            ),
+            None
+        );
+        assert!(
+            reason(
+                Lang::Php,
+                &[],
+                "function stamp(): int {\n    return time();\n}\n"
+            )
+            .is_some()
+        );
+        assert!(
+            reason(
+                Lang::Php,
+                &[],
+                "function stamp(): int {\n    return \\time();\n}\n"
+            )
+            .is_some()
+        );
         for body in ["process.hrtime.bigint()", "crypto.randomInt(6)"] {
             let code = format!("export function f() {{\n  return {body}\n}}\n");
             assert!(reason(Lang::Ts, &[], &code).is_some(), "{body}");
@@ -1848,6 +1885,33 @@ mod tests {
             let facts = crate::lang::scan(*lang, path, code);
             assert!(
                 facts.risks.contains_key(risk),
+                "{lang:?} {code}: {:?}",
+                facts.risks
+            );
+        }
+        for (lang, path, code, risk) in [
+            (
+                Lang::Php,
+                "src/report.php",
+                "<?php\nfunction stamp(Request $request): string {\n    return $request->date('from')->format('Y-m-d');\n}\n",
+                Risk::ClockAndRandom,
+            ),
+            (
+                Lang::Php,
+                "src/report.php",
+                "<?php\nfunction label(Config $config): string {\n    return $config->getenv('LABEL');\n}\n",
+                Risk::SharedState,
+            ),
+            (
+                Lang::C,
+                "sched.c",
+                "long elapsed(const struct clock_ops *ops, long start) {\n    return ops->time(0) - start;\n}\n",
+                Risk::ClockAndRandom,
+            ),
+        ] {
+            let facts = crate::lang::scan(lang, path, code);
+            assert!(
+                !facts.risks.contains_key(&risk),
                 "{lang:?} {code}: {:?}",
                 facts.risks
             );

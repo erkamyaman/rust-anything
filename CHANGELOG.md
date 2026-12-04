@@ -264,6 +264,9 @@
 - PowerShell: a parameter typed `[decimal]`, `[uint64]` or `[ulong]` keeps its function in
   PowerShell, with the reasons C# gives for the same types, instead of bridging it as `f64` or
   `i64`. `[uint32]`, `[double]` and `[single]` bridge as before (#1341 by @jakalijey).
+- PHP and C: a method reached through `->` or `::` (`$request->date()`, `$config->getenv()`,
+  `Calendar::time()`, `ops->time(0)`) is no longer taken for the global function of that name in
+  `analyze` and `bridge` (#1397 by @jakalijey).
 
 ## 5.1.1 (2026-12-02)
 
