@@ -358,6 +358,13 @@ fn clock_and_random(lang: Lang) -> &'static [&'static str] {
             "gmmktime(",
             "strtotime(",
             "gettimeofday(",
+            // The date objects read now when given no time or a relative one, as `strtotime`
+            // does; `new \DateTime(` matches too, since a leading `\` names the global class.
+            "DateTime(",
+            "DateTimeImmutable(",
+            "date_create(",
+            "date_create_immutable(",
+            "hrtime(",
         ],
         Lang::Csharp => &[
             "DateTime.Now",
@@ -2270,6 +2277,31 @@ mod tests {
                 Lang::Php,
                 "x.php",
                 "<?php\nfunction f() { return strtotime('tomorrow'); }\n",
+                Risk::ClockAndRandom,
+            ),
+            // #1308
+            (
+                Lang::Php,
+                "x.php",
+                "<?php\nfunction f() { return (new DateTime())->format('Y'); }\n",
+                Risk::ClockAndRandom,
+            ),
+            (
+                Lang::Php,
+                "x.php",
+                "<?php\nfunction f() { return (new \\DateTimeImmutable())->format('Y'); }\n",
+                Risk::ClockAndRandom,
+            ),
+            (
+                Lang::Php,
+                "x.php",
+                "<?php\nfunction f() { return date_create()->format('Y'); }\n",
+                Risk::ClockAndRandom,
+            ),
+            (
+                Lang::Php,
+                "x.php",
+                "<?php\nfunction f() { return hrtime(true); }\n",
                 Risk::ClockAndRandom,
             ),
             (
