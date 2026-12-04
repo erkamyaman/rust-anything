@@ -1242,17 +1242,19 @@ fn wants_json() -> bool {
 
 fn error_code(e: &anyhow::Error) -> &'static str {
     let text = format!("{e:#}");
-    // `enable` puts a note between `match` and the semicolon when the crate has a
-    // custom batch index (`2/3 recorded cases match (custom batch index differs); switch it`),
-    // so match the part every spelling keeps.
-    if text.contains("recorded cases match") {
+    // A missing folder is reported before anything is read, so it wins even when the folder is
+    // named like a note: `analyze 'recorded cases match'` is not a mismatch, it is a typo.
+    if text.starts_with("no folder") || text.contains("No such file or directory") {
+        "not_found"
+    } else if text.contains("recorded cases match") {
+        // `enable` puts a note between `match` and the semicolon when the crate has a
+        // custom batch index (`2/3 recorded cases match (custom batch index differs); switch it`),
+        // so match the part every spelling keeps.
         "cases_mismatch"
     } else if text.contains("run `rust-anything bridge` first") {
         "not_bridged"
     } else if text.contains("run `rust-anything record` first") {
         "not_recorded"
-    } else if text.starts_with("no folder") || text.contains("No such file or directory") {
-        "not_found"
     } else {
         "failed"
     }
@@ -3450,7 +3452,14 @@ mod tests {
     }
 
     #[test]
-    fn a_custom_batch_index_note_keeps_the_cases_mismatch_code() {
+    fn a_folder_named_like_a_cases_note_keeps_the_not_found_error_code() {
+        assert_eq!(
+            error_code(&anyhow::anyhow!("no folder recorded cases match")),
+            "not_found"
+        );
+    }
+    #[test]
+    fn a_custom_batch_index_note_keeps_the_cases_mismatch_error_code() {
         let diff = " (`rust-anything diff x` shows them), or pass --partial / --only / --force";
         let plain = format!("1/2 recorded cases match; switch it on once they all do",);
         assert_eq!(
