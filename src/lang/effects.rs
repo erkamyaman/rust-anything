@@ -719,6 +719,9 @@ fn is_ident(c: char) -> bool {
 /// is a fixed date.
 const NOW_WITHOUT_ARGUMENTS: &[&str] = &["Time.new"];
 
+/// Members whose name is exactly this much: a longer identifier names another property.
+const WHOLE_MEMBERS: &[&str] = &["FileHandle.standardOutput", "FileHandle.standardError"];
+
 /// Whether `rest`, the text right after such a call, passes it an argument: `(2000, 1, 1)`, or
 /// `2000, 1, 1` with no parentheses. `()`, `.year`, the end of the line and a keyword such as
 /// `if` pass none.
@@ -750,6 +753,10 @@ fn passes_arguments(rest: &str) -> bool {
 fn find_all<'a>(hay: &'a str, needle: &'a str) -> impl Iterator<Item = usize> + 'a {
     let method = needle.starts_with('.') && needle.chars().next_back().is_some_and(is_ident);
     let now = NOW_WITHOUT_ARGUMENTS.contains(&needle);
+    // These two name a property, so a longer member such as FileHandle.standardOutputEnabled
+    // is a different one and does not print. Other qualified needles are effects whatever
+    // follows them: Environment.TickCount64 still reads the clock.
+    let whole = WHOLE_MEMBERS.contains(&needle);
     hay.match_indices(needle).filter_map(move |(i, _)| {
         let before = hay[..i].chars().next_back();
         let first = needle.chars().next().unwrap_or(' ');
@@ -759,7 +766,7 @@ fn find_all<'a>(hay: &'a str, needle: &'a str) -> impl Iterator<Item = usize> + 
             || after_member_operator(&hay[..i]))
             && !after_system_namespace(&hay[..i]);
         let rest = &hay[i + needle.len()..];
-        let longer = (method || now) && rest.starts_with(is_ident);
+        let longer = (method || now || whole) && rest.starts_with(is_ident);
         let fixed = now && passes_arguments(rest);
         ((!continues || needle.starts_with('$')) && !longer && !fixed).then_some(i)
     })
@@ -1744,6 +1751,14 @@ mod tests {
                 "func f() -> Int { FileHandle.standardError.write(Data()); return 2 }",
             )
             .is_some()
+        );
+        assert!(
+            reason(
+                Lang::Swift,
+                &[],
+                "func f() -> Int { _ = FileHandle.standardOutputEnabled; return 2 }",
+            )
+            .is_none()
         );
     }
 
