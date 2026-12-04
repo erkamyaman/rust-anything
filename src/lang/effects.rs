@@ -647,13 +647,27 @@ fn find_all<'a>(hay: &'a str, needle: &'a str) -> impl Iterator<Item = usize> + 
 }
 
 /// Whether `before` ends with a member operator: `->` (PHP and C), or `::` after a class name
-/// (`Calendar::time(` in PHP). A leading `::` or `\` names the global one, and `global::` in C#
-/// is the root namespace, so neither of those counts.
+/// (`Calendar::time(` in PHP), with or without spaces around it (`$request-> date(`). A leading
+/// `::` or `\` names the global one, `global::` in C# is the root namespace, and Ruby's
+/// `Kernel::rand` and `Kernel::puts` are the global functions themselves, so none of those
+/// counts.
 fn after_member_operator(before: &str) -> bool {
-    before.ends_with("->")
-        || before.strip_suffix("::").is_some_and(|head| {
-            head.chars().next_back().is_some_and(is_ident) && !head.ends_with("global")
-        })
+    let before = before.trim_end();
+    if before.ends_with("->") {
+        return true;
+    }
+    let Some(head) = before.strip_suffix("::") else {
+        return false;
+    };
+    let head = head.trim_end();
+    let start = head
+        .char_indices()
+        .rev()
+        .take_while(|&(_, c)| is_ident(c))
+        .last()
+        .map_or(head.len(), |(i, _)| i);
+    let owner = &head[start..];
+    !owner.is_empty() && owner != "global" && owner != "Kernel"
 }
 
 /// Whether `before` ends with a .NET `System` namespace written in full (`System.`,
@@ -1525,6 +1539,20 @@ mod tests {
             )
             .is_some()
         );
+        assert_eq!(
+            reason(
+                Lang::Php,
+                &[],
+                "function stamp(): int {\n    return Calendar ::time();\n}\n"
+            ),
+            None
+        );
+        // Ruby's `Kernel::` is the global function itself.
+        assert!(reason(Lang::Ruby, &[], "def self.roll\n  Kernel::rand(6)\nend\n").is_some());
+        assert!(
+            observed(Lang::Ruby, &[], "def self.say\n  Kernel::puts(1)\nend\n").prints,
+            "Kernel::puts prints"
+        );
         for body in ["process.hrtime.bigint()", "crypto.randomInt(6)"] {
             let code = format!("export function f() {{\n  return {body}\n}}\n");
             assert!(reason(Lang::Ts, &[], &code).is_some(), "{body}");
@@ -1901,6 +1929,12 @@ mod tests {
                 "src/report.php",
                 "<?php\nfunction label(Config $config): string {\n    return $config->getenv('LABEL');\n}\n",
                 Risk::SharedState,
+            ),
+            (
+                Lang::Php,
+                "src/report.php",
+                "<?php\nfunction stamp(Request $request): string {\n    return $request-> date('from');\n}\n",
+                Risk::ClockAndRandom,
             ),
             (
                 Lang::C,
