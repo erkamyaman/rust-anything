@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- CONTRIBUTING's "Set up" table has a Kotlin row (`kotlinc` and a JDK 17+), and its C row says
+  the C tests also need Python 3.9+, which calls the library through ctypes. A test checks that
+  the table has a row for every language (#1352, #1395 by @iyazici00).
 - `obligations --evidence` ends with `1 of 3 obligations has no recorded case` for a single
   one. With no obligations at all, it and `app record` say that none were listed and point to
   `rust-anything obligations` for the families it could not enumerate, instead of `0 of 0`, which
@@ -267,6 +270,17 @@
 - C#: `Environment.TickCount`, `Environment.TickCount64`, `Stopwatch.GetTimestamp()`,
   `Stopwatch.StartNew()` and `Stopwatch.GetElapsedTime()` count as reading the clock, also written
   with `System.Diagnostics.` in full (#1399 by @jakalijey).
+- C: `secure_getenv`, `gethostname`, `getlogin`, `getlogin_r`, `getpid`, `getuid` and `uname`
+  count as reading the machine or the process, as `getenv` and `getcwd` already did, in `analyze`
+  and `bridge` (#1406 by @jakalijey).
+- Python: a port takes each keyword argument under its name in the original. The package maps
+  `maxLen=5` and `N=2` to the binding's `max_len` and `n` before calling the native function,
+  where it raised `TypeError` in `shadow` and `new` mode. Parameters already in snake_case
+  generate the same code (#1379 by @jakalijey).
+- Ruby: a method whose default names a constant (`sep = SEP`, `Core::SEP`, `DEFAULTS[:sep]`)
+  stays in Ruby with the reason, as PHP does: the wrapper and the shadow define the method outside
+  the original's module, where the constant raised `NameError`. Literal defaults are bridged as
+  before (#1380 by @jakalijey).
 
 ## 5.1.1 (2026-12-02)
 
