@@ -340,7 +340,6 @@ fn fuzz_finds_a_mismatch_the_recording_missed_and_keep_makes_gate_fail() {
     let ev_stdout = String::from_utf8_lossy(&ev_out.stdout);
     let ev_lines: Vec<serde_json::Value> = ev_stdout
         .lines()
-        .filter(|l| !l.trim().is_empty())
         .map(|l| serde_json::from_str(l).unwrap_or_else(|e| panic!("bad json line {l:?}: {e}")))
         .collect();
     assert!(ev_lines.len() >= 2, "{ev_stdout}");
@@ -388,10 +387,7 @@ fn fuzz_finds_a_mismatch_the_recording_missed_and_keep_makes_gate_fail() {
         String::from_utf8_lossy(&missing_out.stderr)
     );
     let missing_stdout = String::from_utf8_lossy(&missing_out.stdout);
-    let missing_lines: Vec<&str> = missing_stdout
-        .lines()
-        .filter(|l| !l.trim().is_empty())
-        .collect();
+    let missing_lines: Vec<&str> = missing_stdout.lines().collect();
     assert_eq!(missing_lines.len(), 1, "{missing_stdout}");
     let err_ev: serde_json::Value = serde_json::from_str(missing_lines[0]).unwrap();
     assert_eq!(err_ev["schema"], "rust-anything/error@1", "{err_ev}");
