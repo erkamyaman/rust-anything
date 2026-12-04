@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- TS/JS napi bridge: an export or method named like a Rust keyword, such as `move`, `match` or
+  `loop`, gives a crate that builds. napi-derive builds helper names from the binding's Rust name,
+  and `r#move_c_callback` is not an identifier, so the binding is now written as `move_` in Rust.
+  JavaScript still calls `move`, through the unchanged `#[napi(js_name = "move")]`, and the
+  binding still calls `port::r#move` (#1483).
 - `docs/faq.md`, `docs/STATUS.md`, `docs/languages.md`, their Tamil copies and the skill's Swift
   notes (`languages/swift.md`) no longer list `bench` among what Swift lacks: `bench` has timed
   Swift crates since #1052. The Swift row of `docs/STATUS.md` names `bench` among what was tested in
