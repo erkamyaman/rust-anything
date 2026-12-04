@@ -3,7 +3,7 @@
 ## Unreleased
 
 - The tools reference no longer says `build`, `diff`, `shadow` and `spec_check` run the
-  original's code: each open-world tool now names what it actually runs — `build` runs
+  original's code: each open-world tool now names what it actually runs. `build` runs
   cargo, `diff` replays recorded cases against the built port, `shadow` runs `gofmt` for
   generated Go modules, and `spec_check` runs cargo and the built app against spec cases
   (#1353).
