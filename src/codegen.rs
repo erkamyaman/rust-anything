@@ -1178,7 +1178,7 @@ fn bind_effects(out: &mut String, kind: Kind, f: &PortFn, name: &str, none_is_nu
             out.push_str("}\n");
         }
         Kind::Wasm | Kind::Pyo3 | Kind::CAbi | Kind::Ffi => {
-            let inner = format!("{}_inner", name.trim_start_matches("r#"));
+            let inner = format!("{}_inner", f.rust_name.trim_start_matches("r#"));
             let _ = writeln!(
                 out,
                 "{asyncness}fn {inner}({}) -> Result<String, String> {{\n{}}}\n",
@@ -1241,7 +1241,7 @@ fn bind(out: &mut String, api: &PortApi, kind: Kind, f: &PortFn, none_is_null: b
         // PyO3 bindings come from `codegen_py`.
         Kind::Wasm | Kind::Pyo3 | Kind::CAbi | Kind::Ffi => {
             // `?` needs a function boundary: the body lives in a private helper.
-            let inner = format!("{}_inner", name.trim_start_matches("r#"));
+            let inner = format!("{}_inner", f.rust_name.trim_start_matches("r#"));
             let _ = writeln!(
                 out,
                 "{asyncness}fn {inner}({params}) -> Result<{ret}, String> {{\n{}}}\n",
@@ -2214,6 +2214,15 @@ mod tests {
         lib_rs(&m, &api, &modules) + &crate::codegen_tswire::napi_rs(&m, &api)
     }
 
+    /// Two bindings with one `js_name` overwrite each other in the module.
+    fn assert_no_js_name_twice(lib: &str) {
+        let mut seen = std::collections::HashSet::new();
+        for part in lib.split("js_name = \"").skip(1) {
+            let js = part.split('"').next().unwrap_or_default();
+            assert!(seen.insert(js), "js_name `{js}` twice in\n{lib}");
+        }
+    }
+
     /// Every `fn` at the top level of `lib.rs` twice is a compile error.
     fn assert_no_fn_defined_twice(lib: &str) {
         let mut seen = std::collections::HashSet::new();
@@ -2238,6 +2247,7 @@ mod tests {
             &["run", "panicMessage", "wireIo", "area", "areaWire"],
         );
         assert_no_fn_defined_twice(&lib);
+        assert_no_js_name_twice(&lib);
         for js in ["run", "panicMessage", "wireIo", "area", "areaWire"] {
             assert!(lib.contains(&format!("js_name = \"{js}\")]")), "{lib}");
         }
@@ -2247,6 +2257,8 @@ mod tests {
     fn a_wasm_binding_does_not_take_the_name_of_a_helper() {
         let lib = bindings(Kind::Wasm, &["area", "areaInner", "wireIo"]);
         assert_no_fn_defined_twice(&lib);
+        assert_no_js_name_twice(&lib);
+        assert!(!lib.contains("__inner"), "{lib}");
         for js in ["area", "areaInner", "wireIo"] {
             assert!(lib.contains(&format!("js_name = \"{js}\")]")), "{lib}");
         }
