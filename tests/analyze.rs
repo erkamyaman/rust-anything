@@ -1367,6 +1367,11 @@ fn a_unit_kept_for_the_clock_says_so_instead_of_js_shaped() {
         !text.contains("constants, types or nothing a port could call"),
         "{text}"
     );
+    // The report itself names the reason, not only the JSON note.
+    assert!(
+        text.contains("`stamp`") && text.contains("time.time"),
+        "{text}"
+    );
 }
 
 #[test]
