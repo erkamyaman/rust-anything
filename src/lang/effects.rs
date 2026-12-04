@@ -305,6 +305,9 @@ fn clock_and_random(lang: Lang) -> &'static [&'static str] {
             "time(",
             "rand(",
             "clock(",
+            "clock_gettime(",
+            "gettimeofday(",
+            "timespec_get(",
             "random(",
             "arc4random(",
             "arc4random_uniform(",
@@ -1487,6 +1490,22 @@ mod tests {
             "public static long Ticks() => MySystem.DateTime.Now.Ticks;",
         ] {
             assert_eq!(reason(Lang::Csharp, &[], code), None, "{code}");
+        }
+        // C's finer clocks (#1319).
+        for code in [
+            "long now_ns(void) {\n    struct timespec ts;\n    clock_gettime(CLOCK_MONOTONIC, &ts);\n    return ts.tv_sec;\n}\n",
+            "long now_us(void) {\n    struct timeval tv;\n    gettimeofday(&tv, 0);\n    return tv.tv_sec;\n}\n",
+            "long now_c11(void) {\n    struct timespec ts;\n    timespec_get(&ts, TIME_UTC);\n    return ts.tv_sec;\n}\n",
+        ] {
+            assert!(reason(Lang::C, &[], code).is_some(), "{code}");
+            let facts = crate::lang::scan(Lang::C, "clock.c", code);
+            assert!(
+                facts
+                    .risks
+                    .contains_key(&crate::risks::Risk::ClockAndRandom),
+                "{code}: {:?}",
+                facts.risks
+            );
         }
         for body in ["process.hrtime.bigint()", "crypto.randomInt(6)"] {
             let code = format!("export function f() {{\n  return {body}\n}}\n");
