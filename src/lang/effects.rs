@@ -1088,8 +1088,13 @@ pub fn scan_risks(lang: Lang, source: &str, facts: &mut crate::ts::scan::FileFac
                 };
                 find_all(line, &needle).next().is_some()
             });
+            // The Swift and PowerShell syntax scans already add some of these calls (`Date(`,
+            // `Get-Date`): one call is one hit, not one per pass (#1401).
             if hit {
-                facts.risks.entry(*risk).or_default().push(line_no);
+                let lines = facts.risks.entry(*risk).or_default();
+                if !lines.contains(&line_no) {
+                    lines.push(line_no);
+                }
             }
         }
     }
@@ -1530,6 +1535,22 @@ mod tests {
     #[test]
     fn scans_list_environment_clock_and_hash_order_in_every_spelling() {
         use crate::risks::Risk;
+        // A call the syntax scan and the text list both know is counted once (#1401).
+        for (lang, path, code) in [
+            (
+                Lang::Swift,
+                "T.swift",
+                "func f() -> Date { return Date() }\n",
+            ),
+            (Lang::Powershell, "Stamp.psm1", "function F { Get-Date }\n"),
+        ] {
+            let facts = crate::lang::scan(lang, path, code);
+            assert_eq!(
+                facts.risks.get(&Risk::ClockAndRandom),
+                Some(&vec![1]),
+                "{lang:?}: {code}"
+            );
+        }
         let cases: &[(Lang, &str, &str, Risk)] = &[
             (
                 Lang::Csharp,

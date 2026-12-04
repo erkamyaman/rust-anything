@@ -264,6 +264,9 @@
 - PowerShell: a parameter typed `[decimal]`, `[uint64]` or `[ulong]` keeps its function in
   PowerShell, with the reasons C# gives for the same types, instead of bridging it as `f64` or
   `i64`. `[uint32]`, `[double]` and `[single]` bridge as before (#1341 by @jakalijey).
+- `analyze` counts a Swift or PowerShell clock call once: `Date()`, `.random`, `Get-Date`,
+  `Get-Random` and `New-Guid` were counted by both the syntax scan and the text list, which made
+  one call read "Clock and random numbers (2)" (#1401 by @jakalijey).
 
 ## 5.1.1 (2026-12-02)
 
