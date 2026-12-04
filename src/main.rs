@@ -1242,7 +1242,10 @@ fn wants_json() -> bool {
 
 fn error_code(e: &anyhow::Error) -> &'static str {
     let text = format!("{e:#}");
-    if text.contains("recorded cases match; switch it on once they all do") {
+    // `enable` puts a note between `match` and the semicolon when the crate has a
+    // custom batch index (`2/3 recorded cases match (custom batch index differs); switch it`),
+    // so match the part every spelling keeps.
+    if text.contains("recorded cases match") {
         "cases_mismatch"
     } else if text.contains("run `rust-anything bridge` first") {
         "not_bridged"
@@ -3178,8 +3181,8 @@ fn rules_empty_hint(root: &std::path::Path, file: &std::path::Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        bench_summary_lines, diff_group_lines, fuzz_mismatch_lines, group_lines, recorded_summary,
-        rules_empty_hint,
+        bench_summary_lines, diff_group_lines, error_code, fuzz_mismatch_lines, group_lines,
+        recorded_summary, rules_empty_hint,
     };
     use rust_anything::harness::{BenchRow, DiffOutcome, verdict};
     use rust_anything::lang::Lang;
@@ -3444,5 +3447,29 @@ mod tests {
             };
             assert_eq!(commands, ["check", "fmt"]);
         }
+    }
+
+    #[test]
+    fn a_custom_batch_index_note_keeps_the_cases_mismatch_code() {
+        let diff = " (`rust-anything diff x` shows them), or pass --partial / --only / --force";
+        let plain = format!("1/2 recorded cases match; switch it on once they all do",);
+        assert_eq!(
+            error_code(&anyhow::anyhow!("{}{}", plain, diff)),
+            "cases_mismatch"
+        );
+        let differs = format!(
+            "1/2 recorded cases match (custom batch index differs); switch it on once they all do"
+        );
+        assert_eq!(
+            error_code(&anyhow::anyhow!("{}{}", differs, diff)),
+            "cases_mismatch"
+        );
+        let ran = format!(
+            "1/2 recorded cases match (custom batch index check failed to run); switch it on once they all do"
+        );
+        assert_eq!(
+            error_code(&anyhow::anyhow!("{}{}", ran, diff)),
+            "cases_mismatch"
+        );
     }
 }
