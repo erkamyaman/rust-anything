@@ -1578,6 +1578,19 @@ fn topological(deps_of: &[Vec<usize>]) -> Vec<usize> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn par_map_keeps_the_order_of_its_items() {
+        let items: Vec<u64> = (0..1000).collect();
+        // Uneven work, so the threads finish out of order.
+        let out = super::par_map(&items, 8 << 20, |n| {
+            std::thread::sleep(std::time::Duration::from_micros(n % 7 * 50));
+            n * 2
+        });
+        assert_eq!(out, items.iter().map(|n| n * 2).collect::<Vec<_>>());
+        assert_eq!(super::par_map(&[5u64], 8 << 20, |n| n + 1), [6]);
+        assert!(super::par_map(&[] as &[u64], 8 << 20, |n| n + 1).is_empty());
+    }
+
     use super::*;
 
     fn package(dir: &str, src_root: &str) -> Package {
