@@ -92,7 +92,18 @@ fn prints(lang: Lang) -> &'static [&'static str] {
         ],
         Lang::Python => &["print(", "sys.stdout.write(", "sys.stderr.write("],
         Lang::C => &[
-            "printf(", "puts(", "putchar(", "fputs(", "fprintf(", "fwrite(", "perror(",
+            "printf(",
+            "puts(",
+            "putchar(",
+            "putc(",
+            "fputc(",
+            "fputs(",
+            "fprintf(",
+            "dprintf(",
+            "vprintf(",
+            "vfprintf(",
+            "fwrite(",
+            "perror(",
         ],
         Lang::Go => &[
             "fmt.Print",
@@ -1720,6 +1731,38 @@ mod tests {
         assert!(reason(Lang::Ruby, &[], "def f\n  puts 1\n  2\nend").is_some());
         assert!(reason(Lang::Php, &[], "function f() { echo 1; return 2; }").is_some());
         assert!(reason(Lang::Powershell, &[], "function F { Write-Host 1; 2 }").is_some());
+        assert!(
+            reason(
+                Lang::C,
+                &[],
+                "int f(int d) { putc('0' + d, stdout); return d; }"
+            )
+            .is_some()
+        );
+        assert!(
+            reason(
+                Lang::C,
+                &[],
+                "int f(int d) { fputc('*', stdout); return d; }"
+            )
+            .is_some()
+        );
+        assert!(
+            reason(
+                Lang::C,
+                &[],
+                "int f(int d) { dprintf(2, \"%d\\n\", d); return d; }"
+            )
+            .is_some()
+        );
+        assert!(
+            reason(
+                Lang::C,
+                &[],
+                "int f(struct ops *ops, int c) { ops->putc(c); return c; }"
+            )
+            .is_none()
+        );
     }
 
     #[test]
