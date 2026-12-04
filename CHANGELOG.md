@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- TS/JS bridge: an export named `run`, `panicMessage` or `wireIo`, or `area` next to `areaWire`
+  (napi) or `areaInner` (wasm), gives a crate that builds. `lib.rs` has helpers and `<name>_wire`
+  or `<name>_inner` functions of its own, so a binding that would repeat one of those names is
+  written with a trailing `_` in Rust (`run_`). JavaScript still calls `run`, through the
+  unchanged `js_name` (#1496).
 - `app wire` and `app lift` say that a CLI unit is reached through whole commands: `app wire`
   refuses a `rust/app/src/main.rs` that never calls `units::dispatch` (a command answered in Rust
   before it would never reach the unit), its "name the commands" error and lift's "no unit is
