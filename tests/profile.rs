@@ -380,6 +380,26 @@ fn go_names_itself_when_the_language_is_not_profiled() {
 }
 
 #[test]
+fn profile_lang_c_says_it_does_not_run_c_and_names_a_profiler_per_platform() {
+    // #1398: the C refusal read like a list of what runs, and named only Linux's `perf`.
+    let tmp = TempDir::new("profile-lang-c");
+    let out = Command::new(env!("CARGO_BIN_EXE_rust-anything"))
+        .arg("profile")
+        .arg(tmp.path())
+        .args(["--lang", "c", "--", "./main"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("`profile` does not run C workloads yet"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("Instruments"), "{stderr}");
+    assert!(stderr.contains("`perf record -g` on Linux"), "{stderr}");
+}
+
+#[test]
 fn profile_lang_php_still_names_the_profiler_to_use() {
     let tmp = TempDir::new("profile-lang-php");
     let out = Command::new(env!("CARGO_BIN_EXE_rust-anything"))

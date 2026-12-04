@@ -264,6 +264,9 @@
 - PowerShell: a parameter typed `[decimal]`, `[uint64]` or `[ulong]` keeps its function in
   PowerShell, with the reasons C# gives for the same types, instead of bridging it as `f64` or
   `i64`. `[uint32]`, `[double]` and `[single]` bridge as before (#1341 by @jakalijey).
+- `profile` and `go` on C say "does not run C workloads yet", as for the other languages they
+  refuse, and name Instruments' Time Profiler for macOS next to `perf record -g` for Linux
+  (#1398 by @jakalijey).
 
 ## 5.1.1 (2026-12-02)
 

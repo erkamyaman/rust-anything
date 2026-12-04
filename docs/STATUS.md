@@ -97,7 +97,7 @@ prints what to use instead.
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | TypeScript/JavaScript | yes | yes | napi-rs, wasm-bindgen | yes | yes | yes (napi, wasm) | yes (`node` on 22.6+; `npx` and `npm run` where Node allows `--cpu-prof` in `NODE_OPTIONS`, as 24 does) | napi, wasm, CLI front door |
 | Python | yes | yes | PyO3 | yes | yes (module) | yes (PyO3) | yes | PyO3, CLI front door |
-| C | yes | yes | `extern "C"` drop-in | yes | yes (`CAbi` file) | no | no (`perf record -g`) | no |
+| C | yes | yes | `extern "C"` drop-in | yes | yes (`CAbi` file) | no | no (Instruments or `perf record -g`) | no |
 | Go | yes | yes | dispatcher + generated driver | yes | yes | no | yes | no |
 | Ruby | yes | yes | magnus, FFI | yes | yes | no | yes | no |
 | Java | yes | yes | JNI + binary wire | yes | yes | no | yes | no |
