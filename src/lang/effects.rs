@@ -164,6 +164,12 @@ fn environment(lang: Lang) -> &'static [&'static str] {
             "os.Getwd(",
             "os.UserHomeDir(",
             "os.Hostname(",
+            // `os.Expand(` stays out: it reads through the mapping function it is given.
+            "os.ExpandEnv(",
+            "os.TempDir(",
+            "os.UserConfigDir(",
+            "os.UserCacheDir(",
+            "os.Executable(",
         ],
         Lang::Java | Lang::Kotlin => &[
             "System.getenv(",
@@ -171,7 +177,19 @@ fn environment(lang: Lang) -> &'static [&'static str] {
             "System.getProperties(",
             "InetAddress.getLocalHost(",
         ],
-        Lang::Ruby => &["ENV[", "ENV.", "Dir.pwd", "Dir.home", "Etc."],
+        Lang::Ruby => &[
+            "ENV[",
+            "ENV.",
+            "Dir.pwd",
+            "Dir.home",
+            "Etc.",
+            "Dir.tmpdir",
+            "Dir.mktmpdir",
+            "Socket.gethostname",
+            "Process.pid",
+            "Process.uid",
+            "Gem.user_home",
+        ],
         Lang::Php => &["getenv(", "$_ENV", "$_SERVER", "getcwd(", "gethostname("],
         Lang::Csharp => &[
             "Environment.GetEnvironmentVariable",
@@ -192,7 +210,17 @@ fn environment(lang: Lang) -> &'static [&'static str] {
             "NSTemporaryDirectory(",
             "getenv(",
         ],
-        Lang::C => &["getenv(", "getcwd("],
+        Lang::C => &[
+            "getenv(",
+            "getcwd(",
+            "secure_getenv(",
+            "gethostname(",
+            "getlogin(",
+            "getlogin_r(",
+            "getpid(",
+            "getuid(",
+            "uname(",
+        ],
     }
 }
 
@@ -218,6 +246,14 @@ fn clock_and_random(lang: Lang) -> &'static [&'static str] {
             "datetime.now(",
             "datetime.utcnow(",
             "date.today(",
+            // `date.today(` does not match inside `datetime.today(`, as a match starts at a name.
+            "datetime.today(",
+            // With no time given, these read the current time.
+            "time.localtime(",
+            "time.gmtime(",
+            "time.strftime(",
+            "time.ctime(",
+            "time.asctime(",
             "random.",
             "uuid.uuid",
             "secrets.",
@@ -266,6 +302,16 @@ fn clock_and_random(lang: Lang) -> &'static [&'static str] {
             "array_rand(",
             "random_bytes(",
             "lcg_value(",
+            // A match starts at a name boundary, so `date(` and `time(` miss these. Each reads
+            // now when given no timestamp or a relative string.
+            "gmdate(",
+            "idate(",
+            "getdate(",
+            "localtime(",
+            "mktime(",
+            "gmmktime(",
+            "strtotime(",
+            "gettimeofday(",
         ],
         Lang::Csharp => &[
             "DateTime.Now",
@@ -275,6 +321,11 @@ fn clock_and_random(lang: Lang) -> &'static [&'static str] {
             "DateTimeOffset.UtcNow",
             "Random",
             "Guid.NewGuid",
+            // Also `Environment.TickCount64`.
+            "Environment.TickCount",
+            "Stopwatch.GetTimestamp(",
+            "Stopwatch.StartNew(",
+            "Stopwatch.GetElapsedTime(",
         ],
         // Only these static members of `[datetime]` read the clock; `IsLeapYear`, `DaysInMonth`
         // and `Parse` compute from their arguments.
@@ -305,6 +356,9 @@ fn clock_and_random(lang: Lang) -> &'static [&'static str] {
             "time(",
             "rand(",
             "clock(",
+            "clock_gettime(",
+            "gettimeofday(",
+            "timespec_get(",
             "random(",
             "arc4random(",
             "arc4random_uniform(",
@@ -644,11 +698,14 @@ fn find_all<'a>(hay: &'a str, needle: &'a str) -> impl Iterator<Item = usize> + 
     })
 }
 
+const SYSTEM_NAMESPACES: &[&str] = &["System.IO.", "System.Diagnostics.", "System."];
+
 /// Whether `before` ends with a .NET `System` namespace written in full (`System.`,
-/// `System.IO.`, `global::System.`): `System.DateTime.Now` is `DateTime.Now`, while `x.Now` and
-/// `obj.Random` after any other name are members of something else.
+/// `System.IO.`, `System.Diagnostics.`, `global::System.`): `System.DateTime.Now` is
+/// `DateTime.Now`, while `x.Now` and `obj.Random` after any other name are members of something
+/// else.
 fn after_system_namespace(before: &str) -> bool {
-    ["System.IO.", "System."].iter().any(|ns| {
+    SYSTEM_NAMESPACES.iter().any(|ns| {
         before.strip_suffix(ns).is_some_and(|head| {
             head.strip_suffix("global::").is_some()
                 || !head
@@ -1457,12 +1514,34 @@ mod tests {
                 "func F(x string) string { return os.Getenv(\"HOME\") + x }",
             ),
             (
+                Lang::Go,
+                "func F(x string) string { return os.ExpandEnv(\"$HOME/\" + x) }",
+            ),
+            (
+                Lang::Go,
+                "func F(x string) string { return os.TempDir() + x }",
+            ),
+            (
                 Lang::Java,
                 "String f(String x){ return System.getenv(\"HOME\") + x; }",
             ),
             (Lang::Ruby, "def self.f(x)\n  ENV.fetch('HOME') + x\nend"),
+            (Lang::Ruby, "def self.f(x)\n  File.join(Dir.tmpdir, x)\nend"),
+            (Lang::Ruby, "def self.f(x)\n  Socket.gethostname + x\nend"),
             (Lang::Php, "function f($x) { return getenv('HOME') . $x; }"),
             (Lang::Powershell, "function F { param($X) $env:HOME + $X }"),
+            (
+                Lang::C,
+                "int f(int x) {\n    return getenv(\"HOME\") ? x : 0;\n}",
+            ),
+            (
+                Lang::C,
+                "int f(int x) {\n    return secure_getenv(\"HOME\") ? x : 0;\n}",
+            ),
+            (
+                Lang::C,
+                "int f(int x) {\n    char buf[64];\n    gethostname(buf, sizeof buf);\n    return buf[0] + x;\n}",
+            ),
         ];
         for (lang, code) in env {
             let why = reason(*lang, &["x"], code);
@@ -1473,6 +1552,10 @@ mod tests {
         }
         // The clock matters when nothing is passed: one recorded case is one moment.
         assert!(reason(Lang::Python, &[], "def f():\n    return time.time()").is_some());
+        for body in ["time.strftime('%Y')", "datetime.today()"] {
+            let code = format!("def f():\n    return {body}");
+            assert!(reason(Lang::Python, &[], &code).is_some(), "{body}");
+        }
         assert!(
             reason(
                 Lang::Csharp,
@@ -1481,12 +1564,34 @@ mod tests {
             )
             .is_some()
         );
+        for code in [
+            "public static long Uptime() => Environment.TickCount64;",
+            "public static long Stamp() => System.Diagnostics.Stopwatch.GetTimestamp();",
+        ] {
+            assert!(reason(Lang::Csharp, &[], code).is_some(), "{code}");
+        }
         // A member of something else that is not the `System` namespace is not the clock.
         for code in [
             "public static long Ticks() => clock.DateTime.Now.Ticks;",
             "public static long Ticks() => MySystem.DateTime.Now.Ticks;",
         ] {
             assert_eq!(reason(Lang::Csharp, &[], code), None, "{code}");
+        }
+        // C's finer clocks (#1319).
+        for code in [
+            "long now_ns(void) {\n    struct timespec ts;\n    clock_gettime(CLOCK_MONOTONIC, &ts);\n    return ts.tv_sec;\n}\n",
+            "long now_us(void) {\n    struct timeval tv;\n    gettimeofday(&tv, 0);\n    return tv.tv_sec;\n}\n",
+            "long now_c11(void) {\n    struct timespec ts;\n    timespec_get(&ts, TIME_UTC);\n    return ts.tv_sec;\n}\n",
+        ] {
+            assert!(reason(Lang::C, &[], code).is_some(), "{code}");
+            let facts = crate::lang::scan(Lang::C, "clock.c", code);
+            assert!(
+                facts
+                    .risks
+                    .contains_key(&crate::risks::Risk::ClockAndRandom),
+                "{code}: {:?}",
+                facts.risks
+            );
         }
         for body in ["process.hrtime.bigint()", "crypto.randomInt(6)"] {
             let code = format!("export function f() {{\n  return {body}\n}}\n");
@@ -1739,6 +1844,18 @@ mod tests {
                 Lang::Php,
                 "x.php",
                 "<?php\nfunction f() { return date('Y'); }\n",
+                Risk::ClockAndRandom,
+            ),
+            (
+                Lang::Php,
+                "x.php",
+                "<?php\nfunction f() { return gmdate('Y'); }\n",
+                Risk::ClockAndRandom,
+            ),
+            (
+                Lang::Php,
+                "x.php",
+                "<?php\nfunction f() { return strtotime('tomorrow'); }\n",
                 Risk::ClockAndRandom,
             ),
             (
