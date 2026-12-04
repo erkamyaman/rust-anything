@@ -300,6 +300,13 @@ fn clock_and_random(lang: Lang) -> &'static [&'static str] {
             "UUID()",
             ".randomElement(",
             ".shuffled(",
+            "arc4random(",
+            "arc4random_uniform(",
+            "arc4random_buf(",
+            "drand48(",
+            "CFAbsoluteTimeGetCurrent(",
+            "DispatchTime.now(",
+            "mach_absolute_time(",
         ],
         Lang::C => &[
             "time(",
@@ -1488,6 +1495,14 @@ mod tests {
         ] {
             assert_eq!(reason(Lang::Csharp, &[], code), None, "{code}");
         }
+        assert!(
+            reason(
+                Lang::Swift,
+                &[],
+                "public func ticks() -> UInt64 {\n    return DispatchTime.now().uptimeNanoseconds\n}\n"
+            )
+            .is_some()
+        );
         for body in ["process.hrtime.bigint()", "crypto.randomInt(6)"] {
             let code = format!("export function f() {{\n  return {body}\n}}\n");
             assert!(reason(Lang::Ts, &[], &code).is_some(), "{body}");
@@ -1571,6 +1586,18 @@ mod tests {
                 Lang::Swift,
                 "Deck.swift",
                 "let suits = [\"hearts\", \"spades\"]\npublic func shuffledSuits() -> [String] {\n    return suits.shuffled()\n}\n",
+                Risk::ClockAndRandom,
+            ),
+            (
+                Lang::Swift,
+                "Dice.swift",
+                "public func roll() -> Int {\n    return Int(arc4random_uniform(6)) + 1\n}\n",
+                Risk::ClockAndRandom,
+            ),
+            (
+                Lang::Swift,
+                "Stamp.swift",
+                "public func stamp() -> Double {\n    return CFAbsoluteTimeGetCurrent()\n}\n",
                 Risk::ClockAndRandom,
             ),
             (

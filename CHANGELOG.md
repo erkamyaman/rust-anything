@@ -264,6 +264,10 @@
 - PowerShell: a parameter typed `[decimal]`, `[uint64]` or `[ulong]` keeps its function in
   PowerShell, with the reasons C# gives for the same types, instead of bridging it as `f64` or
   `i64`. `[uint32]`, `[double]` and `[single]` bridge as before (#1341 by @jakalijey).
+- Swift: `arc4random`, `arc4random_uniform`, `arc4random_buf`, `drand48`,
+  `CFAbsoluteTimeGetCurrent`, `DispatchTime.now` and `mach_absolute_time` count as clock and
+  randomness reads in `analyze` and `bridge`, as `Date()` and `.random` already did
+  (#1400 by @jakalijey).
 
 ## 5.1.1 (2026-12-02)
 
