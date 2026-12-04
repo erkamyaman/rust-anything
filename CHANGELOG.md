@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- CONTRIBUTING's "Set up" table has a Kotlin row (`kotlinc` and a JDK 17+), and its C row says
+  the C tests also need Python 3.9+, which calls the library through ctypes. A test checks that
+  the table has a row for every language (#1352, #1395 by @iyazici00).
 - `obligations --evidence` ends with `1 of 3 obligations has no recorded case` for a single
   one. With no obligations at all, it and `app record` say that none were listed and point to
   `rust-anything obligations` for the families it could not enumerate, instead of `0 of 0`, which
