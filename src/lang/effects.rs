@@ -144,7 +144,14 @@ fn prints(lang: Lang) -> &'static [&'static str] {
 /// value (`ENV["HOME"]` was recorded as `/root`), and the port must read the same variable.
 fn environment(lang: Lang) -> &'static [&'static str] {
     match lang {
-        Lang::Ts => &["process.env", "process.cwd(", "os.homedir(", "os.hostname("],
+        Lang::Ts => &[
+            "process.env",
+            "process.cwd(",
+            "os.homedir(",
+            "os.hostname(",
+            "os.tmpdir(",
+            "os.userInfo(",
+        ],
         Lang::Python => &[
             "os.environ",
             "os.getenv(",
@@ -164,14 +171,36 @@ fn environment(lang: Lang) -> &'static [&'static str] {
             "os.Getwd(",
             "os.UserHomeDir(",
             "os.Hostname(",
+            // `os.Expand(` stays out: it reads through the mapping function it is given.
+            "os.ExpandEnv(",
+            "os.TempDir(",
+            "os.UserConfigDir(",
+            "os.UserCacheDir(",
+            "os.Executable(",
         ],
         Lang::Java | Lang::Kotlin => &[
             "System.getenv(",
             "System.getProperty(",
             "System.getProperties(",
             "InetAddress.getLocalHost(",
+            "Locale.getDefault(",
+            "TimeZone.getDefault(",
+            "ZoneId.systemDefault(",
+            "Charset.defaultCharset(",
         ],
-        Lang::Ruby => &["ENV[", "ENV.", "Dir.pwd", "Dir.home", "Etc."],
+        Lang::Ruby => &[
+            "ENV[",
+            "ENV.",
+            "Dir.pwd",
+            "Dir.home",
+            "Etc.",
+            "Dir.tmpdir",
+            "Dir.mktmpdir",
+            "Socket.gethostname",
+            "Process.pid",
+            "Process.uid",
+            "Gem.user_home",
+        ],
         Lang::Php => &["getenv(", "$_ENV", "$_SERVER", "getcwd(", "gethostname("],
         Lang::Csharp => &[
             "Environment.GetEnvironmentVariable",
@@ -192,7 +221,17 @@ fn environment(lang: Lang) -> &'static [&'static str] {
             "NSTemporaryDirectory(",
             "getenv(",
         ],
-        Lang::C => &["getenv(", "getcwd("],
+        Lang::C => &[
+            "getenv(",
+            "getcwd(",
+            "secure_getenv(",
+            "gethostname(",
+            "getlogin(",
+            "getlogin_r(",
+            "getpid(",
+            "getuid(",
+            "uname(",
+        ],
     }
 }
 
@@ -218,6 +257,14 @@ fn clock_and_random(lang: Lang) -> &'static [&'static str] {
             "datetime.now(",
             "datetime.utcnow(",
             "date.today(",
+            // `date.today(` does not match inside `datetime.today(`, as a match starts at a name.
+            "datetime.today(",
+            // With no time given, these read the current time.
+            "time.localtime(",
+            "time.gmtime(",
+            "time.strftime(",
+            "time.ctime(",
+            "time.asctime(",
             "random.",
             "uuid.uuid",
             "secrets.",
@@ -266,6 +313,16 @@ fn clock_and_random(lang: Lang) -> &'static [&'static str] {
             "array_rand(",
             "random_bytes(",
             "lcg_value(",
+            // A match starts at a name boundary, so `date(` and `time(` miss these. Each reads
+            // now when given no timestamp or a relative string.
+            "gmdate(",
+            "idate(",
+            "getdate(",
+            "localtime(",
+            "mktime(",
+            "gmmktime(",
+            "strtotime(",
+            "gettimeofday(",
         ],
         Lang::Csharp => &[
             "DateTime.Now",
@@ -275,6 +332,11 @@ fn clock_and_random(lang: Lang) -> &'static [&'static str] {
             "DateTimeOffset.UtcNow",
             "Random",
             "Guid.NewGuid",
+            // Also `Environment.TickCount64`.
+            "Environment.TickCount",
+            "Stopwatch.GetTimestamp(",
+            "Stopwatch.StartNew(",
+            "Stopwatch.GetElapsedTime(",
         ],
         // Only these static members of `[datetime]` read the clock; `IsLeapYear` and
         // `DaysInMonth` compute from their arguments, and so does `Parse` when the string has a
@@ -302,11 +364,21 @@ fn clock_and_random(lang: Lang) -> &'static [&'static str] {
             "UUID()",
             ".randomElement(",
             ".shuffled(",
+            "arc4random(",
+            "arc4random_uniform(",
+            "arc4random_buf(",
+            "drand48(",
+            "CFAbsoluteTimeGetCurrent(",
+            "DispatchTime.now(",
+            "mach_absolute_time(",
         ],
         Lang::C => &[
             "time(",
             "rand(",
             "clock(",
+            "clock_gettime(",
+            "gettimeofday(",
+            "timespec_get(",
             "random(",
             "arc4random(",
             "arc4random_uniform(",
@@ -636,8 +708,10 @@ fn find_all<'a>(hay: &'a str, needle: &'a str) -> impl Iterator<Item = usize> + 
     hay.match_indices(needle).filter_map(move |(i, _)| {
         let before = hay[..i].chars().next_back();
         let first = needle.chars().next().unwrap_or(' ');
-        // `pprint(` is not `print(`, `x.print(` is not a global print.
-        let continues = before.is_some_and(|c| (is_ident(first) && is_ident(c)) || c == '.')
+        // `pprint(` is not `print(`, `x.print(` is not a global print, and neither are
+        // `$request->date(` or `ops->time(` (#1397).
+        let continues = (before.is_some_and(|c| (is_ident(first) && is_ident(c)) || c == '.')
+            || after_member_operator(&hay[..i]))
             && !after_system_namespace(&hay[..i]);
         let rest = &hay[i + needle.len()..];
         let longer = (method || now) && rest.starts_with(is_ident);
@@ -646,11 +720,40 @@ fn find_all<'a>(hay: &'a str, needle: &'a str) -> impl Iterator<Item = usize> + 
     })
 }
 
+/// Whether `before` ends with a member operator: `->` (PHP and C), or `::` after a class name
+/// (`Calendar::time(` in PHP), with or without spaces after it (`$request-> date(`). A leading
+/// `::` or `\` names the global one, `global::` in C# is the root namespace, Ruby's
+/// `Kernel::rand` and `Kernel::puts` are the global functions themselves and `Random::rand` is
+/// `Random.rand`, and a `->` with a space before it on its line is a Kotlin or Java arrow
+/// (`{ _ -> Random.nextInt(6) }`), so none of those counts.
+fn after_member_operator(before: &str) -> bool {
+    let before = before.trim_end();
+    if let Some(head) = before.strip_suffix("->") {
+        let code = head.trim_end();
+        let gap = &head[code.len()..];
+        return code.is_empty() || gap.is_empty() || gap.contains('\n');
+    }
+    let Some(head) = before.strip_suffix("::") else {
+        return false;
+    };
+    let head = head.trim_end();
+    let start = head
+        .char_indices()
+        .rev()
+        .take_while(|&(_, c)| is_ident(c))
+        .last()
+        .map_or(head.len(), |(i, _)| i);
+    let owner = &head[start..];
+    !owner.is_empty() && !matches!(owner, "global" | "Kernel" | "Random")
+}
+const SYSTEM_NAMESPACES: &[&str] = &["System.IO.", "System.Diagnostics.", "System."];
+
 /// Whether `before` ends with a .NET `System` namespace written in full (`System.`,
-/// `System.IO.`, `global::System.`): `System.DateTime.Now` is `DateTime.Now`, while `x.Now` and
-/// `obj.Random` after any other name are members of something else.
+/// `System.IO.`, `System.Diagnostics.`, `global::System.`): `System.DateTime.Now` is
+/// `DateTime.Now`, while `x.Now` and `obj.Random` after any other name are members of something
+/// else.
 fn after_system_namespace(before: &str) -> bool {
-    ["System.IO.", "System."].iter().any(|ns| {
+    SYSTEM_NAMESPACES.iter().any(|ns| {
         before.strip_suffix(ns).is_some_and(|head| {
             head.strip_suffix("global::").is_some()
                 || !head
@@ -1212,8 +1315,13 @@ pub fn scan_risks(lang: Lang, source: &str, facts: &mut crate::ts::scan::FileFac
                 };
                 find_all(hay, &needle).next().is_some()
             }) || (*risk == Risk::ClockAndRandom && time_only);
+            // The Swift and PowerShell syntax scans already add some of these calls (`Date(`,
+            // `Get-Date`): one call is one hit, not one per pass (#1401).
             if hit {
-                facts.risks.entry(*risk).or_default().push(line_no);
+                let lines = facts.risks.entry(*risk).or_default();
+                if !lines.contains(&line_no) {
+                    lines.push(line_no);
+                }
             }
         }
     }
@@ -1576,17 +1684,40 @@ mod tests {
                 "def f(x):\n    return os.environ.get('HOME', '') + x",
             ),
             (Lang::Ts, "function f(x){ return process.env.HOME + x }"),
+            (Lang::Ts, "function f(x){ return os.tmpdir() + x }"),
             (
                 Lang::Go,
                 "func F(x string) string { return os.Getenv(\"HOME\") + x }",
+            ),
+            (
+                Lang::Go,
+                "func F(x string) string { return os.ExpandEnv(\"$HOME/\" + x) }",
+            ),
+            (
+                Lang::Go,
+                "func F(x string) string { return os.TempDir() + x }",
             ),
             (
                 Lang::Java,
                 "String f(String x){ return System.getenv(\"HOME\") + x; }",
             ),
             (Lang::Ruby, "def self.f(x)\n  ENV.fetch('HOME') + x\nend"),
+            (Lang::Ruby, "def self.f(x)\n  File.join(Dir.tmpdir, x)\nend"),
+            (Lang::Ruby, "def self.f(x)\n  Socket.gethostname + x\nend"),
             (Lang::Php, "function f($x) { return getenv('HOME') . $x; }"),
             (Lang::Powershell, "function F { param($X) $env:HOME + $X }"),
+            (
+                Lang::C,
+                "int f(int x) {\n    return getenv(\"HOME\") ? x : 0;\n}",
+            ),
+            (
+                Lang::C,
+                "int f(int x) {\n    return secure_getenv(\"HOME\") ? x : 0;\n}",
+            ),
+            (
+                Lang::C,
+                "int f(int x) {\n    char buf[64];\n    gethostname(buf, sizeof buf);\n    return buf[0] + x;\n}",
+            ),
         ];
         for (lang, code) in env {
             let why = reason(*lang, &["x"], code);
@@ -1597,6 +1728,10 @@ mod tests {
         }
         // The clock matters when nothing is passed: one recorded case is one moment.
         assert!(reason(Lang::Python, &[], "def f():\n    return time.time()").is_some());
+        for body in ["time.strftime('%Y')", "datetime.today()"] {
+            let code = format!("def f():\n    return {body}");
+            assert!(reason(Lang::Python, &[], &code).is_some(), "{body}");
+        }
         assert!(
             reason(
                 Lang::Csharp,
@@ -1605,6 +1740,12 @@ mod tests {
             )
             .is_some()
         );
+        for code in [
+            "public static long Uptime() => Environment.TickCount64;",
+            "public static long Stamp() => System.Diagnostics.Stopwatch.GetTimestamp();",
+        ] {
+            assert!(reason(Lang::Csharp, &[], code).is_some(), "{code}");
+        }
         // A member of something else that is not the `System` namespace is not the clock.
         for code in [
             "public static long Ticks() => clock.DateTime.Now.Ticks;",
@@ -1612,6 +1753,94 @@ mod tests {
         ] {
             assert_eq!(reason(Lang::Csharp, &[], code), None, "{code}");
         }
+        // A method reached through `::` or `->` is not the global function (#1397).
+        assert_eq!(
+            reason(
+                Lang::Php,
+                &[],
+                "function stamp(): int {\n    return Calendar::time();\n}\n"
+            ),
+            None
+        );
+        assert!(
+            reason(
+                Lang::Php,
+                &[],
+                "function stamp(): int {\n    return time();\n}\n"
+            )
+            .is_some()
+        );
+        assert!(
+            reason(
+                Lang::Php,
+                &[],
+                "function stamp(): int {\n    return \\time();\n}\n"
+            )
+            .is_some()
+        );
+        assert_eq!(
+            reason(
+                Lang::Php,
+                &[],
+                "function stamp(): int {\n    return Calendar ::time();\n}\n"
+            ),
+            None
+        );
+        // Ruby's `Kernel::` is the global function itself.
+        assert!(reason(Lang::Ruby, &[], "def self.roll\n  Kernel::rand(6)\nend\n").is_some());
+        assert!(
+            observed(Lang::Ruby, &[], "def self.say\n  Kernel::puts(1)\nend\n").prints,
+            "Kernel::puts prints"
+        );
+        assert!(
+            reason(
+                Lang::Swift,
+                &[],
+                "public func ticks() -> UInt64 {\n    return DispatchTime.now().uptimeNanoseconds\n}\n"
+            )
+            .is_some()
+        );
+        // C's finer clocks (#1319).
+        for code in [
+            "long now_ns(void) {\n    struct timespec ts;\n    clock_gettime(CLOCK_MONOTONIC, &ts);\n    return ts.tv_sec;\n}\n",
+            "long now_us(void) {\n    struct timeval tv;\n    gettimeofday(&tv, 0);\n    return tv.tv_sec;\n}\n",
+            "long now_c11(void) {\n    struct timespec ts;\n    timespec_get(&ts, TIME_UTC);\n    return ts.tv_sec;\n}\n",
+        ] {
+            assert!(reason(Lang::C, &[], code).is_some(), "{code}");
+            let facts = crate::lang::scan(Lang::C, "clock.c", code);
+            assert!(
+                facts
+                    .risks
+                    .contains_key(&crate::risks::Risk::ClockAndRandom),
+                "{code}: {:?}",
+                facts.risks
+            );
+        }
+        assert!(reason(Lang::Ruby, &[], "def self.roll\n  Random::rand(6)\nend\n").is_some());
+        for (lang, code) in [
+            (
+                Lang::Kotlin,
+                "fun roll(): Int = listOf(6).map { n -> Random.nextInt(n) }.first()\n",
+            ),
+            (
+                Lang::Kotlin,
+                "fun roll(): Int = when (6) {\n    0 -> 0\n    else -> Random.nextInt(6)\n}\n",
+            ),
+            (
+                Lang::Java,
+                "static long stamp() {\n    LongSupplier s = () -> System.currentTimeMillis();\n    return s.getAsLong();\n}\n",
+            ),
+        ] {
+            assert!(reason(lang, &[], code).is_some(), "{lang:?}: {code}");
+        }
+        assert_eq!(
+            reason(
+                Lang::Php,
+                &[],
+                "function stamp(Request $request): string {\n    return $request\n        ->date('from');\n}\n"
+            ),
+            None
+        );
         for body in ["process.hrtime.bigint()", "crypto.randomInt(6)"] {
             let code = format!("export function f() {{\n  return {body}\n}}\n");
             assert!(reason(Lang::Ts, &[], &code).is_some(), "{body}");
@@ -1654,6 +1883,22 @@ mod tests {
     #[test]
     fn scans_list_environment_clock_and_hash_order_in_every_spelling() {
         use crate::risks::Risk;
+        // A call the syntax scan and the text list both know is counted once (#1401).
+        for (lang, path, code) in [
+            (
+                Lang::Swift,
+                "T.swift",
+                "func f() -> Date { return Date() }\n",
+            ),
+            (Lang::Powershell, "Stamp.psm1", "function F { Get-Date }\n"),
+        ] {
+            let facts = crate::lang::scan(lang, path, code);
+            assert_eq!(
+                facts.risks.get(&Risk::ClockAndRandom),
+                Some(&vec![1]),
+                "{lang:?}: {code}"
+            );
+        }
         let cases: &[(Lang, &str, &str, Risk)] = &[
             (
                 Lang::Csharp,
@@ -1698,6 +1943,18 @@ mod tests {
                 Risk::ClockAndRandom,
             ),
             (
+                Lang::Swift,
+                "Dice.swift",
+                "public func roll() -> Int {\n    return Int(arc4random_uniform(6)) + 1\n}\n",
+                Risk::ClockAndRandom,
+            ),
+            (
+                Lang::Swift,
+                "Stamp.swift",
+                "public func stamp() -> Double {\n    return CFAbsoluteTimeGetCurrent()\n}\n",
+                Risk::ClockAndRandom,
+            ),
+            (
                 Lang::Ruby,
                 "deck.rb",
                 "module Deck\n  SUITS = %w[hearts spades].freeze\n  def self.shuffled_suits\n    SUITS.shuffle\n  end\nend\n",
@@ -1720,6 +1977,18 @@ mod tests {
                 "Deck.kt",
                 "fun anySuit(): String = listOf(\"hearts\", \"spades\").random()\n",
                 Risk::ClockAndRandom,
+            ),
+            (
+                Lang::Kotlin,
+                "When.kt",
+                "fun shout(s: String): String = s.uppercase(Locale.getDefault())\n",
+                Risk::SharedState,
+            ),
+            (
+                Lang::Java,
+                "When.java",
+                "class When { static String language() { return Locale.getDefault().getLanguage(); } }",
+                Risk::SharedState,
             ),
             (
                 Lang::Java,
@@ -1867,6 +2136,18 @@ mod tests {
             ),
             (
                 Lang::Php,
+                "x.php",
+                "<?php\nfunction f() { return gmdate('Y'); }\n",
+                Risk::ClockAndRandom,
+            ),
+            (
+                Lang::Php,
+                "x.php",
+                "<?php\nfunction f() { return strtotime('tomorrow'); }\n",
+                Risk::ClockAndRandom,
+            ),
+            (
+                Lang::Php,
                 "deck.php",
                 "<?php\nfunction f(array $a) { return $a[array_rand($a)]; }\n",
                 Risk::ClockAndRandom,
@@ -1972,6 +2253,39 @@ mod tests {
             let facts = crate::lang::scan(*lang, path, code);
             assert!(
                 facts.risks.contains_key(risk),
+                "{lang:?} {code}: {:?}",
+                facts.risks
+            );
+        }
+        for (lang, path, code, risk) in [
+            (
+                Lang::Php,
+                "src/report.php",
+                "<?php\nfunction stamp(Request $request): string {\n    return $request->date('from')->format('Y-m-d');\n}\n",
+                Risk::ClockAndRandom,
+            ),
+            (
+                Lang::Php,
+                "src/report.php",
+                "<?php\nfunction label(Config $config): string {\n    return $config->getenv('LABEL');\n}\n",
+                Risk::SharedState,
+            ),
+            (
+                Lang::Php,
+                "src/report.php",
+                "<?php\nfunction stamp(Request $request): string {\n    return $request-> date('from');\n}\n",
+                Risk::ClockAndRandom,
+            ),
+            (
+                Lang::C,
+                "sched.c",
+                "long elapsed(const struct clock_ops *ops, long start) {\n    return ops->time(0) - start;\n}\n",
+                Risk::ClockAndRandom,
+            ),
+        ] {
+            let facts = crate::lang::scan(lang, path, code);
+            assert!(
+                !facts.risks.contains_key(&risk),
                 "{lang:?} {code}: {:?}",
                 facts.risks
             );
