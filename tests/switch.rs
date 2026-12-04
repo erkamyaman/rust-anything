@@ -1453,6 +1453,18 @@ fn enable_on_a_c_crate_says_how_c_switches_not_import_or_mode() {
     assert!(!out.status.success(), "{stderr}");
     assert!(stderr.contains("shadow/flags.txt"), "{stderr}");
     assert!(stderr.contains("libcalc_rs.a"), "{stderr}");
+    assert!(
+        stderr.contains(crate_dir.to_string_lossy().as_ref()),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("compile the original C sources"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("link the shadow with those compiled objects"),
+        "{stderr}"
+    );
     assert!(!stderr.contains("RUST_ANYTHING_MODE"), "{stderr}");
     assert!(!stderr.contains("import"), "{stderr}");
     std::fs::remove_dir_all(dir).unwrap();

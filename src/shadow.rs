@@ -48,10 +48,13 @@ pub(crate) fn manual_switch_advice(crate_dir: &Path, manifest: &Manifest) -> Opt
                 .display()
         ),
         Lang::C => format!(
-            "C switches at link time: to switch to Rust, link target/release/lib{}.a \
-             (or the .so) instead of the C objects; to run both and compare, run `rust-anything \
-             shadow` and link the shadow with the -D flags in shadow/flags.txt",
+            "C switches at link time. From {}, to switch to Rust, link target/release/lib{}.a \
+             (or the .so) instead of the C objects. To run both and compare, run `rust-anything \
+             shadow`, compile the original C sources with the -D flags in shadow/flags.txt, then \
+             link the shadow with those compiled objects.{}",
+            crate_dir.display(),
             manifest.lib_name(),
+            kept_first(manifest),
         ),
         _ => return None,
     };
