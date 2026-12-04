@@ -22,10 +22,11 @@ skip a part whose runtime is missing, so install the ones you touch:
 | --- | --- |
 | TypeScript/JavaScript | Node 24 (22.6+ works except for `profile`) |
 | Python | Python 3.9+ |
-| C | a C compiler (`cc`) |
+| C | a C compiler (`cc`) and Python 3.9+ (the recorder calls the library through ctypes) |
 | Go | Go 1.22+ |
 | Ruby | Ruby 3.x |
 | Java | a JDK (17+) |
+| Kotlin | the Kotlin compiler (`kotlinc`) and a JDK 17+ |
 | PHP | PHP 8 |
 | C# | the .NET SDK |
 | PowerShell | PowerShell 7.4+ (`pwsh`) |
@@ -202,9 +203,11 @@ the same way:
 language. A wrong or unnatural sentence is worth a pull request, and a native speaker's review of a
 translation is the most useful thing anyone can add: [book/REVIEWING.md](book/REVIEWING.md) says what to
 look at first. Leave code blocks, commands and compiler output as they are. The pages are generated
-from source files kept outside this repository, so a fix is applied there too. Book-only changes do not
-run the Rust tests (the `changes` job in `ci.yml` looks only at `src/`, `tests/`, `demo/` and the build
-files).
+from source files kept outside this repository, so a fix is applied there too. A book-only pull request skips
+the macOS job, the long one with every runtime (the `changes` job in `ci.yml` looks only at `src/`,
+`tests/`, `demo/`, `Cargo.toml`, `Cargo.lock`, `build.rs` and `ci.yml` itself). The Ubuntu, Windows,
+PowerShell, MSRV and demo jobs still run (demo only after `check` passes). Pushes to `main`
+always run the macOS job.
 
 ## Translate the README
 
