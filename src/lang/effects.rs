@@ -1112,9 +1112,21 @@ fn powershell_time_only(raw: &str, code: &str) -> Option<String> {
                 continue;
             };
             // `NoCurrentDateDefault` fills in 0001-01-01, not today (#1404 review).
-            let call = &after_value[..after_value.find(')').unwrap_or(after_value.len())];
-            if call.contains("nocurrentdatedefault") {
-                continue;
+            if what.contains("::") {
+                let mut depth = 1;
+                let end = after_value
+                    .find(|c| {
+                        match c {
+                            '(' => depth += 1,
+                            ')' => depth -= 1,
+                            _ => {}
+                        }
+                        depth == 0
+                    })
+                    .unwrap_or(after_value.len());
+                if after_value[..end].contains("nocurrentdatedefault") {
+                    continue;
+                }
             }
             // `ParseExact` says what the string holds in its format; read that when it is written.
             let time_only = if exact {
@@ -1147,8 +1159,18 @@ fn literal_at<'a>(raw: &'a str, code: &'a str, rest: &'a str) -> Option<(&'a str
 }
 
 /// Whether a date string holds a time and no date: `09:00`, `17:30:15`, but not `2024-02-29 09:00`,
-/// `1/2/2024`, `29.02.2024` or `20240229 09:00`.
+/// `1/2/2024`, `29.02.2024`, `20240229 09:00` or `Sat, 18 Aug 2018 07:22:16 GMT`.
 fn is_time_only(text: &str) -> bool {
+    const MONTHS: [&str; 12] = [
+        "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
+    ];
+    let month = text
+        .split(|c: char| !c.is_ascii_alphabetic())
+        .map(str::to_ascii_lowercase)
+        .any(|word| MONTHS.iter().any(|m| word.starts_with(m)));
+    if month {
+        return false;
+    }
     let b = text.trim().as_bytes();
     let date_mark = b.windows(3).any(|w| {
         w[0].is_ascii_digit() && matches!(w[1], b'-' | b'/' | b'.') && w[2].is_ascii_digit()
@@ -2320,6 +2342,8 @@ mod tests {
             "function F { [datetime]::ParseExact('20240229 09:00', 'yyyyMMdd HH:mm', $null) }\n",
             "function F { [datetime]::ParseExact('09:00', 'HH:mm', $null, [Globalization.DateTimeStyles]::NoCurrentDateDefault) }\n",
             "function F { [datetime]::Parse('20240229 09:00') }\n",
+            "function F { [datetime]::Parse('Sat, 18 Aug 2018 07:22:16 GMT') }\n",
+            "function F { [datetime]::ParseExact('09:00', 'HH:mm', (Get-Culture), [Globalization.DateTimeStyles]::NoCurrentDateDefault) }\n",
         ] {
             let facts = crate::lang::scan(Lang::Powershell, "x.ps1", code);
             assert!(
@@ -2344,6 +2368,7 @@ mod tests {
             "function F { [datetime]:: Now }\n",
             "function F { [System.DateTime]::ParseExact(\"17:30:15\", 'HH:mm:ss', $null) }\n",
             "function F { [datetime]::ParseExact('0900', 'HHmm', $null) }\n",
+            "function F { $t = [datetime]'17:30'; $NoCurrentDateDefault = 0; $t }\n",
         ] {
             let facts = crate::lang::scan(Lang::Powershell, "x.ps1", code);
             assert_eq!(
