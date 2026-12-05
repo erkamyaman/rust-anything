@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `enable` on a C crate gives the C steps instead of the shadow-module sentence written for
+  TS/JS, Python and the others: link `target/release/lib<name>.a` in place of the C objects to
+  switch to Rust, or run `rust-anything shadow`, compile the original C sources with the `-D`
+  flags in `shadow/flags.txt` and link the shadow to compare both. A C shadow is linked, not
+  imported, and never reads `RUST_ANYTHING_MODE` (#1410, #1418 by @jay23606).
 - MCP: a `build_failed` from a call whose path is a repository (`app_front_door`, `app_wire`,
   `app_drift`, `app_lift`) says the compiler errors to fix are in `<repo>/rust/app`, instead of
   `rust-anything build <repo>`, which builds unit crates and failed on the folder it named. Calls
