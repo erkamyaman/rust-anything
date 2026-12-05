@@ -649,6 +649,21 @@ pub fn scan(source: &str) -> FileFacts {
     facts
 }
 
+/// Whether the file holds a regex literal, wherever it sits: a `case` pattern (`when /…/`), a
+/// `%r` with any delimiter, an argument or an operand. A literal is its own syntax, so this asks
+/// the grammar instead of reading the text for the shapes a file might use; `risks::uses_regex`
+/// adds the calls that take a pattern from somewhere else (`s.match?(pattern)`, `Regexp.new`).
+pub fn uses_regex(source: &str) -> bool {
+    let Some(tree) = syntax::parse(&language(), source) else {
+        return false;
+    };
+    let mut found = false;
+    syntax::walk(tree.root_node(), |node| {
+        found = found || node.kind() == "regex";
+    });
+    found
+}
+
 /// Ruby's standard library and default gems: no crate needed to replace a `require` of them.
 const STDLIB: &[&str] = &[
     "json",
@@ -834,6 +849,17 @@ fn doc_above(lines: &[&str], row: usize) -> Vec<String> {
     out
 }
 
+/// The first constant a default reads (`SEP`, `Core::SEP`, the `DEFAULTS` of `DEFAULTS[:sep]`),
+/// written as in the source.
+fn first_constant<'a>(node: Node, source: &'a str) -> Option<&'a str> {
+    if matches!(node.kind(), "constant" | "scope_resolution") {
+        return Some(text(node, source));
+    }
+    let mut cursor = node.walk();
+    let children: Vec<Node> = node.named_children(&mut cursor).collect();
+    children.into_iter().find_map(|c| first_constant(c, source))
+}
+
 /// The dialect type of a literal default (`"-"`, `0`, `1.5`, `true`, `[]`).
 fn literal_type(value: &str) -> Option<&'static str> {
     let v = value.trim();
@@ -912,9 +938,15 @@ fn method_fn(
                 || text(p, source).to_string(),
                 |n| text(n, source).to_string(),
             );
-            let value = p
-                .child_by_field_name("value")
-                .map(|v| text(v, source).to_string());
+            let value_node = p.child_by_field_name("value");
+            // The wrapper and the shadow define the method outside the original's module, so a
+            // constant the default reads is not found there.
+            if let Some(constant) = value_node.and_then(|v| first_constant(v, source)) {
+                blocker.get_or_insert_with(|| {
+                    format!("has a default that names a constant (`{constant}`)")
+                });
+            }
+            let value = value_node.map(|v| text(v, source).to_string());
             let (keyword_only, optional) = match p.kind() {
                 "identifier" => (false, false),
                 "optional_parameter" => (false, true),
@@ -1121,12 +1153,13 @@ fn namespace(
                 private_names.retain(|n| !public.contains(n));
             }
             "call" if is_module && text(item, source).starts_with("module_function") => {
-                let call = text(item, source);
+                // Exact symbols: `:soundex_str` must not also name `soundex`.
+                let named = symbols(text(item, source));
                 for m in &instance {
                     let name = m
                         .child_by_field_name("name")
                         .map_or("", |n| text(n, source));
-                    if call.contains(&format!(":{name}")) {
+                    if named.iter().any(|s| s == name) {
                         found.extend(method_fn(path, &receiver, *m, source, lines));
                     }
                 }
@@ -1172,12 +1205,56 @@ fn namespace(
     scope.pop();
 }
 
-/// The `:name` symbols a call names (`private :a, :b`).
+/// Ruby's operator method names, longest first so `:[]=` is not read as `[]`.
+const OPERATORS: [&str; 28] = [
+    "[]=", "===", "<=>", "[]", "==", "=~", "!=", "!~", "<=", ">=", "<<", ">>", "**", "+@", "-@",
+    "+", "-", "*", "/", "%", "<", ">", "!", "~", "&", "|", "^", "`",
+];
+
+/// The symbol literals a call names (`private :a, :b`), with a method name's `?`, `!` or `=`
+/// suffix kept (`:save!` is `save!`) and operator names whole (`:+`, `:[]=`). Skips `Foo::Bar`
+/// and `key:`, and a hash rocket (`:a=>1`) ends at `a`.
 fn symbols(call: &str) -> Vec<String> {
-    call.split(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | ':' | '?')))
-        .filter_map(|w| w.strip_prefix(':'))
-        .map(str::to_string)
-        .collect()
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    let chars: Vec<char> = call.chars().collect();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let colon = chars[i] == ':' && (i == 0 || !(chars[i - 1] == ':' || word(chars[i - 1])));
+        if !colon {
+            i += 1;
+            continue;
+        }
+        if !chars
+            .get(i + 1)
+            .is_some_and(|&c| c.is_alphabetic() || c == '_')
+        {
+            let rest: String = chars[i + 1..].iter().take(3).collect();
+            match OPERATORS.iter().find(|op| rest.starts_with(**op)) {
+                Some(op) => {
+                    out.push((*op).to_string());
+                    i += 1 + op.chars().count();
+                }
+                None => i += 1,
+            }
+            continue;
+        }
+        let mut end = i + 1;
+        while chars.get(end).is_some_and(|&c| word(c)) {
+            end += 1;
+        }
+        let suffix = match chars.get(end) {
+            Some('?' | '!') => true,
+            Some('=') => !matches!(chars.get(end + 1), Some('>' | '=' | '~')),
+            _ => false,
+        };
+        if suffix {
+            end += 1;
+        }
+        out.push(chars[i + 1..end].iter().collect());
+        i = end;
+    }
+    out
 }
 
 /// `extend self` or `extend(self)`, not `extend OtherModule`.
@@ -1368,6 +1445,46 @@ group :test {
     }
 
     #[test]
+    fn module_function_symbol_that_extends_another_name_is_not_a_second_export() {
+        // text gem's soundex.rb: `:soundex_str` used to match `soundex` as a substring.
+        let src = "module Soundex\n  def soundex(s)\n    s\n  end\n  module_function :soundex\n\n  \
+                   private\n\n  def soundex_str(s)\n    s\n  end\n  module_function :soundex_str\nend\n";
+        let fns = exports("lib/soundex.rb", src);
+        let names: Vec<&str> = fns.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(names, ["soundex"]);
+    }
+
+    #[test]
+    fn module_function_symbols_keep_their_bang_and_setter_suffixes() {
+        // `:save!` names `save!`, not `save`: exporting `save` again would stop `bridge`.
+        let src = "module Store\n  def save(x)\n    x\n  end\n  module_function :save\n\n  \
+                   def save!(x)\n    x\n  end\n  module_function :save!\nend\n";
+        let fns = exports("lib/store.rb", src);
+        let names: Vec<&str> = fns.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(names, ["save", "save!"]);
+        assert_eq!(
+            symbols("module_function :a, :b?, :c!, :d=, :e"),
+            ["a", "b?", "c!", "d=", "e"]
+        );
+        assert_eq!(symbols("private :x=>1, Foo::Bar, key: :y"), ["x", "y"]);
+    }
+
+    #[test]
+    fn module_function_operator_symbols_stay_listed() {
+        // `def +(x)` exported with `module_function :+` is listed (and kept in Ruby by
+        // `method_fn`'s name check), not dropped because `:+` is not a word.
+        let src = "module Ops\n  def +(x)\n    x\n  end\n  module_function :+\n\n  \
+                   def [](i)\n    i\n  end\n  module_function :[]\nend\n";
+        let fns = exports("lib/ops.rb", src);
+        let names: Vec<&str> = fns.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(names, ["+", "[]"]);
+        assert_eq!(
+            symbols("module_function :+, :[]=, :<=>, :-@, :==, :!, :a"),
+            ["+", "[]=", "<=>", "-@", "==", "!", "a"]
+        );
+    }
+
+    #[test]
     fn extend_self_exports_the_public_methods() {
         let src = "module Slug\n  def size(text) = text.length\n\n  extend self\n\n  \
                    # @param text [String]\n  # @return [String]\n  \
@@ -1401,6 +1518,44 @@ group :test {
         let fns = exports("lib/pad.rb", src);
         assert_eq!(signature(&fns[0]), "text, width = (4 * 2)");
         assert_eq!(signature(&fns[1]), "text, width = (4 * 2)");
+    }
+
+    #[test]
+    fn a_default_that_names_a_constant_stays_in_ruby() {
+        let src = "module Dd\n  module Core\n    SEP = \"-\"\n    DEFAULTS = { sep: \"-\" }\n\
+                   def self.slug(text, sep = SEP)\n      text.split(\" \").join(sep)\n    end\n\
+                   def self.scoped(text, sep = Core::SEP)\n      text.split(\" \").join(sep)\n    end\n\
+                   def self.table(text, sep = DEFAULTS[:sep])\n      text.split(\" \").join(sep)\n    end\n\
+                   def self.keyword(text, sep: SEP)\n      text.split(\" \").join(sep)\n    end\n\
+                   def self.plain(text, sep = \"-\")\n      text.split(\" \").join(sep)\n    end\n\
+                   def self.many(text, n = 0, w = (4 * 2), xs = [], on = true, x = nil)\n      text * n\n    end\n\
+                   end\nend\n";
+        let fns = exports("lib/dd/core.rb", src);
+        let blocker = |name: &str| {
+            fns.iter()
+                .find(|f| f.name == name)
+                .unwrap_or_else(|| panic!("{name} not in {fns:?}"))
+                .blocker
+                .clone()
+        };
+        assert_eq!(
+            blocker("slug").as_deref(),
+            Some("has a default that names a constant (`SEP`)")
+        );
+        assert_eq!(
+            blocker("scoped").as_deref(),
+            Some("has a default that names a constant (`Core::SEP`)")
+        );
+        assert_eq!(
+            blocker("table").as_deref(),
+            Some("has a default that names a constant (`DEFAULTS`)")
+        );
+        assert_eq!(
+            blocker("keyword").as_deref(),
+            Some("has a default that names a constant (`SEP`)")
+        );
+        assert_eq!(blocker("plain"), None);
+        assert_eq!(blocker("many"), None);
     }
 
     #[test]

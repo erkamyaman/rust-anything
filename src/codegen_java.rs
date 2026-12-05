@@ -173,7 +173,21 @@ public final class RustAnythingJson {
         if (v == null) {
             out.append("null");
         } else if (v instanceof CharSequence || v instanceof Character) {
-            quote(out, v.toString());
+            String s = v.toString();
+            if (hasLoneSurrogate(s)) {
+                // JSON text cannot carry a lone half (a strict reader rejects "\ud83d" on its own),
+                // so the string goes as its UTF-16 code units, as the other languages do.
+                out.append("{\"$utf16\":[");
+                for (int i = 0; i < s.length(); i++) {
+                    if (i > 0) {
+                        out.append(',');
+                    }
+                    out.append((int) s.charAt(i));
+                }
+                out.append("]}");
+            } else {
+                quote(out, s);
+            }
         } else if (v instanceof Double || v instanceof Float) {
             double d = ((Number) v).doubleValue();
             if (Double.isNaN(d)) {
@@ -199,7 +213,8 @@ public final class RustAnythingJson {
                     out.append(',');
                 }
                 first = false;
-                quote(out, String.valueOf(e.getKey()));
+                // A key cannot be a {"$utf16": ...} object: a lone half in it becomes U+FFFD.
+                quote(out, message(String.valueOf(e.getKey())));
                 out.append(':');
                 write(out, e.getValue());
             }
@@ -226,6 +241,55 @@ public final class RustAnythingJson {
             quote(out, v.getClass().getName());
             out.append('}');
         }
+    }
+
+    /** An error message as JSON text can hold it: a lone surrogate becomes U+FFFD. */
+    public static String message(String s) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (Character.isHighSurrogate(c) && i + 1 < s.length() && Character.isLowSurrogate(s.charAt(i + 1))) {
+                sb.append(c).append(s.charAt(++i));
+            } else {
+                sb.append(Character.isSurrogate(c) ? (char) 0xFFFD : c);
+            }
+        }
+        return sb.toString();
+    }
+
+    private static boolean hasLoneSurrogate(String s) {
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (Character.isHighSurrogate(c) && i + 1 < s.length() && Character.isLowSurrogate(s.charAt(i + 1))) {
+                i++;
+            } else if (Character.isSurrogate(c)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** The string a {"$utf16": [code units]} marker stands for, or null when v is not one. */
+    private static String utf16(Object v) {
+        if (!(v instanceof Map) || !((Map<?, ?>) v).containsKey("$utf16")) {
+            return null;
+        }
+        Object units = ((Map<?, ?>) v).get("$utf16");
+        if (((Map<?, ?>) v).size() != 1 || !(units instanceof List)) {
+            return null;
+        }
+        StringBuilder sb = new StringBuilder();
+        for (Object u : (List<?>) units) {
+            if (!(u instanceof Long || u instanceof Integer)) {
+                return null;
+            }
+            long unit = ((Number) u).longValue();
+            if (unit < 0 || unit > 0xffff) {
+                return null;
+            }
+            sb.append((char) unit);
+        }
+        return sb.toString();
     }
 
     private static void quote(StringBuilder out, String s) {
@@ -369,6 +433,10 @@ public final class RustAnythingJson {
             return null;
         }
         if (c == String.class || c == CharSequence.class) {
+            String units = utf16(v);
+            if (units != null) {
+                return units;
+            }
             if (!(v instanceof String)) {
                 throw new Mismatch("not a string");
             }
@@ -607,8 +675,8 @@ pub fn wrappers(m: &Manifest, api: &crate::codegen::PortApi) -> Vec<(String, Str
                 )
             };
             let mut code = format!(
-                "java.util.Map<String, Object> fx = rustanything.{native}.effects(\"{}\"{call_args});\n        \
-                 java.util.List<Object> after = (java.util.List<Object>) fx.get(\"after\");\n",
+                "java.util.Map<String, Object> raFx = rustanything.{native}.effects(\"{}\"{call_args});\n        \
+                 java.util.List<Object> raAfter = (java.util.List<Object>) raFx.get(\"after\");\n",
                 f.name
             );
             let mut n = 0;
@@ -618,20 +686,20 @@ pub fn wrappers(m: &Manifest, api: &crate::codegen::PortApi) -> Vec<(String, Str
                     let ty = boxed(p.native_type.as_deref().unwrap_or("Object"));
                     let _ = writeln!(
                         code,
-                        "        rustanything.RustAnythingJson.writeBack({}, rustanything.RustAnythingJson.convert(after.get({n}), new rustanything.RustAnythingJson.TypeRef<{ty}>() {{}}.type()));",
+                        "        rustanything.RustAnythingJson.writeBack({}, rustanything.RustAnythingJson.convert(raAfter.get({n}), new rustanything.RustAnythingJson.TypeRef<{ty}>() {{}}.type()));",
                         p.name
                     );
                     n += 1;
                 }
             }
             code.push_str(
-                "        System.out.print((String) fx.get(\"stdout\"));\n        \
-                 if (fx.get(\"error\") != null) {\n            throw rustanything.RustAnythingError.from(String.valueOf(fx.get(\"error\")));\n        }",
+                "        System.out.print((String) raFx.get(\"stdout\"));\n        \
+                 if (raFx.get(\"error\") != null) {\n            throw rustanything.RustAnythingError.from(String.valueOf(raFx.get(\"error\")));\n        }",
             );
             if ret != "void" {
                 let _ = write!(
                     code,
-                    "\n        return ({}) rustanything.RustAnythingJson.convert(fx.get(\"ret\"), new rustanything.RustAnythingJson.TypeRef<{}>() {{}}.type());",
+                    "\n        return ({}) rustanything.RustAnythingJson.convert(raFx.get(\"ret\"), new rustanything.RustAnythingJson.TypeRef<{}>() {{}}.type());",
                     boxed(ret),
                     boxed(ret)
                 );
@@ -714,6 +782,14 @@ fn imports_of(m: &Manifest) -> String {
                 "NavigableSet",
                 "TreeSet",
                 "LinkedHashSet",
+                "ArrayList",
+                "LinkedList",
+                "HashMap",
+                "LinkedHashMap",
+                "TreeMap",
+                "OptionalInt",
+                "OptionalLong",
+                "OptionalDouble",
             ] {
                 if t.split(|c: char| !c.is_alphanumeric()).any(|w| w == name)
                     && !names.contains(&name)
@@ -841,10 +917,10 @@ public final class RustAnythingDriver {
             out.put("ok", RustAnythingJson.parse(RustAnythingJson.write(result)));
         } catch (InvocationTargetException e) {
             Throwable cause = e.getCause();
-            out.put("error", String.valueOf(cause.getMessage()));
+            out.put("error", RustAnythingJson.message(String.valueOf(cause.getMessage())));
             out.put("error_type", cause.getClass().getSimpleName());
         } catch (ReflectiveOperationException e) {
-            out.put("error", e.toString());
+            out.put("error", RustAnythingJson.message(e.toString()));
             out.put("error_type", "ReflectiveOperationException");
         } catch (StackOverflowError e) {
             out.put("error", "stack overflow");
@@ -1130,11 +1206,11 @@ pub fn shadows(m: &Manifest, api: &crate::codegen::PortApi) -> Vec<(String, Stri
             for i in &changed {
                 let _ = writeln!(
                     copies,
-                    "        {} copy{i} = {};",
+                    "        {} raCopy{i} = {};",
                     boxed(f.params[*i].native_type.as_deref().unwrap_or("Object")),
                     copy_of(*i)
                 );
-                port_args[*i] = format!("copy{i}");
+                port_args[*i] = format!("raCopy{i}");
             }
             let port_call_args = if port_args.is_empty() {
                 String::new()
@@ -1145,35 +1221,35 @@ pub fn shadows(m: &Manifest, api: &crate::codegen::PortApi) -> Vec<(String, Stri
             for (n, i) in changed.iter().enumerate() {
                 let _ = writeln!(
                     write_back,
-                    "                rustanything.RustAnythingJson.writeBack(copy{i}, rustanything.RustAnythingJson.convert(after.get({n}), new rustanything.RustAnythingJson.TypeRef<{}>() {{}}.type()));",
+                    "                rustanything.RustAnythingJson.writeBack(raCopy{i}, rustanything.RustAnythingJson.convert(raAfter.get({n}), new rustanything.RustAnythingJson.TypeRef<{}>() {{}}.type()));",
                     boxed(f.params[*i].native_type.as_deref().unwrap_or("Object"))
                 );
             }
-            let want: Vec<String> = std::iter::once("expected".to_string())
+            let want: Vec<String> = std::iter::once("raExpected".to_string())
                 .chain(changed.iter().map(|i| f.params[*i].name.clone()))
                 .collect();
-            let got: Vec<String> = std::iter::once("actual".to_string())
-                .chain(changed.iter().map(|i| format!("copy{i}")))
+            let got: Vec<String> = std::iter::once("raActual".to_string())
+                .chain(changed.iter().map(|i| format!("raCopy{i}")))
                 .collect();
             let ret_value = if ret == "void" {
                 "null".to_string()
             } else {
                 format!(
-                    "rustanything.RustAnythingJson.convert(fx.get(\"ret\"), new rustanything.RustAnythingJson.TypeRef<{}>() {{}}.type())",
+                    "rustanything.RustAnythingJson.convert(raFx.get(\"ret\"), new rustanything.RustAnythingJson.TypeRef<{}>() {{}}.type())",
                     boxed(ret)
                 )
             };
             let (decl, expect, give) = if ret == "void" {
                 (
                     "",
-                    "        Object expected = null;\n        {simple}.{name}({call_args});\n",
+                    "        Object raExpected = null;\n        {simple}.{name}({call_args});\n",
                     "return;",
                 )
             } else {
                 (
                     "",
-                    "        {ret} expected = {simple}.{name}({call_args});\n",
-                    "return expected;",
+                    "        {ret} raExpected = {simple}.{name}({call_args});\n",
+                    "return raExpected;",
                 )
             };
             let _ = decl;
@@ -1184,18 +1260,18 @@ pub fn shadows(m: &Manifest, api: &crate::codegen::PortApi) -> Vec<(String, Stri
                 .replace("{ret}", ret);
             let new_mode = {
                 let mut code = format!(
-                    "            java.util.Map<String, Object> fx = rustanything.{native}.effects(\"{}\"{native_args});\n            java.util.List<Object> after = (java.util.List<Object>) fx.get(\"after\");\n",
+                    "            java.util.Map<String, Object> raFx = rustanything.{native}.effects(\"{}\"{native_args});\n            java.util.List<Object> raAfter = (java.util.List<Object>) raFx.get(\"after\");\n",
                     f.name
                 );
                 for (n, i) in changed.iter().enumerate() {
                     let _ = writeln!(
                         code,
-                        "            rustanything.RustAnythingJson.writeBack({}, rustanything.RustAnythingJson.convert(after.get({n}), new rustanything.RustAnythingJson.TypeRef<{}>() {{}}.type()));",
+                        "            rustanything.RustAnythingJson.writeBack({}, rustanything.RustAnythingJson.convert(raAfter.get({n}), new rustanything.RustAnythingJson.TypeRef<{}>() {{}}.type()));",
                         f.params[*i].name,
                         boxed(f.params[*i].native_type.as_deref().unwrap_or("Object"))
                     );
                 }
-                code.push_str("            System.out.print((String) fx.get(\"stdout\"));\n            if (fx.get(\"error\") != null) {\n                throw rustanything.RustAnythingError.from(String.valueOf(fx.get(\"error\")));\n            }\n");
+                code.push_str("            System.out.print((String) raFx.get(\"stdout\"));\n            if (raFx.get(\"error\") != null) {\n                throw rustanything.RustAnythingError.from(String.valueOf(raFx.get(\"error\")));\n            }\n");
                 if ret == "void" {
                     code.push_str("            return;\n");
                 } else {
@@ -1205,10 +1281,10 @@ pub fn shadows(m: &Manifest, api: &crate::codegen::PortApi) -> Vec<(String, Stri
             };
             let method = format!(
                 "    @SuppressWarnings(\"unchecked\")\n    public static {ret} {name}({params}) {{\n        if (MODE.equals(\"new\")) {{\n{new_mode}        }}\n{copies}{expect}\
-                 \x20       if (!MODE.equals(\"old\")) {{\n            Object actual;\n            try {{\n                java.util.Map<String, Object> fx = rustanything.{native}.effects(\"{}\"{port_call_args});\n\
-                 \x20               java.util.List<Object> after = (java.util.List<Object>) fx.get(\"after\");\n{write_back}\
-                 \x20               actual = fx.get(\"error\") != null ? new RuntimeException(String.valueOf(fx.get(\"error\"))) : {ret_value};\n            }} catch (RuntimeException e) {{\n                actual = e;\n            }}\n\
-                 \x20           if (actual instanceof Throwable) {{\n                compare(\"{name}\", expected, actual);\n            }} else {{\n                compare(\"{name}\", java.util.Arrays.<Object>asList({}), java.util.Arrays.<Object>asList({}));\n            }}\n        }}\n        {give}\n    }}\n",
+                 \x20       if (!MODE.equals(\"old\")) {{\n            Object raActual;\n            try {{\n                java.util.Map<String, Object> raFx = rustanything.{native}.effects(\"{}\"{port_call_args});\n\
+                 \x20               java.util.List<Object> raAfter = (java.util.List<Object>) raFx.get(\"after\");\n{write_back}\
+                 \x20               raActual = raFx.get(\"error\") != null ? new RuntimeException(String.valueOf(raFx.get(\"error\"))) : {ret_value};\n            }} catch (RuntimeException raErr) {{\n                raActual = raErr;\n            }}\n\
+                 \x20           if (raActual instanceof Throwable) {{\n                compare(\"{name}\", raExpected, raActual);\n            }} else {{\n                compare(\"{name}\", java.util.Arrays.<Object>asList({}), java.util.Arrays.<Object>asList({}));\n            }}\n        }}\n        {give}\n    }}\n",
                 f.name,
                 want.join(", "),
                 got.join(", "),
@@ -1232,14 +1308,14 @@ pub fn shadows(m: &Manifest, api: &crate::codegen::PortApi) -> Vec<(String, Stri
             format!(
                 "    @SuppressWarnings(\"unchecked\")\n    public static void {name}({params}) {{\n        if (MODE.equals(\"new\")) {{\n            {port};\n            return;\n        }}\n\
                  \x20       {simple}.{name}({call_args});\n        if (!MODE.equals(\"old\")) {{\n            try {{\n                {port};\n                compare(\"{name}\", null, null);\n\
-                 \x20           }} catch (RuntimeException e) {{\n                compare(\"{name}\", null, e);\n            }}\n        }}\n    }}\n",
+                 \x20           }} catch (RuntimeException raErr) {{\n                compare(\"{name}\", null, raErr);\n            }}\n        }}\n    }}\n",
                 params = params.join(", "),
             )
         } else {
             format!(
                 "    @SuppressWarnings(\"unchecked\")\n    public static {ret} {name}({params}) {{\n        if (MODE.equals(\"new\")) {{\n            return ({b}) {port};\n        }}\n\
-                 \x20       {ret} expected = {simple}.{name}({call_args});\n        if (!MODE.equals(\"old\")) {{\n            Object actual;\n            try {{\n                actual = {port};\n\
-                 \x20           }} catch (RuntimeException e) {{\n                actual = e;\n            }}\n            compare(\"{name}\", expected, actual);\n        }}\n        return expected;\n    }}\n",
+                 \x20       {ret} raExpected = {simple}.{name}({call_args});\n        if (!MODE.equals(\"old\")) {{\n            Object raActual;\n            try {{\n                raActual = {port};\n\
+                 \x20           }} catch (RuntimeException raErr) {{\n                raActual = raErr;\n            }}\n            compare(\"{name}\", raExpected, raActual);\n        }}\n        return raExpected;\n    }}\n",
                 params = params.join(", "),
                 b = boxed(ret),
             )
@@ -1548,7 +1624,7 @@ fn java_string(env: &mut jni::JNIEnv, text: &str) -> jni::sys::jstring {
         let mut prelude = String::new();
         let mut args = Vec::new();
         let default = ret.as_ref().map_or("", |r| r.default);
-        for (p, (name, _)) in e.params.iter().zip(&f.params) {
+        for (p, name) in e.params.iter().zip(glue_args(e.params.len())) {
             let t = jni(p.native_type.as_deref().unwrap_or_default()).expect("typed");
             params.push(format!("{name}: {}", t.jni));
             if t.port == "String" {
@@ -1556,9 +1632,9 @@ fn java_string(env: &mut jni::JNIEnv, text: &str) -> jni::sys::jstring {
                     prelude,
                     "    let Some({name}) = string_arg(&mut env, &{name}) else {{\n        return {default};\n    }};"
                 );
-                args.push(name.clone());
+                args.push(name);
             } else {
-                args.push((t.arg)(name));
+                args.push((t.arg)(&name));
             }
         }
         params.push("slot: jni::objects::JObjectArray<'local>".to_string());
@@ -1607,23 +1683,23 @@ fn typed_names(m: &Manifest, api: &crate::codegen::PortApi) -> Vec<String> {
         .collect()
 }
 
+fn glue_args(count: usize) -> impl Iterator<Item = String> {
+    (0..count).map(|i| format!("arg{i}"))
+}
+
+fn glue_params(e: &crate::ts::exports::ExportedFn) -> impl Iterator<Item = String> + '_ {
+    e.params
+        .iter()
+        .zip(glue_args(e.params.len()))
+        .map(|(p, name)| format!("{} {name}", p.native_type.as_deref().unwrap_or("Object")))
+}
+
 /// The `static native` declarations of the typed methods.
 fn typed_declarations(m: &Manifest, api: &crate::codegen::PortApi) -> String {
     let mut out = String::new();
     for f in &api.functions {
         let Some(e) = typed(m, f) else { continue };
-        let params: Vec<String> = e
-            .params
-            .iter()
-            .map(|p| {
-                format!(
-                    "{} {}",
-                    p.native_type.as_deref().unwrap_or("Object"),
-                    p.name
-                )
-            })
-            .collect();
-        let mut params = params;
+        let mut params: Vec<String> = glue_params(e).collect();
         params.push("String[] slot".into());
         let _ = writeln!(
             out,
@@ -2226,7 +2302,8 @@ fn java_wire_fns<'m>(
         let Some(params) = e
             .params
             .iter()
-            .map(|p| Some((p.name.clone(), java_ty_param(p.native_type.as_deref()?)?)))
+            .zip(glue_args(e.params.len()))
+            .map(|(p, name)| Some((name, java_ty_param(p.native_type.as_deref()?)?)))
             .collect::<Option<Vec<_>>>()
         else {
             continue;
@@ -2267,11 +2344,16 @@ fn java_wire_fns<'m>(
         // Rust JNI function.
         let mut statics = String::new();
         let prefix = format!("S_{}", f.js_name.to_uppercase());
-        let Some(reads) = crate::wire::rust_read_args(&params, &f.params, &prefix, &mut statics)
+        let port_params: Vec<_> = params
+            .iter()
+            .zip(&f.params)
+            .map(|((name, _), (_, ty))| (name.clone(), ty.clone()))
+            .collect();
+        let Some(reads) = crate::wire::rust_read_args(&params, &port_params, &prefix, &mut statics)
         else {
             continue;
         };
-        let args: Vec<&str> = f.params.iter().map(|(n, _)| n.as_str()).collect();
+        let args: Vec<&str> = params.iter().map(|(n, _)| n.as_str()).collect();
         let call = format!("port::{}({})", f.rust_name, args.join(", "));
         let call = if f.fallible { format!("{call}?") } else { call };
         let write = match &result {
@@ -2322,28 +2404,11 @@ pub fn wire_rs(m: &Manifest, api: &crate::codegen::PortApi) -> String {
 /// `call_<name>` methods of the native class: the one entry point wrappers and shadows use.
 fn call_methods(m: &Manifest, api: &crate::codegen::PortApi) -> String {
     let mut out = String::new();
-    let sig = |e: &crate::ts::exports::ExportedFn| {
-        e.params
-            .iter()
-            .map(|p| {
-                format!(
-                    "{} {}",
-                    p.native_type.as_deref().unwrap_or("Object"),
-                    p.name
-                )
-            })
-            .collect::<Vec<_>>()
-            .join(", ")
-    };
+    let sig = |e: &crate::ts::exports::ExportedFn| glue_params(e).collect::<Vec<_>>().join(", ");
     for f in &api.functions {
         let Some(e) = typed(m, f) else { continue };
         let ret = e.native_return.as_deref().unwrap_or("void");
-        let args = e
-            .params
-            .iter()
-            .map(|p| p.name.as_str())
-            .collect::<Vec<_>>()
-            .join(", ");
+        let args = glue_args(e.params.len()).collect::<Vec<_>>().join(", ");
         let call_args = if args.is_empty() {
             "slot".to_string()
         } else {
@@ -2453,12 +2518,12 @@ public class Wildcards {
         crate::bridge::match_export_names(&manifest, &mut api);
         let native = native_class(&manifest, &api);
         assert!(
-            native.contains("public static int call_count(List<? extends CharSequence> xs)"),
+            native.contains("public static int call_count(List<? extends CharSequence> arg0)"),
             "{native}"
         );
         assert!(native.contains("w.str(v0);"), "{native}");
         assert!(
-            native.contains("public static int call_optLen(Optional<? extends CharSequence> s)"),
+            native.contains("public static int call_optLen(Optional<? extends CharSequence> arg0)"),
             "{native}"
         );
     }
@@ -2488,6 +2553,62 @@ public class Wildcards {
         assert!(!native.contains("private static RuntimeException exception("));
         assert!(ERROR_JAVA.contains("\"java.time.\""));
         assert!(ERROR_JAVA.contains("\"java.util.concurrent.\""));
+    }
+
+    #[test]
+    fn source_parameters_can_share_names_with_jvm_glue_locals() {
+        let src = r#"package acme;
+import java.util.List;
+public class Config {
+    public static String host(String env) { return env; }
+    public static double pow(double b, int e) { return Math.pow(b, e); }
+    public static int count(List<String> r, List<String> a0, int w, int out, int slot, int arg0) {
+        return r.size() + a0.size() + w + out + slot + arg0;
+    }
+}
+"#;
+        let manifest = Manifest {
+            schema: String::new(),
+            root: std::path::PathBuf::new(),
+            root_written: None,
+            unit: "acme/Config.java".into(),
+            language: crate::lang::Lang::Java,
+            kind: crate::bridge::Kind::Ffi,
+            crate_name: "config-rs".into(),
+            exports: crate::lang::java::exports("acme/Config.java", src),
+            classes: vec![],
+            js_only: vec![],
+            batches: vec![],
+            allocator: Default::default(),
+            float_tolerance: None,
+            ignore_key_order: false,
+            messages: false,
+            end_state: None,
+        };
+        let mut api = crate::codegen::parse_port(&crate::codegen::port_rs(&manifest));
+        crate::bridge::match_export_names(&manifest, &mut api);
+
+        let rust = typed_rs(&manifest, &api);
+        assert!(!rust.contains("env: jni::objects::JString"), "{rust}");
+        assert!(!rust.contains("let Some(env)"), "{rust}");
+        let rust = wire_rs(&manifest, &api);
+        assert!(!rust.is_empty() && !rust.contains("let r: Vec"), "{rust}");
+
+        let java = native_class(&manifest, &api);
+        assert!(java.contains("call_pow("), "{java}");
+        assert!(!java.contains("int e)"), "{java}");
+        assert!(!java.contains("int slot"), "{java}");
+        assert!(!java.contains("List<String> a0"), "{java}");
+        assert!(!java.contains("List<String> r,"), "{java}");
+
+        let shadows = shadows(&manifest, &api);
+        let (_, shadow) = &shadows[0];
+        assert!(shadow.contains("double pow(double b, int e)"), "{shadow}");
+        assert!(!shadow.contains("RuntimeException e)"), "{shadow}");
+        assert!(
+            shadow.contains("catch (RuntimeException raErr)"),
+            "{shadow}"
+        );
     }
 
     #[test]
@@ -2528,7 +2649,7 @@ public class Sets {
 
         let native = native_class(&manifest, &api);
         assert!(
-            native.contains("public static int call_distinctSorted(SortedSet<String> words)"),
+            native.contains("public static int call_distinctSorted(SortedSet<String> arg0)"),
             "{native}"
         );
         assert!(
@@ -2560,6 +2681,58 @@ public class Sets {
                 "missing {imp} in:\n{wrapper_src}"
             );
         }
+    }
+
+    #[test]
+    fn concrete_collections_and_primitive_optionals_are_imported_in_the_wrapper() {
+        let src = "package demo;\nimport java.util.*;\npublic class Stats {\n    public static int total(ArrayList<Integer> xs) { int s = 0; for (int x : xs) s += x; return s; }\n    public static int width(TreeMap<String, Integer> m) { return m.size(); }\n    public static OptionalInt first(List<Integer> xs) { return xs.isEmpty() ? OptionalInt.empty() : OptionalInt.of(xs.get(0)); }\n}\n";
+        let exports = crate::lang::java::exports("demo/Stats.java", src);
+        assert!(exports.iter().all(|f| f.blocker.is_none()), "{exports:?}");
+        let manifest = Manifest {
+            schema: String::new(),
+            root: std::path::PathBuf::new(),
+            root_written: None,
+            unit: "demo/Stats.java".into(),
+            language: crate::lang::Lang::Java,
+            kind: crate::bridge::Kind::Ffi,
+            crate_name: "stats-rs".into(),
+            exports,
+            classes: vec![],
+            js_only: vec![],
+            batches: vec![],
+            allocator: Default::default(),
+            float_tolerance: None,
+            ignore_key_order: false,
+            messages: false,
+            end_state: None,
+        };
+        let imports = imports_of(&manifest);
+        assert_eq!(
+            imports,
+            "import java.util.ArrayList;\nimport java.util.List;\nimport java.util.OptionalInt;\nimport java.util.TreeMap;\n\n"
+        );
+        let mut api = crate::codegen::parse_port(&crate::codegen::port_rs(&manifest));
+        crate::bridge::match_export_names(&manifest, &mut api);
+        let wrappers = wrappers(&manifest, &api);
+        for imp in [
+            "import java.util.ArrayList;",
+            "import java.util.TreeMap;",
+            "import java.util.OptionalInt;",
+        ] {
+            assert!(
+                wrappers[0].1.contains(imp),
+                "missing {imp} in:\n{}",
+                wrappers[0].1
+            );
+        }
+
+        // `List` alone imports `List` only.
+        let mut only_list = manifest.clone();
+        only_list.exports.retain(|f| f.name == "first");
+        for f in &mut only_list.exports {
+            f.native_return = Some("int".into());
+        }
+        assert_eq!(imports_of(&only_list), "import java.util.List;\n\n");
     }
 
     #[test]
@@ -2600,6 +2773,6 @@ public class Ping {
         assert!(rs.contains("match run(port::pong)"), "{rs}");
         assert!(!rs.contains("run(|| port::pong())"), "{rs}");
         assert!(rs.contains("match run(|| Ok(port::pure_pong()))"), "{rs}");
-        assert!(rs.contains("match run(|| port::echo(s))"), "{rs}");
+        assert!(rs.contains("match run(|| port::echo(arg0))"), "{rs}");
     }
 }

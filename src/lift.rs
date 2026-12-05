@@ -1589,10 +1589,7 @@ pub fn lift(opts: &LiftOptions) -> Result<LiftOutcome> {
 }
 
 fn lift_app_dir(opts: &LiftOptions) -> Result<LiftOutcome> {
-    let repo = opts
-        .repo
-        .canonical()
-        .with_context(|| format!("no folder {}", opts.repo.display()))?;
+    let repo = crate::walk::resolve_root(opts.repo)?;
     let _lock = front_door::WireLock::take(&repo)?;
     if let Some(mut journal) = Journal::load(&repo)? {
         let binary = commit(&repo, &mut journal)?;
@@ -1656,7 +1653,19 @@ fn lift_app_dir(opts: &LiftOptions) -> Result<LiftOutcome> {
         .unwrap_or_else(|_| repo.join("rust"));
     let mut blockers = Vec::new();
     if state.units.is_empty() {
-        blockers.push("no unit is wired yet: run `rust-anything app wire` first".to_string());
+        // The command `app front-door` printed. With no recorded command, the root command is
+        // wired under the app's own name.
+        let root = (state.kind == AppKind::Cli && state.commands.is_empty())
+            .then_some(state.name.as_str());
+        let wire = front_door::wire_hint(opts.repo, state.kind, root);
+        blockers.push(if state.kind == AppKind::Cli {
+            format!(
+                "no unit is wired yet: run `{wire}` first ({})",
+                front_door::WHOLE_COMMANDS
+            )
+        } else {
+            format!("no unit is wired yet: run `{wire}` first")
+        });
     }
     let mut units = Vec::new();
     for unit in &state.units {

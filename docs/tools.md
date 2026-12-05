@@ -22,6 +22,8 @@ Tool `bridge` · CLI `rust-anything bridge`
 
 Scaffold a Rust crate with stubs to port in src/port.rs. Generates napi-rs or wasm-bindgen bindings for TS/JS (with UTF-16 helpers for string offsets), PyO3 for Python, the C ABI for C, cgo for Go, a magnus extension for Ruby, JNI for Java and Kotlin, and a JSON dispatcher with wrappers for PHP, C#, PowerShell, and Swift. Never overwrites an existing folder. Read the repository's port rules (`rules`) before writing the port.
 
+Runs rustfmt and gofmt on the generated code.
+
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
 | `root` | string | yes | Repository root. |
@@ -32,7 +34,7 @@ Scaffold a Rust crate with stubs to port in src/port.rs. Generates napi-rs or wa
 | `force` | boolean |  | Bridge a unit the plan marks blocked or keep. |
 | `keep` | string[] |  | Exports to keep in the source language: `name` or `name: reason`. |
 | `batch` | string[] |  | Batch classes, `function:param`: the function runs over many `param` values kept in Rust, on all cores, in one call. A `<Function>Index` struct in port.rs replaces the default per-item loop. |
-| `as_json` | string[] |  | Type parameters the app only fills with data (`T` in `paginate<T>(items: T[])`): bridged as JSON values instead of keeping the export in TS. |
+| `as_json` | string[] |  | TS/JS units: bridge type parameters the app only fills with data (`T` in `paginate<T>(items: T[])`) as JSON values instead of keeping the export in TS. |
 | `allocator` | string |  | Global allocator for crates with batches. mimalloc (default) is C and leaves wasm alone; rusty_alloc is pure Rust (no C compiler) and also serves wasm. |
 | `end_state` | string |  | What the bindings are for once the port is done; ask the user before bridging. replace: the original is deleted after cut-over. bindings: callers keep importing it for good, so the bindings are public API. scaffold: the bindings are deleted at cut-over. |
 
@@ -41,6 +43,8 @@ Scaffold a Rust crate with stubs to port in src/port.rs. Generates napi-rs or wa
 Tool `refresh` · CLI `rust-anything refresh`
 
 Regenerate a crate's bindings and its language wrapper (the JS loader, the Python package or the generated wrapper file) from the signatures in src/port.rs, after changing them, adding any new batch classes. Never touches port.rs.
+
+Runs rustfmt and gofmt on the generated code.
 
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
@@ -80,7 +84,7 @@ Tool `build` · CLI `rust-anything build`
 
 Build the crate: the napi-rs .node, wasm-bindgen output, Python extension or shared library. With `profile: "android"`, build the JNI library for Android ABIs into `jniLibs/` (needs the NDK and the Rust Android targets; returned as {ndk, api, libraries} instead of {artifact}).
 
-Runs the original's code or commands.
+Runs cargo.
 
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
@@ -97,7 +101,7 @@ Tool `diff` · CLI `rust-anything diff`
 
 Replay cases.jsonl against the built Rust module and list mismatches. `comparison` says what was loosened (float tolerance, key order, known differences) and `recording` whether the recording can be trusted (changed original, edited cases, no fingerprint, dropped cases); a failed verdict sets isError and `verdict: "fail"`. With `profile: "android"`, replay on the device against the .so built for its ABI.
 
-Runs the original's code or commands.
+Runs the built port against recorded cases.
 
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
@@ -130,7 +134,7 @@ Runs the original's code or commands.
 
 Tool `go` · CLI `rust-anything go`
 
-The hot-path loop in one call: profile the workload, pick the top portable function (the outermost loop; batched where profile says so), bridge it into `rust/<function>-rs`, record generated cases plus the calls the workload makes, write TASK.md, hand the port to `agent` (claude, codex, or a command reading the prompt on stdin), then build, diff and gate, and switch the unit on with `enable` only when every case matches, gate passes and `bench` shows it is not slower as its callers call it. Without `agent` it stops at `waiting_for_port`: port src/port.rs as TASK.md says and call go again; finished steps are kept. Returns the stage (waiting_for_port, thin, mismatch, gate_failed, slower, on, passed), where `thin` means too few recorded cases to trust a port against and cases accepted through known-diffs.jsonl stop it at gate_failed;, the speedup, the pick, the steps and what to do next. TASK.md includes the repository's port rules (`rules`).
+The hot-path loop in one call: profile the workload, pick the top portable function (the outermost loop; batched where profile says so), bridge it into `rust/<function>-rs`, record generated cases plus the calls the workload makes, write TASK.md, hand the port to `agent` (claude, codex, or a command reading the prompt on stdin), then build, diff and gate, and switch the unit on with `enable` only when every case matches, gate passes and `bench` shows it is not slower as its callers call it. Without `agent` it stops at `waiting_for_port`: port src/port.rs as TASK.md says and call go again; finished steps are kept. Returns the stage (waiting_for_port, thin, mismatch, gate_failed, slower, on, passed): `thin` means too few recorded cases to trust a port against; cases accepted through known-diffs.jsonl stop it at `mismatch`; `slower` means it matches but `bench` times it slower than the original as its callers call it, so it stays off; `on` means everything passed and the unit is switched on; `passed` means everything passed, but the caller still has to switch the unit with the shadow module (`next` says how) because this language is switched that way rather than by `enable`. Also returns the speedup, the pick, the steps and what to do next. TASK.md includes the repository's port rules (`rules`).
 
 May overwrite files, runs the original's code or commands.
 
@@ -151,7 +155,7 @@ Tool `enable` · CLI `rust-anything enable`
 
 Switch a ported TS/JS, Python or PowerShell unit on: one marked block in each original source file rebinds the unit's functions to the built Rust module, for every caller, with no import changed. `RUST_ANYTHING_MODE=old` or `RUST_ANYTHING_UNIT_<NAME>=original` runs the original for one run. Refuses while recorded cases differ unless `force`, `partial`, or `only` names functions that match, and, as `gate` does, while the recording is stale, edited, empty or missing cases for an export, or the port runs the original or holds recorded values; `force` goes past those too and says so in the result `notes` and the audit log.
 
-May overwrite files.
+May overwrite files, runs cargo and the built module.
 
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
@@ -227,9 +231,9 @@ Runs the original's code or commands.
 
 Tool `shadow` · CLI `rust-anything shadow`
 
-Generate a drop-in shadow (a TS or Python module, Go package, Ruby file, Java classes or C file) that runs the original and the Rust port side by side and reports mismatches; RUST_ANYTHING_MODE=old|shadow|new switches at runtime.
+Generate a drop-in shadow (a TS or Python module, Go package, Ruby file, Java classes or C file) that runs the original and the Rust port side by side and reports mismatches. TS, Python, Go and Ruby read RUST_ANYTHING_MODE=old|shadow|new at runtime; Java and Kotlin read the JVM property -Drust-anything.mode=old|shadow|new; a C shadow has no switch and always returns the original's result. RUST_ANYTHING_UNIT_<NAME>=original sends one unit to the original, in every shadow but C.
 
-Runs the original's code or commands.
+Runs gofmt for generated Go modules.
 
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
@@ -301,7 +305,7 @@ Runs the original's code or commands.
 | --- | --- | --- | --- |
 | `crate` | string | yes | Folder of the generated crate (holds rust-anything.json). |
 | `node_args` | string[] |  | Extra arguments for node, e.g. ["--import=tsx"]. |
-| `accept_known_diffs` | integer |  | You have read the entries of known-diffs.jsonl (this many): cases they accept count as matches. Without it, entries added since the last passing gate, or more than a tenth of the cases, fail the gate. |
+| `accept_known_diffs` | integer |  | Number of entries added to known-diffs.jsonl since the last passing gate, or, when the entries accept more than a tenth of the cases, the number of cases they accept. Without it, those fail the gate. |
 | `accept_smaller_recording` | boolean |  | The recording has fewer cases than at the last passing gate, and that is meant. |
 | `accept_dropped` | integer |  | record could not record this many generated cases and you have looked at them. |
 | `held_out_cases` | integer |  | Fresh inputs per function (and as many perturbed recorded ones) the held-out check runs after behavior passes (default 50); 0 turns it off. |
@@ -337,7 +341,7 @@ Runs the original's code or commands.
 | `inputs` | string |  | JSONL of extra cases: {"name", "args": [...], "stdin", "env": {...}, "files": {path: text}, "remove": [paths]}; `remove` deletes paths from the `fresh` copy before the case runs. |
 | `normalize` | string[] |  | Normalizers: timestamps, uuids, key-order, or name=regex. |
 | `name` | string |  | Name the app is invoked by in its docs. |
-| `timeout` | integer |  | Seconds before a run is killed (default 30). |
+| `timeout` | integer |  | Seconds before a run is killed. Saved with the cases and used by replay; a later record keeps the saved one (30 seconds unless it was changed). |
 | `traps` | boolean |  | Add semantic-trap cases (default true). |
 | `http` | boolean |  | The app is a server: `run` starts it (it takes its port from PORT or {port}); cases are requests from curl lines in its docs, `inputs` ({"name", "method", "path", "headers", "body" \| "body_base64" \| "body_file"}) and traps. Inputs may include flow settings (expect_status, capture, response_refs) to use response IDs in later path segments. Pass `false` to drop a saved server recording and record as a CLI again. |
 | `port` | integer |  | A port the server always listens on (implies http); 0 removes a saved fixed port. |
@@ -460,7 +464,7 @@ May overwrite files, runs the original's code or commands.
 
 Tool `app_drift` · CLI `rust-anything app drift`
 
-Check that the recording still describes the original and the port still matches: replays the original against rust/app-cases (cases it no longer matches changed upstream, listed in `changed`), lists examples in its docs that no case records (`new`), and replays the build (`failing`, each with a verdict: "original changed, port still old" or "port regression"). Writes rust/app-cases/drift-report.md and leaves replay-report.md as it was. For CLIs and servers; for units, `map` lists every port whose original changed (`changed_upstream`).
+Check that the recording still describes the original and the port still matches: replays the original against rust/app-cases (cases it no longer matches changed upstream, listed in `changed`; cases whose recording was edited, skipped or removed are listed apart in `recording`), lists examples in its docs that no case records (`new`), and replays the build (`failing`, each with a verdict: "original changed, port still old" or "port regression"). Writes rust/app-cases/drift-report.md and leaves replay-report.md as it was. For CLIs and servers; for units, `map` lists every port whose original changed (`changed_upstream`).
 
 Runs the original's code or commands.
 
@@ -487,7 +491,7 @@ Tool `spec_check` · CLI `rust-anything spec check`
 
 The verdict for an app made by `new`: builds it, runs every case in spec/cases against the binary, runs fmt, clippy -D warnings, cargo test, the unsafe audit and a todo!/unimplemented! scan, and says whether it is done (`done`): every case approved by the user and passing, none changed or removed since its approval, no open question (`- [ ]`) in spec/SPEC.md. Otherwise `next` names the step. A failing approved case means the code is wrong: never edit an approved case to make it pass. `trend.stalled` means the last changes to src/ gained nothing: stop and ask the user.
 
-Runs the original's code or commands.
+Runs cargo and the built app against spec cases.
 
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |

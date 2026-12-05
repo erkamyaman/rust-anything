@@ -673,6 +673,85 @@ fn disable_after_enable_only_a_multibyte_name_restores_the_file() {
 }
 
 #[test]
+fn enable_on_a_crate_without_shadow_names_the_generated_wrapper() {
+    let fixtures = [
+        (
+            "sum.php",
+            "<?php\nfunction add(int $a, int $b): int { return $a + $b; }\n",
+            "php/sum_rs.php",
+            "require",
+        ),
+        (
+            "Sum.cs",
+            "public static class Sum { public static int Add(int a, int b) => a + b; }\n",
+            "cs/SumRs.cs",
+            "compile",
+        ),
+        (
+            "sum.swift",
+            "public func add(_ a: Int, _ b: Int) -> Int { a + b }\n",
+            "swift/SumRs.swift",
+            "compile",
+        ),
+    ];
+
+    for (unit, source, wrapper, verb) in fixtures {
+        let project = common::Scratch::new(std::env::temp_dir().join(format!(
+            "rust-anything-switch-wrapper-{}-{unit}",
+            std::process::id()
+        )));
+        std::fs::write(project.0.join(unit), source).unwrap();
+        let dir = project.0.join("custom port");
+        bridge::bridge(&bridge::Options {
+            root: &project.0,
+            unit,
+            kind: None,
+            out: Some(dir.clone()),
+            name: Some("sum-rs".into()),
+            force: false,
+            keep: vec![],
+            lang: None,
+            batch: vec![],
+            as_json: vec![],
+            allocator: Default::default(),
+        })
+        .unwrap();
+
+        let expected = dir.canonical().unwrap().join(wrapper);
+        assert!(expected.is_file(), "missing {}", expected.display());
+        let enable = common::cli().arg("enable").arg(&dir).output().unwrap();
+        let shadow = common::cli().arg("shadow").arg(&dir).output().unwrap();
+        assert!(!enable.status.success(), "{enable:?}");
+        assert!(!shadow.status.success(), "{shadow:?}");
+        let advice = format!("{verb} {}", expected.display());
+        let enabled = String::from_utf8(enable.stderr).unwrap();
+        assert!(enabled.contains(&advice), "{unit}: {enabled}");
+        assert_eq!(enabled, String::from_utf8(shadow.stderr).unwrap());
+
+        let library = enable::enable(&dir).unwrap_err().to_string();
+        assert!(library.contains(&advice), "{unit}: {library}");
+        let manifest = bridge::Manifest::load(&dir).unwrap();
+        let old_api = enable::supported(&manifest).unwrap_err().to_string();
+        assert!(
+            old_api.contains("use the shadow module"),
+            "{unit}: {old_api}"
+        );
+
+        let response = rust_anything::mcp::handle(&serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": { "name": "enable", "arguments": { "crate": dir } },
+        }))
+        .unwrap();
+        let result = &response["result"];
+        assert_eq!(result["isError"], true, "{response}");
+        let message = result["content"][0]["text"].as_str().unwrap();
+        assert!(message.contains(&advice), "{unit}: {message}");
+    }
+}
+
+#[test]
 fn enable_on_a_go_crate_says_use_the_shadow_module_before_any_build() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/go");
     let dir = std::env::temp_dir().join(format!(
@@ -1005,6 +1084,32 @@ fn enable_cli(crate_dir: &Path, extra: &[&str]) -> std::process::Output {
 }
 
 #[test]
+fn enable_names_the_crate_in_the_diff_it_points_at() {
+    if common::python().is_none() {
+        return;
+    }
+    let (root, crate_dir) = recorded_unit("enable-diff-hint");
+    let original = std::fs::read(root.join("fuzzy.py")).unwrap();
+
+    let out = enable_cli(&crate_dir, &[]);
+    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(!out.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("recorded cases match; switch it on once they all do"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains(&format!(
+            "(`rust-anything diff {}` shows them)",
+            rust_anything::app::cli_path(&crate_dir)
+        )),
+        "{stderr}"
+    );
+    assert_eq!(std::fs::read(root.join("fuzzy.py")).unwrap(), original);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn enable_checks_the_recording_before_it_edits_a_source_file() {
     if common::python().is_none() {
         return;
@@ -1334,4 +1439,59 @@ fn the_typescript_shadow_compares_the_calls_where_the_original_throws() {
         "true {\"calls\":1,\"mismatches\":1}"
     );
     std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn enable_on_a_c_crate_says_how_c_switches_not_import_or_mode() {
+    let dir = std::env::temp_dir().join(format!(
+        "rust-anything-switch-c-enable-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("calc.c"),
+        "int add(int a, int b) { return a + b; }\n",
+    )
+    .unwrap();
+    let crate_dir = bridge::bridge(&bridge::Options {
+        root: &dir,
+        unit: "calc.c",
+        kind: None,
+        out: None,
+        name: None,
+        force: true,
+        keep: Vec::new(),
+        lang: Some(rust_anything::lang::Lang::C),
+        batch: Vec::new(),
+        as_json: Vec::new(),
+        allocator: Default::default(),
+    })
+    .unwrap()
+    .crate_dir;
+
+    let out = common::cli()
+        .args(["enable"])
+        .arg(&crate_dir)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(!out.status.success(), "{stderr}");
+    assert!(stderr.contains("shadow/flags.txt"), "{stderr}");
+    assert!(stderr.contains("libcalc_rs.a"), "{stderr}");
+    assert!(
+        stderr.contains(crate_dir.to_string_lossy().as_ref()),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("compile the original C sources"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("link the shadow with those compiled objects"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("RUST_ANYTHING_MODE"), "{stderr}");
+    assert!(!stderr.contains("import"), "{stderr}");
+    std::fs::remove_dir_all(dir).unwrap();
 }

@@ -23,6 +23,8 @@ const PANICS: [&str; 5] = [
     "unreachable!(",
     "todo!(",
 ];
+/// How many functions the `error cases` detail names before "and N more".
+const ERROR_CASES_LISTED: usize = 3;
 
 /// An export whose original fails on some input, and where.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -230,9 +232,10 @@ pub fn reads_raises(lang: Lang) -> bool {
     lang != Lang::C
 }
 
-/// Every line, inside `range`, where the function fails on purpose, in source order.
-fn raise_lines(lang: Lang, lines: &[&str], range: Range<usize>) -> Vec<usize> {
-    let code = outside_block_comments(lang, lines);
+/// Every line, inside `range`, where the function fails on purpose, in source order. `code` is
+/// `outside_block_comments(lang, lines)`: it depends on the file alone, so a caller that asks about
+/// many functions of one file computes it once.
+fn raise_lines(lang: Lang, lines: &[&str], code: &[String], range: Range<usize>) -> Vec<usize> {
     let find_all = |re: &Regex| -> Vec<usize> {
         range
             .clone()
@@ -270,8 +273,8 @@ fn raise_lines(lang: Lang, lines: &[&str], range: Range<usize>) -> Vec<usize> {
 }
 
 /// The first line, inside `range`, where the function fails on purpose.
-fn raise_line(lang: Lang, lines: &[&str], range: Range<usize>) -> Option<usize> {
-    raise_lines(lang, lines, range).into_iter().next()
+fn raise_line(lang: Lang, lines: &[&str], code: &[String], range: Range<usize>) -> Option<usize> {
+    raise_lines(lang, lines, code, range).into_iter().next()
 }
 
 /// A place where an export fails on purpose.
@@ -284,22 +287,32 @@ pub struct RaiseSite {
     pub text: String,
 }
 
-/// Every place where each export fails on purpose (`raises` keeps only the first of each).
+/// Every place where each export fails on purpose (`raises` keeps only the first of each). The
+/// exports of one file come together, so the file is read and cleaned of its block comments once
+/// for all of them.
 pub fn raise_sites(lang: Lang, root: &Path, exports: &[(String, String, u32)]) -> Vec<RaiseSite> {
+    // A language with no error paths to read has nothing to find: do not open its files.
+    if !reads_raises(lang) {
+        return Vec::new();
+    }
     let mut out = Vec::new();
-    for (name, file, line) in exports {
+    for same_file in exports.chunk_by(|a, b| a.1 == b.1) {
+        let file = &same_file[0].1;
         let Ok(text) = std::fs::read_to_string(root.join(file)) else {
             continue;
         };
         let lines: Vec<&str> = text.lines().collect();
-        let start = (*line as usize).saturating_sub(1);
-        for at in raise_lines(lang, &lines, body(lang, &lines, start)) {
-            out.push(RaiseSite {
-                export: name.clone(),
-                file: file.clone(),
-                line: u32::try_from(at + 1).unwrap_or(u32::MAX),
-                text: lines[at].trim().to_string(),
-            });
+        let code = outside_block_comments(lang, &lines);
+        for (name, _, line) in same_file {
+            let start = (*line as usize).saturating_sub(1);
+            for at in raise_lines(lang, &lines, &code, body(lang, &lines, start)) {
+                out.push(RaiseSite {
+                    export: name.clone(),
+                    file: file.clone(),
+                    line: u32::try_from(at + 1).unwrap_or(u32::MAX),
+                    text: lines[at].trim().to_string(),
+                });
+            }
         }
     }
     out
@@ -307,21 +320,29 @@ pub fn raise_sites(lang: Lang, root: &Path, exports: &[(String, String, u32)]) -
 
 /// Exports whose original fails on purpose somewhere, with the place.
 pub fn raises(lang: Lang, root: &Path, exports: &[(String, String, u32)]) -> Vec<Raise> {
+    // A language with no error paths to read has nothing to find: do not open its files.
+    if !reads_raises(lang) {
+        return Vec::new();
+    }
     let mut out = Vec::new();
-    for (name, file, line) in exports {
+    for same_file in exports.chunk_by(|a, b| a.1 == b.1) {
+        let file = &same_file[0].1;
         let Ok(text) = std::fs::read_to_string(root.join(file)) else {
             continue;
         };
         let lines: Vec<&str> = text.lines().collect();
-        let start = (*line as usize).saturating_sub(1);
-        if start >= lines.len() {
-            continue;
-        }
-        if let Some(at) = raise_line(lang, &lines, body(lang, &lines, start)) {
-            out.push(Raise {
-                export: name.clone(),
-                site: format!("{file}:{}", at + 1),
-            });
+        let code = outside_block_comments(lang, &lines);
+        for (name, _, line) in same_file {
+            let start = (*line as usize).saturating_sub(1);
+            if start >= lines.len() {
+                continue;
+            }
+            if let Some(at) = raise_line(lang, &lines, &code, body(lang, &lines, start)) {
+                out.push(Raise {
+                    export: name.clone(),
+                    site: format!("{file}:{}", at + 1),
+                });
+            }
         }
     }
     out
@@ -405,6 +426,16 @@ pub fn checks(crate_dir: &Path, manifest: &Manifest) -> Vec<Check> {
         .filter(|r| !failed.contains(&r.export))
         .map(|r| format!("{} fails at {}", r.export, r.site))
         .collect();
+    let shown: Vec<String> = raised
+        .iter()
+        .take(ERROR_CASES_LISTED)
+        .map(|r| format!("`{}`", r.export))
+        .collect();
+    let named = match (shown.split_last(), raised.len() - shown.len()) {
+        (_, more) if more > 0 => format!("{} and {more} more", shown.join(", ")),
+        (Some((last, rest)), _) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+        _ => shown.join(", "),
+    };
     let error_cases = Check {
         fix: None,
         name: "error cases",
@@ -413,10 +444,12 @@ pub fn checks(crate_dir: &Path, manifest: &Manifest) -> Vec<Check> {
             "the original fails on purpose nowhere".into()
         } else if unreached.is_empty() {
             if raised.len() == 1 {
-                "the 1 function that fails in the original has a recorded failing case".into()
+                format!(
+                    "the 1 function that raises an error on purpose ({named}) has a recorded failing case"
+                )
             } else {
                 format!(
-                    "each of the {} functions that fail in the original has a recorded failing case",
+                    "each of the {} functions that raise an error on purpose ({named}) has a recorded failing case",
                     raised.len()
                 )
             }
@@ -707,6 +740,42 @@ mod tests {
     }
 
     #[test]
+    fn exports_of_one_file_share_its_reading_and_keep_their_order() {
+        let dir =
+            std::env::temp_dir().join(format!("rust-anything-raise-shared-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let a = "function f() {\n  /* throw 1;\n  throw 2; */\n  throw new Error('f');\n}\nfunction g() {\n  return 1;\n}\nfunction h() {\n  throw new Error('h');\n}\n";
+        let b = "function k() {\n  throw new Error('k');\n}\n";
+        std::fs::write(dir.join("a.ts"), a).unwrap();
+        std::fs::write(dir.join("b.ts"), b).unwrap();
+        // `a.ts` twice, apart: a file is read again when its exports are not together, and the
+        // order of the exports is the order of the result either way.
+        let exports = [
+            ("f".to_string(), "a.ts".to_string(), 1),
+            ("g".to_string(), "a.ts".to_string(), 6),
+            ("k".to_string(), "b.ts".to_string(), 1),
+            ("h".to_string(), "a.ts".to_string(), 9),
+            ("gone".to_string(), "missing.ts".to_string(), 1),
+        ];
+        let sites = raise_sites(Lang::Ts, &dir, &exports);
+        let first = raises(Lang::Ts, &dir, &exports);
+        std::fs::remove_dir_all(&dir).unwrap();
+        let sites: Vec<(&str, &str, u32)> = sites
+            .iter()
+            .map(|s| (s.export.as_str(), s.file.as_str(), s.line))
+            .collect();
+        assert_eq!(
+            sites,
+            [("f", "a.ts", 4), ("k", "b.ts", 2), ("h", "a.ts", 10)]
+        );
+        let first: Vec<(&str, &str)> = first
+            .iter()
+            .map(|r| (r.export.as_str(), r.site.as_str()))
+            .collect();
+        assert_eq!(first, [("f", "a.ts:4"), ("k", "b.ts:2"), ("h", "a.ts:10")]);
+    }
+
+    #[test]
     fn panics_outside_tests_and_markers_are_found() {
         let port = "pub fn parse_port(s: String) -> Result<i64, String> {\n    let n: i64 = s.parse().unwrap();\n    // INFALLIBLE: checked above\n    let m = Some(1).expect(\"one\");\n    Ok(n + m)\n}\n\nfn helper() -> i64 {\n    \"1\".parse().unwrap_or(0) + Some(2).unwrap() // INFALLIBLE: literal\n}\n\npub async fn later() {\n    todo!(\"x\")\n}\n\n#[cfg(test)]\nmod tests {\n    fn t() { None::<i32>.unwrap(); }\n}\n";
         let found: Vec<(String, usize, &str)> = panics(port)
@@ -777,7 +846,7 @@ mod tests {
         assert!(checks_one[0].passed);
         assert_eq!(
             checks_one[0].detail,
-            "the 1 function that fails in the original has a recorded failing case"
+            "the 1 function that raises an error on purpose (`parse`) has a recorded failing case"
         );
 
         // 2 functions that fail: recorded
@@ -798,7 +867,39 @@ mod tests {
         assert!(checks_two[0].passed);
         assert_eq!(
             checks_two[0].detail,
-            "each of the 2 functions that fail in the original has a recorded failing case"
+            "each of the 2 functions that raise an error on purpose (`parse` and `second`) has a recorded failing case"
+        );
+
+        // 4 functions that fail: the first 3 are named
+        std::fs::write(
+            root.join("test.ts"),
+            "export function parse(s: string) {\n  if (!s) throw new Error('err');\n  return s;\n}\nexport function second(s: string) {\n  if (!s) throw new Error('err2');\n  return s;\n}\nexport function third(s: string) {\n  if (!s) throw new Error('err3');\n  return s;\n}\nexport function fourth(s: string) {\n  if (!s) throw new Error('err4');\n  return s;\n}\n",
+        )
+        .unwrap();
+        for (name, line) in [("third", 9), ("fourth", 13)] {
+            manifest.exports.push(crate::ts::exports::ExportedFn {
+                name: name.into(),
+                file: "test.ts".into(),
+                line,
+                ..Default::default()
+            });
+        }
+        std::fs::write(
+            dir.join("cases.jsonl"),
+            ["parse", "second", "third", "fourth"]
+                .iter()
+                .map(|f| {
+                    format!("{{\"fn\":\"{f}\",\"args\":[\"\"],\"error\":{{\"name\":\"Error\"}}}}\n")
+                })
+                .collect::<String>(),
+        )
+        .unwrap();
+
+        let checks_four = checks(&dir, &manifest);
+        assert!(checks_four[0].passed);
+        assert_eq!(
+            checks_four[0].detail,
+            "each of the 4 functions that raise an error on purpose (`parse`, `second`, `third` and 1 more) has a recorded failing case"
         );
 
         std::fs::remove_dir_all(&dir).unwrap();

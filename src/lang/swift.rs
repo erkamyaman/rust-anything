@@ -227,6 +227,49 @@ const GRAPHEME_MEMBERS: &[&str] = &[
     "utf16",
 ];
 
+/// The two sides of an arithmetic expression.
+fn operands(node: Node) -> impl Iterator<Item = Node> {
+    ["lhs", "rhs"]
+        .into_iter()
+        .filter_map(move |side| node.child_by_field_name(side))
+}
+
+/// `x / 2.0`: a `Double` result is infinity or NaN where an `Int` would trap.
+fn has_float_operand(node: Node) -> bool {
+    operands(node).any(|side| side.kind() == "real_literal")
+}
+
+/// `"a" + s`, and `s + "/" + t`, whose left side is such a join: strings cannot overflow.
+/// Walked with a list, not recursion, and each node is answered once in `joins`: generated code
+/// can chain thousands of additions.
+fn is_string_join(node: Node, source: &str, joins: &mut HashMap<usize, bool>) -> bool {
+    let mut pending = vec![(node, false)];
+    while let Some((side, sides_read)) = pending.pop() {
+        if joins.contains_key(&side.id()) {
+            continue;
+        }
+        let joined = match side.kind() {
+            "line_string_literal" | "multi_line_string_literal" | "raw_string_literal" => true,
+            "additive_expression"
+                if side
+                    .child_by_field_name("op")
+                    .is_some_and(|op| text(op, source) == "+") =>
+            {
+                if !sides_read {
+                    // Back after both sides have their answer.
+                    pending.push((side, true));
+                    pending.extend(operands(side).map(|s| (s, false)));
+                    continue;
+                }
+                operands(side).any(|s| joins.get(&s.id()) == Some(&true))
+            }
+            _ => false,
+        };
+        joins.insert(side.id(), joined);
+    }
+    joins.get(&node.id()) == Some(&true)
+}
+
 pub fn scan(source: &str) -> FileFacts {
     let mut facts = FileFacts {
         loc: syntax::loc(source, crate::lang::Lang::Swift),
@@ -245,6 +288,7 @@ pub fn scan(source: &str) -> FileFacts {
             .or_default()
             .push(syntax::line(node))
     };
+    let mut joins = HashMap::new();
     syntax::walk(root, |node| match node.kind() {
         "import_declaration" => {
             let Some(module) = named_children(node)
@@ -283,7 +327,10 @@ pub fn scan(source: &str) -> FileFacts {
             let op = node
                 .child_by_field_name("op")
                 .map_or("", |o| text(o, source));
-            if matches!(op, "+" | "-" | "*" | "/" | "%") {
+            if matches!(op, "+" | "-" | "*" | "/" | "%")
+                && !has_float_operand(node)
+                && !is_string_join(node, source, &mut joins)
+            {
                 add(&mut facts, Risk::SwiftTraps, node);
             }
         }
@@ -318,9 +365,11 @@ pub fn scan(source: &str) -> FileFacts {
                 add(&mut facts, Risk::ClockAndRandom, node);
             }
         }
+        "user_type" if hashed(text(node, source)) => {
+            add(&mut facts, Risk::UnorderedIteration, node)
+        }
         "user_type" => match text(node, source) {
             "Character" | "String.Index" => add(&mut facts, Risk::GraphemeStrings, node),
-            "Set" | "Dictionary" => add(&mut facts, Risk::UnorderedIteration, node),
             "Mirror" => add(&mut facts, Risk::Reflection, node),
             "NSRegularExpression" | "Regex" => add(&mut facts, Risk::RegexSyntax, node),
             _ => {}
@@ -332,6 +381,9 @@ pub fn scan(source: &str) -> FileFacts {
                 .into_iter()
                 .next()
                 .map_or("", |c| text(c, source));
+            if hashed(callee) {
+                add(&mut facts, Risk::UnorderedIteration, node);
+            }
             match callee {
                 "Int" | "Int32" | "Int64" | "UInt" | "UInt8" | "fatalError" | "precondition" => {
                     add(&mut facts, Risk::SwiftTraps, node)
@@ -782,6 +834,18 @@ pub fn exports(path: &str, source: &str) -> Vec<ExportedFn> {
     out
 }
 
+/// Whether a type or the callee of a call names `Set` or `Dictionary`, with or without their
+/// generic arguments and the `Swift.` module: Swift seeds their hash per process, so their order
+/// changes from one run to the next.
+fn hashed(name: &str) -> bool {
+    let name = name.trim();
+    let name = name.strip_prefix("Swift.").unwrap_or(name);
+    let base = name.split('<').next().unwrap_or(name).trim_end();
+    let args = name[base.len()..].trim_start();
+    matches!(base, "Set" | "Dictionary")
+        && (args.is_empty() || (args.starts_with('<') && args.ends_with('>')))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -912,6 +976,21 @@ extension S { func more() {} }
     }
 
     #[test]
+    fn a_long_chain_of_additions_is_read_once() {
+        let terms = 20_000;
+        let source = format!(
+            "func total(a: Int) -> Int {{ return a{} }}",
+            " + a".repeat(terms)
+        );
+        let started = std::time::Instant::now();
+        let facts = scan(&source);
+        assert_eq!(facts.risks[&Risk::SwiftTraps].len(), terms);
+        // Reading the chain once takes well under a second; once per `+` takes minutes.
+        let took = started.elapsed();
+        assert!(took < std::time::Duration::from_secs(20), "{took:?}");
+    }
+
+    #[test]
     fn scans_imports_and_swift_risks() {
         let src = "import Foundation\nimport Collections\n\nfunc f(s: String, d: [String: Int], r: Double) throws -> Int {\n    let n = s.count * 2\n    let x = d[\"a\"]!\n    if n < 0 { throw E.bad }\n    return \"\\(r)\".count + x\n}\n";
         let facts = scan(src);
@@ -937,6 +1016,72 @@ extension S { func more() {} }
             "{:?}",
             not.risks
         );
+        let traps = |body: &str| {
+            let facts = scan(&format!(
+                "func h(a: Int, b: Int, s: String, x: Double) {{\n    {body}\n}}\n"
+            ));
+            assert_eq!(facts.parse_errors, 0, "{body}");
+            facts.risks.contains_key(&Risk::SwiftTraps)
+        };
+        for body in [
+            "return \"a\" + s + \"b\"",
+            "return s + \"/\" + s",
+            "return \"\\(a)\" + s",
+            "return #\"a\"# + s",
+            "return \"\"\"\n    a\n    \"\"\" + s",
+            "return x / 2.0",
+            "return x * 0.5",
+            "return 1.5 - x",
+        ] {
+            assert!(!traps(body), "{body}");
+        }
+        for body in [
+            "return a + 1",
+            "return a / b",
+            "return a % b",
+            "return a * b + 1",
+            "return s.count + \"a\".count",
+            "return \"n=\" + String(a + b)",
+        ] {
+            assert!(traps(body), "{body}");
+        }
+    }
+
+    #[test]
+    fn a_generic_set_or_dictionary_and_one_built_by_a_call_are_hash_ordered() {
+        for body in [
+            "let s: Set<String> = []\n    return s.count",
+            "let d: Dictionary<String, Int> = [:]\n    return d.count",
+            "let s: Swift.Set<Int> = []\n    return s.count",
+            "return Array(Set(words)).count",
+            "return Set<String>(words).count",
+            "return Dictionary(grouping: words, by: { $0 }).count",
+            "return Dictionary<String, Int>().count",
+        ] {
+            let src = format!("func f(_ words: [String]) -> Int {{\n    {body}\n}}\n");
+            let facts = scan(&src);
+            assert_eq!(facts.parse_errors, 0, "{body}");
+            assert!(
+                facts.risks.contains_key(&Risk::UnorderedIteration),
+                "{body}: {:?}",
+                facts.risks
+            );
+        }
+        for body in [
+            "let xs: [String] = []\n    return xs.count",
+            "let n: Settings = Settings()\n    return n.count",
+            "return Array(words).count",
+            "let e: Set<Int>.Element = 1\n    return e",
+            "let i: Dictionary<String, Int>.Index? = nil\n    return i == nil ? 0 : 1",
+        ] {
+            let src = format!("func f(_ words: [String]) -> Int {{\n    {body}\n}}\n");
+            let facts = scan(&src);
+            assert!(
+                !facts.risks.contains_key(&Risk::UnorderedIteration),
+                "{body}: {:?}",
+                facts.risks
+            );
+        }
     }
 
     #[test]

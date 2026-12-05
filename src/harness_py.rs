@@ -352,6 +352,10 @@ def enc_str(v):
         v.encode("utf-8")
     except UnicodeEncodeError:
         raw = v.encode("utf-16-le", "surrogatepass")
+        if raw.decode("utf-16-le", "surrogatepass") != v:
+            # A high then a low surrogate code point: their units read back as one character, so
+            # "\udc00\ud800\udc00" and "\udc00\U00010000" would record alike.
+            return {"$codepoints": [ord(c) for c in v]}
         return {"$utf16": [int.from_bytes(raw[i:i + 2], "little") for i in range(0, len(raw), 2)]}
     return v
 
@@ -415,6 +419,8 @@ def dec(v):
             return {dec(k): dec(x) for k, x in inner}
         if key == "$utf16" and isinstance(inner, list) and all(isinstance(u, int) and not isinstance(u, bool) and 0 <= u <= 0xFFFF for u in inner):
             return b"".join(u.to_bytes(2, "little") for u in inner).decode("utf-16-le", "surrogatepass")
+        if key == "$codepoints" and isinstance(inner, list) and all(isinstance(c, int) and not isinstance(c, bool) and 0 <= c <= 0x10FFFF for c in inner):
+            return "".join(chr(c) for c in inner)
     if set(v) == {"$object", "attrs"} and isinstance(v["attrs"], dict):
         cls = dataclass_named(v["$object"])
         if cls is not None:
@@ -579,9 +585,12 @@ def binding_name(name):
     return "".join(out)
 
 
-def call_kwargs(c, rename=None):
-    """Keyword arguments by their names in the original, or in the bindings with `rename`."""
-    return {(rename(k) if rename else k): dec(v) for k, v in c.get("kwargs", {}).items()}
+def case_kwargs(c):
+    return {k: dec(v) for k, v in c.get("kwargs", {}).items()}
+
+
+def call_kwargs(kwargs, rename):
+    return {rename(k): v for k, v in kwargs.items()} if rename else kwargs
 
 
 def shown_args(c):
@@ -612,40 +621,38 @@ def run_case(mod, c, rename=None):
             except BaseException as e:  # noqa: BLE001
                 results.append({"error": error_text(e)})
         return {"results": results}
-    kwargs = call_kwargs(c, rename)
+    kwargs = case_kwargs(c)
     args = before = buffer = None
     try:
         fn = getattr(mod, c["fn"])
         args = call_args(c["args"], fn)
-        before = json.dumps([[enc(a) for a in args], {k: enc(v) for k, v in kwargs.items()}])
+        before = argument_state(args, kwargs)
         buffer = io.StringIO()
         with contextlib.redirect_stdout(buffer):
-            result = {"ok": enc(fn(*args, **kwargs))}
+            result = {"ok": enc(fn(*args, **call_kwargs(kwargs, rename)))}
     except (KeyboardInterrupt, SystemExit):
         raise
     except BaseException as e:  # noqa: BLE001
         result = {"error": error_text(e)}
     if args is not None:
+        result["before"] = before
         result["fx"], result["now"] = post_state(args, kwargs, before, buffer)
     return result
 
 
+def argument_state(args, kwargs):
+    return {"args_after": [enc(a) for a in args], "kwargs_after": {k: enc(v) for k, v in kwargs.items()}}
+
+
 def post_state(args, kwargs, before, buffer):
-    """What the call did besides returning: the arguments after it when they changed (`args_after`,
-    `kwargs_after`) and what it wrote to standard output (`stdout`). The second value is the arguments
-    after the call whether they changed or not, for showing a mismatch."""
-    after = [enc(a) for a in args]
-    kw = {k: enc(v) for k, v in kwargs.items()}
-    was_args, was_kwargs = json.loads(before)
-    fx = {}
-    if after != was_args:
-        fx["args_after"] = after
-    if kw != was_kwargs:
-        fx["kwargs_after"] = kw
+    """What changed or was printed, plus the arguments after the call for comparison and diagnostics."""
+    now = argument_state(args, kwargs)
+    # The encoding distinguishes True from 1 and retains dictionary insertion order.
+    fx = {key: value for key, value in now.items() if canon(value, False) != canon(before[key], False)}
     printed = buffer.getvalue() if buffer is not None else ""
     if printed:
         fx["stdout"] = printed
-    return fx, {"args_after": after, "kwargs_after": kw}
+    return fx, now
 
 
 def code_lines(path):
@@ -796,6 +803,7 @@ def record(inputs_path, out_path):
             result = run_case(modules[c["module"]], c)
             line = {k: c[k] for k in ("fn", "class", "ctor", "calls", "args", "kwargs") if k in c}
             fx = result.pop("fx", None)
+            result.pop("before", None)
             result.pop("now", None)
             line.update(result)
             if fx is not None:
@@ -834,11 +842,13 @@ def same(expected, actual, sort, messages=False):
     return canon(expected.get("ok"), sort) == canon(actual.get("ok"), sort)
 
 
-def same_effects(expected, actual, sort):
-    """The call left its arguments and its output as the original did."""
+def same_effects(expected, actual, before, now, sort):
+    """Compare the resulting state, even when only one side recorded a change in key order."""
     for key in ("args_after", "kwargs_after"):
-        if canon(expected.get(key), sort) != canon(actual.get(key), sort):
-            return False
+        if key in expected or key in actual:
+            want = expected.get(key, before.get(key))
+            if canon(want, sort) != canon(now.get(key), sort):
+                return False
     return expected.get("stdout", "") == actual.get("stdout", "")
 
 
@@ -875,6 +885,7 @@ def diff(cases_path, out_path, package_dir, name, key_order, sources_path=None, 
         else:
             expected = {"error": c["error"]} if "error" in c else {"ok": c.get("ok")}
             fx = got.pop("fx", {})
+            before = got.pop("before", {})
             now = got.pop("now", {})
             ok = same(expected, got, sort, messages)
             actual = got
@@ -882,13 +893,15 @@ def diff(cases_path, out_path, package_dir, name, key_order, sources_path=None, 
                 wanted = {k: c[k] for k in ("args_after", "kwargs_after", "stdout") if k in c}
                 expected.update(wanted)
                 actual.update(fx)
-                # A mismatch shows the arguments after the call, changed or not.
+                # Show both final states even when only one side changed an argument.
                 for key in ("args_after", "kwargs_after"):
                     if key in wanted and key not in actual:
                         actual[key] = now.get(key)
+                    if key in fx and key not in wanted:
+                        expected[key] = before.get(key)
                 if "stdout" in wanted and "stdout" not in actual:
                     actual["stdout"] = ""
-                ok = ok and same_effects(wanted, fx, sort)
+                ok = ok and same_effects(wanted, fx, before, now, sort)
             else:
                 summary["legacy_cases"] += 1
         if ok:
@@ -921,7 +934,7 @@ def bench(cases_path, out_path, package_dir, name, modules_path, min_ms):
             else:
                 # Arguments are decoded once: only the calls are timed.
                 fn = getattr(mod, key)
-                prepared = [(call_args(c["args"], fn), call_kwargs(c, rename)) for c in cases]
+                prepared = [(call_args(c["args"], fn), call_kwargs(case_kwargs(c), rename)) for c in cases]
 
                 def once():
                     for args, kwargs in prepared:
@@ -1074,6 +1087,12 @@ out["surrogate_decodes"] = m.dec(encoded) == surr
 out["surrogate_empty_utf16"] = m.dec({"$utf16": []}) == ""
 out["surrogate_non_list_stays_dict"] = m.dec({"$utf16": "literal"}) == {"$utf16": "literal"}
 surr_dict = m.enc({surr: surr})
+pair = chr(0xDC00) + chr(0xD800) + chr(0xDC00)
+astral = chr(0xDC00) + chr(0x10000)
+out["surrogate_pair_of_code_points_differs"] = m.enc(pair) != m.enc(astral)
+out["surrogate_pair_of_code_points_marker"] = m.enc(pair) == {"$codepoints": [0xDC00, 0xD800, 0xDC00]}
+out["surrogate_pair_of_code_points_decodes"] = m.dec(m.enc(pair)) == pair and m.dec(m.enc(astral)) == astral
+out["surrogate_codepoints_out_of_range_stays_dict"] = m.dec({"$codepoints": [0x110000]}) == {"$codepoints": [0x110000]}
 out["surrogate_dict_key"] = surr_dict == {"$dict": [[encoded, encoded]]} and m.dec(surr_dict) == {surr: surr}
 print(json.dumps(out))
 "#;

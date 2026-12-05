@@ -41,7 +41,8 @@ Bunun əvəzinə MCP serveri bir layihəyə əllə əlavə etmək üçün:
 ## Claude Code plugin-i
 
 ```text
-/plugin install rust-anything --marketplace erkamyaman/rust-anything
+/plugin marketplace add erkamyaman/rust-anything
+/plugin install rust-anything@rust-anything
 ```
 
 Plugin MCP serveri və skill-i gətirir; CLI `PATH`-da olmalıdır.

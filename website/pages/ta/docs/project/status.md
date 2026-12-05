@@ -24,7 +24,7 @@ description: "இன்னைக்கு rust-anything-ல என்னென�
 | PHP | Verified | ஒரு facade பின்னாடி PEAR `XML_Util` 1.4.5 (2026-11-22) | 1,838/1,838; gate pass ஆகுது. `ext-ffi` வழியா scalar, string, list மற்றும் assoc-array parameters கொண்ட top-level functions; static methods, classes, objects, references, variadics, callables மற்றும் generators காரணத்தோட PHP-லயே இருக்கும்; `shadow` இல்ல, `--batch` இல்ல |
 | PowerShell | Tested | எதுவும் இல்ல | ஒரு `.psm1` fixture (`tests/powershell.rs`, macOS-ல PowerShell 7.7; CI Linux மற்றும் Windows-ல `pwsh` வச்சு run பண்ணும்)-ல `analyze`, bridge, record, build, diff, gate, `enable` மற்றும் `disable`. string, integer, double, bool/switch, array, hashtable மற்றும் untyped parameters கொண்ட functions; filters, `process` blocks, pipeline input, script blocks, `[ref]` மற்றும் மத்த .NET types காரணத்தோட PowerShell-லயே இருக்கும்; `shadow` இல்ல, `--batch` இல்ல, `profile` இல்ல |
 | C# | Verified | Google.Protobuf 3.29.0-ஓட `CodedOutputStream.ComputeSize.cs` (2026-11-22) | 16 public static methods (6 C#-லயே வைக்கப்பட்டது), `known-diffs.jsonl`-ல பட்டியலிட்ட 2 lone-surrogate cases-ஓட 2,941/2,941; gate pass ஆகுது. Arguments-ஆ records மற்றும் POCOs, defaults, nullable, lists மற்றும் dictionaries, மற்றும் nested (`+`) exception types ஒரு fixture (`tests/loop.rs`)-ல test செய்யப்பட்டது; C#-க்கு `shadow` மற்றும் `--batch` கிடைக்காது; PATH-ல `dotnet` தேவைப்படுறதால CI இதை skip பண்ணும் |
-| Swift | Tested | எதுவும் இல்ல | ஒரு SwiftPM fixture (`tests/swift.rs`, macOS arm64-ல Swift 6.4; Linux அல்லது Windows-ல இன்னும் run ஆகல)-ல `analyze`, bridge, record, build, diff மற்றும் gate. `String`, integer, `Double`/`Float`, `Bool`, optional, array மற்றும் `[String: T]` parameters மற்றும் results கொண்ட top-level functions, மற்றும் `throws`: throw ஆன errors type மற்றும் `String(describing:)` வச்சு ஒப்பிடப்படும், ஒரு `Int` overflow trap-ஆ record ஆகி panic ஆகுற port-ஆல match ஆகும் (crate `overflow-checks`-ஓட build ஆகுது). Swift graphemes எண்ணுற இடத்துல `chars()` எண்ணுற port-உம், `wrapping_add` use பண்ற port-உம் `diff`-ல fail ஆகும். Methods, extensions, closures, `inout`, generics, `async`, `Set` மற்றும் project types காரணத்தோட Swift-லயே இருக்கும்; print ஆகுற output capture ஆகாது; `shadow`, `--batch`, `bench` அல்லது `profile` இல்ல; `swiftc` இல்லன்னா skip ஆகும் |
+| Swift | Tested | எதுவும் இல்ல | ஒரு SwiftPM fixture (`tests/swift.rs`, macOS arm64-ல Swift 6.4; Linux அல்லது Windows-ல இன்னும் run ஆகல)-ல `analyze`, bridge, record, build, diff, gate மற்றும் bench. `String`, integer, `Double`/`Float`, `Bool`, optional, array மற்றும் `[String: T]` parameters மற்றும் results கொண்ட top-level functions, மற்றும் `throws`: throw ஆன errors type மற்றும் `String(describing:)` வச்சு ஒப்பிடப்படும், ஒரு `Int` overflow trap-ஆ record ஆகி panic ஆகுற port-ஆல match ஆகும் (crate `overflow-checks`-ஓட build ஆகுது). Swift graphemes எண்ணுற இடத்துல `chars()` எண்ணுற port-உம், `wrapping_add` use பண்ற port-உம் `diff`-ல fail ஆகும். Methods, extensions, closures, `inout`, generics, `async`, `Set` மற்றும் project types காரணத்தோட Swift-லயே இருக்கும்; print ஆகுற output capture ஆகாது; `shadow`, `--batch` அல்லது `profile` இல்ல; `swiftc` இல்லன்னா skip ஆகும் |
 
 ஒவ்வொரு run-ஓட விவரங்களும்: [real-world.md](/docs/real-world/overview) (TS/JS) மற்றும் [real-world-languages.md](/docs/real-world/six-languages) (மத்தவை).
 
@@ -77,8 +77,8 @@ description: "இன்னைக்கு rust-anything-ல என்னென�
 
 | மொழி | `analyze` | whole app | unit bridge | `record`/`diff` | `shadow` | `enable` | `profile` | `package` |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| TypeScript/JavaScript | yes | yes | napi-rs, wasm-bindgen | yes | yes | yes (napi, wasm) | yes (22.6+ல `node`; Node `NODE_OPTIONS`-ல `--cpu-prof`-ஐ அனுமதிக்குற இடத்துல `npx` மற்றும் `npm run`, 24 மாதிரி) | napi, wasm, CLI front door |
-| Python | yes | yes | PyO3 | yes | yes (module) | yes (PyO3) | yes | PyO3, CLI front door |
+| TypeScript/JavaScript | yes | yes | napi-rs, wasm-bindgen | yes | yes | yes (napi, wasm) | yes (22.6+ல `node`; Node `NODE_OPTIONS`-ல `--cpu-prof`-ஐ அனுமதிக்குற இடத்துல `npx` மற்றும் `npm run`, 24 மாதிரி) | napi, wasm, CLI front door (Node CLIs) |
+| Python | yes | yes | PyO3 | yes | yes (module) | yes (PyO3) | yes | PyO3 |
 | C | yes | yes | `extern "C"` drop-in | yes | yes (`CAbi` file) | no | no (`perf record -g`) | no |
 | Go | yes | yes | dispatcher + generated driver | yes | yes | no | yes | no |
 | Ruby | yes | yes | magnus, FFI | yes | yes | no | yes | no |
@@ -93,7 +93,7 @@ description: "இன்னைக்கு rust-anything-ல என்னென�
 | CUDA | no | yes (எந்த program-உம்: `app record`/`app replay`) | no | no | no | no | no | no |
 | Assembly | no | yes (எந்த program-உம்: `app record`/`app replay`) | no | no | no | no | no | no |
 
-ஒரு column-ல `no` இருக்குறது scope முடிவு, அந்த row-ல இருக்குற குறையல்ல: `package` napi-rs, wasm-bindgen மற்றும் PyO3 crates-ஐயும் CLI front doors-ஐயும் cover பண்ணுது, ஒரு `c-abi` crate கொடுத்தா அதையே சொல்லும்; `enable` TS/JS, Python மற்றும் PowerShell ports-ஐ இடத்திலேயே மாத்தி, மத்த எல்லாத்தையும் `shadow`-வைக் காட்டும்.
+ஒரு column-ல `no` இருக்குறது scope முடிவு, அந்த row-ல இருக்குற குறையல்ல: `package` napi-rs, wasm-bindgen மற்றும் PyO3 crates-ஐயும், Node CLIs-க்கான CLI front doors-ஐயும் மட்டுமே cover பண்ணுது, ஒரு `c-abi` crate கொடுத்தா அதையே சொல்லும்; `enable` TS/JS, Python மற்றும் PowerShell ports-ஐ இடத்திலேயே மாத்தி, மத்த எல்லாத்தையும் `shadow`-வைக் காட்டும்.
 
 இந்த cells எங்க இருந்து வருது: `whole_app.rs`-ல இருக்குற entry points, `lang/mod.rs`-ல இருக்குற unit-bridge guard, `shadow.rs`-ல இருக்குற per-shape branches, `enable.rs`-ஓட `is_supported`, C, Kotlin, PHP, C#, PowerShell மற்றும் Swift-க்கான `profile.rs`-ஓட மாற்று வழிகள், மற்றும் `package.rs`-ஓட layout match.
 

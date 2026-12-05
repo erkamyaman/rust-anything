@@ -1,6 +1,10 @@
 //! The catalog of source-language behaviors to account for when porting to Rust.
 
+use std::borrow::Cow;
+
 use serde::Serialize;
+
+use crate::lang::Lang;
 
 /// A construct whose source-language semantics differ from the obvious Rust translation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
@@ -224,12 +228,8 @@ impl Risk {
                  boundaries coarse: pass data in, get data out."
             }
             Self::NumberSemantics => {
-                "JS numbers are f64; bitwise ops truncate to i32; parseInt is lenient. Pick Rust \
-                 integer types deliberately. Printing differs: `${n}` gives `1e+21`, `1e-7` and `0` \
-                 for -0 where Rust's `{}` does not, so use `js::number_to_string`. `Math.round` \
-                 rounds halves up (-2.5 gives -2), Rust's `round` away from zero: use \
-                 `js::math_round`. `toFixed` rounds exact halves up ((2.5).toFixed(0) is \"3\"), \
-                 Rust's `{:.0}` to even."
+                "Numbers differ between languages in width, rounding, parsing and printing. Pick \
+                 Rust types deliberately and record values at the edges."
             }
             Self::Json => {
                 "JSON.stringify key order and number formatting must match `serde_json` output if \
@@ -240,12 +240,9 @@ impl Risk {
                  Pick i64, i128 or a bignum crate deliberately, and use wrapping_* where the source wraps."
             }
             Self::DivisionSemantics => {
-                "Python `//` and `%` floor toward negative infinity (the remainder takes the sign \
-                 of the divisor); Rust `/` and `%` truncate. `div_euclid` and `rem_euclid` equal \
-                 the floor forms only for a positive divisor (`7.div_euclid(-2)` is -3, Python's \
-                 `7 // -2` is -4): write `q = a / b; if a % b != 0 && (a < 0) != (b < 0) { q - 1 }` \
-                 and `r = a % b; if r != 0 && (r < 0) != (b < 0) { r + b }`, and record negative \
-                 divisors. C division by zero is undefined."
+                "Languages differ in rounding, the sign of the remainder, a zero divisor and \
+                 `MIN / -1`. Rust `/` and `%` truncate toward zero, the remainder takes the sign of \
+                 the dividend, and integers panic on a zero divisor and on `MIN / -1`."
             }
             Self::UnorderedIteration => {
                 "Set and map iteration order comes from the source language's hash function. A port \
@@ -385,6 +382,129 @@ impl Risk {
             }
         }
     }
+
+    /// The guidance for a unit of `lang`. Division and number semantics differ too much between
+    /// languages for one text, so they get one per language. Every other risk reads the same.
+    pub fn guidance_for(self, lang: Lang) -> Cow<'static, str> {
+        match (self, lang) {
+            (Self::NumberSemantics, Lang::Ts) => Cow::Borrowed(
+                "JS numbers are f64; bitwise ops truncate to i32; parseInt is lenient. Pick Rust \
+                 integer types deliberately. Printing differs: `${n}` gives `1e+21`, `1e-7` and `0` \
+                 for -0 where Rust's `{}` does not, so use `js::number_to_string`. `Math.round` \
+                 rounds halves up (-2.5 gives -2), Rust's `round` away from zero: use \
+                 `js::math_round`. `toFixed` rounds exact halves up ((2.5).toFixed(0) is \"3\"), \
+                 Rust's `{:.0}` to even.",
+            ),
+            (Self::NumberSemantics, Lang::Python) => Cow::Borrowed(
+                "Python ints have no width: `&`, `|`, `^` and `>>` work on any size and read a \
+                 negative number as two's complement with endless sign bits (`(1 << 70) | 1` is \
+                 exact). A Rust integer has a fixed width: pick `i64`, `i128` or a bignum crate \
+                 deliberately, and test negative values and values past 64 bits.",
+            ),
+            (Self::NumberSemantics, Lang::Php) => Cow::Borrowed(
+                "PHP `/` gives an int when both operands are ints, or numeric strings that read \
+                 as ints, and divide exactly (`6 / 3` and `\"6\" / \"3\"` are `2`), and a float \
+                 otherwise (`7 / 2` is `3.5`), where Rust's `/` on two integers truncates. Decide \
+                 the result type per call, and record exact and inexact divisions. \
+                 `PHP_INT_MIN / -1` is a float, and a zero divisor throws DivisionByZeroError.",
+            ),
+            (Self::NumberSemantics, Lang::Csharp) => Cow::Borrowed(
+                "C# `decimal` is a base-10 type with 28 to 29 digits: `0.1m + 0.2m` is exactly \
+                 `0.3m` and `1.10m` keeps its trailing zero. Rust has no such built-in type, and \
+                 no JSON number or `f64` keeps it exactly. `bridge` refuses a `decimal` in a \
+                 signature: keep that method in C#, or pass the value as a string through a wrapper \
+                 and use `rust_decimal` inside the port.",
+            ),
+            (Self::DivisionSemantics, Lang::Python | Lang::Ruby) => {
+                let (ops, example, floats) = if lang == Lang::Python {
+                    (
+                        "`//` and `%`",
+                        "Python's `7 // -2`",
+                        "Floats floor too, but the formulas are for ints: `1.0 // 0.1` is 9.0 where \
+                         `(1.0 / 0.1).floor()` is 10. A zero divisor raises ZeroDivisionError for \
+                         ints and floats, where Rust panics for ints and gives an infinity or NaN \
+                         for floats.",
+                    )
+                } else {
+                    (
+                        "`/` and `%`",
+                        "Ruby's `7 / -2`",
+                        "The quotient formula is for integers: a float `/` does not floor, and by \
+                         zero it gives an infinity or NaN. A float `%` floors too (`-7.5 % 2` is \
+                         0.5). An integer zero divisor raises ZeroDivisionError, where Rust panics.",
+                    )
+                };
+                Cow::Owned(format!(
+                    "{lang} integer {ops} floor toward negative infinity and the remainder takes \
+                     the sign of the divisor. Rust `/` and `%` truncate. `div_euclid` and \
+                     `rem_euclid` equal the floor forms only for a positive divisor \
+                     (`7.div_euclid(-2)` is -3, {example} is -4): write \
+                     `q = a / b; if a % b != 0 && (a < 0) != (b < 0) {{ q - 1 }}` and \
+                     `r = a % b; if r != 0 && (r < 0) != (b < 0) {{ r + b }}`, and record negative \
+                     divisors. {floats} Ints never overflow in {lang}, but `i64::MIN / -1` and \
+                     `i64::MIN % -1` panic in Rust: use `checked_div` for the first and \
+                     `wrapping_rem` for the second, whose answer is 0.",
+                    lang = lang.name(),
+                ))
+            }
+            (
+                Self::DivisionSemantics,
+                Lang::C | Lang::Go | Lang::Java | Lang::Kotlin | Lang::Csharp | Lang::Php,
+            ) => {
+                let ops = match lang {
+                    Lang::Php => "`%`, `intdiv` and `fmod`",
+                    _ => "integer `/` and `%`",
+                };
+                let edges = match lang {
+                    Lang::C => {
+                        "Integer division by zero and `INT_MIN / -1` (also `INT_MIN % -1`) are \
+                         undefined behavior in C, and Rust panics on them: check the divisor first, \
+                         or use `checked_div` and `checked_rem`. A `short` or `char` divides as \
+                         `int`: widen it first."
+                    }
+                    Lang::Go => {
+                        "An integer zero divisor panics in Go: return `Err`, since `wrapping_div` \
+                         panics on it too. The most negative value divided by -1 wraps to itself \
+                         and its remainder is 0, where Rust panics: use `wrapping_div` and \
+                         `wrapping_rem` at the source's width (`i8` for `int8`, `i32` for `int32`, \
+                         and `i64` for `int`, or `i32` on a 32-bit target). Float division by zero \
+                         gives an infinity or NaN, as in Rust."
+                    }
+                    Lang::Java | Lang::Kotlin => {
+                        "An integer zero divisor throws ArithmeticException: return `Err`, since \
+                         `wrapping_div` panics on it too. `MIN_VALUE / -1` wraps to `MIN_VALUE` and \
+                         `MIN_VALUE % -1` is 0, where Rust panics: use `wrapping_div` and \
+                         `wrapping_rem` at the source's width (`i32` for an int, short or byte, \
+                         since Java and Kotlin divide those as int, and `i64` for a long). Float \
+                         division by zero gives an infinity or NaN, as in Rust."
+                    }
+                    Lang::Csharp => {
+                        "An integer or `decimal` zero divisor throws DivideByZeroException, and \
+                         `int.MinValue / -1` and `int.MinValue % -1` throw OverflowException on \
+                         .NET, also in `unchecked`: return `Err` for both, with `checked_div` and \
+                         `checked_rem` at the source's width (`i32` for `int`, `short` and `sbyte`, \
+                         which C# divides as `int`, and `i64` for `long`). `double` and `float` \
+                         division by zero gives an infinity or NaN, as in Rust."
+                    }
+                    _ => {
+                        "A zero divisor throws DivisionByZeroError for `%` and `intdiv`, and \
+                         `intdiv(PHP_INT_MIN, -1)` throws ArithmeticError: use `checked_div` and map \
+                         `None` to the error the source threw. `PHP_INT_MIN % -1` is 0, where Rust \
+                         panics and `checked_rem` gives `None`: check for a zero divisor, then use \
+                         `wrapping_rem`. `%` turns float operands into ints first. `fmod` with a \
+                         zero divisor gives NAN, as `%` on `f64` does."
+                    }
+                };
+                Cow::Owned(format!(
+                    "{lang} {ops} truncate toward zero and the remainder takes the sign of the \
+                     dividend, like Rust: do not add a floor correction or switch to `div_euclid`, \
+                     each changes some results when an operand is negative. {edges}",
+                    lang = lang.name(),
+                ))
+            }
+            _ => Cow::Borrowed(self.guidance()),
+        }
+    }
 }
 
 /// Strings where regex engines disagree most: `\\w`, `\\d`, `\\s` and `\\b` on non-ASCII,
@@ -422,17 +542,14 @@ pub fn uses_regex(lang: crate::lang::Lang, source: &str) -> bool {
                     })
                     .is_match(source)
         }
-        Lang::Python => has(&[
-            "import re\n",
-            "import re ",
-            "from re import",
-            "import regex",
-            "re.compile(",
-        ]),
-        Lang::Ruby => has(&[
-            "=~", "Regexp", "%r{", ".match(", ".scan(/", ".gsub(/", ".sub(/", ".split(/",
-            ".match?(",
-        ]),
+        Lang::Python => has(&["re.compile("]) || python_imports_regex(source),
+        Lang::Ruby => {
+            // A literal (`/…/`, `%r{…}`) is its own syntax: the grammar finds it wherever it sits,
+            // a `case` pattern included, as `ruby::scan` does. A pattern held in a variable is a
+            // regex too, and only the call or operator that takes one names it: `s.match?(pattern)`,
+            // `Regexp.new(text)`, `s =~ pattern`.
+            crate::lang::ruby::uses_regex(source) || has(&["=~", "Regexp", ".match(", ".match?("])
+        }
         Lang::Go => has(&["\"regexp\""]),
         Lang::Java => has(&[
             "java.util.regex",
@@ -452,6 +569,84 @@ pub fn uses_regex(lang: crate::lang::Lang, source: &str) -> bool {
                 .any(|n| lower.contains(n))
         }
         Lang::Swift => has(&["NSRegularExpression", "Regex", "#/", "try /"]),
+    }
+}
+
+/// Whether Python source contains an `import` or `from ... import` statement naming `re` or `regex`.
+fn python_imports_regex(source: &str) -> bool {
+    let bytes = source.strip_prefix('\u{FEFF}').unwrap_or(source).as_bytes();
+    let (mut i, mut depth, mut buf) = (0, 0usize, Vec::new());
+    while i < bytes.len() {
+        match bytes[i] {
+            b'#' => {
+                while i < bytes.len() && !matches!(bytes[i], b'\n' | b'\r') {
+                    i += 1;
+                }
+            }
+            b'\'' | b'"' => {
+                i = skip_py_string(bytes, i);
+                buf.push(b'"');
+            }
+            b'\\' if matches!(bytes.get(i + 1), Some(b'\n' | b'\r')) => {
+                i += 2 + usize::from(bytes.get(i + 1..i + 3) == Some(b"\r\n"));
+                buf.push(b' ');
+            }
+            b'\n' | b'\r' | b';' | b':' if depth == 0 => {
+                if std::str::from_utf8(&buf).is_ok_and(is_py_regex_import) {
+                    return true;
+                }
+                buf.clear();
+                i += 1;
+            }
+            b => {
+                match b {
+                    b'(' | b'[' | b'{' => depth += 1,
+                    b')' | b']' | b'}' => depth = depth.saturating_sub(1),
+                    _ => {}
+                }
+                buf.push(if matches!(b, b'\n' | b'\r') { b' ' } else { b });
+                i += 1;
+            }
+        }
+    }
+    std::str::from_utf8(&buf).is_ok_and(is_py_regex_import)
+}
+
+fn skip_py_string(bytes: &[u8], mut i: usize) -> usize {
+    let q = bytes[i];
+    let triple = bytes.get(i..i + 3) == Some(&[q, q, q]);
+    i += if triple { 3 } else { 1 };
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' => i += 2 + usize::from(bytes.get(i + 1..i + 3) == Some(b"\r\n")),
+            _ if triple && bytes.get(i..i + 3) == Some(&[q, q, q]) => return i + 3,
+            b if !triple && b == q => return i + 1,
+            b'\n' | b'\r' if !triple => return i,
+            _ => i += 1,
+        }
+    }
+    i
+}
+
+fn is_py_regex_import(stmt: &str) -> bool {
+    let is_mod = |m: &str| !m.ends_with('.') && matches!(m.split('.').next(), Some("re" | "regex"));
+    let Some((kw, rest)) = stmt.trim().split_once(char::is_whitespace) else {
+        return false;
+    };
+    match kw {
+        "import" => rest
+            .split(',')
+            .any(|item| item.split_whitespace().next().is_some_and(is_mod)),
+        "from" => rest
+            .trim_start()
+            .split_once(char::is_whitespace)
+            .is_some_and(|(module, after)| {
+                is_mod(module)
+                    && after.trim_start().strip_prefix("import").is_some_and(|t| {
+                        t.starts_with(|c: char| c.is_whitespace() || matches!(c, '(' | '*'))
+                    })
+            }),
+        _ => false,
     }
 }
 
@@ -596,15 +791,73 @@ mod tests {
         assert!(uses_regex(Lang::Ts, "new RegExp(p, 'i')"));
         assert!(!uses_regex(Lang::Ts, "const half = a / b / 2;"));
         assert!(!uses_regex(Lang::Ts, "// a comment\nconst x = 1;"));
-        assert!(uses_regex(
-            Lang::Python,
-            "import re\n\ndef f(s):\n    return re.sub('a', 'b', s)\n"
-        ));
-        assert!(!uses_regex(Lang::Python, "import requests\n"));
+        for src in [
+            "import re\n\ndef f(s):\n    return re.sub('a', 'b', s)\n",
+            "import re\r\n\r\ndef f(s):\r\n    return re.sub('a', 'b', s)\r\n",
+            "import re",
+            "\u{FEFF}import re\r\n",
+            "import re  # comment\n",
+            "import os, re\n",
+            "import re, os\n",
+            "import os, re as rx, sys\n",
+            "import re as rx\n",
+            "import regex\n",
+            "import os, regex\n",
+            "import regex as re2\n",
+            "from re import sub\n",
+            "from re import (\n    sub,\n    match,\n)\n",
+            "from regex import compile\n",
+            "def f(s):\n    import re\n    return re.sub('a', 'b', s)\n",
+            "import os; import re\n",
+            "if cond: import re\n",
+            "import os, \\\n    re\n",
+            "import os, \\\r\n    re\r\n",
+            "p = re.compile(r'\\d+')\n",
+        ] {
+            assert!(uses_regex(Lang::Python, src), "expected regex: {src:?}");
+        }
+        for src in [
+            "import requests\n",
+            "import result\n",
+            "from re_utils import x\n",
+            "from regex_utils import x\n",
+            "import regex_utils\n",
+            "from mypkg.re import x\n",
+            "import mypkg.re\n",
+            "from .re import x\n",
+            "from . import re\n",
+            "import os as re\n",
+            "# import re\n",
+            "\"\"\"\nimport re\n\"\"\"\n",
+            "s = \"a; import re\"\n",
+        ] {
+            assert!(!uses_regex(Lang::Python, src), "unexpected regex: {src:?}");
+        }
         assert!(uses_regex(Lang::Go, "import \"regexp\""));
         assert!(uses_regex(Lang::Ruby, "s =~ /a/"));
         assert!(uses_regex(Lang::Java, "Pattern.compile(\"a+\")"));
         assert!(uses_regex(Lang::C, "#include <regex.h>"));
+    }
+
+    #[test]
+    fn a_ruby_regex_literal_counts_wherever_it_sits() {
+        // A literal is its own syntax, so a `case` pattern, a `%r` with any delimiter, an
+        // argument and an operand all count, as `ruby::scan` sees them.
+        for src in [
+            "case code\nwhen /\\A[a-z_]+\\z/ then :ident\nend\n",
+            "if /a/ === value\n  1\nend\n",
+            "s = %r[a-z]+\n",
+            "s = %r!a[bc]!\n",
+            "list.grep(/\\d+/)\n",
+            "s.gsub( /\\s+/, \" \")\n",
+            "s.grep(/re/)\n",
+        ] {
+            assert!(uses_regex(Lang::Ruby, src), "expected regex: {src:?}");
+        }
+        // Division and a slash in a string are not regexes.
+        for src in ["half = a / b\n", "s = \"a/b\"\n", "path = \"x/y/z\"\n"] {
+            assert!(!uses_regex(Lang::Ruby, src), "unexpected regex: {src:?}");
+        }
     }
 
     #[test]

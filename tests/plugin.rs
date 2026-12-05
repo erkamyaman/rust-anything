@@ -262,3 +262,49 @@ fn the_plugin_version_is_the_crate_version() {
         assert_eq!(plugin["version"], env!("CARGO_PKG_VERSION"), "{dir}");
     }
 }
+
+#[test]
+fn plugin_install_docs_use_marketplace_id_not_flag() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut paths = vec![root.join("docs/install.md")];
+    for entry in std::fs::read_dir(root.join("website/pages")).unwrap() {
+        let lang = entry.unwrap().path();
+        if !lang.is_dir() {
+            continue;
+        }
+        for page in ["install.md", "agents.md"] {
+            let p = lang.join("docs/introduction").join(page);
+            if p.exists() {
+                paths.push(p);
+            }
+        }
+    }
+    assert!(
+        paths.len() > 1,
+        "expected website/pages/*/docs/introduction/{{install,agents}}.md"
+    );
+    for path in paths {
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            !text.contains("--marketplace"),
+            "{} still contains --marketplace",
+            path.display()
+        );
+        let install_lines: Vec<&str> = text
+            .lines()
+            .filter(|line| line.contains("plugin install "))
+            .collect();
+        assert!(
+            !install_lines.is_empty(),
+            "{} has no `plugin install` line",
+            path.display()
+        );
+        for line in install_lines {
+            assert!(
+                line.contains("rust-anything@rust-anything"),
+                "{}: unexpected plugin install line: {line}",
+                path.display()
+            );
+        }
+    }
+}

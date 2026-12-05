@@ -5,6 +5,8 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, PoisonError};
 
 use anyhow::{Context, Result, bail};
 use serde::Serialize;
@@ -133,6 +135,21 @@ pub struct Report {
     /// Problems with the input itself, such as every source file being excluded by ignore rules.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
+}
+
+/// How the warning for a folder with no source of a supported language starts; the folder follows.
+pub const NO_SOURCE: &str = "no source files of a supported language \
+    (TS/JS, Python, C, Go, Ruby, Java, Kotlin, PHP, C#, PowerShell, Swift)";
+
+impl Report {
+    /// The warning that the folder has no source file of a supported language, when `analyze`
+    /// gave it: the plan and the port map say so instead of describing an empty project.
+    pub fn no_source_warning(&self) -> Option<&str> {
+        self.warnings
+            .iter()
+            .map(String::as_str)
+            .find(|w| w.starts_with(NO_SOURCE))
+    }
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -346,44 +363,47 @@ pub fn analyze_opts(root: &Path, requested_lang: Option<Lang>) -> Result<Report>
         Lang::Ts => discover::discover(root)?,
         _ => crate::lang::discover(lang, root)?,
     };
-    let not_utf8 = std::cell::RefCell::new(Vec::<String>::new());
-    let mut facts: Vec<Option<FileFacts>> = ws
+    let scan_file = |file: &discover::SourceFile| -> Option<(FileFacts, bool)> {
+        let (text, lossy) = read_source(&root.join(&file.path))?;
+        if lang == Lang::C {
+            let mut facts = crate::lang::scan(lang, &file.path, &text);
+            if let Some(header) = own_header(root, &file.path) {
+                facts
+                    .imports
+                    .extend(crate::lang::scan(lang, &header.0, &header.1).imports);
+            }
+            return Some((facts, lossy));
+        }
+        if lang != Lang::Ts {
+            return Some((crate::lang::scan(lang, &file.path, &text), lossy));
+        }
+        let code = crate::ts::script_of(&file.path, &text);
+        let is_sfc = [".vue", ".svelte", ".astro"]
+            .iter()
+            .any(|e| file.path.ends_with(e));
+        let parse_as = if is_sfc { "sfc.ts" } else { file.path.as_str() };
+        Some((scan::scan(parse_as, &code), lossy))
+    };
+    let biggest = ws
         .files
         .iter()
-        .map(|file| {
-            let (text, lossy) = read_source(&root.join(&file.path))?;
-            if lossy {
-                not_utf8.borrow_mut().push(file.path.clone());
-            }
-            if lang == Lang::C {
-                let mut facts = crate::lang::scan(lang, &file.path, &text);
-                if let Some(header) = own_header(root, &file.path) {
-                    facts
-                        .imports
-                        .extend(crate::lang::scan(lang, &header.0, &header.1).imports);
-                }
-                return Some(facts);
-            }
-            if lang != Lang::Ts {
-                return Some(crate::lang::scan(lang, &file.path, &text));
-            }
-            let code = crate::ts::script_of(&file.path, &text);
-            let is_sfc = [".vue", ".svelte", ".astro"]
-                .iter()
-                .any(|e| file.path.ends_with(e));
-            let parse_as = if is_sfc { "sfc.ts" } else { file.path.as_str() };
-            Some(scan::scan(parse_as, &code))
-        })
-        .collect();
+        .filter_map(|f| std::fs::metadata(root.join(&f.path)).ok())
+        .map(|m| usize::try_from(m.len()).unwrap_or(usize::MAX))
+        .max()
+        .unwrap_or(0);
+    let scanned = par_map(&ws.files, crate::obligations::stack_for(biggest), scan_file);
     // A file read with replacement characters is a file the scan may have misread: count it as
     // a parse error, so its unit is `caution` and says the results are partial.
-    let not_utf8 = not_utf8.into_inner();
-    for (file, f) in ws.files.iter().zip(&mut facts) {
-        if let Some(f) = f
-            && not_utf8.contains(&file.path)
-        {
-            f.parse_errors += 1;
-        }
+    let mut not_utf8 = Vec::<String>::new();
+    let mut facts: Vec<Option<FileFacts>> = Vec::with_capacity(scanned.len());
+    for (file, scan) in ws.files.iter().zip(scanned) {
+        facts.push(scan.map(|(mut f, lossy)| {
+            if lossy {
+                f.parse_errors += 1;
+                not_utf8.push(file.path.clone());
+            }
+            f
+        }));
     }
     let mut report = build(root, &ws, &facts, lang, requested_lang);
     if !not_utf8.is_empty() {
@@ -410,15 +430,85 @@ pub fn analyze_opts(root: &Path, requested_lang: Option<Lang>) -> Result<Report>
         && let Some(detected) = Lang::detect_optional(root)
         && detected != lang
     {
-        let reasons: String = report.warnings.iter().map(|w| format!(". {w}")).collect();
+        // The mixed-folder warning says this again, and its advice ("passing `--lang` picks
+        // another") is what the user just did (issue #1206).
+        let mixed = format!("no {} source file was analyzed, but ", lang.name());
+        let reasons: String = report
+            .warnings
+            .iter()
+            .filter(|w| !w.starts_with(&mixed))
+            .map(|w| {
+                let mut chars = w.chars();
+                match chars.next() {
+                    Some(first) => format!(". {}{}", first.to_uppercase(), chars.as_str()),
+                    None => String::new(),
+                }
+            })
+            .collect();
+        // The value the CLI accepts, not the file extension: `cs` is `csharp`, `ps1` is `powershell`
+        // (review of #1206). The retained warnings come before the fix, so the sentence ends with
+        // what to do.
+        use clap::ValueEnum as _;
+        let hint = detected
+            .to_possible_value()
+            .map(|v| v.get_name().to_string())
+            .unwrap_or_default();
         bail!(
-            "no {} source files found; the code here looks like {}{reasons}",
+            "no {} source files found; the code here looks like {}{reasons}: drop --lang, or pass --lang {hint}",
             lang.name(),
             detected.name()
         );
     }
     check_bridgeable(root, &mut report, lang);
     Ok(report)
+}
+
+/// `f` over `items`, in order, on up to 8 threads whose stack is `stack` bytes: the scans go down
+/// a chain of calls one level per link, so a thread must not have less than the caller reserved.
+pub(crate) fn par_map<T: Sync, R: Send>(
+    items: &[T],
+    stack: usize,
+    f: impl Fn(&T) -> R + Sync,
+) -> Vec<R> {
+    let threads = std::thread::available_parallelism()
+        .map_or(4, std::num::NonZero::get)
+        .clamp(1, 8)
+        .min(items.len());
+    let next = AtomicUsize::new(0);
+    let slots: Vec<Mutex<Option<R>>> = items.iter().map(|_| Mutex::new(None)).collect();
+    let call = crate::mcp::this_call();
+    let work = || {
+        call.enter(|| {
+            loop {
+                let i = next.fetch_add(1, Ordering::Relaxed);
+                let Some(item) = items.get(i) else { break };
+                let r = f(item);
+                *slots[i].lock().unwrap_or_else(PoisonError::into_inner) = Some(r);
+            }
+        });
+    };
+    std::thread::scope(|scope| {
+        let started = (0..threads)
+            .filter(|_| {
+                std::thread::Builder::new()
+                    .stack_size(stack)
+                    .spawn_scoped(scope, work)
+                    .is_ok()
+            })
+            .count();
+        // No thread could start: do the work here, as before.
+        if started == 0 {
+            work();
+        }
+    });
+    slots
+        .into_iter()
+        .map(|m| {
+            m.into_inner()
+                .unwrap_or_else(PoisonError::into_inner)
+                .expect("every item is visited before the scope ends")
+        })
+        .collect()
 }
 
 /// A source file's text. A file that is not UTF-8 (Latin-1 Java, UTF-16 PowerShell saved from the
@@ -469,6 +559,16 @@ fn own_header(root: &Path, unit: &str) -> Option<(String, String)> {
         .find_map(|h| Some((h.clone(), std::fs::read_to_string(root.join(&h)).ok()?)))
 }
 
+/// An export `bridge` keeps in the original, and why.
+struct Kept {
+    name: String,
+    why: String,
+    /// It reads something outside its arguments (the clock, the environment, app state).
+    reads: bool,
+    /// A C signature the ABI bridge cannot carry, whatever the body does.
+    abi: bool,
+}
+
 /// Counts each unit's exports that can cross a bridge, with the rules `bridge` applies. A unit
 /// whose exports are all JS-shaped (plugin objects, callbacks) cannot be ported without an API
 /// change: it is marked `caution` and left out of `start_here`.
@@ -511,11 +611,28 @@ fn check_bridgeable(root: &Path, report: &mut Report, lang: Lang) {
         // The same call chain `bridge` follows: a helper in another unit carries the state it reads
         // (issue #1042), so `bridgeable` has to count the same exports as `bridge`.
         let outside = crate::bridge::outside_state_calls(lang, root, &mut outside_index, &foreign);
-        bridgeable += foreign
+        // The reason `bridge` gives each kept export, in order: the first one names the note.
+        let kept: Vec<Kept> = foreign
             .iter()
             .zip(crate::bridge::state_through_calls_with(&foreign, &outside))
-            .filter(|(f, state)| state.is_none() && crate::bridge::js_only_reason(f, &[]).is_none())
-            .count();
+            .filter_map(|(f, state)| {
+                let (why, reads) = match state {
+                    Some(why) => (why, true),
+                    None => {
+                        let why = crate::bridge::js_only_reason(f, &[])?;
+                        let reads = crate::lang::reads_outside_input(&why);
+                        (why, reads)
+                    }
+                };
+                Some(Kept {
+                    name: f.name.clone(),
+                    why,
+                    reads,
+                    abi: lang == Lang::C && !crate::lang::c::crosses_abi(f),
+                })
+            })
+            .collect();
+        bridgeable += foreign.len() - kept.len();
         unit.exports = exports;
         unit.bridgeable = bridgeable;
         // A unit that stays in the original keeps its status, but its exports are still there.
@@ -524,18 +641,41 @@ fn check_bridgeable(root: &Path, report: &mut Report, lang: Lang) {
         }
         if exports > 0 && bridgeable == 0 {
             unit.status = Status::Caution;
-            unit.notes.insert(
-                0,
-                if lang == Lang::C {
-                    "No export can cross the C ABI bridge (contexts, function pointers, structs by \
-                     value, pointers it cannot pair with a length): bridge a wrapper with plain \
-                     arguments, an API change."
-                } else {
-                    "Every export is JS-shaped (functions, plugin objects, iterators): porting the \
-                     logic means adding a data-only function, an API change."
+            let note = match lang {
+                // A C export whose signature crosses fine is kept for what it does (`getenv`,
+                // `rand`): that takes the reason below, not a wrapper with plain arguments.
+                Lang::C if kept.first().is_none_or(|k| k.abi) => {
+                    "No export can cross the C ABI bridge (contexts, function pointers, \
+                     structs by value, pointers it cannot pair with a length): bridge a wrapper \
+                     with plain arguments, an API change."
+                        .to_string()
                 }
-                .into(),
-            );
+                Lang::Ts => "Every export is JS-shaped (functions, plugin objects, iterators): \
+                     porting the logic means adding a data-only function, an API change."
+                    .to_string(),
+                // Other languages keep an export for the reason `bridge` gives (#1402): the
+                // clock, the environment, app state, a type the wrapper cannot carry.
+                _ => match kept.first() {
+                    Some(Kept {
+                        name, why, reads, ..
+                    }) => {
+                        let advice = if *reads {
+                            "Pass what it reads in as a parameter, or change the signature, an \
+                             API change."
+                        } else {
+                            "Porting it means adding a data-only function, an API change."
+                        };
+                        format!(
+                            "No export can be bridged: `{name}` stays in {}: {why}. {advice}",
+                            lang.name()
+                        )
+                    }
+                    None => "No export can be bridged as it is: `bridge` names each export's \
+                         reason; porting means an API change."
+                        .to_string(),
+                },
+            };
+            unit.notes.insert(0, note);
         }
     }
     let summary = &mut report.summary;
@@ -870,10 +1010,7 @@ fn build(
             && requested_lang.is_none()
             && Lang::detect_optional(root).is_none()
         {
-            warnings.push(format!(
-                "no source files of a supported language (TS/JS, Python, C, Go, Ruby, Java, Kotlin, PHP, C#, PowerShell, Swift) under {}",
-                root.display()
-            ));
+            warnings.push(format!("{NO_SOURCE} under {}", root.display()));
         }
     }
     Report {
@@ -1488,6 +1625,19 @@ fn topological(deps_of: &[Vec<usize>]) -> Vec<usize> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn par_map_keeps_the_order_of_its_items() {
+        let items: Vec<u64> = (0..1000).collect();
+        // Uneven work, so the threads finish out of order.
+        let out = super::par_map(&items, 8 << 20, |n| {
+            std::thread::sleep(std::time::Duration::from_micros(n % 7 * 50));
+            n * 2
+        });
+        assert_eq!(out, items.iter().map(|n| n * 2).collect::<Vec<_>>());
+        assert_eq!(super::par_map(&[5u64], 8 << 20, |n| n + 1), [6]);
+        assert!(super::par_map(&[] as &[u64], 8 << 20, |n| n + 1).is_empty());
+    }
+
     use super::*;
 
     fn package(dir: &str, src_root: &str) -> Package {
@@ -1729,6 +1879,55 @@ mod tests {
                 .any(|n| n == "Leaf: imports no other unit."),
             "{:?}",
             leaf.notes
+        );
+    }
+
+    #[test]
+    fn a_c_unit_kept_for_what_it_reads_is_not_told_to_fix_its_signature() {
+        // Issue #1583: plain `int` exports that read `getenv` and `rand` cross the C ABI fine,
+        // so the note names the reason `bridge` gives; a function pointer keeps the ABI note.
+        let root = std::env::temp_dir().join(format!("ra-c-kept-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        for (path, text) in [
+            ("src/home.h", "int home_len(int x);\nint roll(void);\n"),
+            (
+                "src/home.c",
+                "#include <stdlib.h>\n#include <string.h>\n#include \"home.h\"\n\n\
+                 int home_len(int x) {\n    const char *h = getenv(\"HOME\");\n    \
+                 return (h ? (int)strlen(h) : 0) + x;\n}\n\n\
+                 int roll(void) {\n    return rand() % 6;\n}\n",
+            ),
+            ("src/each.h", "int each(int (*f)(int), int n);\n"),
+            (
+                "src/each.c",
+                "#include \"each.h\"\n\nint each(int (*f)(int), int n) {\n    return f(n);\n}\n",
+            ),
+        ] {
+            std::fs::write(root.join(path), text).unwrap();
+        }
+        let report = analyze_lang(&root, Lang::C).unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+        let first_note = |id: &str| {
+            let unit = report.units.iter().find(|u| u.id == id);
+            unit.and_then(|u| u.notes.first().cloned())
+                .unwrap_or_else(|| panic!("{id}: {:?}", report.units))
+        };
+        let home = first_note("src/home.c");
+        assert!(
+            home.starts_with(
+                "No export can be bridged: `home_len` stays in C: reads the environment (`getenv`)"
+            ),
+            "{home}"
+        );
+        assert!(
+            home.contains("Pass what it reads in as a parameter"),
+            "{home}"
+        );
+        let each = first_note("src/each.c");
+        assert!(
+            each.starts_with("No export can cross the C ABI bridge"),
+            "{each}"
         );
     }
 

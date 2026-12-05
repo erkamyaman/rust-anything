@@ -19,14 +19,73 @@ pub struct ShadowOutcome {
     pub exports: Vec<String>,
 }
 
-pub fn shadow(crate_dir: &Path, out: Option<&Path>) -> Result<ShadowOutcome> {
-    let crate_dir = crate_dir.canonical().with_context(|| {
+pub(crate) fn manual_switch_advice(crate_dir: &Path, manifest: &Manifest) -> Option<String> {
+    use crate::lang::Lang;
+
+    let advice = match manifest.language {
+        Lang::Php => format!(
+            "PHP cannot redefine a function once the original is loaded, so there is no shadow \
+             module for PHP yet; once `diff` passes, require {} in place of the original files{}",
+            crate_dir
+                .join(crate::codegen_php::wrapper_path(manifest))
+                .display(),
+            kept_first(manifest)
+        ),
+        Lang::Swift => format!(
+            "Swift binds calls when it compiles, so there is no shadow module for Swift yet; once \
+             `diff` passes, compile {} into the target in place of the original file{}",
+            crate_dir
+                .join(crate::codegen_swift::wrapper_path(manifest))
+                .display(),
+            kept_first(manifest)
+        ),
+        Lang::Csharp => format!(
+            "C# binds calls when it compiles, so there is no shadow module for C# yet; once `diff` \
+             passes, compile {} into the project and call the {} classes (or alias \
+             them with `using`), with the built library next to the app",
+            crate_dir
+                .join(crate::codegen_csharp::wrapper_path(manifest))
+                .display(),
+            crate::codegen_csharp::rust_namespaces_text(manifest)
+        ),
+        _ => return None,
+    };
+    Some(advice)
+}
+
+pub(crate) fn link_switch_advice(crate_dir: &Path, manifest: &Manifest) -> Option<String> {
+    (manifest.language == crate::lang::Lang::C).then(|| {
         format!(
-            "resolving {} (run `rust-anything bridge` first)",
-            crate_dir.display()
+            "C switches at link time. From {}, to switch to Rust, link target/release/lib{}.a \
+             (or the .so) instead of the C objects. To run both and compare, run `rust-anything \
+             shadow`, compile the original C sources with the -D flags in shadow/flags.txt, then \
+             link the shadow with those compiled objects{}",
+            crate_dir.display(),
+            manifest.lib_name(),
+            kept_first(manifest),
         )
-    })?;
-    let manifest = Manifest::load(&crate_dir)?;
+    })
+}
+
+pub(crate) fn unsupported_shadow_advice(crate_dir: &Path, manifest: &Manifest) -> Option<String> {
+    if manifest.language == crate::lang::Lang::Powershell {
+        return Some(format!(
+            "there is no shadow module for PowerShell yet; once `diff` passes, `rust-anything \
+             enable {}` dot-sources {} at the end of the original file",
+            crate::app::cli_path(crate_dir),
+            crate_dir
+                .join(crate::codegen_powershell::wrapper_path(manifest))
+                .display()
+        ));
+    }
+    manual_switch_advice(crate_dir, manifest)
+}
+
+pub fn shadow(crate_dir: &Path, out: Option<&Path>) -> Result<ShadowOutcome> {
+    let manifest = Manifest::load(crate_dir)?;
+    let crate_dir = crate_dir
+        .canonical()
+        .with_context(|| format!("resolving {}", crate_dir.display()))?;
     if manifest.language == crate::lang::Lang::Python {
         return shadow_python(&crate_dir, &manifest, out);
     }
@@ -60,43 +119,8 @@ pub fn shadow(crate_dir: &Path, out: Option<&Path>) -> Result<ShadowOutcome> {
             exports: manifest.exports.iter().map(|f| f.name.clone()).collect(),
         });
     }
-    if manifest.language == crate::lang::Lang::Php {
-        bail!(
-            "PHP cannot redefine a function once the original is loaded, so there is no shadow \
-             module for PHP yet; once `diff` passes, require {} in place of the original files",
-            crate_dir
-                .join(crate::codegen_php::wrapper_path(&manifest))
-                .display()
-        );
-    }
-    if manifest.language == crate::lang::Lang::Powershell {
-        bail!(
-            "there is no shadow module for PowerShell yet; once `diff` passes, `rust-anything \
-             enable {}` dot-sources {} at the end of the original file",
-            crate_dir.display(),
-            crate_dir
-                .join(crate::codegen_powershell::wrapper_path(&manifest))
-                .display()
-        );
-    }
-    if manifest.language == crate::lang::Lang::Swift {
-        bail!(
-            "Swift binds calls when it compiles, so there is no shadow module for Swift yet; once \
-             `diff` passes, compile {} into the target in place of the original file",
-            crate_dir
-                .join(crate::codegen_swift::wrapper_path(&manifest))
-                .display()
-        );
-    }
-    if manifest.language == crate::lang::Lang::Csharp {
-        bail!(
-            "C# binds calls when it compiles, so there is no shadow module for C# yet; once `diff` \
-             passes, compile {} into the project and call the `<namespace>.Rust` classes (or alias \
-             them with `using`), with the built library next to the app",
-            crate_dir
-                .join(crate::codegen_csharp::wrapper_path(&manifest))
-                .display()
-        );
+    if let Some(advice) = unsupported_shadow_advice(&crate_dir, &manifest) {
+        bail!("{advice}");
     }
     if manifest.language == crate::lang::Lang::Ruby {
         let path = match out {
@@ -404,6 +428,14 @@ pub fn shadow(crate_dir: &Path, out: Option<&Path>) -> Result<ShadowOutcome> {
 
 /// Makes the shadow honor the unit's kill switch, `RUST_ANYTHING_UNIT_<NAME>=original`, before
 /// `RUST_ANYTHING_MODE`: the original package can send one unit back on its own.
+/// What a refusal adds when the wrapper it points to leaves out functions that stay in the
+/// original file (issue #1198); empty when none stay.
+fn kept_first(manifest: &Manifest) -> String {
+    crate::bridge::kept_cut_over(&manifest.js_only, manifest.language.name(), None)
+        .map(|note| format!("; {note}"))
+        .unwrap_or_default()
+}
+
 fn with_kill_switch(text: &str, crate_name: &str) -> String {
     let switch = crate::front_door::kill_switch(crate_name);
     text.replacen(
@@ -732,6 +764,33 @@ mod tests {
         })
         .unwrap();
         (root, crate_dir)
+    }
+
+    #[test]
+    fn the_php_refusal_names_what_stays_in_php() {
+        // Issue #1198: requiring the wrapper in place of the original drops what stayed there.
+        let source = "<?php\nfunction slugify(string $s): string { return strtolower($s); }\n\
+                      function total(int ...$xs): int { return array_sum($xs); }\n";
+        let (root, crate_dir) = bridged("php-kept", "text.php", source);
+        let refused = super::shadow(&crate_dir, None).unwrap_err().to_string();
+        assert!(refused.contains("no shadow module for PHP"), "{refused}");
+        assert!(
+            refused.contains(
+                "in place of the original files; `total` stays in PHP: move it out of `text.php` \
+                 into a file you keep first"
+            ),
+            "{refused}"
+        );
+        let _ = std::fs::remove_dir_all(root);
+
+        let source = "<?php\nfunction slugify(string $s): string { return strtolower($s); }\n";
+        let (root, crate_dir) = bridged("php-none-kept", "text.php", source);
+        let refused = super::shadow(&crate_dir, None).unwrap_err().to_string();
+        assert!(
+            refused.ends_with("in place of the original files"),
+            "{refused}"
+        );
+        let _ = std::fs::remove_dir_all(root);
     }
 
     fn python() -> Option<&'static str> {

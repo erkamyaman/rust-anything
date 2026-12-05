@@ -60,7 +60,7 @@ pub(super) fn package(app: &Path, opts: &Options) -> Result<Outcome> {
         .name
         .clone()
         .unwrap_or_else(|| format!("{}-rs", state.name));
-    super::validate_npm_name(&name)?;
+    super::validate_npm_name(&name, opts.name.is_some())?;
     let version = opts
         .version
         .clone()
@@ -864,7 +864,12 @@ mod tests {
             "const RUN: &[&str] = &[\"python3\", \"tool.py\"];\n",
         )
         .unwrap();
-        assert!(original(&dir, Some("tool@1.0.0")).is_err());
+        let err = original(&dir, Some("tool@1.0.0"))
+            .err()
+            .expect("non-Node CLI front door should be refused")
+            .to_string();
+        assert!(err.contains("Node CLIs"), "{err}");
+        assert!(err.contains("this one runs `python3 tool.py`"), "{err}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

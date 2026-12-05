@@ -143,21 +143,29 @@ fn doc(tools: &[Value]) -> String {
         let hints = &tool["annotations"];
         let mut marks = Vec::new();
         if hints["readOnlyHint"] == true {
-            marks.push("Read-only");
+            marks.push("Read-only".to_string());
         }
         if hints["destructiveHint"] == true {
-            marks.push(if marks.is_empty() {
-                "May overwrite files"
-            } else {
-                "may overwrite files"
-            });
+            marks.push(
+                if marks.is_empty() {
+                    "May overwrite files"
+                } else {
+                    "may overwrite files"
+                }
+                .to_string(),
+            );
         }
         if hints["openWorldHint"] == true {
-            marks.push(if marks.is_empty() {
-                "Runs the original's code or commands"
+            let note = hints["openWorldNote"]
+                .as_str()
+                .expect("open-world execution note");
+            let note = if marks.is_empty() {
+                note.to_string()
             } else {
-                "runs the original's code or commands"
-            });
+                let mut chars = note.chars();
+                format!("{}{}", chars.next().unwrap().to_lowercase(), chars.as_str())
+            };
+            marks.push(note);
         }
         if !marks.is_empty() {
             out.push_str(&format!("\n{}.\n", marks.join(", ")));
@@ -245,6 +253,56 @@ fn docs_tools_md_matches_the_tool_list() {
     );
 }
 
+/// A sentence cut by a parenthetical left `;,` in the `go` description (#1621).
+#[test]
+fn no_tool_description_has_a_broken_sentence() {
+    fn walk(at: &str, value: &Value, broken: &mut Vec<String>) {
+        match value {
+            Value::Object(map) => {
+                for (key, inner) in map {
+                    if key == "description"
+                        && let Some(text) = inner.as_str()
+                        && text.contains(";,")
+                    {
+                        broken.push(format!("{at}: {text}"));
+                    }
+                    walk(&format!("{at}.{key}"), inner, broken);
+                }
+            }
+            Value::Array(items) => items.iter().for_each(|item| walk(at, item, broken)),
+            _ => {}
+        }
+    }
+    let mut broken = Vec::new();
+    for tool in tools() {
+        let name = tool["name"].as_str().unwrap_or("?").to_string();
+        walk(&name, &tool, &mut broken);
+    }
+    assert!(broken.is_empty(), "`;,` in:\n{}", broken.join("\n"));
+}
+
+/// The description has to name the switch each shadow really reads: `RUST_ANYTHING_MODE` is not
+/// what Java and Kotlin read, and a C shadow has none (#1465).
+#[test]
+fn the_shadow_tool_names_the_switch_each_language_reads() {
+    let shadow = tools()
+        .into_iter()
+        .find(|tool| tool["name"] == "shadow")
+        .expect("a shadow tool");
+    let description = shadow["description"].as_str().expect("a description");
+    for named in [
+        "TS, Python, Go and Ruby read RUST_ANYTHING_MODE=old|shadow|new",
+        "Java and Kotlin read the JVM property -Drust-anything.mode=old|shadow|new",
+        "a C shadow has no switch and always returns the original's result",
+        "in every shadow but C",
+    ] {
+        assert!(
+            description.contains(named),
+            "`{named}` missing: {description}"
+        );
+    }
+}
+
 #[test]
 fn app_record_and_front_door_help_name_servers_and_libraries_like_the_mcp_tools() {
     let help_of = |sub: &str| {
@@ -261,6 +319,46 @@ fn app_record_and_front_door_help_name_servers_and_libraries_like_the_mcp_tools(
     for named in ["a CLI, server or library", "axum", "library gets a crate"] {
         assert!(door.contains(named), "`{named}` missing: {door}");
     }
+}
+
+#[test]
+fn bridge_as_json_scope_agrees_in_help_and_for_a_c_source_file() {
+    let help = common::cli().args(["bridge", "--help"]).output().unwrap();
+    assert!(help.status.success(), "{help:?}");
+    let help = String::from_utf8(help.stdout).unwrap();
+    assert!(
+        help.contains("TS/JS units: bridge a type parameter"),
+        "{help}"
+    );
+
+    let bridge = tools()
+        .into_iter()
+        .find(|tool| tool["name"] == "bridge")
+        .unwrap();
+    let description = bridge["inputSchema"]["properties"]["as_json"]["description"]
+        .as_str()
+        .unwrap();
+    assert!(description.starts_with("TS/JS units:"), "{description}");
+
+    let dir = common::Scratch::new(std::env::temp_dir().join(format!(
+        "rust-anything-bridge-as-json-c-{}",
+        std::process::id()
+    )));
+    std::fs::write(
+        dir.0.join("sum.c"),
+        "int add(int a, int b) { return a + b; }\n",
+    )
+    .unwrap();
+    let result = common::cli()
+        .args(["bridge", ".", "sum.c", "--as-json", "T"])
+        .current_dir(&dir.0)
+        .output()
+        .unwrap();
+    assert!(!result.status.success(), "{result:?}");
+    let error = String::from_utf8(result.stderr).unwrap();
+    assert!(error.contains("--as-json is for TS/JS units"), "{error}");
+    assert!(error.contains("C ABI"), "{error}");
+    assert!(!dir.0.join("rust").exists());
 }
 
 #[test]

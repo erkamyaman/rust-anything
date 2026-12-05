@@ -1,8 +1,10 @@
 //! MCP server over stdio: every step as a tool, for any agent.
 //!
 //! Newline-delimited JSON-RPC 2.0, as the MCP stdio transport specifies. The protocol surface
-//! is small (initialize, tools/list, tools/call, prompts/list, prompts/get, ping, progress and
-//! cancellation), so it is implemented directly on serde_json instead of pulling in an SDK.
+//! is small (initialize, server/discover, tools/list, tools/call, prompts/list, prompts/get, ping,
+//! progress and cancellation), so it is implemented directly on serde_json instead of pulling in
+//! an SDK. Clients of 2026-07-28 send no `initialize`: each request carries its version in
+//! `_meta`, and its result says `resultType` and names the server.
 //!
 //! Each tools/call runs on its own thread, so ping and notifications/cancelled are answered
 //! while a long call runs; one writer thread owns stdout and writes whole lines. A cancelled
@@ -25,6 +27,16 @@ use crate::{analyze, app, bridge, front_door, gate, harness, lift, obligations, 
 
 const PROTOCOL_VERSION: &str = "2025-06-18";
 const SUPPORTED_PROTOCOL_VERSIONS: &[&str] = &[PROTOCOL_VERSION, "2025-03-26", "2024-11-05"];
+/// The revision without `initialize`, whose requests carry the version in `_meta`.
+const STATELESS_PROTOCOL_VERSION: &str = "2026-07-28";
+const VERSION_KEY: &str = "io.modelcontextprotocol/protocolVersion";
+const CAPABILITIES_KEY: &str = "io.modelcontextprotocol/clientCapabilities";
+const SERVER_INFO_KEY: &str = "io.modelcontextprotocol/serverInfo";
+const INSTRUCTIONS: &str = "Rewrite TypeScript/JavaScript, Python, C, Go, Ruby, Java, Kotlin, PHP, C#, \
+    PowerShell or Swift apps in Rust, one verified piece at a time. Loop per unit: analyze -> bridge -> \
+    record -> (port src/port.rs) -> build -> diff -> shadow (skip for PHP, C#, PowerShell, \
+    and Swift) -> gate. Never mark a port done before gate passes. Read rust/RULES.md (`rules`) \
+    before porting; when the user corrects behavior, add it with `rules`.";
 
 pub fn serve() -> Result<()> {
     serve_io(std::io::stdin().lock(), std::io::stdout())
@@ -341,25 +353,27 @@ pub fn handle(request: &Value) -> Option<Value> {
     let id = request.get("id").cloned();
     let method = request["method"].as_str().unwrap_or_default();
     let id = id?;
+    let meta = &request["params"]["_meta"];
+    let stateless =
+        method != "initialize" && (method == "server/discover" || meta.get(VERSION_KEY).is_some());
+    if stateless && let Some(refusal) = stateless_refusal(&id, meta) {
+        return Some(refusal);
+    }
     let result = match method {
         "initialize" => json!({
             "protocolVersion": request["params"]["protocolVersion"]
                 .as_str()
                 .filter(|v| SUPPORTED_PROTOCOL_VERSIONS.contains(v))
                 .unwrap_or(PROTOCOL_VERSION),
-            "capabilities": {
-                "tools": {},
-                "prompts": {},
-                "resources": {},
-                "extensions": { "io.modelcontextprotocol/skills": {} },
-            },
-            "serverInfo": { "name": "rust-anything", "version": env!("CARGO_PKG_VERSION") },
-            "instructions": "Rewrite TypeScript/JavaScript, Python, C, Go, Ruby, Java, Kotlin, PHP, C#, \
-                PowerShell or Swift apps in Rust, one verified piece at a time. Loop per unit: analyze -> bridge -> \
-                record -> (port src/port.rs) -> build -> diff -> shadow (skip for PHP, C#, PowerShell, \
-                and Swift) -> gate. Never mark a port done before gate passes. Read rust/RULES.md (`rules`) \
-                before porting; when the user corrects behavior, add it with `rules`.",
+            "capabilities": capabilities(),
+            "serverInfo": server_info(),
+            "instructions": INSTRUCTIONS,
         }),
+        "server/discover" => fresh(json!({
+            "supportedVersions": supported_versions(),
+            "capabilities": capabilities(),
+            "instructions": INSTRUCTIONS,
+        })),
         "ping" => json!({}),
         "tools/list" => json!({ "tools": tools() }),
         "tools/call" => {
@@ -409,7 +423,8 @@ pub fn handle(request: &Value) -> Option<Value> {
                 .strip_prefix(SKILL_ROOT)
                 .and_then(|file| crate::setup::SKILL_FILES.iter().find(|(f, _)| *f == file))
             else {
-                return Some(error(id, -32002, &format!("resource not found: `{uri}`")));
+                let code = if stateless { -32602 } else { -32002 };
+                return Some(error(id, code, &format!("resource not found: `{uri}`")));
             };
             fresh(
                 json!({ "contents": [{ "uri": uri, "mimeType": "text/markdown", "text": text }] }),
@@ -417,13 +432,84 @@ pub fn handle(request: &Value) -> Option<Value> {
         }
         _ => return Some(error(id, -32601, &format!("unknown method `{method}`"))),
     };
+    let result = if stateless {
+        stateless_result(method, result)
+    } else {
+        result
+    };
     Some(json!({ "jsonrpc": "2.0", "id": id, "result": result }))
+}
+
+fn capabilities() -> Value {
+    json!({
+        "tools": {},
+        "prompts": {},
+        "resources": {},
+        "extensions": { "io.modelcontextprotocol/skills": {} },
+    })
+}
+
+fn server_info() -> Value {
+    json!({ "name": "rust-anything", "version": env!("CARGO_PKG_VERSION") })
+}
+
+/// Every version this server speaks, the stateless one first.
+fn supported_versions() -> Vec<&'static str> {
+    std::iter::once(STATELESS_PROTOCOL_VERSION)
+        .chain(SUPPORTED_PROTOCOL_VERSIONS.iter().copied())
+        .collect()
+}
+
+/// The error for a stateless request whose `_meta` lacks a field 2026-07-28 requires (`-32602`)
+/// or names a version this server does not speak (`-32022`, with the versions it does).
+fn stateless_refusal(id: &Value, meta: &Value) -> Option<Value> {
+    let Some(version) = meta[VERSION_KEY].as_str() else {
+        return Some(error(
+            id.clone(),
+            -32602,
+            &format!("`params._meta` has no `{VERSION_KEY}` string"),
+        ));
+    };
+    if !meta[CAPABILITIES_KEY].is_object() {
+        return Some(error(
+            id.clone(),
+            -32602,
+            &format!("`params._meta` has no `{CAPABILITIES_KEY}` object"),
+        ));
+    }
+    let supported = supported_versions();
+    if supported.contains(&version) {
+        return None;
+    }
+    Some(json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "error": {
+            "code": -32022,
+            "message": "Unsupported protocol version",
+            "data": { "supported": supported, "requested": version },
+        },
+    }))
+}
+
+/// A stateless request's result: `resultType`, the server's name in `_meta`, and the cache
+/// fields on the results 2026-07-28 lets a client cache.
+fn stateless_result(method: &str, mut result: Value) -> Value {
+    if matches!(
+        method,
+        "tools/list" | "prompts/list" | "resources/list" | "resources/read"
+    ) {
+        result = fresh(result);
+    }
+    result["resultType"] = json!("complete");
+    result["_meta"][SERVER_INFO_KEY] = server_info();
+    result
 }
 
 /// Where the workflow skill's files live for the MCP skills extension.
 const SKILL_ROOT: &str = "skill://rust-anything/";
 
-/// A skills-extension result with the cache fields it requires.
+/// A result with the cache fields the skills extension and 2026-07-28 require.
 fn fresh(mut result: Value) -> Value {
     result["resultType"] = json!("complete");
     result["ttlMs"] = json!(300_000);
@@ -466,12 +552,16 @@ fn error(id: Value, code: i64, message: &str) -> Value {
 }
 
 /// One kind of tool failure: a stable code, whether the same call may succeed when retried,
-/// and the next step, where `{path}` is the call's crate, repo or root.
+/// and the next step, where `{path}` is the call's crate, repo or root and `{app}` the
+/// `rust/app` folder inside a `repo`.
 struct FailureKind {
     code: &'static str,
     retryable: bool,
     matches: fn(&str) -> bool,
     next: Option<&'static str>,
+    /// The next step when the path came from `repo`: the app tools build `{app}`, which
+    /// `rust-anything build {path}` cannot build.
+    next_for_repo: Option<&'static str>,
 }
 
 /// Checked in order; the first match wins, `failed` otherwise.
@@ -481,8 +571,27 @@ const FAILURES: &[FailureKind] = &[
     FailureKind {
         code: "invalid_arguments",
         retryable: false,
-        matches: |t| t.starts_with('`') && t.contains("` must be ") && !t.contains('\n'),
+        // A combination the server refuses itself (`partial` with `force`, `device` without
+        // `profile`) is the same kind of mistake as a value of the wrong type: the call needs its
+        // arguments fixed, not a retry (issue #1471).
+        matches: |t| {
+            // A timeout is its own kind even when the command it quotes holds these words
+            // (review of #1516).
+            t.starts_with('`')
+                && !t.contains('\n')
+                // Only after the quoted command, so a value that merely reads like a timeout
+                // inside the arguments still classifies as what it is (review of #1516).
+                && !t.split('`').nth(2).is_some_and(|rest| {
+                    rest.trim_start().starts_with("is still running after")
+                })
+                && (t.contains("` must be ")
+                    || t.contains("` needs `")
+                    || t.contains("cannot be combined with")
+                    || t.contains("needs profile")
+                    || t.contains("need profile"))
+        },
         next: None,
+        next_for_repo: None,
     },
     // Before the other substantive rules: a refusal of `app_lift` also lists other blockers
     // (replay, gate) whose text could look like another entry; this one is recognised by the very
@@ -493,6 +602,7 @@ const FAILURES: &[FailureKind] = &[
         retryable: false,
         matches: |t| t.lines().any(lift::is_obligation_blocker),
         next: Some("rust-anything obligations {path} --check"),
+        next_for_repo: None,
     },
     FailureKind {
         code: "timed_out",
@@ -501,6 +611,7 @@ const FAILURES: &[FailureKind] = &[
         next: Some(
             "retry; if it times out again, restart the MCP server with RUST_ANYTHING_COMMAND_TIMEOUT set higher",
         ),
+        next_for_repo: None,
     },
     FailureKind {
         code: "no_recording",
@@ -510,63 +621,143 @@ const FAILURES: &[FailureKind] = &[
                 && t.contains("app record` first")
         },
         next: Some("rust-anything app record {path} -- <command that runs the original>"),
+        next_for_repo: None,
     },
     FailureKind {
         code: "no_recording",
         retryable: false,
-        matches: |t| t.contains("no recorded cases"),
+        // The sentence in front of the hint differs per site and the hint does not: `bench`, `diff`
+        // and `enable --partial` say "no cases.jsonl in ... (run `rust-anything record` first)"
+        // while the rest say "no recorded cases", and this rule listed only the second, so MCP
+        // `diff` on a crate that has a manifest and no recording answered `failed` with no next
+        // step where the CLI has said `not_recorded` all along. Matching the hint covers every site
+        // that writes it, the three above included.
+        matches: |t| {
+            // The hint is parenthesised in the message, so a crate path that happens to contain
+            // the sentence is not mistaken for it (review of #1645).
+            t.contains("no recorded cases") || t.contains("(run `rust-anything record` first)")
+        },
         next: Some("rust-anything record {path}"),
+        next_for_repo: None,
     },
     FailureKind {
         code: "stale_recording",
         retryable: false,
         matches: |t| t.contains("changed since it was recorded"),
         next: Some("rust-anything record {path}"),
+        next_for_repo: None,
     },
     FailureKind {
         code: "stale_build",
         retryable: false,
         matches: |t| t.contains("is older than the crate's sources"),
         next: Some("rust-anything build {path}"),
+        next_for_repo: None,
     },
     FailureKind {
         code: "missing_tool",
         retryable: false,
         matches: |t| t.contains("` not found") && t.contains("`rust-anything doctor`"),
         next: Some("rust-anything doctor"),
+        next_for_repo: None,
     },
     FailureKind {
         code: "build_failed",
         retryable: false,
         matches: |t| t.contains("cargo build") && t.contains("failed"),
         next: Some("fix the compiler errors in the message, then rust-anything build {path}"),
+        next_for_repo: Some("fix the compiler errors in the message; they are in {app}"),
     },
     FailureKind {
         code: "invalid_arguments",
         retryable: false,
         matches: |t| t.starts_with("missing `") && !t.contains('\n') && !t.contains(": "),
         next: None,
+        next_for_repo: None,
     },
     FailureKind {
         code: "unknown_tool",
         retryable: false,
         matches: |t| t.starts_with("unknown tool `"),
         next: Some("call tools/list for the tool names"),
+        next_for_repo: None,
+    },
+    FailureKind {
+        code: "cases_mismatch",
+        retryable: false,
+        // `enable` inserts ` (custom batch index differs)` before the `;`, so the two halves are
+        // matched separately (review of #1513).
+        matches: |t| {
+            t.contains("recorded cases match") && t.contains("switch it on once they all do")
+        },
+        next: Some("rust-anything diff {path}"),
+        next_for_repo: None,
+    },
+    // `Manifest::missing` ends both of its sentences with this hint, and `error_code` names them
+    // `not_bridged` before it looks at `not_found`; `bench`, `report` and `refresh` reach them with
+    // a crate that was never bridged, so `not_found` below must not take them first.
+    FailureKind {
+        code: "not_bridged",
+        retryable: false,
+        // `Manifest::load` appends the same hint to a read error, which is a different problem
+        // (the manifest is there and cannot be parsed), so only the two "missing" sentences count
+        // (review of #1561).
+        matches: |t| {
+            t.contains("run `rust-anything bridge` first")
+                && (t.contains("no rust-anything.json in") || t.contains("no folder "))
+        },
+        // `bridge` takes the repository and a unit id; the hint names both (review of #1561).
+        next: Some("rust-anything bridge <root> <unit>"),
+        next_for_repo: None,
+    },
+    // Last: "no folder" and "No such file or directory" are what is left when nothing more
+    // specific recognised the message, so this entry goes after all of them (issue #1470).
+    FailureKind {
+        code: "not_found",
+        retryable: false,
+        matches: |t| t.starts_with("no folder") || t.contains("No such file or directory"),
+        next: None,
+        next_for_repo: None,
     },
 ];
 
 /// The structuredContent of a failed tool call.
 fn failure(text: &str, args: &Value) -> Value {
     let kind = FAILURES.iter().find(|k| (k.matches)(text));
-    let path = ["crate", "repo", "root"]
+    // The call's path, from the first of the arguments that carry one.
+    let source = ["crate", "repo", "root"]
         .iter()
-        .find_map(|key| args[key].as_str())
-        .map_or_else(|| "<crate>".to_string(), crate::app::cli_path);
+        .find_map(|key| args[*key].as_str().map(|value| (*key, value)));
+    let path = source.map_or_else(
+        || "<crate>".to_string(),
+        |(_, value)| crate::app::cli_path(value),
+    );
+    // The app tools build the front door in `rust/app` of the repository they were given, so a
+    // hint that names `{app}` fits them where one naming the unit crate does not.
+    let app_dir = source
+        .filter(|(key, _)| *key == "repo")
+        .map_or_else(String::new, |(_, repo)| {
+            crate::app::cli_path(Path::new(repo).join("rust").join("app"))
+        });
+    let next = kind.and_then(|k| match source {
+        Some(("repo", _)) => k.next_for_repo.or(k.next),
+        _ => k.next,
+    });
     json!({
         "code": kind.map_or("failed", |k| k.code),
         "message": text,
         "retryable": kind.is_some_and(|k| k.retryable),
-        "next": kind.and_then(|k| k.next).map(|n| n.replace("{path}", &path)),
+        "next": next.map(|hint| {
+            // `{app}` only appears in the app tools' hint, so its replacement stays inside the
+            // `repo` branch: a crate path that happens to contain `{app}` keeps its text (review
+            // of #1552).
+            let hint = hint.replace("{path}", &path);
+            if app_dir.is_empty() {
+                hint
+            } else {
+                hint.replace("{app}", &app_dir)
+            }
+        }),
     })
 }
 
@@ -578,6 +769,7 @@ struct ToolMeta {
     destructive: bool,
     idempotent: bool,
     open_world: bool,
+    open_world_note: &'static str,
 }
 
 const fn meta(
@@ -592,43 +784,53 @@ const fn meta(
         destructive,
         idempotent,
         open_world,
+        open_world_note: "Runs the original's code or commands",
+    }
+}
+
+impl ToolMeta {
+    const fn note(mut self, note: &'static str) -> Self {
+        self.open_world_note = note;
+        self
     }
 }
 
 /// `[readOnly, destructive, idempotent, openWorld]` per tool. Tools that run the original's
-/// code, test commands or cargo are open-world; app_lift, enable, disable and go rewrite files
-/// the user wrote (enable puts a block in the original sources, go enables), so a client that
-/// approves non-destructive tools by itself still asks.
+/// code, test commands, cargo, the built port or formatters are open-world; app_lift, enable,
+/// disable and go rewrite files the user wrote (enable puts a block in the original sources,
+/// go enables), so a client that approves non-destructive tools by itself still asks.
+///
+/// "Runs cargo, the built port or formatters" is the test, not the tool's kind: `bridge` and
+/// `refresh` format what they write with `rustfmt`, and with `gofmt` when the crate has a Go
+/// module, and `enable` builds with cargo and loads the built module before it edits a source
+/// file (the `shadow` gofmt, `build`'s cargo and `diff`'s port are open-world for the same
+/// reasons), so a client that approves non-destructive tools by itself asks for these three too.
 const TOOL_META: &[ToolMeta] = &[
     meta("analyze", "Analyze repository", [true, false, true, false]),
-    meta(
-        "bridge",
-        "Scaffold unit crate",
-        [false, false, false, false],
-    ),
-    meta(
-        "refresh",
-        "Regenerate bindings",
-        [false, false, true, false],
-    ),
+    meta("bridge", "Scaffold unit crate", [false, false, false, true])
+        .note("Runs rustfmt and gofmt on the generated code"),
+    meta("refresh", "Regenerate bindings", [false, false, true, true])
+        .note("Runs rustfmt and gofmt on the generated code"),
     meta(
         "record",
         "Record original behavior",
         [false, false, false, true],
     ),
-    meta("build", "Build crate", [false, false, true, true]),
+    meta("build", "Build crate", [false, false, true, true]).note("Runs cargo"),
     meta(
         "diff",
         "Diff port against recording",
         [false, false, true, true],
-    ),
+    )
+    .note("Runs the built port against recorded cases"),
     meta("profile", "Profile workload", [false, false, true, true]),
     meta(
         "go",
         "Port the hot path end to end",
         [false, true, false, true],
     ),
-    meta("enable", "Switch a unit on", [false, true, true, false]),
+    meta("enable", "Switch a unit on", [false, true, true, true])
+        .note("Runs cargo and the built module"),
     meta("disable", "Switch a unit off", [false, true, true, false]),
     meta("report", "Write a report card", [false, false, true, true]),
     meta("bench", "Benchmark port", [false, false, true, true]),
@@ -641,7 +843,8 @@ const TOOL_META: &[ToolMeta] = &[
         "shadow",
         "Generate shadow module",
         [false, false, false, true],
-    ),
+    )
+    .note("Runs gofmt for generated Go modules"),
     meta(
         "gate",
         "Check definition of done",
@@ -696,7 +899,8 @@ const TOOL_META: &[ToolMeta] = &[
         "spec_check",
         "Check app against spec",
         [false, false, true, true],
-    ),
+    )
+    .note("Runs cargo and the built app against spec cases"),
 ];
 
 fn tools() -> Value {
@@ -712,6 +916,9 @@ fn tools() -> Value {
                 "idempotentHint": m.idempotent,
                 "openWorldHint": m.open_world,
             });
+            if m.open_world {
+                tool["annotations"]["openWorldNote"] = json!(m.open_world_note);
+            }
         }
     }
     tools
@@ -741,7 +948,7 @@ fn tool_schemas() -> Value {
                 "force": { "type": "boolean", "description": "Bridge a unit the plan marks blocked or keep." },
                 "keep": { "type": "array", "items": { "type": "string" }, "description": "Exports to keep in the source language: `name` or `name: reason`." },
                 "batch": { "type": "array", "items": { "type": "string" }, "description": "Batch classes, `function:param`: the function runs over many `param` values kept in Rust, on all cores, in one call. A `<Function>Index` struct in port.rs replaces the default per-item loop." },
-                "as_json": { "type": "array", "items": { "type": "string" }, "description": "Type parameters the app only fills with data (`T` in `paginate<T>(items: T[])`): bridged as JSON values instead of keeping the export in TS." },
+                "as_json": { "type": "array", "items": { "type": "string" }, "description": "TS/JS units: bridge type parameters the app only fills with data (`T` in `paginate<T>(items: T[])`) as JSON values instead of keeping the export in TS." },
                 "allocator": { "type": "string", "enum": ["mimalloc", "rusty_alloc"], "description": "Global allocator for crates with batches. mimalloc (default) is C and leaves wasm alone; rusty_alloc is pure Rust (no C compiler) and also serves wasm." },
                 "end_state": { "type": "string", "enum": ["replace", "bindings", "scaffold"], "description": "What the bindings are for once the port is done; ask the user before bridging. replace: the original is deleted after cut-over. bindings: callers keep importing it for good, so the bindings are public API. scaffold: the bindings are deleted at cut-over." },
             }, "required": ["root", "unit"] },
@@ -815,7 +1022,7 @@ fn tool_schemas() -> Value {
         },
         {
             "name": "go",
-            "description": "The hot-path loop in one call: profile the workload, pick the top portable function (the outermost loop; batched where profile says so), bridge it into `rust/<function>-rs`, record generated cases plus the calls the workload makes, write TASK.md, hand the port to `agent` (claude, codex, or a command reading the prompt on stdin), then build, diff and gate, and switch the unit on with `enable` only when every case matches, gate passes and `bench` shows it is not slower as its callers call it. Without `agent` it stops at `waiting_for_port`: port src/port.rs as TASK.md says and call go again; finished steps are kept. Returns the stage (waiting_for_port, thin, mismatch, gate_failed, slower, on, passed), where `thin` means too few recorded cases to trust a port against and cases accepted through known-diffs.jsonl stop it at gate_failed;, the speedup, the pick, the steps and what to do next. TASK.md includes the repository's port rules (`rules`).",
+            "description": "The hot-path loop in one call: profile the workload, pick the top portable function (the outermost loop; batched where profile says so), bridge it into `rust/<function>-rs`, record generated cases plus the calls the workload makes, write TASK.md, hand the port to `agent` (claude, codex, or a command reading the prompt on stdin), then build, diff and gate, and switch the unit on with `enable` only when every case matches, gate passes and `bench` shows it is not slower as its callers call it. Without `agent` it stops at `waiting_for_port`: port src/port.rs as TASK.md says and call go again; finished steps are kept. Returns the stage (waiting_for_port, thin, mismatch, gate_failed, slower, on, passed): `thin` means too few recorded cases to trust a port against; cases accepted through known-diffs.jsonl stop it at `mismatch`; `slower` means it matches but `bench` times it slower than the original as its callers call it, so it stays off; `on` means everything passed and the unit is switched on; `passed` means everything passed, but the caller still has to switch the unit with the shadow module (`next` says how) because this language is switched that way rather than by `enable`. Also returns the speedup, the pick, the steps and what to do next. TASK.md includes the repository's port rules (`rules`).",
             "inputSchema": { "type": "object", "properties": {
                 "root": { "type": "string", "description": "Repository root." },
                 "command": { "type": "array", "items": { "type": "string" }, "description": "The workload, run in root: [\"python3\", \"app.py\"]." },
@@ -880,7 +1087,7 @@ fn tool_schemas() -> Value {
         },
         {
             "name": "shadow",
-            "description": "Generate a drop-in shadow (a TS or Python module, Go package, Ruby file, Java classes or C file) that runs the original and the Rust port side by side and reports mismatches; RUST_ANYTHING_MODE=old|shadow|new switches at runtime.",
+            "description": "Generate a drop-in shadow (a TS or Python module, Go package, Ruby file, Java classes or C file) that runs the original and the Rust port side by side and reports mismatches. TS, Python, Go and Ruby read RUST_ANYTHING_MODE=old|shadow|new at runtime; Java and Kotlin read the JVM property -Drust-anything.mode=old|shadow|new; a C shadow has no switch and always returns the original's result. RUST_ANYTHING_UNIT_<NAME>=original sends one unit to the original, in every shadow but C.",
             "inputSchema": { "type": "object", "properties": { "crate": crate_dir, "out": { "type": "string", "description": "Where to write the module; defaults per target: `<crate>/shadow/` (TS, Python, C), `<crate>/ruby/` (Ruby), `<crate>/go/shadow/` (Go), `<crate>/java/` (Java, Kotlin)." } }, "required": ["crate"] },
         },
         {
@@ -926,7 +1133,7 @@ fn tool_schemas() -> Value {
             "inputSchema": { "type": "object", "properties": {
                 "crate": crate_dir,
                 "node_args": { "type": "array", "items": { "type": "string" }, "description": "Extra arguments for node, e.g. [\"--import=tsx\"]." },
-                "accept_known_diffs": { "type": "integer", "description": "You have read the entries of known-diffs.jsonl (this many): cases they accept count as matches. Without it, entries added since the last passing gate, or more than a tenth of the cases, fail the gate." },
+                "accept_known_diffs": { "type": "integer", "description": "Number of entries added to known-diffs.jsonl since the last passing gate, or, when the entries accept more than a tenth of the cases, the number of cases they accept. Without it, those fail the gate." },
                 "accept_smaller_recording": { "type": "boolean", "description": "The recording has fewer cases than at the last passing gate, and that is meant." },
                 "accept_dropped": { "type": "integer", "description": "record could not record this many generated cases and you have looked at them." },
                 "held_out_cases": { "type": "integer", "minimum": 0, "description": "Fresh inputs per function (and as many perturbed recorded ones) the held-out check runs after behavior passes (default 50); 0 turns it off." },
@@ -952,7 +1159,7 @@ fn tool_schemas() -> Value {
                 "inputs": { "type": "string", "description": "JSONL of extra cases: {\"name\", \"args\": [...], \"stdin\", \"env\": {...}, \"files\": {path: text}, \"remove\": [paths]}; `remove` deletes paths from the `fresh` copy before the case runs." },
                 "normalize": { "type": "array", "items": { "type": "string" }, "description": "Normalizers: timestamps, uuids, key-order, or name=regex." },
                 "name": { "type": "string", "description": "Name the app is invoked by in its docs." },
-                "timeout": { "type": "integer", "description": "Seconds before a run is killed (default 30)." },
+                "timeout": { "type": "integer", "description": "Seconds before a run is killed. Saved with the cases and used by replay; a later record keeps the saved one (30 seconds unless it was changed)." },
                 "traps": { "type": "boolean", "description": "Add semantic-trap cases (default true)." },
                 "http": { "type": "boolean", "description": "The app is a server: `run` starts it (it takes its port from PORT or {port}); cases are requests from curl lines in its docs, `inputs` ({\"name\", \"method\", \"path\", \"headers\", \"body\" | \"body_base64\" | \"body_file\"}) and traps. Inputs may include flow settings (expect_status, capture, response_refs) to use response IDs in later path segments. Pass `false` to drop a saved server recording and record as a CLI again." },
                 "port": { "type": "integer", "description": "A port the server always listens on (implies http); 0 removes a saved fixed port." },
@@ -1041,7 +1248,7 @@ fn tool_schemas() -> Value {
         },
         {
             "name": "app_drift",
-            "description": "Check that the recording still describes the original and the port still matches: replays the original against rust/app-cases (cases it no longer matches changed upstream, listed in `changed`), lists examples in its docs that no case records (`new`), and replays the build (`failing`, each with a verdict: \"original changed, port still old\" or \"port regression\"). Writes rust/app-cases/drift-report.md and leaves replay-report.md as it was. For CLIs and servers; for units, `map` lists every port whose original changed (`changed_upstream`).",
+            "description": "Check that the recording still describes the original and the port still matches: replays the original against rust/app-cases (cases it no longer matches changed upstream, listed in `changed`; cases whose recording was edited, skipped or removed are listed apart in `recording`), lists examples in its docs that no case records (`new`), and replays the build (`failing`, each with a verdict: \"original changed, port still old\" or \"port regression\"). Writes rust/app-cases/drift-report.md and leaves replay-report.md as it was. For CLIs and servers; for units, `map` lists every port whose original changed (`changed_upstream`).",
             "inputSchema": { "type": "object", "properties": {
                 "repo": { "type": "string", "description": "Repository root." },
                 "build": { "type": "string", "description": "Build to check; defaults to rust/app, built with cargo, when it exists." },
@@ -1195,6 +1402,18 @@ fn opt_usize(args: &Value, key: &str) -> Result<Option<usize>> {
             usize::try_from(n).with_context(|| format!("`{key}` is too large"))?,
         )),
     }
+}
+
+fn positive_u64(args: &Value, key: &str) -> Result<Option<u64>> {
+    let value = opt_u64(args, key)?;
+    anyhow::ensure!(value != Some(0), "`{key}` must be at least 1, not 0");
+    Ok(value)
+}
+
+fn positive_usize(args: &Value, key: &str) -> Result<Option<usize>> {
+    let value = opt_usize(args, key)?;
+    anyhow::ensure!(value != Some(0), "`{key}` must be at least 1, not 0");
+    Ok(value)
 }
 
 fn opt_u16(args: &Value, key: &str) -> Result<Option<u16>> {
@@ -1509,22 +1728,25 @@ fn call(name: &str, args: &Value) -> Result<Value> {
                     .transpose()?,
             };
             let redact = opt_bool(args, "redact")?.unwrap_or(false);
-            let mut d = match profile_arg(args)? {
-                Profile::Host => {
-                    if !args["device"].is_null() || !args["jni_libs"].is_null() {
-                        anyhow::bail!("`device` and `jni_libs` need profile `android`");
-                    }
-                    harness::diff(&opts)?
-                }
-                Profile::Android => {
-                    let device = opt_string(args, "device")?;
-                    let jni_libs = opt_string(args, "jni_libs")?;
-                    harness::diff_android(
-                        &opts,
-                        device.as_deref(),
-                        jni_libs.as_deref().map(Path::new),
-                    )?
-                }
+            let profile = profile_arg(args)?;
+            // The profile's arguments before the folder is read: a value of the wrong type is an
+            // argument error whatever the folder holds.
+            let device = opt_string(args, "device")?;
+            let jni_libs = opt_string(args, "jni_libs")?;
+            if profile == Profile::Host && (device.is_some() || jni_libs.is_some()) {
+                anyhow::bail!("`device` and `jni_libs` need profile `android`");
+            }
+            // Before the harness, which would otherwise say "run record first" for a crate that is
+            // not there: the CLI's `diff` loads the manifest first for exactly this reason, and
+            // `bench`, `report` and `refresh` reach the same decision through their own load.
+            crate::bridge::Manifest::load(&crate_dir)?;
+            let mut d = match profile {
+                Profile::Host => harness::diff(&opts)?,
+                Profile::Android => harness::diff_android(
+                    &opts,
+                    device.as_deref(),
+                    jni_libs.as_deref().map(Path::new),
+                )?,
             };
             if redact {
                 crate::mismatch::redact_diff(&mut d);
@@ -1555,21 +1777,23 @@ fn call(name: &str, args: &Value) -> Result<Value> {
             value
         }
         "bench" => {
+            let min_ms = positive_u64(args, "min_ms")?.unwrap_or(200);
             let crate_dir = path("crate")?;
             let resolve_from = opt_path("resolve_from")?;
             let rows = harness::bench(&harness::BenchOptions {
                 crate_dir: &crate_dir,
-                min_ms: opt_u64(args, "min_ms")?.unwrap_or(200),
+                min_ms,
                 resolve_from: resolve_from.as_deref(),
                 node_args: &strings("node_args")?,
             })?;
             let lang = bridge::Manifest::load(&crate_dir)
                 .map(|m| m.language)
                 .unwrap_or_default();
-            let verdict = harness::verdict(&rows, lang);
+            let verdict = harness::verdict(&rows, lang, &crate_dir);
             serde_json::json!({ "rows": rows, "verdict": verdict })
         }
         "fuzz" => {
+            let cases = positive_usize(args, "cases")?.unwrap_or(200);
             let crate_dir = path("crate")?;
             let resolve_from = opt_path("resolve_from")?;
             let keep = keep_arg(args)?;
@@ -1586,7 +1810,7 @@ fn call(name: &str, args: &Value) -> Result<Value> {
             };
             serde_json::to_value(crate::fuzz::fuzz(&crate::fuzz::FuzzOptions {
                 crate_dir: &crate_dir,
-                cases: opt_usize(args, "cases")?.unwrap_or(200),
+                cases,
                 seed: opt_u64(args, "seed")?,
                 time,
                 keep,
@@ -1621,14 +1845,17 @@ fn call(name: &str, args: &Value) -> Result<Value> {
             })?)?
         }
         "go" => {
+            let rounds = positive_usize(args, "rounds")?;
+            let agent = opt_string(args, "agent")?;
+            if rounds.is_some() && agent.as_deref().is_none_or(|a| a.trim().is_empty()) {
+                anyhow::bail!("`rounds` needs `agent`");
+            }
             let command = strings("command")?;
             anyhow::ensure!(!command.is_empty(), "missing `command`");
             let lang = lang_arg(args)?;
             let root = path("root")?;
             let count = opt_usize(args, "count")?.unwrap_or(200);
-            let rounds = opt_usize(args, "rounds")?;
             let min_cases = opt_usize(args, "min_cases")?.unwrap_or(crate::go::DEFAULT_MIN_CASES);
-            let agent = opt_string(args, "agent")?;
             let function = opt_string(args, "function")?;
             serde_json::to_value(crate::go::go(&crate::go::Options {
                 root: &root,
@@ -1651,7 +1878,7 @@ fn call(name: &str, args: &Value) -> Result<Value> {
                 "`partial` cannot be combined with `only` or `force`"
             );
             let manifest = bridge::Manifest::load(&crate_dir)?;
-            crate::enable::supported(&manifest)?;
+            crate::enable::supported_in(&crate_dir, &manifest)?;
             let _lock = crate::fuzz::RecordingLock::take_recovered(&crate_dir)?;
             let manifest = bridge::Manifest::load(&crate_dir)?;
             // The recording and the cheat guard first, as `gate` reads them.
@@ -1712,12 +1939,13 @@ fn call(name: &str, args: &Value) -> Result<Value> {
             serde_json::to_value(off)?
         }
         "report" => {
+            let min_ms = positive_u64(args, "min_ms")?.unwrap_or(200);
             let crate_dir = std::path::absolute(path("crate")?)?;
             let out = opt_path("out")?.map(std::path::absolute).transpose()?;
             serde_json::to_value(crate::card::report(&crate::card::Options {
                 crate_dir: &crate_dir,
                 out: out.as_deref(),
-                min_ms: opt_u64(args, "min_ms")?.unwrap_or(200),
+                min_ms,
                 node_args: &strings("node_args")?,
                 resolve_from: opt_path("resolve_from")?.as_deref(),
             })?)?
@@ -2108,6 +2336,97 @@ mod tests {
     }
 
     #[test]
+    fn zero_numeric_tool_arguments_are_named_and_classified_as_invalid_arguments() {
+        let cases = [
+            (
+                "fuzz",
+                json!({ "crate": ".", "cases": 0 }),
+                "`cases` must be at least 1, not 0",
+            ),
+            (
+                "go",
+                json!({ "root": ".", "command": ["true"], "lang": "python", "rounds": 0, "agent": "agent" }),
+                "`rounds` must be at least 1, not 0",
+            ),
+            (
+                "bench",
+                json!({ "crate": ".", "min_ms": 0 }),
+                "`min_ms` must be at least 1, not 0",
+            ),
+            (
+                "report",
+                json!({ "crate": ".", "min_ms": 0 }),
+                "`min_ms` must be at least 1, not 0",
+            ),
+        ];
+
+        for (tool, arguments, expected) in cases {
+            let response = handle(&json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": { "name": tool, "arguments": arguments } }))
+            .unwrap();
+            let result = &response["result"]["structuredContent"];
+            assert_eq!(result["code"], "invalid_arguments", "{tool}: {result}");
+            assert_eq!(result["retryable"], false, "{tool}: {result}");
+            assert_eq!(result["message"], expected, "{tool}: {result}");
+            assert!(
+                !result["message"].as_str().unwrap().contains("--"),
+                "{tool}: {result}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_combination_the_server_refuses_is_classified_as_invalid_arguments() {
+        // Issue #1471: `partial` with `force`, and `device` without `profile`, are the caller's
+        // mistake, not a failure — a client that retries `failed` would loop on them.
+        for (tool, arguments) in [
+            (
+                "enable",
+                json!({ "crate": "rust/slug", "partial": true, "force": true }),
+            ),
+            ("record", json!({ "crate": "rust/slug", "device": true })),
+        ] {
+            let response = handle(&json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": { "name": tool, "arguments": arguments } }))
+            .unwrap();
+            let s = &response["result"]["structuredContent"];
+            assert_eq!(s["code"], "invalid_arguments", "{tool}: {s}");
+            assert_eq!(s["retryable"], false, "{tool}: {s}");
+        }
+    }
+
+    #[test]
+    fn go_rounds_without_an_agent_are_invalid_arguments() {
+        let response = handle(&json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": { "name": "go", "arguments": {
+                "root": ".", "command": ["true"], "lang": "python", "rounds": 1
+            } } }))
+        .unwrap();
+        let result = &response["result"]["structuredContent"];
+        assert_eq!(result["code"], "invalid_arguments", "{result}");
+        assert_eq!(result["retryable"], false, "{result}");
+        assert_eq!(result["message"], "`rounds` needs `agent`", "{result}");
+    }
+
+    #[test]
+    fn a_timeout_that_quotes_those_words_stays_a_timeout() {
+        // Review of #1516: the command a timeout quotes may hold `need profile`; the kind is the
+        // timeout, not an argument mistake.
+        let timed_out = failure(
+            "`cargo test -p rust/slug` is still running after 300s; it needs profile `android`",
+            &json!({ "crate": "rust/slug" }),
+        );
+        assert_eq!(timed_out["code"], "timed_out", "{timed_out}");
+        assert_eq!(timed_out["retryable"], true, "{timed_out}");
+        // A quoted value inside the arguments is not a timeout sentence.
+        let value = failure(
+            "`unit` must be a string, and \"still running after 5s\" is not one",
+            &json!({ "crate": "rust/slug" }),
+        );
+        assert_eq!(value["code"], "invalid_arguments", "{value}");
+    }
+
+    #[test]
     fn a_bad_enum_value_lang_or_timeout_is_classified_as_invalid_arguments() {
         let dir = std::env::temp_dir().join(format!("ra-mcp-codes-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -2276,7 +2595,7 @@ mod tests {
         )
         .unwrap_err()
         .to_string();
-        assert!(err0.contains("`--rounds` must be at least 1"), "{err0}");
+        assert!(err0.contains("`rounds` must be at least 1"), "{err0}");
 
         let err_no_agent = call(
             "go",
@@ -2285,7 +2604,7 @@ mod tests {
         .unwrap_err()
         .to_string();
         assert!(
-            err_no_agent.contains("rounds are agent turns"),
+            err_no_agent.contains("`rounds` needs `agent`"),
             "{err_no_agent}"
         );
     }
@@ -2519,6 +2838,187 @@ mod tests {
         );
         assert_eq!(init(json!({})), PROTOCOL_VERSION);
         assert_eq!(init(json!({ "protocolVersion": 42 })), PROTOCOL_VERSION);
+    }
+
+    fn stateless_meta() -> Value {
+        json!({
+            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientInfo": { "name": "test", "version": "0" },
+            "io.modelcontextprotocol/clientCapabilities": {},
+        })
+    }
+
+    #[test]
+    fn stateless_clients_list_and_call_tools_without_initialize() {
+        let input = [
+            json!({ "jsonrpc": "2.0", "id": 1, "method": "server/discover",
+                "params": { "_meta": stateless_meta() } }),
+            json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list",
+                "params": { "_meta": stateless_meta() } }),
+            json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call",
+                "params": { "name": "gate", "arguments": {}, "_meta": stateless_meta() } }),
+        ]
+        .iter()
+        .map(|m| format!("{m}\n"))
+        .collect::<String>();
+        let out = Shared::default();
+        serve_io(std::io::Cursor::new(input), out.clone()).unwrap();
+        let text = String::from_utf8(lock(&out.0).clone()).unwrap();
+        let messages: Vec<Value> = text
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        let result = |id: i64| {
+            messages
+                .iter()
+                .find(|m| m["id"] == id)
+                .unwrap_or_else(|| panic!("no answer to {id}: {text}"))["result"]
+                .clone()
+        };
+        let discover = result(1);
+        assert_eq!(
+            discover["supportedVersions"],
+            json!(["2026-07-28", "2025-06-18", "2025-03-26", "2024-11-05"])
+        );
+        assert_eq!(discover["capabilities"]["tools"], json!({}));
+        assert!(discover["instructions"].is_string(), "{discover}");
+        let list = result(2);
+        assert_eq!(
+            list["tools"].as_array().map(Vec::len),
+            Some(TOOL_META.len())
+        );
+        let call = result(3);
+        assert_eq!(call["isError"], true, "{call}");
+        assert_eq!(call["structuredContent"]["code"], "invalid_arguments");
+        for (id, cached) in [(1, true), (2, true), (3, false)] {
+            let r = result(id);
+            assert_eq!(r["resultType"], "complete", "{r}");
+            assert_eq!(
+                r["_meta"]["io.modelcontextprotocol/serverInfo"]["name"],
+                "rust-anything"
+            );
+            assert_eq!(r["ttlMs"].is_u64(), cached, "{r}");
+            assert_eq!(r["cacheScope"].is_string(), cached, "{r}");
+        }
+    }
+
+    #[test]
+    fn stateless_requests_with_a_bad_meta_are_refused_and_initialize_stays_legacy() {
+        let ask = |method: &str, meta: Value| {
+            handle(&json!({ "jsonrpc": "2.0", "id": 7, "method": method,
+                "params": { "uri": "skill://rust-anything/nope.md", "_meta": meta } }))
+            .unwrap()
+        };
+        let mut old = stateless_meta();
+        old["io.modelcontextprotocol/protocolVersion"] = json!("1900-01-01");
+        let refused = ask("tools/list", old);
+        assert_eq!(refused["error"]["code"], -32022, "{refused}");
+        assert_eq!(refused["error"]["data"]["requested"], "1900-01-01");
+        assert_eq!(refused["error"]["data"]["supported"][0], "2026-07-28");
+        let mut bare = stateless_meta();
+        bare.as_object_mut()
+            .unwrap()
+            .remove("io.modelcontextprotocol/clientCapabilities");
+        assert_eq!(ask("tools/list", bare)["error"]["code"], -32602);
+        assert_eq!(ask("server/discover", json!({}))["error"]["code"], -32602);
+        assert_eq!(
+            ask("resources/read", stateless_meta())["error"]["code"],
+            -32602
+        );
+        assert_eq!(ask("resources/read", json!({}))["error"]["code"], -32002);
+        let legacy = handle(&json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" })).unwrap();
+        assert!(legacy["result"].get("_meta").is_none(), "{legacy}");
+        let init = handle(&json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize",
+            "params": { "protocolVersion": "2026-07-28", "_meta": stateless_meta() } }))
+        .unwrap();
+        assert_eq!(init["result"]["protocolVersion"], PROTOCOL_VERSION);
+    }
+
+    #[test]
+    fn open_world_notes_name_what_runs() {
+        let list = tools();
+        for (name, expected) in [
+            ("bridge", "Runs rustfmt and gofmt on the generated code"),
+            ("build", "Runs cargo"),
+            ("diff", "Runs the built port against recorded cases"),
+            ("enable", "Runs cargo and the built module"),
+            ("refresh", "Runs rustfmt and gofmt on the generated code"),
+            ("shadow", "Runs gofmt for generated Go modules"),
+            (
+                "spec_check",
+                "Runs cargo and the built app against spec cases",
+            ),
+        ] {
+            let tool = list
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|t| t["name"] == name)
+                .unwrap();
+            assert_eq!(tool["annotations"]["openWorldNote"], expected, "{name}");
+        }
+        for tool in list.as_array().unwrap() {
+            if tool["annotations"]["openWorldHint"] == true
+                && !matches!(
+                    tool["name"].as_str().unwrap(),
+                    "bridge" | "build" | "diff" | "enable" | "refresh" | "shadow" | "spec_check"
+                )
+            {
+                assert_eq!(
+                    tool["annotations"]["openWorldNote"], "Runs the original's code or commands",
+                    "{}",
+                    tool["name"]
+                );
+            }
+        }
+    }
+
+    /// The three tools that start a program without `build`, `diff` or `shadow` in their name:
+    /// `bridge` and `refresh` format what they write (`format_rust` and `format_wrapper` in
+    /// `bridge.rs`, which is the `gofmt` the `shadow` note already declares), and `enable` builds
+    /// with cargo and loads the built module before it touches a source file (`harness::build` and
+    /// `enable::probe`). A client that approves non-destructive tools by itself reads the hint, so
+    /// the hint has to say it.
+    #[test]
+    fn the_tools_that_run_a_program_say_they_do() {
+        let list = tools();
+        let by_name = |n: &str| {
+            list.as_array()
+                .unwrap()
+                .iter()
+                .find(|t| t["name"] == n)
+                .unwrap()["annotations"]
+                .clone()
+        };
+        for name in ["bridge", "refresh"] {
+            assert_eq!(
+                by_name(name)["openWorldHint"],
+                true,
+                "{name} writes the crate through rustfmt and `gofmt -w`"
+            );
+            assert_eq!(
+                by_name(name)["openWorldNote"],
+                "Runs rustfmt and gofmt on the generated code",
+                "{name}"
+            );
+            assert_eq!(
+                by_name(name)["destructiveHint"],
+                false,
+                "{name} only writes the crate it just made"
+            );
+        }
+        assert_eq!(
+            by_name("enable")["openWorldHint"],
+            true,
+            "enable runs cargo and loads the built module"
+        );
+        assert_eq!(
+            by_name("enable")["openWorldNote"],
+            "Runs cargo and the built module",
+            "enable"
+        );
+        // The one that runs nothing keeps saying so.
+        assert_eq!(by_name("disable")["openWorldHint"], false, "disable");
     }
 
     #[test]
@@ -2830,8 +3330,31 @@ mod tests {
 
         let args = json!({ "crate": "rust/slug" });
         let cases = [
+            // Issue #1470: an agent reading `code` could not tell a missing folder from a crash.
+            ("no folder repo/nope", "not_found", false, None),
+            (
+                "13/22 recorded cases match; switch it on once they all do, or pass partial, only, or force",
+                "cases_mismatch",
+                false,
+                Some("rust-anything diff rust/slug"),
+            ),
+            // `enable` says the batch index differs in between, which is still a mismatch.
+            (
+                "13/22 recorded cases match (custom batch index differs); switch it on once they all do, or pass partial, only, or force",
+                "cases_mismatch",
+                false,
+                Some("rust-anything diff rust/slug"),
+            ),
             (
                 "no recorded cases to compare; run `rust-anything record` first",
+                "no_recording",
+                false,
+                Some("rust-anything record rust/slug"),
+            ),
+            // `bench`, `diff` and `enable --partial` name `cases.jsonl` instead of saying "no
+            // recorded cases", which is the same condition and the same next step.
+            (
+                "no cases.jsonl in rust/slug (run `rust-anything record` first)",
                 "no_recording",
                 false,
                 Some("rust-anything record rust/slug"),
@@ -2903,6 +3426,39 @@ mod tests {
         }
         assert!(failure("something else broke", &args)["next"].is_null());
 
+        // A call whose path is a repository builds the app in `rust/app`, which
+        // `rust-anything build` cannot build: the hint names the folder and the call instead.
+        let repo = json!({ "repo": "repo" });
+        let app = failure("cargo build in repo/rust/app failed:\nerror[E0308]", &repo);
+        assert_eq!(app["code"], "build_failed");
+        // The folder is spelled the way `cli_path` spells it, separators and quotes included, so
+        // the assertion holds on every platform (review of #1552).
+        let spelled = crate::app::cli_path(Path::new("repo").join("rust").join("app"));
+        assert_eq!(
+            app["next"],
+            format!("fix the compiler errors in the message; they are in {spelled}")
+        );
+        assert!(
+            !app["next"]
+                .as_str()
+                .unwrap()
+                .contains("rust-anything build")
+        );
+        // The folder is quoted with the repository it sits in, so a spaced path stays one word.
+        let spaced = failure(
+            "cargo build in /tmp/my app/rust/app failed:\nerror[E0308]",
+            &json!({ "repo": "/tmp/my app" }),
+        );
+        let spaced_dir = crate::app::cli_path(Path::new("/tmp/my app").join("rust").join("app"));
+        assert!(
+            spaced["next"].as_str().unwrap().contains(&spaced_dir),
+            "{spaced}"
+        );
+        assert!(
+            spaced_dir.contains("my app"),
+            "the folder stays one argument: {spaced_dir}"
+        );
+
         // The open registry: recognised by the texts `lift` writes (the read that fails, a
         // sentence of `lift_blockers`), not by copies; any other blocker stays `failed`.
         let unchecked = format!(
@@ -2944,6 +3500,126 @@ mod tests {
             failure("no recorded cases to compare", &json!({}))["next"],
             "rust-anything record <crate>"
         );
+    }
+
+    #[test]
+    fn a_crate_path_that_reads_like_a_hint_is_not_one() {
+        // Review of #1645: `Manifest::missing` puts the path in the message, so a path holding the
+        // hint would otherwise classify as a missing recording.
+        let odd = failure(
+            "no folder /tmp/run `rust-anything record` first (run `rust-anything bridge` first)",
+            &json!({ "crate": "rust/slug" }),
+        );
+        assert_ne!(odd["code"], "no_recording", "{odd}");
+        let plain = failure(
+            "no cases.jsonl in rust/slug (run `rust-anything record` first)",
+            &json!({ "crate": "rust/slug" }),
+        );
+        assert_eq!(plain["code"], "no_recording", "{plain}");
+    }
+
+    #[test]
+    fn a_manifest_that_cannot_be_read_is_not_reported_as_unbridged() {
+        // Review of #1561: `Manifest::load` adds the bridge hint to read errors too, and those are
+        // not a missing manifest.
+        let unreadable = failure(
+            "reading rust/slug/rust-anything.json (run `rust-anything bridge` first)",
+            &json!({ "crate": "rust/slug" }),
+        );
+        assert_ne!(unreadable["code"], "not_bridged", "{unreadable}");
+    }
+
+    #[test]
+    fn a_crate_that_was_never_bridged_is_not_bridged_here_too() {
+        // `error_code` in main.rs names these two sentences `not_bridged`, before it looks at
+        // `not_found`; `bench`, `report` and `refresh` reach them through MCP as well, so an agent
+        // that reads `code` and `next` is told the same thing by both front ends.
+        let dir = std::env::temp_dir().join(format!("ra-mcp-unbridged-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let call = |tool: &str, path: &Path| {
+            handle(&json!({
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": { "name": tool, "arguments": { "crate": path } },
+            }))
+            .unwrap()["result"]["structuredContent"]
+                .clone()
+        };
+
+        let missing = dir.join("not-bridged");
+        let gone = call("bench", &missing);
+        assert_eq!(
+            gone["message"],
+            format!(
+                "no folder {} (run `rust-anything bridge` first)",
+                missing.display()
+            )
+        );
+        assert_eq!(gone["code"], "not_bridged", "{gone}");
+        assert_eq!(gone["retryable"], false, "{gone}");
+        assert_eq!(gone["next"], "rust-anything bridge <root> <unit>", "{gone}");
+
+        // A folder that is there but holds no manifest takes the same decision, not `failed`.
+        let empty = call("report", &dir);
+        assert_eq!(
+            empty["message"],
+            format!(
+                "no {} in {} (run `rust-anything bridge` first)",
+                bridge::MANIFEST,
+                dir.display()
+            )
+        );
+        assert_eq!(empty["code"], "not_bridged", "{empty}");
+        assert_eq!(empty["retryable"], false, "{empty}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_crate_with_nothing_recorded_is_told_to_record_through_mcp_too() {
+        // `error_code` in main.rs names "no cases.jsonl in <crate> (run `rust-anything record`
+        // first)" `not_recorded`, and the MCP classifier knew only the "no recorded cases" wording
+        // of the same condition, so `diff` answered `failed` with no next step. A crate the bridge
+        // never made keeps saying `not_bridged`: `diff` loads the manifest first, as the CLI does.
+        let dir = std::env::temp_dir().join(format!("ra-mcp-unrecorded-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let manifest = r#"{"schema": "rust-anything/bridge@1", "root": ".", "unit": "src/x.ts", "kind": "napi", "crate_name": "x-rs", "exports": []}"#;
+        std::fs::write(dir.join(bridge::MANIFEST), manifest).unwrap();
+        let call = |tool: &str, path: &Path| {
+            handle(&json!({
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": { "name": tool, "arguments": { "crate": path } },
+            }))
+            .unwrap()["result"]["structuredContent"]
+                .clone()
+        };
+
+        let unrecorded = call("diff", &dir);
+        assert_eq!(
+            unrecorded["message"],
+            format!(
+                "no cases.jsonl in {} (run `rust-anything record` first)",
+                dir.display()
+            )
+        );
+        assert_eq!(unrecorded["code"], "no_recording", "{unrecorded}");
+        assert_eq!(unrecorded["retryable"], false, "{unrecorded}");
+        let next = unrecorded["next"].as_str().unwrap_or_default();
+        assert!(next.starts_with("rust-anything record "), "{unrecorded}");
+        assert!(next.contains(&dir.display().to_string()), "{unrecorded}");
+
+        let missing = dir.join("not-bridged");
+        let gone = call("diff", &missing);
+        assert_eq!(
+            gone["message"],
+            format!(
+                "no folder {} (run `rust-anything bridge` first)",
+                missing.display()
+            )
+        );
+        assert_eq!(gone["code"], "not_bridged", "{gone}");
+        assert_eq!(gone["next"], "rust-anything bridge <root> <unit>", "{gone}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

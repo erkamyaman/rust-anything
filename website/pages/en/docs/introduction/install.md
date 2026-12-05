@@ -1,6 +1,6 @@
 ---
 title: Install
-description: Install rust-anything from crates.io, npm or a release binary, and the runtimes each language needs.
+description: Install rust-anything from crates.io, npm, Homebrew, Scoop, a .deb, Nix or a release binary, and the runtimes each language needs.
 ---
 
 # Install
@@ -25,8 +25,13 @@ npm installs the same binary, for JavaScript projects.
 Prebuilt binaries for macOS, Linux and Windows are attached to each [GitHub release](https://github.com/erkamyaman/rust-anything/releases). In Claude Code you can also install it as a plugin (the MCP server and the skill; the CLI must be on your `PATH`):
 
 ```text
-/plugin install rust-anything --marketplace erkamyaman/rust-anything
+/plugin marketplace add erkamyaman/rust-anything
+/plugin install rust-anything@rust-anything
 ```
+
+## Package managers
+
+<!-- include: docs/install.md#package-managers -->
 
 ## From source
 

@@ -103,6 +103,34 @@ fn contributing_lists_every_integration_test_suite() {
 }
 
 #[test]
+fn contributing_setup_table_lists_every_language() {
+    let guide = include_str!("../CONTRIBUTING.md");
+    let (_, after_heading) = guide
+        .split_once("## Set up")
+        .expect("CONTRIBUTING.md has a Set up section");
+    let (_, table_start) = after_heading
+        .split_once("| For | Install |")
+        .expect("Set up section has a For | Install table");
+    let rows: Vec<&str> = table_start
+        .lines()
+        .skip(1)
+        .take_while(|line| line.starts_with('|'))
+        .collect();
+    let mut missing = Vec::new();
+    for lang in rust_anything::lang::Lang::ALL {
+        let prefix = format!("| {} |", lang.name());
+        if !rows.iter().any(|row| row.starts_with(&prefix)) {
+            missing.push(lang.name());
+        }
+    }
+    assert!(
+        missing.is_empty(),
+        "Add these languages to the Set up table in CONTRIBUTING.md: {}",
+        missing.join(", ")
+    );
+}
+
+#[test]
 fn skill_front_matter_names_the_folder_and_describes_when_to_use_it() {
     let text = std::fs::read_to_string(skill_dir().join("SKILL.md")).unwrap();
     let rest = text.strip_prefix("---\n").expect("front matter");
@@ -160,6 +188,74 @@ fn every_command_the_skill_names_exists() {
         missing.is_empty(),
         "the skill names commands the CLI lacks: {missing:?}"
     );
+}
+
+#[test]
+fn english_website_language_overview_matches_the_status_table() {
+    let overview = include_str!("../website/pages/en/docs/languages/overview.md");
+    let status = include_str!("../docs/STATUS.md");
+    let (front, body) = overview.split_once("\n---\n").unwrap();
+    let intro = body
+        .lines()
+        .find(|line| !line.is_empty() && !line.starts_with('#'))
+        .unwrap();
+    let mut gaps = Vec::new();
+
+    for language in rust_anything::lang::Lang::ALL {
+        let name = language.name();
+        if !front.contains(name) || !intro.contains(name) {
+            gaps.push(format!(
+                "{name} is missing from the introduction or metadata"
+            ));
+        }
+        let source_label = format!("| {name} |");
+        let expected = status
+            .lines()
+            .find(|line| line.starts_with(&source_label))
+            .and_then(|line| line.split('|').nth(2))
+            .map(str::trim)
+            .unwrap();
+        let website_link = format!("| [{name}](");
+        let shown = body
+            .lines()
+            .find(|line| line.starts_with(&source_label) || line.starts_with(&website_link))
+            .and_then(|line| line.split('|').nth(2))
+            .map(str::trim);
+        if shown != Some(expected) {
+            gaps.push(format!("{name} should be listed as {expected}"));
+        }
+    }
+
+    assert!(gaps.is_empty(), "{}", gaps.join("\n"));
+}
+
+#[test]
+fn english_website_php_and_csharp_pages_describe_unit_bridges() {
+    for (language, page) in [
+        (
+            "PHP",
+            include_str!("../website/pages/en/docs/languages/php.md"),
+        ),
+        (
+            "C#",
+            include_str!("../website/pages/en/docs/languages/csharp.md"),
+        ),
+    ] {
+        assert!(
+            page.lines()
+                .any(|line| line == format!("title: {language}")),
+            "{language} has an outdated title"
+        );
+        assert!(page.lines().any(|line| line == format!("# {language}")));
+        let today = page
+            .lines()
+            .find(|line| line.starts_with("| Today |"))
+            .unwrap();
+        assert!(
+            today.contains("Unit bridges") && today.contains("whole apps"),
+            "{language} omits a supported workflow: {today}"
+        );
+    }
 }
 
 #[test]
@@ -231,6 +327,25 @@ fn the_skill_names_every_tool_the_mcp_server_lists() {
 }
 
 #[test]
+fn the_agents_page_names_every_tool_the_mcp_server_lists() {
+    let page = std::fs::read_to_string(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("website/pages/en/docs/introduction/agents.md"),
+    )
+    .unwrap();
+    let names = mcp_tool_names();
+    assert!(names.len() > 20, "tools/list gave {names:?}");
+    let missing: Vec<&String> = names
+        .iter()
+        .filter(|n| !page.contains(&format!("`{n}`")))
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "website/pages/en/docs/introduction/agents.md does not name these MCP tools: {missing:?}"
+    );
+}
+
+#[test]
 fn the_languages_shadow_refuses_are_named_where_the_docs_tell_you_to_run_it() {
     let dir = std::env::temp_dir().join(format!("ra-shadow-refusals-{}", std::process::id()));
     let skill = std::fs::read_to_string(skill_dir().join("SKILL.md")).unwrap();
@@ -247,6 +362,10 @@ fn the_languages_shadow_refuses_are_named_where_the_docs_tell_you_to_run_it() {
         .lines()
         .find(|l| l.starts_with("| 4. Shadow |"))
         .expect("how-it-works.md has a Shadow row");
+    let page = std::fs::read_to_string(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("website/pages/en/docs/concepts/shadow.md"),
+    )
+    .unwrap();
     for (language, name) in [
         ("php", "PHP"),
         ("csharp", "C#"),
@@ -274,6 +393,10 @@ fn the_languages_shadow_refuses_are_named_where_the_docs_tell_you_to_run_it() {
             row.contains(name),
             "the Shadow row does not name {name}: {row}"
         );
+        assert!(
+            page.contains(name),
+            "website/pages/en/docs/concepts/shadow.md does not name {name}"
+        );
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -293,6 +416,19 @@ fn the_skill_names_every_language_profile_refuses() {
         .split_whitespace()
         .map(|w| w.trim_matches(|c| ",.;:()`".contains(c)))
         .collect();
+    let page = std::fs::read_to_string(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("website/pages/en/docs/concepts/analyze.md"),
+    )
+    .unwrap();
+    let section = page
+        .split("`profile` runs a real workload")
+        .nth(1)
+        .and_then(|rest| rest.split("\n\n").next())
+        .expect("analyze.md describes what profile runs");
+    let page_words: Vec<&str> = section
+        .split_whitespace()
+        .map(|w| w.trim_matches(|c| ",.;:()`".contains(c)))
+        .collect();
     for lang in [
         Lang::C,
         Lang::Kotlin,
@@ -306,7 +442,7 @@ fn the_skill_names_every_language_profile_refuses() {
             .expect_err(&format!("{} should be refused", lang.name()))
             .to_string();
         assert!(
-            err.contains("workloads"),
+            err.contains("does not run"),
             "{}: not the language refusal: {err}",
             lang.name()
         );
@@ -315,8 +451,33 @@ fn the_skill_names_every_language_profile_refuses() {
             "the skill's profile paragraph does not name {}: {paragraph}",
             lang.name()
         );
+        assert!(
+            page_words.contains(&lang.name()),
+            "the profile paragraph of website/pages/en/docs/concepts/analyze.md does not name {}: {section}",
+            lang.name()
+        );
     }
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_go_docs_describe_switching_and_report_location() {
+    let page = std::fs::read_to_string(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("website/pages/en/docs/concepts/go.md"),
+    )
+    .unwrap();
+    let row = page
+        .lines()
+        .find(|line| line.starts_with("| Switch on |"))
+        .expect("go.md has a Switch on row");
+    assert!(
+        row.contains("shadow"),
+        "the Switch on row must name shadow for Go, Java and Ruby: {row}"
+    );
+    assert!(
+        page.contains("rust/dedupe-rs/report/REPORT.md"),
+        "the report comment must name the path inside the crate"
+    );
 }
 
 #[test]

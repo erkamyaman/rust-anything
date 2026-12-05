@@ -37,11 +37,18 @@ pub(super) struct FileFacts {
     pub unresolved: Vec<(u32, String)>,
     /// Relative re-exports without a rename: the registry checks that the target is inventoried.
     pub relative_reexports: Vec<(u32, String)>,
+    pub python_classes: Vec<PythonClass>,
     /// What the file hides from every family without naming it: nesting that is too deep, a
     /// relative import whose specifier is not a literal: (line, reason).
     pub unreadable: Vec<(u32, String)>,
     /// The error-raising sites of the whole file; empty for languages without AST reading.
     pub raises: Vec<Raise>,
+}
+
+#[derive(Debug)]
+pub(super) enum PythonClass {
+    Definition { name: String, line: u32 },
+    Reexport { name: String, module: String },
 }
 
 /// Depth beyond which a tree is no longer read: the node becomes an unenumerated site.
@@ -61,11 +68,16 @@ pub(super) fn on_stack_for<T: Send>(source: &str, work: &(dyn Fn() -> T + Sync))
     on_stack_of(source.len(), work)
 }
 
+/// The stack for work that reads files of which the biggest is `bytes` long.
+pub(crate) fn stack_for(bytes: usize) -> usize {
+    bytes
+        .saturating_mul(STACK_PER_SOURCE_BYTE)
+        .clamp(MIN_STACK, MAX_STACK)
+}
+
 /// Like `on_stack_for`, for work that reads files of which the biggest is `bytes` long.
 pub(super) fn on_stack_of<T: Send>(bytes: usize, work: &(dyn Fn() -> T + Sync)) -> T {
-    let stack = bytes
-        .saturating_mul(STACK_PER_SOURCE_BYTE)
-        .clamp(MIN_STACK, MAX_STACK);
+    let stack = stack_for(bytes);
     std::thread::scope(|scope| {
         match std::thread::Builder::new()
             .stack_size(stack)

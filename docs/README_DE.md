@@ -11,7 +11,7 @@
 <a href="https://www.npmjs.com/package/rust-anything"><img src="https://img.shields.io/npm/v/rust-anything?style=flat&colorA=111111&colorB=b34a1a&label=npm" alt="npm version"></a>
 <a href="https://github.com/erkamyaman/rust-anything/stargazers"><img src="https://img.shields.io/github/stars/erkamyaman/rust-anything?style=flat&colorA=111111&colorB=b34a1a&label=stars" alt="GitHub stars"></a>
 <a href="https://discord.gg/FXhUEA8eBR"><img src="https://img.shields.io/badge/discord-join-111111?style=flat&colorA=111111&colorB=b34a1a" alt="Discord"></a>
-<a href="https://github.com/erkamyaman/rust-anything#license"><img src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-111111?style=flat&colorA=111111&colorB=b34a1a" alt="MIT or Apache-2.0 license"></a><br>
+<a href="https://github.com/erkamyaman/rust-anything#license"><img src="https://img.shields.io/badge/license-MIT-111111?style=flat&colorA=111111&colorB=b34a1a" alt="MIT license"></a><br>
 <a href="https://rustanything.ai/"><img src="https://img.shields.io/endpoint?url=https%3A%2F%2Frustanything.ai%2Fbadge-downloads.json&style=flat" alt="Total downloads, crates.io and npm"></a>
 <a href="https://crates.io/crates/rust-anything"><img src="https://img.shields.io/crates/d/rust-anything?style=flat&colorA=111111&colorB=b34a1a&label=crates.io%20downloads" alt="crates.io downloads"></a>
 <a href="https://www.npmjs.com/package/rust-anything"><img src="https://img.shields.io/npm/d18m/rust-anything?style=flat&colorA=111111&colorB=b34a1a&label=npm%20downloads" alt="npm downloads"></a>
@@ -20,6 +20,8 @@
 <p align="center">
 Schreibe deine App in Rust neu und beweise, dass sie sich weiterhin genauso verhält.
 </p>
+
+<p align="center">🚀 <b>Rust Anything ist heute auf Product Hunt.</b> Wenn es dir eine Neuschreibung erspart hat, <a href="https://www.producthunt.com/products/rust-anything?launch=rust-anything">sag dort Hallo</a>.</p>
 
 <p align="center">
 <a href="https://trendshift.io/repositories/363468" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/363468/daily?language=Rust" alt="erkamyaman/rust-anything: #1 Rust repository of the day on Trendshift" width="250" height="55"/></a>
@@ -92,6 +94,16 @@ Oder installiere es selbst:
 cargo install rust-anything   # oder: npm install -g rust-anything
 rust-anything setup           # fügt es zu Claude Code, Codex, Cursor, Gemini CLI und OpenCode hinzu
 rust-anything doctor          # prüft die Laufzeitumgebungen, die dein Original braucht, mit der Lösung für jede
+```
+
+Oder mit einem Paketmanager (das `.deb` hängt an jedem [Release](https://github.com/erkamyaman/rust-anything/releases/latest); mehr unter [Installation](install.md#package-managers)):
+
+```sh
+brew install erkamyaman/tap/rust-anything                              # macOS, Linux
+scoop bucket add erkamyaman https://github.com/erkamyaman/scoop-bucket  # Windows
+scoop install erkamyaman/rust-anything
+sudo apt install ./rust-anything_*_amd64.deb                           # Debian, Ubuntu
+nix run github:erkamyaman/rust-anything                                # Nix
 ```
 
 > [!WARNING]
@@ -179,13 +191,7 @@ rust-anything doctor          # prüft die Laufzeitumgebungen, die dein Original
 | `rust-anything log <repo>` | Jedes Ein- oder Ausschalten, jedes wire-, lift- und gate-Ergebnis, aus `rust/audit.jsonl` |
 | `rust-anything setup` / `doctor` / `mcp` | Installation für Agenten, Laufzeiten prüfen, MCP-Server |
 
-## Rust lernen
-
-Neu bei Rust oder kommst du aus einer anderen Sprache? [**Rust für alle**](../book/de/README.md) ist ein kostenloses Buch für Einsteiger. Jedes Codebeispiel darin wurde kompiliert und ausgeführt, und es ist so geschrieben, dass man es direkt hier auf GitHub lesen kann. Es gibt es auf Englisch und in 14 weiteren Sprachen. Die Übersetzungen sind Entwürfe, die Muttersprachler gern korrigieren dürfen ([wie](../book/REVIEWING.md)).
-
-PDF: [English](../book/en/rust-for-everyone-en.pdf) · [简体中文](../book/zh/rust-for-everyone-zh.pdf) · [Español](../book/es/rust-for-everyone-es.pdf) · [Türkçe](../book/tr/rust-for-everyone-tr.pdf) · [Русский](../book/ru/rust-for-everyone-ru.pdf) · [Українська](../book/uk/rust-for-everyone-uk.pdf) · [Deutsch](../book/de/rust-for-everyone-de.pdf) · [Français](../book/fr/rust-for-everyone-fr.pdf) · [日本語](../book/ja/rust-for-everyone-ja.pdf) · [한국어](../book/ko/rust-for-everyone-ko.pdf) · [Português](../book/pt/rust-for-everyone-pt.pdf) · [العربية](../book/ar/rust-for-everyone-ar.pdf) · [Tiếng Việt](../book/vi/rust-for-everyone-vi.pdf) · [हिन्दी](../book/hi/rust-for-everyone-hi.pdf) · [Bahasa Indonesia](../book/id/rust-for-everyone-id.pdf) · [alle 15 Sprachen](https://rustanything.ai/docs/learn/rust-for-everyone)
-
 ## Lizenz
 
-[MIT](../LICENSE-MIT) / [Apache-2.0](../LICENSE-APACHE) © [Erkam Yaman](https://github.com/erkamyaman). Portierungen und generierter Code in
+[MIT](../LICENSE-MIT) © [Erkam Yaman](https://github.com/erkamyaman). Portierungen und generierter Code in
 deinem Repository gehören dir.

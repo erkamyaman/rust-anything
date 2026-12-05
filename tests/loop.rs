@@ -75,6 +75,220 @@ fn refresh_keeps_the_original_name_for_raw_rust_identifiers() {
 }
 
 #[test]
+fn napi_bindings_of_raw_rust_identifiers_get_plain_names() {
+    let root = common::Scratch::new(std::env::temp_dir().join(format!(
+        "rust-anything-napi-raw-identifiers-{}",
+        std::process::id()
+    )));
+    std::fs::write(
+        root.join("geo.ts"),
+        "export function move(x: number, dx: number): number {\n  return x + dx\n}\n\n\
+         export function loop(xs: number[]): void {\n  xs.push(xs.length)\n}\n\n\
+         export class Pattern {\n  private s: string\n  constructor(s: string) { this.s = s }\n  \
+         match(text: string): boolean { return text.includes(this.s) }\n}\n",
+    )
+    .unwrap();
+    let dir = root.join("rust/geo-rs");
+    bridge::bridge(&bridge::Options {
+        root: &root,
+        unit: "geo.ts",
+        kind: Some(Kind::Napi),
+        out: Some(dir.clone()),
+        name: None,
+        force: false,
+        keep: Vec::new(),
+        lang: None,
+        batch: Vec::new(),
+        as_json: Vec::new(),
+        allocator: Default::default(),
+    })
+    .unwrap();
+
+    // napi-derive builds helper identifiers from the binding's name, and `r#move_c_callback` is not one.
+    let bindings = std::fs::read_to_string(dir.join("src/lib.rs")).unwrap();
+    let mut lines = bindings.lines();
+    while let Some(line) = lines.next() {
+        if line.trim_start().starts_with("#[napi") {
+            let next = lines.next().unwrap_or_default();
+            assert!(!next.contains("fn r#"), "{bindings}");
+        }
+    }
+    assert!(bindings.contains(r#"js_name = "move""#), "{bindings}");
+    assert!(bindings.contains(r#"js_name = "match""#), "{bindings}");
+    assert!(bindings.contains(r#"js_name = "loop""#), "{bindings}");
+    assert!(bindings.contains("port::r#move("), "{bindings}");
+    assert!(bindings.contains(".r#match("), "{bindings}");
+}
+
+/// A crate for one source file, bridged in a scratch repository named `name`.
+fn bridged_file(name: &str, file: &str, source: &str) -> (common::Scratch, PathBuf) {
+    let root = common::Scratch::new(
+        std::env::temp_dir().join(format!("rust-anything-{name}-{}", std::process::id())),
+    );
+    std::fs::write(root.join(file), source).unwrap();
+    let dir = root.join("rust/mathx-rs");
+    bridge::bridge(&bridge::Options {
+        root: &root,
+        unit: file,
+        kind: None,
+        out: Some(dir.clone()),
+        name: None,
+        force: false,
+        keep: Vec::new(),
+        lang: None,
+        batch: Vec::new(),
+        as_json: Vec::new(),
+        allocator: Default::default(),
+    })
+    .unwrap();
+    (root, dir)
+}
+
+/// Adds a `pub fn` that matches no export of the original to the crate's `port.rs`.
+fn add_helper(dir: &Path) {
+    let port = dir.join("src/port.rs");
+    let source = std::fs::read_to_string(&port).unwrap();
+    std::fs::write(
+        &port,
+        source + "\npub fn helper_extra(x: i64) -> Result<i64, String> {\n    Ok(x)\n}\n",
+    )
+    .unwrap();
+}
+
+/// The MCP `refresh` tool's result for a crate.
+fn refresh_tool(dir: &Path) -> serde_json::Value {
+    let response = rust_anything::mcp::handle(&serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": { "name": "refresh", "arguments": { "crate": dir } },
+    }))
+    .unwrap();
+    assert_ne!(response["result"]["isError"], true, "{response}");
+    response["result"]["structuredContent"].clone()
+}
+
+#[test]
+fn refresh_keeps_the_rust_name_of_a_python_function_that_is_not_an_export_and_says_so() {
+    let (_root, dir) = bridged_file(
+        "not-an-export-py",
+        "mathx.py",
+        "def scale(x: float, k: float) -> float:\n    return x * k\n",
+    );
+    add_helper(&dir);
+
+    let out = common::cli().arg("refresh").arg(&dir).output().unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{out:?}");
+    assert!(stdout.contains(" for scale, helper_extra\n"), "{stdout}");
+    assert!(
+        stdout.contains(
+            "`helper_extra` is not an export of `mathx.py` and is now part of the bridged API; \
+             make it private (`fn`) if it is a helper\n"
+        ),
+        "{stdout}"
+    );
+    let init = std::fs::read_to_string(dir.join("python/mathx_rs/__init__.py")).unwrap();
+    assert!(
+        init.contains("helper_extra = _native.helper_extra\n"),
+        "{init}"
+    );
+    assert!(!init.contains("helperExtra"), "{init}");
+    let refreshed = refresh_tool(&dir);
+    assert_eq!(
+        refreshed["not_exports"],
+        serde_json::json!(["helper_extra"]),
+        "{refreshed}"
+    );
+}
+
+#[test]
+fn refresh_keeps_the_doc_name_of_a_python_function_that_is_not_an_export() {
+    let (_root, dir) = bridged_file(
+        "doc-named-py",
+        "mathx.py",
+        "def scale(x: float, k: float) -> float:\n    return x * k\n",
+    );
+    let port = dir.join("src/port.rs");
+    let source = std::fs::read_to_string(&port).unwrap();
+    std::fs::write(
+        &port,
+        source
+            + "\n/// Port of `rescale`\npub fn rescale_it(x: i64) -> Result<i64, String> {\n    Ok(x)\n}\n\
+               \n/// Port of `widenIt`\npub fn widen_it(x: i64) -> Result<i64, String> {\n    Ok(x)\n}\n",
+    )
+    .unwrap();
+    let refreshed = refresh_tool(&dir);
+    assert_eq!(
+        refreshed["functions"],
+        serde_json::json!(["scale", "rescale", "widenIt"])
+    );
+    assert_eq!(
+        refreshed["not_exports"],
+        serde_json::json!(["rescale_it", "widen_it"])
+    );
+}
+
+#[test]
+fn refresh_does_not_let_a_python_helper_replace_a_name_the_loader_uses() {
+    let (_root, dir) = bridged_file(
+        "underscore-py",
+        "mathx.py",
+        "def scale(x: float, k: float) -> float:\n    return x * k\n",
+    );
+    let port = dir.join("src/port.rs");
+    let source = std::fs::read_to_string(&port).unwrap();
+    std::fs::write(
+        &port,
+        source
+            + "\npub fn _native(x: i64) -> Result<i64, String> {\n    Ok(x)\n}\n\
+               \npub fn helper_extra(x: i64) -> Result<i64, String> {\n    Ok(x)\n}\n",
+    )
+    .unwrap();
+    assert_eq!(
+        refresh_tool(&dir)["functions"],
+        serde_json::json!(["scale", "Native", "helper_extra"])
+    );
+}
+
+#[test]
+fn refresh_names_a_function_that_is_not_an_export_in_snake_case_for_ruby_and_camel_case_for_ts() {
+    let (_root, dir) = bridged_file(
+        "not-an-export-rb",
+        "mathx.rb",
+        "module Mathx\n  # @param x [Integer]\n  # @return [Integer]\n  def self.scale(x)\n    x * 2\n  end\nend\n",
+    );
+    add_helper(&dir);
+    let refreshed = refresh_tool(&dir);
+    assert_eq!(
+        refreshed["functions"],
+        serde_json::json!(["scale", "helper_extra"])
+    );
+    assert_eq!(
+        refreshed["not_exports"],
+        serde_json::json!(["helper_extra"])
+    );
+    let lib = std::fs::read_to_string(dir.join("src/lib.rs")).unwrap();
+    assert!(
+        lib.contains(r#"define_module_function("helper_extra", "#),
+        "{lib}"
+    );
+
+    let dir = bridged("not-an-export-ts");
+    add_helper(&dir);
+    let refreshed = refresh_tool(&dir);
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(
+        refreshed["functions"],
+        serde_json::json!(["rangeOf", "words", "count", "helperExtra"])
+    );
+    assert_eq!(
+        refreshed["not_exports"],
+        serde_json::json!(["helper_extra"])
+    );
+}
+
+#[test]
 fn bridge_writes_a_crate_and_never_overwrites_it() {
     let dir = bridged("bridge");
     let manifest = Manifest::load(&dir).unwrap();
@@ -777,7 +991,7 @@ fn benchmark_marks_functions_whose_cases_do_not_match() {
     let rows = result.unwrap();
     let failing: Vec<(&str, bool)> = rows.iter().map(|r| (r.name.as_str(), r.failing)).collect();
     assert_eq!(failing, [("double", false), ("triple", true)], "{rows:?}");
-    let verdict = harness::verdict(&rows, rust_anything::lang::Lang::Ts);
+    let verdict = harness::verdict(&rows, rust_anything::lang::Lang::Ts, &dir);
     assert_eq!(verdict.left_out, ["triple"]);
     assert!(
         (verdict.speedup - rows[0].speedup).abs() < 1e-9,
@@ -1100,7 +1314,7 @@ fn error_checks(dir: &Path, fails: &str) -> Vec<rust_anything::gate::Check> {
     assert_eq!(errors.name, "error cases");
     assert!(errors.passed, "{errors:?}");
     assert!(
-        errors.detail.starts_with("the 1 function that fails")
+        errors.detail.starts_with("the 1 function that raises")
             || errors.detail.starts_with("each of the"),
         "{fails} fails in the original: {errors:?}"
     );
@@ -4075,11 +4289,25 @@ fn csharp_static_methods_bridge_record_and_diff() {
     ] {
         assert!(wrapper.contains(expected), "{expected}\n{wrapper}");
     }
+    let header = wrapper.lines().take(4).collect::<Vec<_>>().join("\n");
+    assert!(header.contains("Acme.Geo.Rust"), "{header}");
+    assert!(
+        header.contains("using Geometry = Acme.Geo.Rust.Geometry;"),
+        "{header}"
+    );
+    assert!(!wrapper.contains("<namespace>"), "{wrapper}");
+    assert!(!wrapper.contains("Acme.Text.Rust"), "{wrapper}");
+    let readme = std::fs::read_to_string(dir.join("README.md")).unwrap();
+    assert!(readme.contains("Acme.Geo.Rust"), "{readme}");
+    assert!(!readme.contains("<namespace>"), "{readme}");
+    assert!(!readme.contains("Acme.Text.Rust"), "{readme}");
     let refused = shadow::shadow(&dir, None).unwrap_err().to_string();
     assert!(
         refused.contains("C# binds calls when it compiles"),
         "{refused}"
     );
+    assert!(refused.contains("Acme.Geo.Rust"), "{refused}");
+    assert!(!refused.contains("<namespace>"), "{refused}");
     if !common::have("dotnet") {
         return;
     }

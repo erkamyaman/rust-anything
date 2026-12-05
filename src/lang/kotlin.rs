@@ -163,6 +163,17 @@ fn join(dir: &str, rest: &str) -> String {
 
 // ---- risks and imports -----------------------------------------------------------------------
 
+/// Imports of the hash collections, matched whole: `LinkedHashMap` keeps insertion order.
+const HASH_IMPORTS: [&str; 4] = [
+    "java.util.HashMap",
+    "java.util.HashSet",
+    "kotlin.collections.HashMap",
+    "kotlin.collections.HashSet",
+];
+
+/// Calls that build a collection iterated in hash order.
+const HASH_BUILDERS: [&str; 4] = ["HashMap", "HashSet", "hashMapOf", "hashSetOf"];
+
 pub fn scan(source: &str) -> FileFacts {
     let mut facts = FileFacts {
         loc: syntax::loc(source, crate::lang::Lang::Kotlin),
@@ -194,7 +205,13 @@ pub fn scan(source: &str) -> FileFacts {
                 s if s.starts_with("java.util.regex") || s.starts_with("kotlin.text.Regex") => {
                     add(&mut facts, Risk::RegexSyntax, node)
                 }
-                s if s.contains("HashMap") || s.contains("HashSet") => {
+                s if HASH_IMPORTS.contains(
+                    &s.split_whitespace()
+                        .next()
+                        .unwrap_or("")
+                        .trim_end_matches(';'),
+                ) =>
+                {
                     add(&mut facts, Risk::UnorderedIteration, node)
                 }
                 _ => {}
@@ -253,6 +270,21 @@ pub fn scan(source: &str) -> FileFacts {
                 let call: String = text(head, source).split_whitespace().collect();
                 if super::is_singleton_call(&call) {
                     add(&mut facts, Risk::AppState, node);
+                }
+                // `hashSetOf<String>()`, `HashMap()`, `java.util.HashSet(xs)`: Kotlin has them
+                // without an import, so the call is what to look for. A callee with a call in it
+                // (`hashSetOf<Int>().toList`) is another call on the result, counted once already.
+                let name = if call.contains('(') {
+                    ""
+                } else {
+                    call.split('<').next().unwrap_or("")
+                };
+                let short = name
+                    .strip_prefix("java.util.")
+                    .or_else(|| name.strip_prefix("kotlin.collections."))
+                    .unwrap_or(name);
+                if HASH_BUILDERS.contains(&short) {
+                    add(&mut facts, Risk::UnorderedIteration, node);
                 }
             }
             if callee.contains("Regex(") {
@@ -1089,8 +1121,11 @@ fn collect(
             blocker = Some(super::OVERLOADED.into());
         }
         let calls = calls(function, source);
+        // A port would read the machine it runs on, as in Java (issue #1409).
         if blocker.is_none() {
-            blocker = super::reads_singleton(&calls);
+            blocker = super::reads_clock(&calls)
+                .or_else(|| super::reads_default_locale(&calls))
+                .or_else(|| super::reads_singleton(&calls));
         }
         if blocker.is_none() {
             blocker = state.touched_by(function, source, owner_of(container, source).as_deref());
@@ -1457,6 +1492,55 @@ mod tests {
     }
 
     #[test]
+    fn a_function_that_reads_the_default_locale_stays_in_kotlin() {
+        // Issue #1409: the same calls Java keeps, on the same JVM.
+        let source = "import java.time.ZoneId\n\
+             import java.util.Locale\n\
+             \n\
+             fun zone(): String = ZoneId.systemDefault().id\n\
+             \n\
+             fun shout(s: String): String = s.uppercase(Locale.getDefault())\n\
+             \n\
+             fun utf(): String = java.nio.charset.Charset.defaultCharset().name()\n\
+             \n\
+             fun plain(s: String): String = s.uppercase(Locale.ROOT)\n";
+        let fns = exports("src/main/kotlin/When.kt", source);
+        let reason = |name: &str| {
+            fns.iter()
+                .find(|f| f.name == name)
+                .and_then(|f| f.blocker.clone())
+        };
+        assert_eq!(
+            reason("zone").as_deref(),
+            Some("reads the default locale (`ZoneId.systemDefault`)"),
+            "{fns:?}"
+        );
+        assert_eq!(
+            reason("shout").as_deref(),
+            Some("reads the default locale (`Locale.getDefault`)"),
+            "{fns:?}"
+        );
+        assert_eq!(
+            reason("utf").as_deref(),
+            Some("reads the default locale (`java.nio.charset.Charset.defaultCharset`)"),
+            "{fns:?}"
+        );
+        assert_eq!(reason("plain"), None, "a fixed locale is not the machine's");
+    }
+
+    #[test]
+    fn a_function_with_parameters_that_reads_the_clock_stays_in_kotlin() {
+        let fns = exports(
+            "src/main/kotlin/When.kt",
+            r#"fun stamp(label: String): String = "$label@${System.currentTimeMillis()}""#,
+        );
+        assert_eq!(
+            fns[0].blocker.as_deref(),
+            Some("reads the clock (`System.currentTimeMillis`)"),
+        );
+    }
+
+    #[test]
     fn a_primitive_array_is_named_with_the_reason_the_wire_gives() {
         // int, long, double and boolean element arrays are what the Java wire converts.
         for (kotlin, ts) in [
@@ -1488,6 +1572,40 @@ mod tests {
         assert!(facts.risks.contains_key(&Risk::DivisionSemantics));
         assert_eq!(facts.imports.len(), 1, "{:?}", facts.imports);
         assert_eq!(facts.parse_errors, 0);
+    }
+
+    #[test]
+    fn hash_order_comes_from_hash_collections_only() {
+        let unordered = |src: &str| scan(src).risks.contains_key(&Risk::UnorderedIteration);
+        let hashed = "package demo\n\nfun uniqueTags(tags: List<String>): List<String> {\n    val seen = hashSetOf<String>()\n    for (t in tags) seen.add(t.lowercase())\n    return seen.toList()\n}\n";
+        assert!(unordered(hashed), "hashSetOf needs no import");
+        let linked = "package demo\n\nimport java.util.LinkedHashMap\n\nfun firstSeen(tags: List<String>): List<String> {\n    val seen = LinkedHashMap<String, Int>()\n    for (t in tags) seen.putIfAbsent(t, 1)\n    return seen.keys.toList()\n}\n";
+        assert!(!unordered(linked), "LinkedHashMap keeps insertion order");
+        for call in [
+            "HashMap<String, Int>()",
+            "HashSet<Int>()",
+            "hashMapOf(\"a\" to 1)",
+            "java.util.HashSet<Int>()",
+        ] {
+            assert!(unordered(&format!("fun f() = {call}\n")), "{call}");
+        }
+        for call in [
+            "mutableMapOf(\"a\" to 1)",
+            "mutableSetOf(1)",
+            "LinkedHashSet<Int>()",
+        ] {
+            assert!(!unordered(&format!("fun f() = {call}\n")), "{call}");
+        }
+        assert!(unordered("import java.util.HashMap\n"));
+        assert!(unordered("import java.util.HashMap;\n"));
+        let chained = scan("fun f() = hashSetOf<Int>().toList()\n");
+        assert_eq!(
+            chained.risks.get(&Risk::UnorderedIteration).map(Vec::len),
+            Some(1),
+            "one construction, one risk: {:?}",
+            chained.risks
+        );
+        assert!(!unordered("import java.util.LinkedHashSet\n"));
     }
 
     #[test]

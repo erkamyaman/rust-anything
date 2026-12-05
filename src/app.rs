@@ -9,7 +9,6 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
@@ -18,6 +17,9 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use toml_edit::{DocumentMut, Item, Table, value};
+
+use crate::analyze::par_map;
+use crate::obligations::stack_for;
 
 pub const CASES_DIR: &str = "rust/app-cases";
 pub const CONFIG_FILE: &str = "rust-anything.json";
@@ -865,35 +867,6 @@ fn walk_files(root: &Path) -> Vec<PathBuf> {
     out
 }
 
-fn par_map<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
-    let threads = std::thread::available_parallelism()
-        .map_or(4, |n| n.get())
-        .clamp(1, 8);
-    let next = AtomicUsize::new(0);
-    let results: Vec<Mutex<Option<R>>> = items.iter().map(|_| Mutex::new(None)).collect();
-    let call = crate::mcp::this_call();
-    std::thread::scope(|s| {
-        for _ in 0..threads {
-            s.spawn(|| {
-                call.enter(|| {
-                    loop {
-                        let i = next.fetch_add(1, Ordering::SeqCst);
-                        let Some(item) = items.get(i) else { break };
-                        let r = f(item);
-                        if let Ok(mut slot) = results[i].lock() {
-                            *slot = Some(r);
-                        }
-                    }
-                });
-            });
-        }
-    });
-    results
-        .into_iter()
-        .filter_map(|m| m.into_inner().ok().flatten())
-        .collect()
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Tok {
     pub(crate) text: String,
@@ -1542,6 +1515,29 @@ fn stem(word: &str) -> String {
         .unwrap_or_default()
 }
 
+struct ScriptCommand<'a> {
+    interpreter: &'a str,
+    script: &'a str,
+    fixed: &'a [String],
+}
+
+fn script_command<'a>(repo: &Path, run: &'a [String]) -> Option<ScriptCommand<'a>> {
+    let [program, script, fixed @ ..] = run else {
+        return None;
+    };
+    if !NOT_APP_NAMES.contains(&stem(program).as_str())
+        || script.starts_with('-')
+        || !repo.join(script).is_file()
+    {
+        return None;
+    }
+    Some(ScriptCommand {
+        interpreter: program,
+        script,
+        fixed,
+    })
+}
+
 /// Names the app is invoked by, most specific first.
 fn app_names(repo: &Path, run: &[String], explicit: Option<&str>) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
@@ -1554,12 +1550,16 @@ fn app_names(repo: &Path, run: &[String], explicit: Option<&str>) -> Vec<String>
     if let Some(name) = explicit {
         add(name);
     }
-    for word in run {
-        let path = repo.join(word);
-        if word.starts_with('-') || path.is_dir() || Path::new(word).is_dir() {
-            continue;
+    if let Some(command) = script_command(repo, run) {
+        add(&stem(command.script));
+    } else {
+        for word in run {
+            let path = repo.join(word);
+            if word.starts_with('-') || path.is_dir() || Path::new(word).is_dir() {
+                continue;
+            }
+            add(&stem(word));
         }
-        add(&stem(word));
     }
     if let Ok(text) = std::fs::read_to_string(repo.join("package.json"))
         && let Ok(pkg) = serde_json::from_str::<Value>(crate::lang::without_bom(&text))
@@ -1616,7 +1616,13 @@ fn read_input_file(candidates: &[PathBuf]) -> Option<Vec<u8>> {
         .and_then(|p| std::fs::read(p).ok())
 }
 
-fn parse_example(line: &str, names: &[String], repo: &Path, doc_dir: &Path) -> Option<Case> {
+fn parse_example(
+    line: &str,
+    names: &[String],
+    script: Option<&ScriptCommand<'_>>,
+    repo: &Path,
+    doc_dir: &Path,
+) -> Option<Case> {
     let toks = shell_tokens(line)?;
     let ops: Vec<usize> = (0..toks.len()).filter(|&i| toks[i].op).collect();
     let words = |range: &[Tok]| -> Vec<String> { range.iter().map(|t| t.text.clone()).collect() };
@@ -1671,9 +1677,34 @@ fn parse_example(line: &str, names: &[String], repo: &Path, doc_dir: &Path) -> O
         rest = tail;
     }
     let (prog, args) = rest.split_first()?;
-    if !names.contains(&stem(prog)) {
-        return None;
-    }
+    let name = stem(prog);
+    let args = if NOT_APP_NAMES.contains(&name.as_str()) {
+        let script = script?;
+        let (operand, tail) = args.split_first()?;
+        if prog != script.interpreter
+            || operand.starts_with('-')
+            || repo.join(operand) != repo.join(script.script)
+        {
+            return None;
+        }
+        // The runner already supplies these arguments before appending the case arguments.
+        tail.strip_prefix(script.fixed)?
+    } else {
+        if !names.contains(&name) {
+            return None;
+        }
+        if let Some(script) = script
+            && name == stem(script.script)
+            && !prog.eq_ignore_ascii_case(&name)
+        {
+            if repo.join(prog) != repo.join(script.script) {
+                return None;
+            }
+            args.strip_prefix(script.fixed).unwrap_or(args)
+        } else {
+            args
+        }
+    };
     let mut case = Case::new(args.to_vec());
     case.env = env;
     case.stdin = stdin;
@@ -1685,12 +1716,13 @@ fn parse_example(line: &str, names: &[String], repo: &Path, doc_dir: &Path) -> O
     Some(case)
 }
 
-fn find_examples(repo: &Path, names: &[String]) -> Vec<Case> {
-    if names.is_empty() {
+fn find_examples(repo: &Path, names: &[String], run: &[String]) -> Vec<Case> {
+    let script = script_command(repo, run);
+    if names.is_empty() && script.is_none() {
         return Vec::new();
     }
     scan_examples(repo, |line, doc_dir| {
-        parse_example(line, names, repo, doc_dir)
+        parse_example(line, names, script.as_ref(), repo, doc_dir)
     })
 }
 
@@ -1704,19 +1736,21 @@ pub(crate) fn unrecorded_examples(repo: &Path, config: &Config) -> Result<Vec<St
         .map(|s| s.case.key())
         .collect();
     let mut seen = BTreeSet::new();
-    Ok(
-        find_examples(repo, &app_names(repo, &config.run, Some(&config.name)))
-            .into_iter()
-            .filter(|case| !recorded.contains(&case.key()) && seen.insert(case.key()))
-            .map(|case| {
-                std::iter::once(config.name.as_str())
-                    .chain(case.args.iter().map(String::as_str))
-                    .map(shell_quote)
-                    .collect::<Vec<_>>()
-                    .join(" ")
-            })
-            .collect(),
+    Ok(find_examples(
+        repo,
+        &app_names(repo, &config.run, Some(&config.name)),
+        &config.run,
     )
+    .into_iter()
+    .filter(|case| !recorded.contains(&case.key()) && seen.insert(case.key()))
+    .map(|case| {
+        std::iter::once(config.name.as_str())
+            .chain(case.args.iter().map(String::as_str))
+            .map(shell_quote)
+            .collect::<Vec<_>>()
+            .join(" ")
+    })
+    .collect())
 }
 
 /// Shell lines in the repository's Markdown code blocks and `.sh` files, each given to `parse`
@@ -2534,26 +2568,47 @@ impl PendingSnapshot {
         self.dir.as_deref()
     }
 
-    fn commit(mut self) -> Result<()> {
+    fn commit(mut self) -> Result<Option<PathBuf>> {
         let Some(dir) = self.dir.take() else {
-            return Ok(());
+            return Ok(None);
         };
         let mut name = self.dest.file_name().unwrap_or_default().to_os_string();
         name.push(".old");
         let old = self.dest.with_file_name(name);
         let _ = std::fs::remove_dir_all(&old);
-        let moved = std::fs::rename(&self.dest, &old).is_ok();
-        let renamed = std::fs::rename(&dir, &self.dest);
-        if renamed.is_ok() {
-            let _ = std::fs::remove_dir_all(&old);
-        } else {
-            if moved {
-                let _ = std::fs::rename(&old, &self.dest);
-            }
-            let _ = std::fs::remove_dir_all(&dir);
-        }
-        renamed.with_context(|| format!("replacing {}", self.dest.display()))
+        swap_in(&dir, &self.dest, &old)
     }
+}
+
+/// Puts `staged` where `dest` is, keeping whatever was there under `old` until the swap succeeds.
+/// A failed swap puts the previous folder back; if that fails too, both paths are named, so `dest`
+/// is never silently left missing (issue #1118).
+fn swap_in(staged: &Path, dest: &Path, old: &Path) -> Result<Option<PathBuf>> {
+    let moved = std::fs::rename(dest, old).is_ok();
+    let renamed = std::fs::rename(staged, dest);
+    if renamed.is_ok() {
+        // The previous folder stays until the caller says the rest of the publish worked, so a
+        // failure after this point can still put it back (issue #1118).
+        return Ok(moved.then(|| old.to_path_buf()));
+    }
+    let renamed = renamed.with_context(|| format!("replacing {}", dest.display()));
+    if moved && let Err(restore) = std::fs::rename(old, dest) {
+        // `commit` has already taken the pending folder, so nothing else cleans it up.
+        let _ = std::fs::remove_dir_all(staged);
+        // `{:#}` keeps the installation error's own cause, not just its context (review of #1290).
+        let failed = renamed
+            .as_ref()
+            .err()
+            .map(|e| format!("{e:#}"))
+            .unwrap_or_default();
+        anyhow::bail!(
+            "{failed}; the previous folder could not be put back from {} either ({restore}), so \
+             the folder holds neither",
+            old.display()
+        );
+    }
+    let _ = std::fs::remove_dir_all(staged);
+    renamed.map(|()| None)
 }
 
 impl Drop for PendingSnapshot {
@@ -2693,10 +2748,7 @@ pub fn record(opts: &RecordOptions) -> Result<RecordOutcome> {
     for n in opts.normalize {
         custom_normalizer(n)?;
     }
-    let repo = opts
-        .repo
-        .canonical()
-        .with_context(|| format!("no folder {}", opts.repo.display()))?;
+    let repo = crate::walk::resolve_root(opts.repo)?;
     let _record_lock = AppRecordLock::take(&repo)?;
     let existing = Config::load(&repo)?;
     let previous_skips = crate::lift::previous_cases_test_skips(&repo, existing.as_ref());
@@ -2811,8 +2863,25 @@ pub fn record(opts: &RecordOptions) -> Result<RecordOutcome> {
         let mut outcome = crate::http::record(&repo, &config, &norm, opts, snapshot.path())?;
         let dropped = update_recorded_cases(&mut config, existing.as_ref(), &mut outcome)?;
         outcome.trycmd_test = save_config(&config)?;
-        snapshot.commit()?;
-        check_recording_complete(dropped, outcome.trycmd_test.as_deref())?;
+        // Same as the CLI path: a failure says what was already published (issue #1118).
+        let staged_snapshot = snapshot.path().is_some();
+        let previous_snapshot = snapshot.commit().with_context(|| {
+            format!("{CONFIG_FILE} is published, but the captured-file snapshot is not")
+        })?;
+        // The swap hands the previous snapshot back, so this branch drops it once the recording is
+        // known to be complete (review of #1385).
+        let complete = check_recording_complete(dropped, outcome.trycmd_test.as_deref())
+            .with_context(|| {
+                if staged_snapshot {
+                    "the snapshot is published, but the recording is incomplete".to_string()
+                } else {
+                    format!("{CONFIG_FILE} is published, but the recording is incomplete")
+                }
+            });
+        if let Some(previous) = previous_snapshot {
+            let _ = std::fs::remove_dir_all(previous);
+        }
+        complete?;
         if config.http.as_ref().is_some_and(|h| h.fresh.is_empty()) {
             let _ = std::fs::remove_dir_all(
                 cases_dir(&repo)
@@ -2823,7 +2892,7 @@ pub fn record(opts: &RecordOptions) -> Result<RecordOutcome> {
         return Ok(outcome);
     }
 
-    let examples = find_examples(&repo, &names);
+    let examples = find_examples(&repo, &names, &config.run);
     let inputs = match opts.inputs {
         Some(path) => read_inputs(path)?,
         None => Vec::new(),
@@ -2929,7 +2998,7 @@ pub fn record(opts: &RecordOptions) -> Result<RecordOutcome> {
     let runs = if effects.is_some_and(crate::effects::EffectsConfig::serial) {
         planned.iter().map(run_twice).collect()
     } else {
-        par_map(&planned, run_twice)
+        par_map(&planned, stack_for(0), run_twice)
     };
     let dir = cases_dir(&repo);
     std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
@@ -3045,9 +3114,31 @@ pub fn record(opts: &RecordOptions) -> Result<RecordOutcome> {
     }
     meta.cases
         .retain(|name, _| dir.join(format!("{name}.toml")).is_file());
+    // The three publishes are still three steps, but a failure in one now says which ones already
+    // happened, instead of leaving a recording that looks complete (issue #1118).
     outcome.trycmd_test = save_config(&config)?;
-    snapshot.commit()?;
-    meta.save(&dir)?;
+    // The name on disk, not "config.json": `app record` writes `rust-anything.json` (review of #1290).
+    let staged_snapshot = snapshot.path().is_some();
+    let previous_snapshot = snapshot.commit().with_context(|| {
+        format!("{CONFIG_FILE} is published, but the fresh-file snapshot is not")
+    })?;
+    // The swap handed the previous snapshot back instead of removing it, so the publish drops it
+    // as soon as the new one is in place: no later step puts it back (issue #1118 did not make the
+    // three publishes one), and returning on the metadata write would leave `files.old` in the
+    // cases folder beside the published snapshot, where nothing reads it and no message names it.
+    let metadata = meta.save(&dir);
+    if let Some(previous) = previous_snapshot {
+        let _ = std::fs::remove_dir_all(previous);
+    }
+    metadata.with_context(|| {
+        // With no fresh files there is no snapshot to publish, so the message must not claim one
+        // (review of #1290).
+        if staged_snapshot {
+            "the fresh-file snapshot is published, but the CLI metadata is not".to_string()
+        } else {
+            format!("{CONFIG_FILE} is published, but the CLI metadata is not")
+        }
+    })?;
     check_recording_complete(dropped, outcome.trycmd_test.as_deref())?;
     if config.fresh.is_empty() {
         let fresh_dir = dir.join(FRESH_DIR);
@@ -3186,27 +3277,40 @@ fn original_runtime(repo: &Path, run: &[String]) -> BTreeMap<String, String> {
 /// kept either way).
 const ALLOW_DROPPED_ENV: &str = "RUST_ANYTHING_ALLOW_DROPPED";
 
-/// Why a recording cannot stand: cases that did not answer, or none that did.
-pub(crate) fn recording_dropped(outcome: &RecordOutcome) -> Option<String> {
+/// Why a recording cannot stand: cases that did not answer, or none that did. `had_recording`:
+/// the folder held cases from an earlier record, which stay; on a first recording there are none
+/// to mention.
+pub(crate) fn recording_dropped(outcome: &RecordOutcome, had_recording: bool) -> Option<String> {
     if std::env::var_os(ALLOW_DROPPED_ENV).is_some_and(|v| !v.is_empty() && v != "0") {
         return None;
     }
     if outcome.cases == 0 {
         return Some(format!(
-            "recorded 0 cases ({} did not answer: {}); the cases recorded before were kept. Fix the app or the inputs and record again",
+            "recorded 0 cases ({} did not answer: {}){}. Fix the app or the inputs and record again",
             outcome.timed_out.len(),
-            outcome.timed_out.join(", ")
+            outcome.timed_out.join(", "),
+            if had_recording {
+                "; the cases recorded before were kept"
+            } else {
+                ""
+            }
         ));
     }
     if outcome.timed_out.is_empty() {
         return None;
     }
     Some(format!(
-        "{} of {} cases did not answer (timed out or no response) and were not recorded: {}. The {} that did are written, and the cases recorded before were kept. Fix the app or the inputs and record again, or set {ALLOW_DROPPED_ENV}=1 to accept the smaller recording",
+        "{} of {} cases did not answer (timed out or no response) and were not recorded: {}. The {} that did {} written{}. Fix the app or the inputs and record again, or set {ALLOW_DROPPED_ENV}=1 to accept the smaller recording",
         outcome.timed_out.len(),
         outcome.timed_out.len() + outcome.cases,
         outcome.timed_out.join(", "),
-        outcome.cases
+        outcome.cases,
+        if outcome.cases == 1 { "is" } else { "are" },
+        if had_recording {
+            ", and the cases recorded before were kept"
+        } else {
+            ""
+        }
     ))
 }
 
@@ -3226,7 +3330,10 @@ fn update_recorded_cases(
     outcome: &mut RecordOutcome,
 ) -> Result<Option<String>> {
     let previous = previous.filter(|old| old.http.is_some() == config.http.is_some());
-    let dropped = recording_dropped(outcome);
+    let dropped = recording_dropped(
+        outcome,
+        previous.is_some_and(|old| !old.recorded.is_empty()),
+    );
     let stale_from = previous.filter(|_| dropped.is_none());
     drop_stale(
         outcome,
@@ -4254,13 +4361,20 @@ fn report_body(outcome: &ReplayOutcome) -> String {
 }
 
 fn load_specs(dir: &Path) -> Result<Vec<Spec>> {
-    let mut paths: Vec<PathBuf> = std::fs::read_dir(dir)
-        .with_context(|| {
-            format!(
-                "no cases in {}: run `rust-anything app record` first",
-                dir.display()
-            )
-        })?
+    let no_cases = || {
+        format!(
+            "no cases in {}: run `rust-anything app record` first",
+            dir.display()
+        )
+    };
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => bail!("{}", no_cases()),
+        Err(error) => {
+            return Err(error).with_context(|| format!("reading cases in {}", dir.display()));
+        }
+    };
+    let mut paths: Vec<PathBuf> = entries
         .flatten()
         .map(|e| e.path())
         .filter(|p| p.is_file() && p.extension().is_some_and(|e| e == "toml"))
@@ -4270,11 +4384,7 @@ fn load_specs(dir: &Path) -> Result<Vec<Spec>> {
         .iter()
         .map(|p| load_spec(dir, p))
         .collect::<Result<Vec<_>>>()?;
-    ensure!(
-        !specs.is_empty(),
-        "no cases in {}: run `rust-anything app record` first",
-        dir.display()
-    );
+    ensure!(!specs.is_empty(), "{}", no_cases());
     Ok(specs)
 }
 
@@ -4417,10 +4527,7 @@ pub(crate) fn replay_unwritten(opts: &ReplayOptions) -> Result<ReplayOutcome> {
 
 fn replay_cases(opts: &ReplayOptions) -> Result<ReplayOutcome> {
     check_timeout(opts.timeout_secs)?;
-    let repo = opts
-        .repo
-        .canonical()
-        .with_context(|| format!("no folder {}", opts.repo.display()))?;
+    let repo = crate::walk::resolve_root(opts.repo)?;
     let dir = cases_dir(&repo);
     let config = Config::load(&repo)?;
     if config.is_none()
@@ -4437,11 +4544,14 @@ fn replay_cases(opts: &ReplayOptions) -> Result<ReplayOutcome> {
     let command = match (opts.build, &config) {
         (Some(build), _) => shell_split(build)?,
         (None, Some(c)) => c.run.clone(),
-        (None, None) => bail!(
-            "no {} in {}: run `rust-anything app record` first, or pass --build",
-            CONFIG_FILE,
-            dir.display()
-        ),
+        (None, None) => {
+            load_specs(&dir)?;
+            bail!(
+                "no {} in {}: run `rust-anything app record` first, or pass --build",
+                CONFIG_FILE,
+                dir.display()
+            );
+        }
     };
     ensure!(!command.is_empty(), "the build command is empty");
     let config = config.unwrap_or_else(|| Config::new("app"));
@@ -4478,7 +4588,7 @@ fn replay_cases(opts: &ReplayOptions) -> Result<ReplayOutcome> {
     // What `app record` wrote: which cases were edited since, which fields hold its wildcards.
     let meta = CaseMeta::load(&dir)?;
     let mut edited: BTreeMap<String, &str> = BTreeMap::new();
-    let mut legacy = 0;
+    let mut legacy: Vec<&str> = Vec::new();
     for spec in &specs {
         match meta.as_ref().and_then(|m| m.cases.get(&spec.name)) {
             Some(entry) => {
@@ -4501,7 +4611,7 @@ fn replay_cases(opts: &ReplayOptions) -> Result<ReplayOutcome> {
                         .values()
                         .any(|t| has_wildcard_text(&String::from_utf8_lossy(t)))
                 {
-                    legacy += 1;
+                    legacy.push(&spec.name);
                 }
             }
         }
@@ -4512,9 +4622,24 @@ fn replay_cases(opts: &ReplayOptions) -> Result<ReplayOutcome> {
         note_once(
             "note: legacy recording: it has no rust-anything.cases.json, so edited, skipped or removed cases cannot be told from the recording and `[..]` / `...` lines are read as wildcards. Record again to fix both.",
         );
-    } else if legacy > 0 {
+    } else if !legacy.is_empty() {
+        let (verb, their) = if legacy.len() == 1 {
+            ("is", "its")
+        } else {
+            ("are", "their")
+        };
+        let mut names = legacy
+            .iter()
+            .take(5)
+            .copied()
+            .collect::<Vec<_>>()
+            .join(", ");
+        if legacy.len() > 5 {
+            names.push_str(&format!(" and {} more", legacy.len() - 5));
+        }
         note_once(&format!(
-            "note: {legacy} cases are not in rust-anything.cases.json (written by hand or by an older recording); their `[..]` and `...` lines are read as wildcards."
+            "note: {} {verb} not in rust-anything.cases.json (written by hand or by an older recording): {names}; {their} `[..]` and `...` lines are read as wildcards.",
+            crate::report::count(legacy.len(), "case")
         ));
     }
     let check_one = |spec: &Spec| {
@@ -4537,7 +4662,7 @@ fn replay_cases(opts: &ReplayOptions) -> Result<ReplayOutcome> {
     let results: Vec<Result<_>> = if effects.is_some_and(crate::effects::EffectsConfig::serial) {
         specs.iter().map(check_one).collect()
     } else {
-        par_map(&specs, check_one)
+        par_map(&specs, stack_for(0), check_one)
     };
     let mut outcome = ReplayOutcome {
         build: command.clone(),
@@ -4657,6 +4782,42 @@ mod tests {
     use super::*;
 
     #[test]
+    fn replay_only_suggests_build_when_recorded_cases_exist() {
+        let repo = temp_dir("replay-missing-cases").unwrap();
+        let dir = cases_dir(&crate::walk::resolve_root(&repo).unwrap());
+        let replay_error = |build| {
+            let error = replay_unwritten(&ReplayOptions {
+                repo: &repo,
+                build,
+                timeout_secs: None,
+                port: None,
+                case: None,
+            })
+            .expect_err("replay should refuse before running a command");
+            format!("{error:#}")
+        };
+        let missing = replay_error(None);
+        let missing_with_build = replay_error(Some("fixture"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let empty = replay_error(None);
+        std::fs::write(dir.join("first.toml"), "status = \"success\"\n").unwrap();
+        let missing_config = replay_error(None);
+        std::fs::remove_dir_all(repo).unwrap();
+
+        let no_cases = format!(
+            "no cases in {}: run `rust-anything app record` first",
+            dir.display()
+        );
+        assert_eq!(missing, no_cases);
+        assert_eq!(missing_with_build, no_cases);
+        assert_eq!(empty, no_cases);
+        assert!(
+            missing_config.ends_with("or pass --build"),
+            "{missing_config}"
+        );
+    }
+
+    #[test]
     fn recording_lock_repairs_missing_ignore_rules_on_retry() {
         let repo = temp_dir("record-lock-ignore").unwrap();
         let ignore = repo.join("rust/.app-record/.gitignore");
@@ -4707,6 +4868,64 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         assert!(committed.is_err());
         assert_eq!(kept.as_deref(), Some("{}"));
+    }
+
+    #[test]
+    fn a_swap_puts_the_staged_folder_where_the_old_one_was() {
+        let dir = temp_dir("swap-ok").unwrap();
+        let dest = dir.join("files");
+        let staged = dir.join("files.pending");
+        let old = dir.join("files.old");
+        std::fs::create_dir_all(&dest).unwrap();
+        std::fs::write(dest.join("seed.json"), "old").unwrap();
+        std::fs::create_dir_all(&staged).unwrap();
+        std::fs::write(staged.join("seed.json"), "new").unwrap();
+        let swapped = swap_in(&staged, &dest, &old);
+        let kept = std::fs::read_to_string(dest.join("seed.json")).ok();
+        // The previous folder is handed back rather than removed, so a later step can put it back.
+        let handed_back = swapped.as_ref().ok().cloned().flatten();
+        let staged_left = staged.exists();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(swapped.is_ok(), "{swapped:?}");
+        assert_eq!(kept.as_deref(), Some("new"));
+        assert_eq!(
+            handed_back.as_deref(),
+            Some(old.as_path()),
+            "the previous folder comes back to the caller"
+        );
+        assert!(!staged_left, "the staged folder is not left behind");
+    }
+
+    #[test]
+    fn a_failed_swap_puts_the_previous_folder_back_and_drops_the_staged_one() {
+        let dir = temp_dir("swap-back").unwrap();
+        let dest = dir.join("files");
+        let staged = dir.join("files.pending");
+        let old = dir.join("files.old");
+        std::fs::create_dir_all(&dest).unwrap();
+        std::fs::write(dest.join("seed.json"), "old").unwrap();
+        // No staged folder: the swap cannot happen.
+        let swapped = swap_in(&staged, &dest, &old);
+        let kept = std::fs::read_to_string(dest.join("seed.json")).ok();
+        let leftover = old.exists() || staged.exists();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(swapped.is_err(), "a swap with nothing staged has to fail");
+        assert_eq!(kept.as_deref(), Some("old"), "the previous folder is back");
+        assert!(!leftover, "neither folder is left behind");
+    }
+
+    #[test]
+    fn a_first_swap_with_no_previous_folder_reports_the_failure() {
+        let dir = temp_dir("swap-first").unwrap();
+        let dest = dir.join("files");
+        let staged = dir.join("files.pending");
+        let old = dir.join("files.old");
+        // Neither exists: `moved` is false, so there is nothing to put back.
+        let swapped = swap_in(&staged, &dest, &old);
+        let _ = std::fs::remove_dir_all(&dir);
+        let err = format!("{:#}", swapped.unwrap_err());
+        assert!(err.contains("replacing"), "{err}");
+        assert!(!err.contains("holds neither"), "{err}");
     }
 
     #[test]
@@ -5003,7 +5222,7 @@ mod tests {
             ),
         ];
         let start = Instant::now();
-        let runs = par_map(&[0, 1], |_| {
+        let runs = par_map(&[0, 1], stack_for(0), |_| {
             run_case(
                 &command,
                 Path::new("."),
@@ -5747,11 +5966,13 @@ mod tests {
         std::fs::write(repo.join("in.txt"), "hello\n").unwrap();
         std::fs::write(
             repo.join("README.md"),
-            "# tool\n\n```console\n$ tool count in.txt\n3\n$ echo \"a b\" | tool words\n$ git status\n```\n\n```sh\nLANG=C tool upper 'x y'\ntool sort < in.txt\ntool a | grep b\n```\n",
+            "# tool\n\n```console\n$ python3 tool.py count in.txt\n3\n$ echo \"a b\" | tool words\n$ git status\n$ python3 -m venv .venv\n$ node --version\n$ python3 other.py tool\n$ git tool\n```\n\n```sh\nLANG=C python3 ./tool.py upper 'x y'\ntool sort < in.txt\ntool a | grep b\n```\n",
         )
         .unwrap();
-        let names = vec!["tool".to_string()];
-        let cases = find_examples(&repo, &names);
+        std::fs::write(repo.join("tool.py"), "").unwrap();
+        let run = ["python3".to_string(), "tool.py".to_string()];
+        let names = app_names(&repo, &run, None);
+        let cases = find_examples(&repo, &names, &run);
         let args: Vec<Vec<String>> = cases.iter().map(|c| c.args.clone()).collect();
         assert_eq!(
             args,
@@ -5783,7 +6004,7 @@ mod tests {
         )
         .unwrap();
         let names = vec!["tool".to_string()];
-        let args: Vec<Vec<String>> = find_examples(&repo, &names)
+        let args: Vec<Vec<String>> = find_examples(&repo, &names, &[])
             .iter()
             .map(|c| c.args.clone())
             .collect();

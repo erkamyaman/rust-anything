@@ -8,7 +8,6 @@ use sha2::{Digest, Sha256};
 use crate::app::{self, Failure, ReplayOptions};
 use crate::gate::Check;
 use crate::recording::Trend;
-use crate::walk::Canonical;
 
 pub const CASES: &str = "spec/cases";
 pub const SPEC: &str = "spec/SPEC.md";
@@ -22,9 +21,7 @@ pub fn is_new_app(root: &Path) -> bool {
 }
 
 fn ensure_new_app(dir: &Path) -> Result<PathBuf> {
-    let dir = dir
-        .canonical()
-        .with_context(|| format!("no folder {}", dir.display()))?;
+    let dir = crate::walk::resolve_root(dir)?;
     ensure!(
         is_new_app(&dir),
         "{} has no {CASES}/{}: start the app with `rust-anything new`",
@@ -41,14 +38,24 @@ pub struct NewOutcome {
     pub files: Vec<String>,
 }
 
-fn crate_name(name: &str) -> Result<String> {
+fn crate_name(name: &str, from_flag: bool) -> Result<String> {
     let ok = name.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
         && name
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
     ensure!(
         ok,
-        "`{name}` is not a crate name: use letters, digits, `-` and `_`, starting with a letter (pass --name)"
+        "{} is not a crate name: use letters, digits, `-` and `_`, starting with a letter{}",
+        if from_flag {
+            format!("`--name {name}`")
+        } else {
+            format!("`{name}`")
+        },
+        if from_flag { "" } else { " (pass --name)" }
+    );
+    ensure!(
+        !["deps", "examples", "build", "incremental"].contains(&name),
+        "`{name}` conflicts with Cargo's build directory names (pass a different --name)"
     );
     Ok(name.to_string())
 }
@@ -67,11 +74,12 @@ pub fn new_app(dir: &Path, name: Option<&str>) -> Result<NewOutcome> {
         );
     }
     let name = match name {
-        Some(n) => crate_name(n)?,
+        Some(n) => crate_name(n, true)?,
         None => crate_name(
             &dir.file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default(),
+            false,
         )?,
     };
     let config = serde_json::to_string_pretty(&app::Config::new(&name))? + "\n";
@@ -401,6 +409,16 @@ fn placeholders_check(dir: &Path) -> Check {
     }
 }
 
+fn approved_cases_fail(failed: usize, total: usize) -> String {
+    if total == 1 {
+        "the approved case fails".to_string()
+    } else if failed == 1 {
+        format!("1 of {total} approved cases fails")
+    } else {
+        format!("{failed} of {total} approved cases fail")
+    }
+}
+
 fn first_line(text: &str) -> &str {
     text.lines().find(|l| !l.trim().is_empty()).unwrap_or("")
 }
@@ -511,17 +529,31 @@ pub fn check(dir: &Path, case: Option<&str>) -> Result<CheckOutcome> {
     let approve_cmd = format!("rust-anything spec approve {}", app::shell_quote(&shown));
     let next = if !built {
         Some("fix the build (see `build`)".to_string())
+    } else if !removed.is_empty() && names.is_empty() {
+        // `spec approve` refuses a folder with no cases, so it is not advice here (issue #1490).
+        Some(format!(
+            "approved cases were removed: {}. Put them back, or write new cases in {CASES}, then ask \
+             the user to approve them",
+            removed.join(", ")
+        ))
     } else if !removed.is_empty() {
         Some(format!(
             "approved cases were removed: {}. Put them back, or ask the user to approve the spec without them (`{approve_cmd}`)",
             removed.join(", ")
         ))
     } else if !changed.is_empty() {
-        Some(format!(
-            "approved cases changed since the user approved them: {}. Undo the edit, or show the user the change and ask them to approve it (`{approve_cmd} --case {}`)",
-            changed.join(", "),
-            changed[0]
-        ))
+        Some(if changed.len() == 1 {
+            format!(
+                "the approved case `{}` changed since the user approved it. Undo the edit, or show the user the change and ask them to approve it (`{approve_cmd} --case {}`)",
+                changed[0], changed[0]
+            )
+        } else {
+            format!(
+                "approved cases changed since the user approved them: {}. Undo the edit, or show the user the change and ask them to approve it (`{approve_cmd} --case {}`)",
+                changed.join(", "),
+                changed[0]
+            )
+        })
     } else if names.is_empty() {
         Some(format!(
             "{CASES} has no cases: write the user's examples there as cases, then ask them to approve them"
@@ -543,10 +575,9 @@ pub fn check(dir: &Path, case: Option<&str>) -> Result<CheckOutcome> {
                 .map(|p| format!(" ({}: {})", p.field, first_line(&p.detail)))
                 .unwrap_or_default();
             Some(format!(
-                "make `{}` pass{why}; {} of {} approved cases fail",
+                "make `{}` pass{why}; {}",
                 f.case,
-                failed_approved.len(),
-                approved.total
+                approved_cases_fail(failed_approved.len(), approved.total)
             ))
         }
     } else if let Some(q) = open.first() {
@@ -595,10 +626,15 @@ pub fn text(outcome: &CheckOutcome) -> String {
         outcome.app,
         if outcome.done { "done" } else { "not done" }
     );
-    out.push_str(&format!(
-        "  approved cases: {} of {} pass\n",
-        outcome.approved.passed, outcome.approved.total
-    ));
+    // "0 of 0 pass" says nothing; say there is nothing approved yet (issue #1490).
+    if outcome.approved.total == 0 {
+        out.push_str("  approved cases: none yet\n");
+    } else {
+        out.push_str(&format!(
+            "  approved cases: {} of {} pass\n",
+            outcome.approved.passed, outcome.approved.total
+        ));
+    }
     for (standing, label) in [
         (Standing::Changed, "changed since approval"),
         (Standing::Draft, "not approved"),
