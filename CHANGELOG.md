@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The library function `tolerance::apply` compares `panic` fields as plain strings again, as
+  documented. Since #1699 it counted two different panic messages as a match for every language;
+  that relaxation now applies only to Go replay (`tolerance::apply_go`), where `diff` and `gate`
+  behave as before.
 - `map` shows the last gate outcome for every port in its Markdown report and marks
   results from an earlier port version (#1893 by @jakezwang).
 - `spec check` and the MCP `spec_check` tool report the path when `spec/SPEC.md`

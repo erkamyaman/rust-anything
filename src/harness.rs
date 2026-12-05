@@ -2021,7 +2021,15 @@ pub(crate) fn settle(opts: &DiffOptions, exact: DiffOutcome) -> Result<DiffOutco
                 )
             });
         let before = outcome.passed;
-        outcome = crate::tolerance::apply(
+        let apply = if manifest
+            .as_ref()
+            .is_some_and(|m| m.language == crate::lang::Lang::Go)
+        {
+            crate::tolerance::apply_go
+        } else {
+            crate::tolerance::apply
+        };
+        outcome = apply(
             outcome,
             crate::tolerance::check(t)?,
             ignores_key_order(opts) || !preserve_key_order,
