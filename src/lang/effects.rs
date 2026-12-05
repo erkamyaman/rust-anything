@@ -1520,31 +1520,34 @@ fn reason_with(lang: Lang, params: &[&str], code: &str, observed: bool) -> Optio
     } else {
         &code
     };
-    for p in prints(lang) {
-        // What `record` captures is not a reason: standard output, for a function of a language
-        // that observes it.
-        if observed
-            && stdout_printers(lang).contains(p)
-            && find_all(lang, hay, p).all(|at| !writes_elsewhere(lang, call_text(hay, at)))
-        {
-            continue;
-        }
-        if find_all(lang, hay, p).next().is_some() {
-            return Some(format!(
-                "prints (`{}`): the recording only compares return values, not output",
-                p.trim_end_matches(['(', ' ', '.'])
-            ));
-        }
-    }
-    // POSIX `write` prints only to standard output or error: `write(fd, ...)` may be a file.
-    if lang == Lang::C
-        && find_all(lang, hay, "write(").any(|at| writes_to_console(call_text(hay, at)))
-    {
-        return Some(
-            "prints (`write`): the recording only compares return values, not output".into(),
-        );
-    }
-    None
+    unobserved_print(lang, hay, observed)
+        .map(|p| format!("prints (`{p}`): the recording only compares return values, not output"))
+}
+
+fn unobserved_print(lang: Lang, hay: &str, observed: bool) -> Option<&'static str> {
+    prints(lang)
+        .iter()
+        .copied()
+        .find(|p| {
+            let mut calls = find_all(lang, hay, p);
+            if observed && stdout_printers(lang).contains(p) {
+                calls.any(|at| writes_elsewhere(lang, call_text(hay, at)))
+            } else {
+                calls.next().is_some()
+            }
+        })
+        .map(|p| p.trim_end_matches(['(', ' ', '.']))
+        .or_else(|| {
+            // POSIX `write` may write to a file, so check the descriptor.
+            (lang == Lang::C
+                && find_all(lang, hay, "write(").any(|at| writes_to_console(call_text(hay, at))))
+            .then_some("write")
+        })
+}
+
+pub(super) fn c_prints(body: &str) -> bool {
+    let lang = Lang::C;
+    unobserved_print(lang, &blank(lang, body), false).is_some()
 }
 
 /// Whether a C `write(...)` call's first argument is standard output or error.

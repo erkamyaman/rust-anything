@@ -11,6 +11,8 @@
   `<wchar.h>` prints (`wprintf`, `fwprintf`, `vwprintf`, `vfwprintf`, `putwchar`, `putwc`,
   `fputwc`, `fputws`) are seen as printing, so a function that calls them stays in C instead of
   being bridged. `write` to any other descriptor is not a print (#1582).
+- C exports that reach printing through same-file static helpers stay in C. The recording cannot
+  compare their output (#1640).
 - Python: `os.getlogin(`, `os.getuid(`, `os.getgid(`, `os.cpu_count(`,
   `multiprocessing.cpu_count(` and `platform.node(` count as reading the environment, like
   `getpass.getuser(`, `os.getpid(` and `socket.gethostname(`, so `bridge` keeps a function that
