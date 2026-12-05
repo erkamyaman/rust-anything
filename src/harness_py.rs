@@ -626,7 +626,10 @@ def run_case(mod, c, rename=None):
     try:
         fn = getattr(mod, c["fn"])
         args = call_args(c["args"], fn)
-        before = json.dumps([[enc(a) for a in args], {k: enc(v) for k, v in kwargs.items()}])
+        before = (
+            canon([enc(a) for a in args], True),
+            canon({k: enc(v) for k, v in kwargs.items()}, True),
+        )
         buffer = io.StringIO()
         with contextlib.redirect_stdout(buffer):
             result = {"ok": enc(fn(*args, **call_kwargs(kwargs, rename)))}
@@ -645,11 +648,12 @@ def post_state(args, kwargs, before, buffer):
     after the call whether they changed or not, for showing a mismatch."""
     after = [enc(a) for a in args]
     kw = {k: enc(v) for k, v in kwargs.items()}
-    was_args, was_kwargs = json.loads(before)
+    was_args, was_kwargs = before
     fx = {}
-    if after != was_args:
+    # Compare encoded types: Python equality treats True and 1 as equal.
+    if canon(after, True) != was_args:
         fx["args_after"] = after
-    if kw != was_kwargs:
+    if canon(kw, True) != was_kwargs:
         fx["kwargs_after"] = kw
     printed = buffer.getvalue() if buffer is not None else ""
     if printed:

@@ -405,6 +405,45 @@ fn python_a_port_that_mutates_and_prints_like_the_original_passes() {
 }
 
 #[test]
+fn python_diff_distinguishes_bool_from_equal_int_in_a_mutated_argument() {
+    if common::python().is_none() {
+        return;
+    }
+    let source = PY_SOURCE.replace(
+        "def sort_in_place(xs: list[int]) -> None:\n    xs.sort()",
+        "def sort_in_place(xs: list[int | bool]) -> None:\n    if xs:\n        xs[0] = True",
+    );
+    let original = format!("from __future__ import annotations\n\n{source}");
+    let p = project("py-bool-mutation", "m.py", &original, None, Lang::Python);
+    let cases = record(
+        &p,
+        concat!(
+            r#"{"fn":"sort_in_place","args":[[1]]}"#,
+            "\n",
+            r#"{"fn":"sort_in_place","args":[[true]]}"#,
+            "\n",
+        ),
+    );
+
+    py_stand_in(&p, "def sort_in_place(xs):\n    return None\n");
+    let outcome = diff(&p);
+    assert_eq!((outcome.passed, outcome.failed), (1, 1), "{outcome:?}");
+    assert_eq!(
+        case_of(&cases, "sort_in_place", 0)["args_after"],
+        serde_json::json!([[true]])
+    );
+    assert!(
+        case_of(&cases, "sort_in_place", 1)
+            .get("args_after")
+            .is_none()
+    );
+
+    py_stand_in(&p, "def sort_in_place(xs):\n    xs[0] = True\n");
+    let outcome = diff(&p);
+    assert_eq!((outcome.passed, outcome.failed), (2, 0), "{outcome:?}");
+}
+
+#[test]
 fn python_a_recording_without_post_call_state_is_compared_by_return_value_and_says_so() {
     if common::python().is_none() {
         return;
