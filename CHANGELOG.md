@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Go: `record` keeps argument mutations and stdout from calls that panic, and `diff` checks
+  both even when the port also panics. Re-record older Go cases that include panics to capture
+  these effects (#1698).
 - PHP: `realpath(`, `posix_getpid(`, `posix_getppid(`, `posix_getuid(`, `posix_geteuid(`,
   `posix_getgid(`, `posix_getlogin(`, `posix_uname(`, `getmygid(` and `date_default_timezone_get(`
   count as reading the environment, like `getmypid(` and `php_uname(`, so `bridge` keeps a function

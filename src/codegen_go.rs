@@ -1580,11 +1580,11 @@ pub fn driver(m: &Manifest, import_path: &str) -> String {
             lhs.push("err".into());
         }
         let call = format!("pkg.{}({})", f.name, args.join(", "));
-        // What the call did besides returning: the arguments after it, and what it printed.
-        let state = format!("[]any{{{}}}", args.join(", "));
+        // Keep the decoded arguments in scope for the deferred snapshot, including after a panic.
         let _ = writeln!(
             cases,
-            "\t\tbefore := driverState({state})\n\t\tstartCapture()"
+            "\t\tstate := []any{{{}}}\n\t\tbefore = driverState(state)\n\t\tstartCapture()\n\t\tcapturedArgs = state",
+            args.join(", ")
         );
         if lhs.is_empty() {
             let _ = writeln!(cases, "\t\t{call}");
@@ -1593,7 +1593,7 @@ pub fn driver(m: &Manifest, import_path: &str) -> String {
         }
         let _ = writeln!(
             cases,
-            "\t\tfx, now := driverEffects(before, {state}, endCapture())"
+            "\t\tcapturedArgs = nil\n\t\tfx, now := driverEffects(before, state, endCapture())"
         );
         if fallible {
             cases.push_str(
@@ -1938,10 +1938,15 @@ func driverEffects(before string, args []any, printed string) (map[string]any, a
 }
 
 func call(name string, args []json.RawMessage) (out map[string]any) {
+	var capturedArgs []any
+	var before string
 	defer func() {
 		if r := recover(); r != nil {
-			endCapture()
+			printed := endCapture()
 			out = map[string]any{"panic": fmt.Sprint(r)}
+			if capturedArgs != nil {
+				out["fx"], out["now"] = driverEffects(before, capturedArgs, printed)
+			}
 		}
 	}()
 	switch name {
@@ -2115,11 +2120,13 @@ func diff(cases, out string) {
 			legacy++
 		}
 		same := false
-		if p, ok := got["panic"]; ok && strings.Contains(fmt.Sprint(p), "Rust panic:") {
-			same = false
-		} else if _, ok := expected["panic"]; ok {
-			// Panic messages differ between Go and Rust; that it panicked is the behavior.
-			_, same = got["panic"]
+		if p, panicked := got["panic"]; panicked {
+			if want, ok := expected["panic"]; ok && !strings.Contains(fmt.Sprint(p), "Rust panic:") {
+				// Ignore panic text for comparison, while keeping it in mismatch reports.
+				got["panic"] = want
+				same = canon(expected) == canon(got)
+				got["panic"] = p
+			}
 		} else {
 			same = canon(expected) == canon(got)
 		}
