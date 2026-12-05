@@ -1670,7 +1670,13 @@ fn parse_example(line: &str, names: &[String], repo: &Path, doc_dir: &Path) -> O
         env.insert(k.to_string(), v.to_string());
         rest = tail;
     }
-    let (prog, args) = rest.split_first()?;
+    let (mut prog, mut args) = rest.split_first()?;
+    if NOT_APP_NAMES.contains(&stem(prog).as_str()) {
+        (prog, args) = args.split_first()?;
+        if prog.starts_with('-') {
+            return None;
+        }
+    }
     if !names.contains(&stem(prog)) {
         return None;
     }
@@ -5887,7 +5893,7 @@ mod tests {
         std::fs::write(repo.join("in.txt"), "hello\n").unwrap();
         std::fs::write(
             repo.join("README.md"),
-            "# tool\n\n```console\n$ tool count in.txt\n3\n$ echo \"a b\" | tool words\n$ git status\n```\n\n```sh\nLANG=C tool upper 'x y'\ntool sort < in.txt\ntool a | grep b\n```\n",
+            "# tool\n\n```console\n$ python3 tool.py count in.txt\n3\n$ echo \"a b\" | tool words\n$ git status\n$ python3 -m venv .venv\n$ node --version\n$ python3 other.py tool\n$ git tool\n```\n\n```sh\nLANG=C node ./tool.js upper 'x y'\ntool sort < in.txt\ntool a | grep b\n```\n",
         )
         .unwrap();
         let names = vec!["tool".to_string()];

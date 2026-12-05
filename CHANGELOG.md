@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `app record` and `app drift` recognize documented examples that invoke the app through an
+  interpreter, such as `python3 cli.py hello` or `node cli.js hello` (#1325).
+
 - `docs/faq.md`, `docs/STATUS.md`, `docs/languages.md`, their Tamil copies and the skill's Swift
   notes (`languages/swift.md`) no longer list `bench` among what Swift lacks: `bench` has timed
   Swift crates since #1052. The Swift row of `docs/STATUS.md` names `bench` among what was tested in

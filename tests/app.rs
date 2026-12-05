@@ -2045,7 +2045,7 @@ fn drift_finds_upstream_changes_and_new_examples() {
         .replace("\r\n", "\n");
     std::fs::write(
         repo.join("README.md"),
-        readme.replace("$ tcli nope\n", "$ tcli nope\n$ tcli upper again\n"),
+        readme.replace("$ tcli nope\n", "$ tcli nope\n$ node tcli.js upper again\n"),
     )
     .unwrap();
     let out = common::cli()
