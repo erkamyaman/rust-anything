@@ -24,6 +24,10 @@
   line) and that only `--json` keeps the raw ratio below 1 in `speedup`. The Bench table, the C, Go,
   Java and TS/JS pages and the real-world results they quote use the same wording (#1668, #1696 by
   @SPD-RYUK).
+- TS/JS shadow: the shadow module re-exports what it does not wrap (`export * from` each original
+  file), so an app importing an exported constant, type or interface through it keeps working. A
+  default export is re-exported too when one file of the unit has it; with several, none is, since
+  two would not load (#1629, #1697 by @cosmic399).
 - PHP: `realpath(`, `posix_getpid(`, `posix_getppid(`, `posix_getuid(`, `posix_geteuid(`,
   `posix_getgid(`, `posix_getlogin(`, `posix_uname(`, `getmygid(` and `date_default_timezone_get(`
   count as reading the environment, like `getmypid(` and `php_uname(`, so `bridge` keeps a function

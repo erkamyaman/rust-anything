@@ -413,10 +413,14 @@ pub fn shadow(crate_dir: &Path, out: Option<&Path>) -> Result<ShadowOutcome> {
             name = j.name
         ));
     }
+    let defaults: Vec<&&str> = files
+        .iter()
+        .filter(|file| has_default_export(&manifest.root.join(file)))
+        .collect();
     for file in &files {
         let target = relative(&dir, &manifest.root.join(file));
         code.push_str(&format!("\nexport * from '{target}'\n"));
-        if has_default_export(&manifest.root.join(file)) {
+        if defaults.len() == 1 && defaults[0] == file {
             code.push_str(&format!("export {{ default }} from '{target}'\n"));
         }
     }
@@ -1003,6 +1007,72 @@ mod tests {
             String::from_utf8_lossy(&out.stderr)
         );
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "hello-world -");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn typescript_shadow_of_a_folder_with_two_default_exports_still_loads() {
+        if !std::process::Command::new("node")
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| o.status.success())
+        {
+            return;
+        }
+        let root = std::env::temp_dir().join(format!(
+            "rust-anything-shadow-two-defaults-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("lib")).unwrap();
+        std::fs::write(
+            root.join("lib/a.ts"),
+            "export function plus1(n: number): number { return n + 1 }\n\
+             export default function a(n: number): number { return plus1(n) * 2 }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("lib/b.ts"),
+            "export function minus1(n: number): number { return n - 1 }\n\
+             export default function b(n: number): number { return minus1(n) * 3 }\n",
+        )
+        .unwrap();
+        let crate_dir = root.join("rust/lib-rs");
+        crate::bridge::bridge(&crate::bridge::Options {
+            root: &root,
+            unit: "lib",
+            kind: None,
+            out: Some(crate_dir.clone()),
+            name: Some("lib-rs".into()),
+            force: false,
+            keep: Vec::new(),
+            lang: None,
+            batch: Vec::new(),
+            as_json: Vec::new(),
+            allocator: Default::default(),
+        })
+        .unwrap();
+        let shadow = super::shadow(&crate_dir, None).unwrap();
+        let text = std::fs::read_to_string(&shadow.path).unwrap();
+        assert!(!text.contains("export { default }"), "{text}");
+        let out = std::process::Command::new("node")
+            .args(["--no-warnings", "--input-type=module", "-e"])
+            .arg(
+                "import { pathToFileURL } from 'node:url'\n\
+                 const mod = await import(pathToFileURL(process.argv[1]).href)\n\
+                 console.log(mod.plus1(1), mod.minus1(1))",
+            )
+            .arg(&shadow.path)
+            .current_dir(&root)
+            .env("RUST_ANYTHING_MODE", "old")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "2 0");
         let _ = std::fs::remove_dir_all(root);
     }
 
