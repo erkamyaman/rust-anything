@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `analyze`'s note for a unit whose exports all stay in the original writes the reason as
+  `bridge` does (`` `walk` stays in Python: generator: returns a lazy iterator ``), and says "Pass
+  what it reads in as a parameter" only when the export is kept for what it reads: the clock, the
+  environment, app state. One kept for its shape, such as a generator or a function that calls its
+  parameter, is told that porting it means adding a data-only function (#1461).
 - `docs/faq.md`, `docs/STATUS.md`, `docs/languages.md`, their Tamil copies and the skill's Swift
   notes (`languages/swift.md`) no longer list `bench` among what Swift lacks: `bench` has timed
   Swift crates since #1052. The Swift row of `docs/STATUS.md` names `bench` among what was tested in

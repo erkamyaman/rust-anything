@@ -549,13 +549,16 @@ fn check_bridgeable(root: &Path, report: &mut Report, lang: Lang) {
         // (issue #1042), so `bridgeable` has to count the same exports as `bridge`.
         let outside = crate::bridge::outside_state_calls(lang, root, &mut outside_index, &foreign);
         // The reason `bridge` gives each kept export, in order: the first one names the note.
-        let kept: Vec<(String, String)> = foreign
+        // `reads` tells something the function reads (the clock, app state) from its shape.
+        let kept: Vec<(String, String, bool)> = foreign
             .iter()
             .zip(crate::bridge::state_through_calls_with(&foreign, &outside))
-            .filter_map(|(f, state)| {
-                state
-                    .or_else(|| crate::bridge::js_only_reason(f, &[]))
-                    .map(|why| (f.name.clone(), why))
+            .filter_map(|(f, state)| match state {
+                Some(why) => Some((f.name.clone(), why, true)),
+                None => crate::bridge::js_only_reason(f, &[]).map(|why| {
+                    let reads = crate::lang::reads_outside_input(&why);
+                    (f.name.clone(), why, reads)
+                }),
             })
             .collect();
         bridgeable += foreign.len() - kept.len();
@@ -578,10 +581,18 @@ fn check_bridgeable(root: &Path, report: &mut Report, lang: Lang) {
                 // Other languages keep an export for the reason `bridge` gives (#1402): the
                 // clock, the environment, app state, a type the wrapper cannot carry.
                 _ => match kept.first() {
-                    Some((name, why)) => format!(
-                        "No export can be bridged: `{name}` {why}. Pass what it reads in as a \
-                         parameter, or change the signature, an API change."
-                    ),
+                    Some((name, why, reads)) => {
+                        let advice = if *reads {
+                            "Pass what it reads in as a parameter, or change the signature, an \
+                             API change."
+                        } else {
+                            "Porting it means adding a data-only function, an API change."
+                        };
+                        format!(
+                            "No export can be bridged: `{name}` stays in {}: {why}. {advice}",
+                            lang.name()
+                        )
+                    }
                     None => "No export can be bridged as it is: `bridge` names each export's \
                          reason; porting means an API change."
                         .to_string(),
