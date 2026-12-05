@@ -2625,10 +2625,11 @@ fn with_parse_warning(mut outcome: Outcome, parse_errors: usize) -> Outcome {
 /// Where a C crate's library and header are, under the crate folder (#1586). The file names are
 /// the ones `build` publishes on this platform (see `cache::publish`). Paths go on from the crate
 /// folder as it was given, with the separator it uses: `rust/add/target/...` after `rust/add`,
-/// and backslashes after `rust\add` or a `\\?\` path, which Windows does not read `/` in.
+/// and on Windows backslashes after `rust\add` or a `\\?\` path, which Windows does not read `/`
+/// in. Elsewhere a backslash is part of a folder name, so the paths go on with `/`.
 fn c_link_note(crate_dir: &Path, lib: &str) -> String {
     let c = crate_dir.display().to_string();
-    let sep = if c.contains('\\') && !c.contains('/') {
+    let sep = if cfg!(windows) && c.contains('\\') && !c.contains('/') {
         '\\'
     } else {
         '/'
@@ -3331,18 +3332,32 @@ mod tests {
     #[test]
     fn a_c_link_note_goes_on_with_the_separator_of_the_crate_folder() {
         // CodeRabbit on #1643: Windows does not read `/` inside a `\\?\` path.
+        let windows = cfg!(windows);
         for (dir, header) in [
             ("rust/add", "rust/add/include/add_rs.h"),
-            (r"rust\add", r"rust\add\include\add_rs.h"),
+            (
+                r"rust\add",
+                if windows {
+                    r"rust\add\include\add_rs.h"
+                } else {
+                    r"rust\add/include/add_rs.h"
+                },
+            ),
             (
                 r"\\?\C:\work\rust\add",
-                r"\\?\C:\work\rust\add\include\add_rs.h",
+                if windows {
+                    r"\\?\C:\work\rust\add\include\add_rs.h"
+                } else {
+                    r"\\?\C:\work\rust\add/include/add_rs.h"
+                },
             ),
         ] {
             let note = c_link_note(Path::new(dir), "add_rs");
             assert!(note.contains(header), "{header} not in {note}");
-            let mixed = if dir.contains('/') { '\\' } else { '/' };
-            assert!(!note.contains(mixed), "{note}");
+            if windows || dir.contains('/') {
+                let mixed = if dir.contains('/') { '\\' } else { '/' };
+                assert!(!note.contains(mixed), "{note}");
+            }
         }
     }
 
