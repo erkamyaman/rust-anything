@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- `obligations` is faster on large repositories, with the same ledger. For Python and TypeScript it
+  reads the files of the inventory on up to 8 threads and applies them in the same order. For the
+  languages with a line-based error-path reader, the error paths of all the functions of a file
+  are read from one reading of the file instead of one per function; a language with no error
+  paths (C) no longer opens its files for them; and a language without a tree reader no longer
+  scans for risks just to count syntax errors. Median of 3 runs: on django 5.9 s to 3.8 s, on
+  redis 11.4 s to 5.2 s.
 - MCP: a `build_failed` from a call whose path is a repository (`app_front_door`, `app_wire`,
   `app_drift`, `app_lift`) says the compiler errors to fix are in `<repo>/rust/app`, instead of
   `rust-anything build <repo>`, which builds unit crates and failed on the folder it named. Calls
