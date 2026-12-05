@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Go: the built-in `print(` and `log/slog`'s top-level `slog.Info(`, `slog.Warn(`,
+  `slog.Error(`, `slog.Debug(` and `slog.Log(` count as printing, like `println(` and
+  `log.Print`, so `bridge` keeps a function that writes to standard error in Go (#1564).
 - PHP: `realpath(`, `posix_getpid(`, `posix_getppid(`, `posix_getuid(`, `posix_geteuid(`,
   `posix_getgid(`, `posix_getlogin(`, `posix_uname(`, `getmygid(` and `date_default_timezone_get(`
   count as reading the environment, like `getmypid(` and `php_uname(`, so `bridge` keeps a function
