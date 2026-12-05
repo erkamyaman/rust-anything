@@ -1538,6 +1538,25 @@ pub fn infer_numbers(params: &mut [Param], body: Node, source: &str) {
     }
 }
 
+fn yields_in_own_scope(body: Node) -> bool {
+    let mut cursor = body.walk();
+    let mut stack = vec![body];
+    while let Some(node) = stack.pop() {
+        if node.kind() == "yield" {
+            return true;
+        }
+        if matches!(
+            node.kind(),
+            "function_definition" | "lambda" | "class_definition"
+        ) {
+            continue;
+        }
+        let children: Vec<Node> = node.children(&mut cursor).collect();
+        stack.extend(children.into_iter().rev());
+    }
+    false
+}
+
 fn function(
     path: &str,
     node: Node,
@@ -1553,14 +1572,7 @@ fn function(
     if let Some(body) = body {
         infer_numbers(&mut params, body, source);
     }
-    let mut generator = false;
-    if let Some(body) = body {
-        syntax::walk(body, |n| {
-            if n.kind() == "yield" {
-                generator = true;
-            }
-        });
-    }
+    let generator = body.is_some_and(yields_in_own_scope);
     // An untyped parameter that the body calls is a callable: it cannot cross a bridge.
     if let Some(body) = body {
         let names: Vec<&str> = params.iter().map(|p| p.name.as_str()).collect();
@@ -2245,9 +2257,9 @@ mod tests {
     fn reads_async_def_blocker() {
         let (functions, _) = exports(
             "m.py",
-            "async def f(x: int) -> int:\n    return x\n\ndef g(x: int) -> int:\n    return x\n\nasync def gen() -> int:\n    yield 1\n",
+            "async def f(x: int) -> int:\n    return x\n\ndef g(x: int) -> int:\n    return x\n\nasync def gen() -> int:\n    yield 1\n\nasync def nested() -> int:\n    def inner():\n        yield 1\n    return 1\n",
         );
-        assert_eq!(functions.len(), 3);
+        assert_eq!(functions.len(), 4);
         assert_eq!(
             functions[0].blocker.as_deref(),
             Some("async: calling it returns a coroutine, not its result")
@@ -2260,6 +2272,11 @@ mod tests {
             Some("async generator: calling it returns an async generator, not its result")
         );
         assert!(functions[2].is_async && functions[2].is_generator);
+        assert_eq!(
+            functions[3].blocker.as_deref(),
+            Some("async: calling it returns a coroutine, not its result")
+        );
+        assert!(functions[3].is_async && !functions[3].is_generator);
     }
 
     #[test]
