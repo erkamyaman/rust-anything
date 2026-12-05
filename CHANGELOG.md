@@ -6,6 +6,10 @@
   not its result`, or the async-generator form) instead of being scaffolded into a crate that
   cannot build; a unit whose exports are all async is refused, and the TypeScript async note no
   longer appears for Python units (#1481).
+- `docs/faq.md`, `docs/STATUS.md`, `docs/languages.md`, their Tamil copies and the skill's Swift
+  notes (`languages/swift.md`) no longer list `bench` among what Swift lacks: `bench` has timed
+  Swift crates since #1052. The Swift row of `docs/STATUS.md` names `bench` among what was tested in
+  `tests/swift.rs` (#1462, #1518 by @Plastic-time).
 - `app wire` and `app lift` say that a CLI unit is reached through whole commands: `app wire`
   refuses a `rust/app/src/main.rs` that never calls `units::dispatch` (a command answered in Rust
   before it would never reach the unit), its "name the commands" error and lift's "no unit is
@@ -47,6 +51,13 @@
   (`` `rust-anything diff <crate>` shows them ``), and `gate`'s fix for a failed `ported` check
   names the crate's `src/port.rs` and `rust-anything gate <crate>`. Before, both left the crate
   out, so the command failed when run from the repository root (#1485, #1487 by @badrisatyam1-ctrl).
+- `map` no longer counts "0 of 0 units have a Rust port.", which reads like a finished, empty port.
+  In a folder with no source file of a supported language and nothing else to list, it says
+  ``Nothing to map under `<repo>`: no source files of a supported language (...)`` and leaves out
+  the `map --write` hint; `map --json` carries `analyze`'s warning as `no_source`. When `analyze`
+  finds source but no unit (every file ignored, compiled files only), it says so and points at
+  `rust-anything analyze <repo>` for why, keeping the rest of the map (#1444, #1524 by
+  @Plastic-time).
 - Python bridge: a function named `error`, `port`, `native_module` or `unpickled_error`, or two
   named `area` and `area_inner`, gives a PyO3 crate that builds. Each `#[pyfunction]` wrapper and
   method is written as `<name>_py` in Rust, so it no longer clashes with the crate's own items;
