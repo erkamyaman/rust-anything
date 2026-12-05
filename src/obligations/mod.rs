@@ -2113,6 +2113,68 @@ mod tests {
     }
 
     #[test]
+    fn files_loaded_on_several_threads_give_the_same_ledger_as_one_after_another() {
+        // Every file waits a different time in the detector, so the threads finish out of order;
+        // one file is not text. The ledger must not depend on the order they finish in.
+        let mut files: Vec<(String, String)> = (0..40)
+            .map(|i| {
+                (
+                    format!("pkg/m{i:02}.py"),
+                    format!(
+                        "def f{i}(x):\n    if not x:\n        raise ValueError(x)\n    return x\n"
+                    ),
+                )
+            })
+            .collect();
+        files.push(("pkg/__init__.py".into(), String::new()));
+        let mut refs: Vec<(&str, &str)> = files
+            .iter()
+            .map(|(p, t)| (p.as_str(), t.as_str()))
+            .collect();
+        refs.push((
+            "pyproject.toml",
+            "[project]\nname = \"pkg\"\nversion = \"1\"\n",
+        ));
+        let dir = sample(&refs, "parallel-load");
+        std::fs::write(dir.join("pkg/zz_binary.py"), [0xff, 0xfe, 0x00, 0x80]).unwrap();
+        let detector = |path: &str, _text: &str| {
+            let n = path.bytes().map(u64::from).sum::<u64>();
+            std::thread::sleep(std::time::Duration::from_micros(n % 11 * 300));
+            let mut surface = Surface::default();
+            surface.found.push(Found {
+                family: Family::Env,
+                name: path.to_string(),
+                line: 1,
+                scope: None,
+                detail: None,
+            });
+            surface
+        };
+        let first = ledger_with(&dir, Some(Lang::Python), &detector).unwrap();
+        let second = ledger_with(&dir, Some(Lang::Python), &detector).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        let json = |l: &Ledger| serde_json::to_string(l).unwrap();
+        assert_eq!(json(&first), json(&second));
+        let ids = |f: Family| -> Vec<&str> {
+            first
+                .obligations
+                .iter()
+                .filter(|o| o.family == f)
+                .map(|o| o.id.as_str())
+                .collect()
+        };
+        assert_eq!(ids(Family::Export).len(), 40);
+        assert_eq!(ids(Family::Env).len(), 41);
+        assert_eq!(ids(Family::ErrorPath).len(), 40);
+        let mut sorted = ids(Family::Export);
+        sorted.sort_unstable();
+        assert_eq!(ids(Family::Export), sorted);
+        assert!(first.unresolved.iter().any(|u| {
+            u.site.contains("zz_binary.py") && u.reason.contains("could not be read as text")
+        }));
+    }
+
+    #[test]
     fn an_injected_detector_feeds_the_whole_pipeline() {
         let dir = sample(
             &[
