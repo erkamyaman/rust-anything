@@ -1147,7 +1147,7 @@ fn library_wire(
     let api = crate::library::api_unit(&state, &manifest.unit)?.clone();
     if let Some(advice) = crate::shadow::unsupported_shadow_advice(crate_dir, &manifest) {
         bail!(
-            "app wire cannot wire a {} library unit yet: {advice}",
+            "`app wire` cannot wire a {} library unit yet: {advice}",
             manifest.language.name()
         );
     }

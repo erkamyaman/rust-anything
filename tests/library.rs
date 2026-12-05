@@ -241,7 +241,7 @@ fn a_php_library_unit_cannot_be_wired() {
         .unwrap_err()
         .to_string();
         assert!(
-            error.starts_with("app wire cannot wire a PHP library unit"),
+            error.starts_with("`app wire` cannot wire a PHP library unit"),
             "{error}"
         );
         assert!(error.contains("require "), "{error}");
