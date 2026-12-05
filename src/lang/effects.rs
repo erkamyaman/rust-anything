@@ -2143,21 +2143,29 @@ mod tests {
             ),
             None
         );
-        for code in [
-            "function f() { return 'Year ' . date('Y'); }\n",
-            "function f() { return 'Year ' .\n    date('Y'); }\n",
-        ] {
-            assert!(reason(Lang::Php, &[], code).is_some(), "{code}");
-        }
-        // A method named `Date` on an object is not the global one.
-        for body in ["x.Date()", "toDate()"] {
-            let code = format!("export function f() {{\n  return {body}\n}}\n");
-            assert_eq!(reason(Lang::Ts, &[], &code), None, "{body}");
-        }
         // #1320
         for body in ["time.time_ns()", "time.perf_counter()", "os.urandom(8)"] {
             let code = format!("def f():\n    return {body}\n");
             assert!(reason(Lang::Python, &[], &code).is_some(), "{body}");
+        }
+        // A method named `Date` on an object is not the global one. A `.` with spaces after it
+        // is not read as a member access: in PHP it joins strings (`'year: ' . date('Y')`).
+        for body in ["x.Date()", "toDate()"] {
+            let code = format!("export function f() {{\n  return {body}\n}}\n");
+            assert_eq!(reason(Lang::Ts, &[], &code), None, "{body}");
+        }
+        for code in [
+            "<?php
+function f(): string { return 'year: ' . date('Y'); }
+",
+            "<?php
+function f(): string {
+    return 'year: ' .
+        date('Y');
+}
+",
+        ] {
+            assert!(reason(Lang::Php, &[], code).is_some(), "{code}");
         }
         for body in [
             "process.hrtime.bigint()",
