@@ -595,6 +595,8 @@
   (`getenv ('HOME')`, `time (NULL)`, `printf ("%d", x)`) counts as the call, in `bridge` and
   `analyze`, and a Python `print (x, file=sys.stderr)` still counts as writing elsewhere (#1499 by
   @iyazici00).
+- Python replay observes changes to dictionary insertion order in arguments. Re-record Python
+  cases that only changed key order. `--ignore-key-order` still permits a different order.
 
 ## 5.1.1 (2026-12-02)
 
