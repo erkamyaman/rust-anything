@@ -2965,27 +2965,24 @@ fn run_app(command: AppCmd) -> Result<ExitCode> {
                 if let Some(replay) = &outcome.replay {
                     say_replay(replay);
                 }
-                if !outcome.api.is_empty() {
-                    say!(
-                        "Every export is still only in the original. After a unit's crate (from `bridge`) passes gate: rust-anything app wire {} <unit crate>",
-                        rust_anything::app::cli_path(&repo)
-                    );
-                } else if let Some(root) = &root {
-                    say!(
-                        "Every command runs the original. After a unit passes gate: rust-anything app wire {} <unit> --command {}",
-                        rust_anything::app::cli_path(&repo),
-                        rust_anything::app::cli_path(root)
-                    );
+                let kind = if !outcome.api.is_empty() {
+                    front_door::AppKind::Library
                 } else if outcome.routes.is_empty() {
-                    say!(
-                        "Every command runs the original. After a unit passes gate: rust-anything app wire {} <unit> --command <name>",
-                        rust_anything::app::cli_path(&repo)
-                    );
+                    front_door::AppKind::Cli
                 } else {
-                    say!(
-                        "Every request goes to the original. After a unit passes gate: rust-anything app wire {} <unit> --route 'GET /path/{{param}}'",
-                        rust_anything::app::cli_path(&repo)
-                    );
+                    front_door::AppKind::Http
+                };
+                let wire = front_door::wire_hint(&repo, kind, root.as_deref());
+                match kind {
+                    front_door::AppKind::Library => say!(
+                        "Every export is still only in the original. After a unit's crate (from `bridge`) passes gate: {wire}"
+                    ),
+                    front_door::AppKind::Cli => {
+                        say!("Every command runs the original. After a unit passes gate: {wire}")
+                    }
+                    front_door::AppKind::Http => {
+                        say!("Every request goes to the original. After a unit passes gate: {wire}")
+                    }
                 }
             }
             if outcome
