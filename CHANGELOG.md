@@ -6,6 +6,12 @@
   field declarations such as `private readonly Dictionary<string, int> counts = new();`) under
   hash iteration order, as it already does for `new HashSet<string>()` and
   `new Dictionary<string, int>()` (#1301).
+- MCP `fuzz`, `go`, `bench` and `report` now validate zero numeric arguments before resolving paths, and report the tool argument name and value (for example, `` `cases` must be at least 1, not 0 ``) instead of CLI flags. `go` also reports a missing `agent` for `rounds` as `invalid_arguments` (#1310).
+- The tools reference no longer says `build`, `diff`, `shadow` and `spec_check` run the
+  original's code: each open-world tool now names what it actually runs. `build` runs
+  cargo, `diff` replays recorded cases against the built port, `shadow` runs `gofmt` for
+  generated Go modules, and `spec_check` runs cargo and the built app against spec cases
+  (#1353).
 - `docs/faq.md`, `docs/STATUS.md`, `docs/languages.md`, their Tamil copies and the skill's Swift
   notes (`languages/swift.md`) no longer list `bench` among what Swift lacks: `bench` has timed
   Swift crates since #1052. The Swift row of `docs/STATUS.md` names `bench` among what was tested in
@@ -58,6 +64,12 @@
 - A missing argument under `--json` names every missing argument in the error's message, as in
   `the following required arguments were not provided: <REPO>, <UNIT>`, where it stopped at the
   colon. Other usage errors keep their message (#1459, #1493 by @P-r-e-m-i-u-m).
+- `app lift`, when no unit is wired yet, gives the `app wire` command `app front-door` printed, with
+  the repository as it was given: `` `rust-anything app wire <repo> <unit> --command <name>` `` for
+  a CLI (the app's own name when only its root command was recorded), `--route` for a server and
+  `<unit crate>` for a library. Before, it said only `rust-anything app wire`, which fails on its
+  missing arguments. Both commands now come from one place, and on native Windows the server's route
+  is double-quoted, so cmd also reads it as one argument (#1324, #1523 by @Plastic-time).
 - `enable`'s refusal when recorded cases differ names the crate in the command it points at
   (`` `rust-anything diff <crate>` shows them ``), and `gate`'s fix for a failed `ported` check
   names the crate's `src/port.rs` and `rust-anything gate <crate>`. Before, both left the crate
@@ -85,6 +97,10 @@
 - Go: `os.Getpid()`, `os.Getppid()`, `os.Getuid()` and `os.Getgid()` count as reading the
   environment, and `time.Until()` as reading the clock, the mirror of `time.Since()`, so `bridge`
   keeps a function that calls one in Go and `analyze` counts it (#1455).
+- On Windows, usage lines and errors name `rust-anything`, not `rust-anything.exe`, so
+  `website_cli_help_matches_the_binary` passes there and `UPDATE_CLI_HELP=1` or `npm run cli-help`
+  no longer writes `.exe` into `website/content/cli-help.json`. `npm run cli-help` finds the built
+  `rust-anything.exe` and the Windows CI job runs `tests/cli_help.rs` (#1527 by @Plastic-time).
 - Swift: `FileManager.default.temporaryDirectory`, `NSUserName()` and `NSFullUserName()` count as
   reading the environment, as `NSTemporaryDirectory()` and `NSHomeDirectory()` do, so `bridge` keeps
   a function that calls one in Swift and `analyze` lists it under "State outside the arguments"
