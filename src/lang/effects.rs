@@ -1545,9 +1545,11 @@ fn unobserved_print(lang: Lang, hay: &str, observed: bool) -> Option<&'static st
         })
 }
 
-pub(super) fn c_prints(body: &str) -> bool {
-    let lang = Lang::C;
-    unobserved_print(lang, &blank(lang, body), false).is_some()
+pub(super) fn c_output_name(name: &str) -> bool {
+    name == "write"
+        || prints(Lang::C)
+            .iter()
+            .any(|needle| call_name(needle) == name)
 }
 
 /// Whether a C `write(...)` call's first argument is standard output or error.
@@ -1557,7 +1559,11 @@ fn writes_to_console(call: &str) -> bool {
         .and_then(call_args)
         .and_then(|args| args.split(',').next())
         .map(str::trim);
-    matches!(fd, Some("1" | "2" | "STDOUT_FILENO" | "STDERR_FILENO"))
+    fd.is_some_and(is_console_descriptor)
+}
+
+pub(super) fn is_console_descriptor(fd: &str) -> bool {
+    matches!(fd, "1" | "2" | "STDOUT_FILENO" | "STDERR_FILENO")
 }
 
 /// Adds the clock, randomness, environment and shared-state risks to a file's facts, by the

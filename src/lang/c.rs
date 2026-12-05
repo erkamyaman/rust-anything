@@ -959,34 +959,40 @@ pub fn crosses_abi(f: &ExportedFn) -> bool {
         && f.params.iter().all(|p| p.ts_type != "unknown")
 }
 
-/// The name bound by a declarator, and whether it declares a function rather than an object.
-fn binding(mut decl: Node<'_>) -> Option<(Node<'_>, bool)> {
-    let mut function = false;
+fn first_non_comment(node: Node<'_>) -> Option<Node<'_>> {
+    let mut cursor = node.walk();
+    node.named_children(&mut cursor)
+        .find(|child| child.kind() != "comment")
+}
+
+/// The bound name and, for a function, the declarator that owns its parameters.
+fn binding(mut decl: Node<'_>) -> Option<(Node<'_>, Option<Node<'_>>)> {
+    let mut function = None;
     loop {
         match decl.kind() {
             "identifier" => return Some((decl, function)),
-            "function_declarator" => function = true,
-            "pointer_declarator" | "array_declarator" => function = false,
+            "function_declarator" => function = Some(decl),
+            "pointer_declarator" | "array_declarator" => function = None,
             _ => {}
         }
         decl = if decl.kind() == "parenthesized_declarator" {
-            decl.named_child(0)?
+            first_non_comment(decl)?
         } else {
             decl.child_by_field_name("declarator")?
         };
     }
 }
 
-fn calls_to_helpers<'s>(
-    body: Node<'_>,
-    parameters: Option<Node<'_>>,
+fn matching_calls<'tree, 's>(
+    body: Node<'tree>,
+    parameters: Option<Node<'tree>>,
     source: &'s str,
-    helpers: &HashSet<&str>,
-) -> Vec<&'s str> {
+    matches_name: impl Fn(&str) -> bool,
+) -> Vec<(&'s str, Node<'tree>)> {
     let mut shadowed = HashMap::<&str, Vec<std::ops::Range<usize>>>::new();
     for param in parameters.into_iter().flat_map(named_children) {
         if let Some((name, _)) = param.child_by_field_name("declarator").and_then(binding)
-            && helpers.contains(text(name, source))
+            && matches_name(text(name, source))
         {
             let name = text(name, source);
             shadowed.entry(name).or_default().push(body.byte_range());
@@ -1009,8 +1015,8 @@ fn calls_to_helpers<'s>(
                 } else {
                     decl
                 };
-                if let Some((name, false)) = binding(decl)
-                    && helpers.contains(text(name, source))
+                if let Some((name, None)) = binding(decl)
+                    && matches_name(text(name, source))
                 {
                     shadowed
                         .entry(text(name, source))
@@ -1024,26 +1030,26 @@ fn calls_to_helpers<'s>(
                 return;
             };
             while callee.kind() == "parenthesized_expression" {
-                let Some(inner) = callee.named_child(0) else {
+                let Some(inner) = first_non_comment(callee) else {
                     return;
                 };
                 callee = inner;
             }
             let name = text(callee, source);
-            if callee.kind() == "identifier" && helpers.contains(name) {
-                calls.push((name, callee.start_byte()));
+            if callee.kind() == "identifier" && matches_name(name) {
+                calls.push((name, node, callee.start_byte()));
             }
         }
         _ => {}
     });
     calls
         .into_iter()
-        .filter(|(name, pos)| {
+        .filter(|(name, _, pos)| {
             !shadowed
                 .get(name)
                 .is_some_and(|scopes| scopes.iter().any(|scope| scope.contains(pos)))
         })
-        .map(|(name, _)| name)
+        .map(|(name, call, _)| (name, call))
         .collect()
 }
 
@@ -1060,34 +1066,31 @@ fn printing_helpers<'s>(definitions: &[Node<'_>], source: &'s str) -> HashSet<&'
         .copied()
         .filter(|&node| is_static(node, source))
         .filter_map(|node| {
-            let mut decl = node.child_by_field_name("declarator")?;
-            while decl.kind() == "pointer_declarator" {
-                decl = decl.child_by_field_name("declarator")?;
-            }
-            let (name, true) = binding(decl)? else {
-                return None;
-            };
+            let (name, function) = binding(node.child_by_field_name("declarator")?)?;
             let body = node.child_by_field_name("body")?;
             Some((
                 text(name, source),
-                decl.child_by_field_name("parameters"),
+                function?.child_by_field_name("parameters"),
                 body,
             ))
         })
         .collect();
-    let mut printing: HashSet<_> = helpers
-        .iter()
-        .filter_map(|&(name, _, body)| super::effects::c_prints(text(body, source)).then_some(name))
-        .collect();
-    if printing.is_empty() {
-        return printing;
-    }
     let names: HashSet<_> = helpers.iter().map(|&(name, _, _)| name).collect();
+    let mut printing = HashSet::new();
     let mut callers = HashMap::<&str, Vec<&str>>::new();
     for (name, parameters, body) in helpers {
-        if !printing.contains(name) {
-            for callee in calls_to_helpers(body, parameters, source, &names) {
+        for (callee, call) in matching_calls(body, parameters, source, |name| {
+            names.contains(name) || super::effects::c_output_name(name)
+        }) {
+            if names.contains(callee) {
                 callers.entry(callee).or_default().push(name);
+            } else if callee != "write"
+                || call
+                    .child_by_field_name("arguments")
+                    .and_then(first_non_comment)
+                    .is_some_and(|fd| super::effects::is_console_descriptor(text(fd, source)))
+            {
+                printing.insert(name);
             }
         }
     }
@@ -1225,11 +1228,11 @@ pub fn exports(path: &str, source: &str) -> Vec<ExportedFn> {
         if blocker.is_none()
             && !printing.is_empty()
             && let Some(body) = node.child_by_field_name("body")
-            && let Some(helper) = calls_to_helpers(
+            && let Some((helper, _)) = matching_calls(
                 body,
                 function.child_by_field_name("parameters"),
                 source,
-                &printing,
+                |name| printing.contains(name),
             )
             .first()
         {
@@ -1443,6 +1446,38 @@ mod tests {
         for name in ["quiet", "shadowed", "member"] {
             assert_eq!(blocker(name), None, "{name}");
         }
+    }
+
+    #[test]
+    fn printing_helpers_use_calls_and_their_own_parameter_scope() {
+        let exports = exports(
+            "demo.c",
+            r#"
+                #include <stdio.h>
+                static int emit(int n) { printf("%d\n", n); return n; }
+                static int twice(int n) { return n * 2; }
+                int commented(int n) {
+                    int (/* note */ *emit)(int) = twice;
+                    return emit(n);
+                }
+                int comment_before_callee(int n) { return (/* note */ emit)(n); }
+                static int (*relay(int (*emit)(int), int n))(int) {
+                    emit(n);
+                    return twice;
+                }
+                int callback(int n) { return relay(twice, n)(n); }
+                static int identity(int n) { int printf(const char *, ...); return n; }
+                int prototype(int n) { return identity(n); }
+                static int init_print(int n) { int written = printf("%d\n", n); return written; }
+                int initializer(int n) { return init_print(n); }
+            "#,
+        );
+        let kept: Vec<_> = exports
+            .iter()
+            .filter(|entry| entry.blocker.is_some())
+            .map(|entry| entry.name.as_str())
+            .collect();
+        assert_eq!(kept, ["comment_before_callee", "initializer"]);
     }
 
     #[test]
