@@ -274,6 +274,12 @@ fn unordered_collection_type(ty: &str) -> bool {
 fn target_typed_creation_type<'a>(node: Node<'a>, source: &'a str) -> Option<&'a str> {
     let mut parent = node.parent();
     while let Some(node) = parent {
+        if matches!(
+            node.kind(),
+            "initializer_expression" | "argument" | "argument_list"
+        ) {
+            return None;
+        }
         if node.kind() == "variable_declaration" {
             return node.child_by_field_name("type").map(|ty| text(ty, source));
         }
@@ -1212,6 +1218,24 @@ mod tests {
         assert_eq!(
             facts.risks.get(&Risk::UnorderedIteration),
             Some(&vec![3, 4, 6, 7, 9, 10]),
+            "{:?}",
+            facts.risks
+        );
+    }
+
+    #[test]
+    fn target_typed_type_does_not_cross_initializer_contexts() {
+        let src = "using System.Collections.Generic;\n\
+                   class C {\n\
+                   void F() {\n\
+                   Dictionary<string, List<int>> d = new() { [\"x\"] = new() };\n\
+                   Dictionary<string, int> e = new();\n\
+                   }\n\
+                   }";
+        let facts = scan(src);
+        assert_eq!(
+            facts.risks.get(&Risk::UnorderedIteration),
+            Some(&vec![4, 5]),
             "{:?}",
             facts.risks
         );
