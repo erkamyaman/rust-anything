@@ -413,6 +413,13 @@ pub fn shadow(crate_dir: &Path, out: Option<&Path>) -> Result<ShadowOutcome> {
             name = j.name
         ));
     }
+    for file in &files {
+        let target = relative(&dir, &manifest.root.join(file));
+        code.push_str(&format!("\nexport * from '{target}'\n"));
+        if has_default_export(&manifest.root.join(file)) {
+            code.push_str(&format!("export {{ default }} from '{target}'\n"));
+        }
+    }
     std::fs::write(&path, with_kill_switch(&code, &manifest.crate_name))
         .with_context(|| format!("writing {}", path.display()))?;
     Ok(ShadowOutcome {
@@ -434,6 +441,19 @@ fn kept_first(manifest: &Manifest) -> String {
     crate::bridge::kept_cut_over(&manifest.js_only, manifest.language.name(), None)
         .map(|note| format!("; {note}"))
         .unwrap_or_default()
+}
+
+fn has_default_export(path: &std::path::Path) -> bool {
+    let Ok(src) = std::fs::read_to_string(path) else {
+        return false;
+    };
+    src.lines().any(|line| {
+        let trimmed = line.trim_start();
+        trimmed.starts_with("export default ")
+            || trimmed.starts_with("export default{")
+            || trimmed.starts_with("export default(")
+            || (trimmed.starts_with("export {") && trimmed.contains("as default"))
+    })
 }
 
 fn with_kill_switch(text: &str, crate_name: &str) -> String {
@@ -948,6 +968,41 @@ mod tests {
             serde_json::json!({ "calls": 3, "mismatches": 3 }),
             "a port answering what an unencodable result is named as is no match"
         );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn typescript_shadow_reexports_constants_and_default() {
+        if !std::process::Command::new("node")
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| o.status.success())
+        {
+            return;
+        }
+        let source = "export const SEP = '-'\n\
+                      export function trim(s: string): string { return s.trim() }\n\
+                      export default function slug(s: string): string { return trim(s).toLowerCase().replace(/ +/g, SEP) }\n";
+        let (root, crate_dir) = bridged("slug-ts", "slug.ts", source);
+        let shadow = super::shadow(&crate_dir, None).unwrap();
+        let out = std::process::Command::new("node")
+            .args(["--no-warnings", "--input-type=module", "-e"])
+            .arg(
+                "import { pathToFileURL } from 'node:url'\n\
+                 const mod = await import(pathToFileURL(process.argv[1]).href)\n\
+                 console.log(mod.default(' Hello World '), mod.SEP)",
+            )
+            .arg(&shadow.path)
+            .current_dir(&root)
+            .env("RUST_ANYTHING_MODE", "old")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "hello-world -");
         let _ = std::fs::remove_dir_all(root);
     }
 
