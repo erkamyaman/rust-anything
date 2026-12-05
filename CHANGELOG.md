@@ -2,10 +2,10 @@
 
 ## Unreleased
 
-- TS/JS bridge: a class named `Box`, `String`, `Result`, `Vec` or `Option` gives a crate that
-  builds. The Rust struct would hide the standard type for the rest of `port.rs` and `lib.rs`, so
-  it is written as `BoxClass` and so on. JavaScript still sees `Box` through `js_name`, and the
-  doc comment still says ``Port of class `Box` `` (#1495).
+- TS/JS bridge: a class named `Box`, `String`, `Result`, `Vec`, `Option`, `JsError` or `JsValue`
+  gives a crate that builds. The Rust struct would hide the standard or wasm-bindgen type for the
+  rest of `port.rs` and `lib.rs`, so it is written as `BoxClass` and so on. JavaScript still sees
+  `Box` through `js_name`, and the doc comment still says ``Port of class `Box` `` (#1495, #1511 by @kolinabir).
 - Python: a function with no return annotation that returns a `lambda` or a `def` of its own
   (`return add`, `return (lambda x: x * k)`) stays in Python with "returns a function", as it
   does with `-> Callable[...]`. Before, every case recorded the same `{"$object": "function"}`

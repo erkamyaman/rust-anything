@@ -646,13 +646,17 @@ fn split_top(text: &str) -> Vec<&str> {
     out
 }
 
-/// The Rust struct name of a class. A class named like a standard type would hide it for the rest of
-/// the file (`Box::into_raw`, `Result<T, String>`), so it gets a `Class` suffix; `js_name` keeps the
-/// JavaScript name and `/// Port of class` the original. Another class of the unit that already
+/// The Rust struct name of a class. A class named like a standard type, or like a type the wasm
+/// `lib.rs` takes from the wasm-bindgen prelude, would hide it for the rest of the file
+/// (`Box::into_raw`, `Result<T, String>`, `JsError::new`), so it gets a `Class` suffix; `js_name`
+/// keeps the JavaScript name and `/// Port of class` the original. Another class of the unit that already
 /// has the new name (`BoxClass` next to `Box`) pushes it on to `BoxClassClass`.
 fn class_rust_name(m: &Manifest, js: &str) -> String {
     let mut rust = js.to_string();
-    if matches!(js, "Box" | "String" | "Result" | "Vec" | "Option") {
+    if matches!(
+        js,
+        "Box" | "String" | "Result" | "Vec" | "Option" | "JsError" | "JsValue"
+    ) {
         rust.push_str("Class");
         while m.classes.iter().any(|o| o.name == rust) {
             rust.push_str("Class");
@@ -2195,7 +2199,9 @@ mod tests {
 
     #[test]
     fn a_class_named_like_a_standard_type_gets_another_rust_name() {
-        for js in ["Box", "String", "Result", "Vec", "Option"] {
+        for js in [
+            "Box", "String", "Result", "Vec", "Option", "JsError", "JsValue",
+        ] {
             let class = ExportedClass {
                 name: js.into(),
                 file: "a.ts".into(),
