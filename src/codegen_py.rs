@@ -985,15 +985,8 @@ pub fn package_init(m: &Manifest, api: &PortApi) -> String {
                 .iter()
                 .map(|(method, _)| {
                     let (params, json_ret) = structured(method);
-                    let positions: String = method
-                        .params
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, (_, t))| wire(t) == Wire::Json)
-                        .map(|(i, _)| format!("{i},"))
-                        .collect();
                     let mut lines = format!(
-                        "    {name} = _method('{name}', ({positions}), ({params}), {ret})\n",
+                        "    {name} = _method('{name}', (), ({params}), {ret})\n",
                         name = method.js_name,
                         params = params.iter().map(|n| format!("'{n}',")).collect::<String>(),
                         ret = if json_ret { "True" } else { "False" }
@@ -1011,14 +1004,6 @@ pub fn package_init(m: &Manifest, api: &PortApi) -> String {
                 })
                 .collect();
             let (ctor_params, _) = structured(&c.constructor);
-            let ctor_positions: String = c
-                .constructor
-                .params
-                .iter()
-                .enumerate()
-                .filter(|(_, (_, t))| wire(t) == Wire::Json)
-                .map(|(i, _)| format!("{i},"))
-                .collect();
             let ctor_renamed = renamed_class_keywords(m, &c.js_name, &c.constructor);
             let ctor_rename = if ctor_renamed.is_empty() {
                 String::new()
@@ -1032,7 +1017,7 @@ pub fn package_init(m: &Manifest, api: &PortApi) -> String {
             let _ = writeln!(
                 out,
                 "\nclass {js}:\n    def __init__(self, *args, **kwargs):\n{ctor_rename}        \
-                 args, kwargs = _encode_args(args, kwargs, ({ctor_positions}), ({}))\n        \
+                 args, kwargs = _encode_args(args, kwargs, (), ({}))\n        \
                  self._inner = _native.{js}(*args, **kwargs)\n{methods}",
                 ctor_params
                     .iter()
@@ -2315,12 +2300,19 @@ mod tests {
             name: "Box".into(),
             file: "shapes.py".into(),
             line: 1,
-            constructor: vec![param("maxLen", "int")],
+            constructor: vec![
+                param("shape", "Record<string, number>"),
+                param("maxLen", "int"),
+            ],
             methods: vec![ExportedFn {
                 name: "pad".into(),
                 file: "shapes.py".into(),
                 line: 5,
-                params: vec![param("text", "string"), param("fillChar", "string")],
+                params: vec![
+                    param("text", "string"),
+                    param("extra", "Record<string, number>"),
+                    param("fillChar", "string"),
+                ],
                 returns: "string".into(),
                 ..Default::default()
             }],
@@ -2333,7 +2325,10 @@ mod tests {
                 constructor: PortFn {
                     js_name: "constructor".into(),
                     rust_name: "new".into(),
-                    params: vec![("max_len".into(), "i64".into())],
+                    params: vec![
+                        ("shape".into(), "serde_json::Value".into()),
+                        ("max_len".into(), "i64".into()),
+                    ],
                     ret: "Self".into(),
                     fallible: true,
                     is_async: false,
@@ -2344,6 +2339,7 @@ mod tests {
                         rust_name: "pad".into(),
                         params: vec![
                             ("text".into(), "String".into()),
+                            ("extra".into(), "serde_json::Value".into()),
                             ("fill_char".into(), "String".into()),
                         ],
                         ret: "String".into(),
@@ -2377,12 +2373,61 @@ mod tests {
     }
 
     #[test]
+    fn structured_arguments_to_keyword_classes_remain_objects() {
+        // `pyconv` reads structured parameters as Python objects. The class wrapper only renames
+        // keywords; JSON-encoding their positions would hand the binding a string instead.
+        let Some(python) = ["python3", "python"].into_iter().find(|p| {
+            std::process::Command::new(p)
+                .arg("--version")
+                .output()
+                .is_ok_and(|o| o.status.success())
+        }) else {
+            return;
+        };
+        let (manifest, api) = keyword_class_parts();
+        let mut script = package_init(&manifest, &api).replace(
+            "from . import _native",
+            r#"class NativeBox:
+    def __init__(self, shape, max_len=3):
+        assert isinstance(shape, dict), type(shape)
+        self.shape = shape
+        self.max_len = max_len
+
+    def pad(self, text, extra, fill_char='-'):
+        assert isinstance(extra, dict), type(extra)
+        return text + fill_char * self.max_len
+
+class Native:
+    Box = NativeBox
+
+_native = Native()"#,
+        );
+        script.push_str(
+            r#"
+box = Box({'shape': 1}, maxLen=2)
+assert box.pad('a', {'extra': 2}, fillChar='+') == 'a++'
+print('ok')
+"#,
+        );
+        let out = std::process::Command::new(python)
+            .args(["-c", &script])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    #[test]
     fn a_class_with_snake_case_names_is_not_wrapped() {
         let (mut manifest, mut api) = keyword_class_parts();
-        manifest.classes[0].constructor[0].name = "max_len".into();
-        manifest.classes[0].methods[0].params[1].name = "fill_char".into();
-        api.classes[0].constructor.params[0].0 = "max_len".into();
-        api.classes[0].methods[0].0.params[1].0 = "fill_char".into();
+        manifest.classes[0].constructor[1].name = "max_len".into();
+        manifest.classes[0].methods[0].params[2].name = "fill_char".into();
+        api.classes[0].constructor.params[1].0 = "max_len".into();
+        api.classes[0].methods[0].0.params[2].0 = "fill_char".into();
         let init = package_init(&manifest, &api);
         assert!(init.contains("Box = _native.Box\n"), "{init}");
         assert!(!init.contains("_keywords"), "{init}");
