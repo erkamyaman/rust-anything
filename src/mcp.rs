@@ -667,6 +667,22 @@ const FAILURES: &[FailureKind] = &[
         },
         next: Some("rust-anything diff {path}"),
     },
+    // `Manifest::missing` ends both of its sentences with this hint, and `error_code` names them
+    // `not_bridged` before it looks at `not_found`; `bench`, `report` and `refresh` reach them with
+    // a crate that was never bridged, so `not_found` below must not take them first.
+    FailureKind {
+        code: "not_bridged",
+        retryable: false,
+        // `Manifest::load` appends the same hint to a read error, which is a different problem
+        // (the manifest is there and cannot be parsed), so only the two "missing" sentences count
+        // (review of #1561).
+        matches: |t| {
+            t.contains("run `rust-anything bridge` first")
+                && (t.contains("no rust-anything.json in") || t.contains("no folder "))
+        },
+        // `bridge` takes the repository and a unit id; the hint names both (review of #1561).
+        next: Some("rust-anything bridge <root> <unit>"),
+    },
     // Last: "no folder" and "No such file or directory" are what is left when nothing more
     // specific recognised the message, so this entry goes after all of them (issue #1470).
     FailureKind {
@@ -3335,6 +3351,62 @@ mod tests {
             failure("no recorded cases to compare", &json!({}))["next"],
             "rust-anything record <crate>"
         );
+    }
+
+    #[test]
+    fn a_manifest_that_cannot_be_read_is_not_reported_as_unbridged() {
+        // Review of #1561: `Manifest::load` adds the bridge hint to read errors too, and those are
+        // not a missing manifest.
+        let unreadable = failure(
+            "reading rust/slug/rust-anything.json (run `rust-anything bridge` first)",
+            &json!({ "crate": "rust/slug" }),
+        );
+        assert_ne!(unreadable["code"], "not_bridged", "{unreadable}");
+    }
+
+    #[test]
+    fn a_crate_that_was_never_bridged_is_not_bridged_here_too() {
+        // `error_code` in main.rs names these two sentences `not_bridged`, before it looks at
+        // `not_found`; `bench`, `report` and `refresh` reach them through MCP as well, so an agent
+        // that reads `code` and `next` is told the same thing by both front ends.
+        let dir = std::env::temp_dir().join(format!("ra-mcp-unbridged-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let call = |tool: &str, path: &Path| {
+            handle(&json!({
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": { "name": tool, "arguments": { "crate": path } },
+            }))
+            .unwrap()["result"]["structuredContent"]
+                .clone()
+        };
+
+        let missing = dir.join("not-bridged");
+        let gone = call("bench", &missing);
+        assert_eq!(
+            gone["message"],
+            format!(
+                "no folder {} (run `rust-anything bridge` first)",
+                missing.display()
+            )
+        );
+        assert_eq!(gone["code"], "not_bridged", "{gone}");
+        assert_eq!(gone["retryable"], false, "{gone}");
+        assert_eq!(gone["next"], "rust-anything bridge <root> <unit>", "{gone}");
+
+        // A folder that is there but holds no manifest takes the same decision, not `failed`.
+        let empty = call("report", &dir);
+        assert_eq!(
+            empty["message"],
+            format!(
+                "no {} in {} (run `rust-anything bridge` first)",
+                bridge::MANIFEST,
+                dir.display()
+            )
+        );
+        assert_eq!(empty["code"], "not_bridged", "{empty}");
+        assert_eq!(empty["retryable"], false, "{empty}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
