@@ -2,10 +2,11 @@
 
 ## Unreleased
 
-- The commands printed by `obligations <repo> --check` now target the repository you checked,
-  including when its path contains spaces (#1305). Rust callers must now pass that path to
-  `standing_text(&standing, repo)`. Use `standing_text(&standing, ".")` for the current directory.
-
+- `enable` on a C crate gives the C steps instead of the shadow-module sentence written for
+  TS/JS, Python and the others: link `target/release/lib<name>.a` in place of the C objects to
+  switch to Rust, or run `rust-anything shadow`, compile the original C sources with the `-D`
+  flags in `shadow/flags.txt` and link the shadow to compare both. A C shadow is linked, not
+  imported, and never reads `RUST_ANYTHING_MODE` (#1410, #1418 by @jay23606).
 - MCP: a `build_failed` from a call whose path is a repository (`app_front_door`, `app_wire`,
   `app_drift`, `app_lift`) says the compiler errors to fix are in `<repo>/rust/app`, instead of
   `rust-anything build <repo>`, which builds unit crates and failed on the folder it named. Calls
@@ -27,6 +28,9 @@
   `lambda` (`return sorted(xs, key=lambda x: -x)`) is still bridged (#1484, #1536 by @SPD-RYUK).
 - `app record` and `app drift` recognize documented invocations of the configured script,
   such as `python3 cli.py hello` or `node cli.js hello` (#1325).
+- The commands printed by `obligations <repo> --check` now target the repository you checked,
+  including when its path contains spaces (#1305). Rust callers must now pass that path to
+  `standing_text(&standing, repo)`. Use `standing_text(&standing, ".")` for the current directory.
 
 - Python bridge: a top-level `async def` stays in Python (`async: calling it returns a coroutine,
   not its result`, or the async-generator form) instead of being scaffolded into a crate that
