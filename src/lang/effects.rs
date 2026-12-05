@@ -2040,6 +2040,17 @@ mod tests {
             .is_some()
         );
         assert!(reason(Lang::Go, &[], "func F() int { fmt.Println(1); return 2 }").is_some());
+        for code in [
+            "func F() int { print(1); return 2 }",
+            "func F() int { slog.Info(\"x\"); return 2 }",
+        ] {
+            assert!(reason(Lang::Go, &[], code).is_some(), "{code}");
+        }
+        assert_eq!(
+            find_all(Lang::Go, "fmt.Print(1); x.print(1); print(1)", "print(").count(),
+            1
+        );
+        assert!(reason(Lang::Go, &[], "func F() int { x.print(1); return 2 }").is_none());
         assert!(reason(Lang::Ruby, &[], "def f\n  puts 1\n  2\nend").is_some());
         assert!(reason(Lang::Php, &[], "function f() { echo 1; return 2; }").is_some());
         assert!(reason(Lang::Powershell, &[], "function F { Write-Host 1; 2 }").is_some());
