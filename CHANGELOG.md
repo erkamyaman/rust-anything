@@ -5,6 +5,17 @@
 - `app record` and `app drift` recognize documented invocations of the configured script,
   such as `python3 cli.py hello` or `node cli.js hello` (#1325).
 
+- TS/JS napi bridge: an export or method named like a Rust keyword, such as `move`, `match` or
+  `loop`, gives a crate that builds. napi-derive builds helper names from the binding's Rust name,
+  and `r#move_c_callback` is not an identifier, so the binding is now written as `move_` in Rust.
+  JavaScript still calls `move`, through the unchanged `#[napi(js_name = "move")]`, and the
+  binding still calls `port::r#move` (#1483).
+- `analyze`, `map` and `obligations` scan the files of a repository on up to 8 threads instead of
+  one, and the results come back in the same order. On django, `analyze` went from 2.3 s to 1.0 s
+  and `obligations` from 5.9 s to 4.6 s; on redis, `analyze` went from 3.7 s to 2.3 s, and
+  `analyze` on typeorm is 14 to 17% faster.
+  Each thread gets the stack `obligations` gives the biggest file. `app` shares the same helper
+  for its parallel runs.
 - Python bridge: a class method or constructor helper can no longer clash with a top-level function
   or another class (`Square.area` next to `square_area`, `Square.__init__` next to `square_new`,
   `Grid.cell_count` next to `GridCell.count`, or `Box.area` next to `box_area`). Class helpers now
