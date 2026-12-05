@@ -223,6 +223,10 @@ fn environment(lang: Lang) -> &'static [&'static str] {
             "os.Getppid(",
             "os.Getuid(",
             "os.Getgid(",
+            "user.Current(",
+            "user.LookupId(",
+            "runtime.NumCPU(",
+            "runtime.GOMAXPROCS(",
         ],
         Lang::Java | Lang::Kotlin => &[
             "System.getenv(",
@@ -233,6 +237,8 @@ fn environment(lang: Lang) -> &'static [&'static str] {
             "TimeZone.getDefault(",
             "ZoneId.systemDefault(",
             "Charset.defaultCharset(",
+            "Runtime.getRuntime(",
+            "ProcessHandle.current(",
         ],
         Lang::Ruby => &[
             "ENV[",
@@ -262,6 +268,16 @@ fn environment(lang: Lang) -> &'static [&'static str] {
             "getmyuid(",
             "get_current_user(",
             "php_uname(",
+            "realpath(",
+            "posix_getpid(",
+            "posix_getppid(",
+            "posix_getuid(",
+            "posix_geteuid(",
+            "posix_getgid(",
+            "posix_getlogin(",
+            "posix_uname(",
+            "getmygid(",
+            "date_default_timezone_get(",
         ],
         Lang::Csharp => &[
             "Environment.GetEnvironmentVariable",
@@ -277,6 +293,11 @@ fn environment(lang: Lang) -> &'static [&'static str] {
             "Environment.UserDomainName",
             "Environment.GetCommandLineArgs",
             "AppContext.BaseDirectory",
+            "Environment.ExpandEnvironmentVariables",
+            "Environment.CommandLine",
+            "Environment.SystemDirectory",
+            "Environment.Is64BitProcess",
+            "Environment.GetLogicalDrives",
         ],
         Lang::Powershell => &["$env:", "[environment]::", "get-location", "$pwd", "$home"],
         Lang::Swift => &[
@@ -2148,8 +2169,24 @@ mod tests {
                 "func F(x string) string { return strconv.Itoa(os.Getpid()) + x }",
             ),
             (
+                Lang::Go,
+                "func F(x int) int { return runtime.NumCPU() * x }",
+            ),
+            (
+                Lang::Go,
+                "func F(x string) string { u, _ := user.Current(); return u.Username + x }",
+            ),
+            (
                 Lang::Java,
                 "String f(String x){ return System.getenv(\"HOME\") + x; }",
+            ),
+            (
+                Lang::Java,
+                "int f(int x){ return Runtime.getRuntime().availableProcessors() * x; }",
+            ),
+            (
+                Lang::Java,
+                "long f(long x){ return ProcessHandle.current().pid() + x; }",
             ),
             (
                 Lang::Csharp,
@@ -2158,6 +2195,10 @@ mod tests {
             (
                 Lang::Csharp,
                 "public static string F(string x) => Path.Combine(AppContext.BaseDirectory, x);",
+            ),
+            (
+                Lang::Csharp,
+                "public static string F(string x) => Environment.ExpandEnvironmentVariables(\"%HOME%\") + x;",
             ),
             (Lang::Ruby, "def self.f(x)\n  ENV.fetch('HOME') + x\nend"),
             (Lang::Ruby, "def self.f(x)\n  File.join(Dir.tmpdir, x)\nend"),
@@ -2175,6 +2216,8 @@ mod tests {
                 "function f($x) { return sys_get_temp_dir() . $x; }",
             ),
             (Lang::Php, "function f($x) { return getmypid() . $x; }"),
+            (Lang::Php, "function f($x) { return realpath('.') . $x; }"),
+            (Lang::Php, "function f($x) { return posix_getpid() . $x; }"),
             (
                 Lang::Swift,
                 "public func f(_ x: String) -> String {\n    return FileManager.default.temporaryDirectory.path + x\n}",
@@ -2288,6 +2331,12 @@ mod tests {
             ),
             None
         );
+        for code in [
+            "function f($p) {\n    return $p->realpath('.');\n}\n",
+            "function f() {\n    return Files::realpath('.');\n}\n",
+        ] {
+            assert_eq!(reason(Lang::Php, &[], code), None, "{code}");
+        }
         // Ruby's `Kernel::` is the global function itself.
         assert!(reason(Lang::Ruby, &[], "def self.roll\n  Kernel::rand(6)\nend\n").is_some());
         assert!(
