@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- C# bridge: captures `Console.Out.Write` and `Console.Out.WriteLine` in recorded cases just
+  like `Console.WriteLine`. Functions that use `Console.OpenStandardOutput` stay in C# because
+  the raw stream bypasses the recorder's writer (#1573).
 - MCP: a `build_failed` from a call whose path is a repository (`app_front_door`, `app_wire`,
   `app_drift`, `app_lift`) says the compiler errors to fix are in `<repo>/rust/app`, instead of
   `rust-anything build <repo>`, which builds unit crates and failed on the folder it named. Calls
