@@ -830,7 +830,8 @@ fn other_facts(lang: Lang, path: &str, text: &str) -> FileFacts {
         }
     }
     FileFacts {
-        parse_errors: crate::lang::scan(lang, path, text).parse_errors,
+        // Only the syntax error count is used: the risks of `scan` would be read for nothing.
+        parse_errors: crate::lang::scan_syntax(lang, text).parse_errors,
         named,
         ..FileFacts::default()
     }
