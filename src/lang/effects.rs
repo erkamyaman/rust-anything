@@ -816,10 +816,6 @@ fn find_all<'a>(hay: &'a str, needle: &'a str) -> impl Iterator<Item = usize> + 
 /// (`{ _ -> Random.nextInt(6) }`), so none of those counts.
 fn after_member_operator(before: &str) -> bool {
     let before = before.trim_end();
-    // `x. Date(`: a `.` with spaces after it is still a member access, but not a spread.
-    if before.ends_with('.') && !before.ends_with("...") {
-        return true;
-    }
     if let Some(head) = before.strip_suffix("->") {
         let code = head.trim_end();
         let gap = &head[code.len()..];
@@ -2152,11 +2148,24 @@ mod tests {
             let code = format!("def f():\n    return {body}\n");
             assert!(reason(Lang::Python, &[], &code).is_some(), "{body}");
         }
-        // A method named `Date` on an object, with or without a space after the dot, is not
-        // the global one.
-        for body in ["x.Date()", "x. Date()", "toDate()"] {
+        // A method named `Date` on an object is not the global one. A `.` with spaces after it
+        // is not read as a member access: in PHP it joins strings (`'year: ' . date('Y')`).
+        for body in ["x.Date()", "toDate()"] {
             let code = format!("export function f() {{\n  return {body}\n}}\n");
             assert_eq!(reason(Lang::Ts, &[], &code), None, "{body}");
+        }
+        for code in [
+            "<?php
+function f(): string { return 'year: ' . date('Y'); }
+",
+            "<?php
+function f(): string {
+    return 'year: ' .
+        date('Y');
+}
+",
+        ] {
+            assert!(reason(Lang::Php, &[], code).is_some(), "{code}");
         }
         for body in [
             "process.hrtime.bigint()",
