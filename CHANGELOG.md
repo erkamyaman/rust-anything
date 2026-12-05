@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- Ruby: `record` gives a file's string parameters the Unicode regex traps when the file holds a
+  regex literal anywhere: a `case` pattern (`when /\A[a-z]+\z/`), a `%r` with any delimiter
+  (`%r[…]`, `%r!…!`), and a literal passed where the text check did not look (`s.grep(/re/)`,
+  `s.gsub( /re/, " ")`). The file is now parsed for the literal, as `lang::ruby::scan` already
+  parses it for the regexes that need `fancy-regex`, instead of the text being searched for the
+  shapes a file might use. Before, `/\w/` in a `case` pattern left the port's `\w` untested
+  (ASCII in Ruby, Unicode in Rust), so such a port could pass `diff` and `gate` while answering
+  differently on `ſ` or `K`.
+- `enable` on a C crate gives the C steps instead of the shadow-module sentence written for
+  TS/JS, Python and the others: link `target/release/lib<name>.a` in place of the C objects to
+  switch to Rust, or run `rust-anything shadow`, compile the original C sources with the `-D`
+  flags in `shadow/flags.txt` and link the shadow to compare both. A C shadow is linked, not
+  imported, and never reads `RUST_ANYTHING_MODE` (#1410, #1418 by @jay23606).
 - MCP: a `build_failed` from a call whose path is a repository (`app_front_door`, `app_wire`,
   `app_drift`, `app_lift`) says the compiler errors to fix are in `<repo>/rust/app`, instead of
   `rust-anything build <repo>`, which builds unit crates and failed on the folder it named. Calls
