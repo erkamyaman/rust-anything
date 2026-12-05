@@ -58,7 +58,7 @@ pub(crate) fn unsupported_shadow_advice(crate_dir: &Path, manifest: &Manifest) -
         return Some(format!(
             "there is no shadow module for PowerShell yet; once `diff` passes, `rust-anything \
              enable {}` dot-sources {} at the end of the original file",
-            crate_dir.display(),
+            crate::app::cli_path(crate_dir),
             crate_dir
                 .join(crate::codegen_powershell::wrapper_path(manifest))
                 .display()
