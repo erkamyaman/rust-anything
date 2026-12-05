@@ -7,7 +7,7 @@
 use std::fmt::Write as _;
 
 use crate::bridge::Manifest;
-use crate::codegen::{Modules, PortApi, PortFn, Wire, wire};
+use crate::codegen::{Modules, PortApi, PortClass, PortFn, Wire, wire};
 use crate::ts::exports::Param;
 
 /// A Python signature for `#[pyo3(signature = ...)]`: optional parameters default to `None`,
@@ -843,18 +843,22 @@ pub fn lib_rs(m: &Manifest, api: &PortApi, modules: &Modules) -> String {
 /// Passes keyword arguments named as in the original (`maxLen=5`) under the binding's
 /// snake_case names (`max_len`), which PyO3 takes them by.
 const KEYWORDS_PY: &str = r#"
+def _rename_kwargs(fn_name, names, kwargs):
+    given = {}
+    for k, v in kwargs.items():
+        name = names.get(k, k)
+        if name in given:
+            raise TypeError(f"{fn_name}() got multiple values for argument '{k}'")
+        given[name] = v
+    return given
+
+
 def _keywords(fn, names):
     import functools
 
     @functools.wraps(fn)
     def call(*args, **kwargs):
-        given = {}
-        for k, v in kwargs.items():
-            name = names.get(k, k)
-            if name in given:
-                raise TypeError(f"{fn.__name__}() got multiple values for argument '{k}'")
-            given[name] = v
-        return fn(*args, **given)
+        return fn(*args, **_rename_kwargs(fn.__name__, names, kwargs))
 
     return call
 
@@ -863,11 +867,15 @@ def _keywords(fn, names):
 /// The original's parameter names that the binding renamed, with the binding's name:
 /// `maxLen` -> `max_len`, `N` -> `n`. A name that is already snake_case is not listed.
 fn renamed_keywords(m: &Manifest, f: &PortFn) -> Vec<(String, String)> {
-    let Some(export) = m.exports.iter().find(|e| e.name == f.js_name) else {
-        return Vec::new();
-    };
-    export
-        .params
+    renamed_params(params_of(m, f, None))
+}
+
+fn renamed_class_keywords(m: &Manifest, class: &str, f: &PortFn) -> Vec<(String, String)> {
+    renamed_params(params_of(m, f, Some(class)))
+}
+
+fn renamed_params(params: &[Param]) -> Vec<(String, String)> {
+    params
         .iter()
         .filter_map(|p| {
             let binding = crate::bridge::snake_case(&p.name);
@@ -876,6 +884,20 @@ fn renamed_keywords(m: &Manifest, f: &PortFn) -> Vec<(String, String)> {
             (binding != p.name).then(|| (p.name.clone(), binding.to_string()))
         })
         .collect()
+}
+
+fn class_has_renamed_keywords(m: &Manifest, c: &PortClass) -> bool {
+    std::iter::once(&c.constructor)
+        .chain(c.methods.iter().map(|(method, _)| method))
+        .any(|f| !renamed_class_keywords(m, &c.js_name, f).is_empty())
+}
+
+fn keyword_map_literal(renamed: &[(String, String)]) -> String {
+    renamed
+        .iter()
+        .map(|(from, to)| format!("'{from}': '{to}'"))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// The wrapper package: imports `_native`, converting structured values.
@@ -891,6 +913,7 @@ pub fn package_init(m: &Manifest, api: &PortApi) -> String {
         .functions
         .iter()
         .any(|f| !renamed_keywords(m, f).is_empty())
+        || api.classes.iter().any(|c| class_has_renamed_keywords(m, c))
     {
         out.push_str(KEYWORDS_PY);
     }
@@ -937,14 +960,10 @@ pub fn package_init(m: &Manifest, api: &PortApi) -> String {
         }
         let renamed = renamed_keywords(m, f);
         if !renamed.is_empty() {
-            let map: Vec<String> = renamed
-                .iter()
-                .map(|(from, to)| format!("'{from}': '{to}'"))
-                .collect();
             let _ = writeln!(
                 out,
                 "{name} = _keywords({name}, {{{}}})",
-                map.join(", "),
+                keyword_map_literal(&renamed),
                 name = f.js_name
             );
         }
@@ -957,7 +976,8 @@ pub fn package_init(m: &Manifest, api: &PortApi) -> String {
                 let (p, r) = structured(f);
                 !p.is_empty() || r
             });
-        if !needs {
+        let keywords = class_has_renamed_keywords(m, c);
+        if !needs && !keywords {
             let _ = writeln!(out, "{} = _native.{}", c.js_name, c.js_name);
         } else {
             let methods: String = c
@@ -972,12 +992,22 @@ pub fn package_init(m: &Manifest, api: &PortApi) -> String {
                         .filter(|(_, (_, t))| wire(t) == Wire::Json)
                         .map(|(i, _)| format!("{i},"))
                         .collect();
-                    format!(
+                    let mut lines = format!(
                         "    {name} = _method('{name}', ({positions}), ({params}), {ret})\n",
                         name = method.js_name,
                         params = params.iter().map(|n| format!("'{n}',")).collect::<String>(),
                         ret = if json_ret { "True" } else { "False" }
-                    )
+                    );
+                    let renamed = renamed_class_keywords(m, &c.js_name, method);
+                    if !renamed.is_empty() {
+                        let _ = writeln!(
+                            lines,
+                            "    {name} = _keywords({name}, {{{}}})",
+                            keyword_map_literal(&renamed),
+                            name = method.js_name
+                        );
+                    }
+                    lines
                 })
                 .collect();
             let (ctor_params, _) = structured(&c.constructor);
@@ -989,15 +1019,26 @@ pub fn package_init(m: &Manifest, api: &PortApi) -> String {
                 .filter(|(_, (_, t))| wire(t) == Wire::Json)
                 .map(|(i, _)| format!("{i},"))
                 .collect();
+            let ctor_renamed = renamed_class_keywords(m, &c.js_name, &c.constructor);
+            let ctor_rename = if ctor_renamed.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    "        kwargs = _rename_kwargs('{}', {{{}}}, kwargs)\n",
+                    c.js_name,
+                    keyword_map_literal(&ctor_renamed)
+                )
+            };
             let _ = writeln!(
                 out,
-                "\nclass {js}:\n    def __init__(self, *args, **kwargs):\n        \
+                "\nclass {js}:\n    def __init__(self, *args, **kwargs):\n{ctor_rename}        \
                  args, kwargs = _encode_args(args, kwargs, ({ctor_positions}), ({}))\n        \
                  self._inner = _native.{js}(*args, **kwargs)\n{methods}",
                 ctor_params
                     .iter()
                     .map(|n| format!("'{n}',"))
                     .collect::<String>(),
+                ctor_rename = ctor_rename,
                 js = c.js_name
             );
         }
@@ -2021,7 +2062,7 @@ mod tests {
     use crate::bridge::{Kind, Manifest};
     use crate::codegen::{Modules, PortApi, PortClass, PortFn};
     use crate::lang::Lang;
-    use crate::ts::exports::{ExportedFn, Param};
+    use crate::ts::exports::{ExportedClass, ExportedFn, Param};
 
     #[test]
     fn the_module_is_behind_the_feature_so_a_front_door_can_leave_it_out() {
@@ -2260,6 +2301,93 @@ mod tests {
         assert!(!plain.contains("_keywords"), "{plain}");
     }
 
+    fn keyword_class_parts() -> (Manifest, PortApi) {
+        let param = |name: &str, ts_type: &str| Param {
+            name: name.into(),
+            ts_type: ts_type.into(),
+            optional: true,
+            default: Some("3".into()),
+            ..Default::default()
+        };
+        let mut manifest = verdict_manifest();
+        manifest.exports = Vec::new();
+        manifest.classes = vec![ExportedClass {
+            name: "Box".into(),
+            file: "shapes.py".into(),
+            line: 1,
+            constructor: vec![param("maxLen", "int")],
+            methods: vec![ExportedFn {
+                name: "pad".into(),
+                file: "shapes.py".into(),
+                line: 5,
+                params: vec![param("text", "string"), param("fillChar", "string")],
+                returns: "string".into(),
+                ..Default::default()
+            }],
+            blocker: None,
+        }];
+        let api = PortApi {
+            classes: vec![PortClass {
+                js_name: "Box".into(),
+                rust_name: "Box".into(),
+                constructor: PortFn {
+                    js_name: "constructor".into(),
+                    rust_name: "new".into(),
+                    params: vec![("max_len".into(), "i64".into())],
+                    ret: "Self".into(),
+                    fallible: true,
+                    is_async: false,
+                },
+                methods: vec![(
+                    PortFn {
+                        js_name: "pad".into(),
+                        rust_name: "pad".into(),
+                        params: vec![
+                            ("text".into(), "String".into()),
+                            ("fill_char".into(), "String".into()),
+                        ],
+                        ret: "String".into(),
+                        fallible: true,
+                        is_async: false,
+                    },
+                    true,
+                )],
+            }],
+            ..Default::default()
+        };
+        (manifest, api)
+    }
+
+    #[test]
+    fn class_keyword_arguments_keep_their_names_in_the_original() {
+        let (manifest, api) = keyword_class_parts();
+        let init = package_init(&manifest, &api);
+        assert!(init.contains("def _keywords(fn, names):"), "{init}");
+        assert!(!init.contains("Box = _native.Box"), "{init}");
+        assert!(
+            init.contains("kwargs = _rename_kwargs('Box', {'maxLen': 'max_len'}, kwargs)"),
+            "{init}"
+        );
+        assert!(
+            init.contains(
+                "pad = _method('pad', (), (), False)\n    pad = _keywords(pad, {'fillChar': 'fill_char'})"
+            ),
+            "{init}"
+        );
+    }
+
+    #[test]
+    fn a_class_with_snake_case_names_is_not_wrapped() {
+        let (mut manifest, mut api) = keyword_class_parts();
+        manifest.classes[0].constructor[0].name = "max_len".into();
+        manifest.classes[0].methods[0].params[1].name = "fill_char".into();
+        api.classes[0].constructor.params[0].0 = "max_len".into();
+        api.classes[0].methods[0].0.params[1].0 = "fill_char".into();
+        let init = package_init(&manifest, &api);
+        assert!(init.contains("Box = _native.Box\n"), "{init}");
+        assert!(!init.contains("_keywords"), "{init}");
+    }
+
     #[test]
     fn a_keyword_given_under_both_names_is_refused() {
         // `pad("a", maxLen=5, max_len=7)` names one parameter twice: the original raises
@@ -2285,6 +2413,21 @@ mod tests {
              \x20       assert 'multiple values' in str(e), e\n\
              \x20   else:\n\
              \x20       raise SystemExit('accepted ' + repr(kwargs))\n\
+             class NativeBox:\n\
+             \x20   def __init__(self, max_len=3):\n\
+             \x20       self.max_len = max_len\n\
+             def construct(**kwargs):\n\
+             \x20   kwargs = _rename_kwargs('Box', {{'maxLen': 'max_len'}}, kwargs)\n\
+             \x20   return NativeBox(**kwargs)\n\
+             assert construct(maxLen=2).max_len == 2\n\
+             assert construct(max_len=2).max_len == 2\n\
+             for kwargs in ({{'maxLen': 5, 'max_len': 7}}, {{'max_len': 7, 'maxLen': 5}}):\n\
+             \x20   try:\n\
+             \x20       construct(**kwargs)\n\
+             \x20   except TypeError as e:\n\
+             \x20       assert 'multiple values' in str(e), e\n\
+             \x20   else:\n\
+             \x20       raise SystemExit('constructor accepted ' + repr(kwargs))\n\
              print('ok')\n"
         );
         let out = std::process::Command::new(python)
