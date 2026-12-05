@@ -183,6 +183,11 @@ fn environment(lang: Lang) -> &'static [&'static str] {
             "Path.home(",
             "Path.cwd(",
             "expanduser(",
+            "os.path.expanduser(",
+            "os.path.abspath(",
+            "os.getpid(",
+            "getpass.getuser(",
+            "tempfile.gettempdir(",
             "socket.gethostname(",
         ],
         Lang::Go => &[
@@ -217,6 +222,7 @@ fn environment(lang: Lang) -> &'static [&'static str] {
             "ENV[",
             "ENV.",
             "Dir.pwd",
+            "Dir.getwd",
             "Dir.home",
             "Etc.",
             "Dir.tmpdir",
@@ -225,6 +231,9 @@ fn environment(lang: Lang) -> &'static [&'static str] {
             "Process.pid",
             "Process.uid",
             "Gem.user_home",
+            "File.expand_path(",
+            "File.absolute_path(",
+            "$$",
         ],
         Lang::Php => &[
             "getenv(",
@@ -298,7 +307,14 @@ fn clock_and_random(lang: Lang) -> &'static [&'static str] {
         ],
         Lang::Python => &[
             "time.time(",
+            "time.time_ns(",
             "time.monotonic(",
+            "time.monotonic_ns(",
+            "time.perf_counter(",
+            "time.perf_counter_ns(",
+            "os.urandom(",
+            // An aliased import (`from time import time as now_s`) is not seen here: this list
+            // reads the text, and `now_s(` names nothing it knows. `analyze` resolves the alias.
             "datetime.now(",
             "datetime.utcnow(",
             "date.today(",
@@ -319,6 +335,11 @@ fn clock_and_random(lang: Lang) -> &'static [&'static str] {
             "System.currentTimeMillis(",
             "System.nanoTime(",
             ".now(",
+            // `java.util.Date` with no argument is the current time: `new Date()` in Java,
+            // `Date()` in Kotlin, and the full name. Only the full name is listed after a dot, so
+            // a method named `Date` on an object (`Stamp.Date()`) does not match.
+            "Date()",
+            "java.util.Date()",
             "new Random(",
             "Math.random(",
             "UUID.randomUUID(",
@@ -368,6 +389,13 @@ fn clock_and_random(lang: Lang) -> &'static [&'static str] {
             "gmmktime(",
             "strtotime(",
             "gettimeofday(",
+            // The date objects read now when given no time or a relative one, as `strtotime`
+            // does; `new \DateTime(` matches too, since a leading `\` names the global class.
+            "DateTime(",
+            "DateTimeImmutable(",
+            "date_create(",
+            "date_create_immutable(",
+            "hrtime(",
         ],
         Lang::Csharp => &[
             "DateTime.Now",
@@ -1846,6 +1874,20 @@ mod tests {
                 Lang::Python,
                 "def f(x):\n    return os.environ.get('HOME', '') + x",
             ),
+            (
+                Lang::Python,
+                "def f(x):\n    return os.path.expanduser('~/' + x)",
+            ),
+            (Lang::Python, "def f(x):\n    return str(os.getpid()) + x"),
+            (
+                Lang::Python,
+                "def f(x):\n    return os.path.join(tempfile.gettempdir(), x)",
+            ),
+            (
+                Lang::Python,
+                "def f(x):\n    return getpass.getuser() + ':' + x",
+            ),
+            (Lang::Python, "def f(x):\n    return os.path.abspath(x)"),
             (Lang::Ts, "function f(x){ return process.env.HOME + x }"),
             (Lang::Ts, "function f(x){ return os.tmpdir() + x }"),
             (
@@ -1878,6 +1920,12 @@ mod tests {
             ),
             (Lang::Ruby, "def self.f(x)\n  ENV.fetch('HOME') + x\nend"),
             (Lang::Ruby, "def self.f(x)\n  File.join(Dir.tmpdir, x)\nend"),
+            (Lang::Ruby, "def self.f(x)\n  File.join(Dir.getwd, x)\nend"),
+            (
+                Lang::Ruby,
+                "def self.f(x)\n  File.expand_path(\"~/\" + x)\nend",
+            ),
+            (Lang::Ruby, "def self.f(x)\n  \"#{x}-#{$$}\"\nend"),
             (Lang::Ruby, "def self.f(x)\n  Socket.gethostname + x\nend"),
             (Lang::Php, "function f($x) { return getenv('HOME') . $x; }"),
             (
@@ -2017,6 +2065,52 @@ mod tests {
             );
         }
         assert!(reason(Lang::Ruby, &[], "def self.roll\n  Random::rand(6)\nend\n").is_some());
+        // `java.util.Date` with no argument is the current time (#1446).
+        for (lang, file, code) in [
+            (
+                Lang::Java,
+                "Stamp.java",
+                "class Stamp { static long f() { return new Date().getTime(); } }",
+            ),
+            (
+                Lang::Java,
+                "Stamp.java",
+                "class Stamp { static long f() { return new java.util.Date().getTime(); } }",
+            ),
+            (
+                Lang::Kotlin,
+                "Clock.kt",
+                "fun epochSeconds(): Long = Date().time / 1000\n",
+            ),
+        ] {
+            assert!(reason(lang, &[], code).is_some(), "{lang:?}: {code}");
+            let facts = crate::lang::scan(lang, file, code);
+            assert!(
+                facts
+                    .risks
+                    .contains_key(&crate::risks::Risk::ClockAndRandom),
+                "{code}: {:?}",
+                facts.risks
+            );
+        }
+        // A method named `Date` on an object is not the constructor.
+        assert_eq!(
+            reason(
+                Lang::Java,
+                &[],
+                "class Stamp { static long f() { return Stamp.Date(); } }"
+            ),
+            None
+        );
+        // A `Date` built from a value is not the clock.
+        assert_eq!(
+            reason(
+                Lang::Java,
+                &[],
+                "class Stamp { static long f(long ms) { return new Date(ms).getTime(); } }"
+            ),
+            None
+        );
         for (lang, code) in [
             (
                 Lang::Kotlin,
@@ -2041,6 +2135,11 @@ mod tests {
             ),
             None
         );
+        // #1320
+        for body in ["time.time_ns()", "time.perf_counter()", "os.urandom(8)"] {
+            let code = format!("def f():\n    return {body}\n");
+            assert!(reason(Lang::Python, &[], &code).is_some(), "{body}");
+        }
         for body in ["process.hrtime.bigint()", "crypto.randomInt(6)"] {
             let code = format!("export function f() {{\n  return {body}\n}}\n");
             assert!(reason(Lang::Ts, &[], &code).is_some(), "{body}");
@@ -2344,6 +2443,31 @@ mod tests {
                 Lang::Php,
                 "x.php",
                 "<?php\nfunction f() { return strtotime('tomorrow'); }\n",
+                Risk::ClockAndRandom,
+            ),
+            // #1308
+            (
+                Lang::Php,
+                "x.php",
+                "<?php\nfunction f() { return (new DateTime())->format('Y'); }\n",
+                Risk::ClockAndRandom,
+            ),
+            (
+                Lang::Php,
+                "x.php",
+                "<?php\nfunction f() { return (new \\DateTimeImmutable())->format('Y'); }\n",
+                Risk::ClockAndRandom,
+            ),
+            (
+                Lang::Php,
+                "x.php",
+                "<?php\nfunction f() { return date_create()->format('Y'); }\n",
+                Risk::ClockAndRandom,
+            ),
+            (
+                Lang::Php,
+                "x.php",
+                "<?php\nfunction f() { return hrtime(true); }\n",
                 Risk::ClockAndRandom,
             ),
             (
