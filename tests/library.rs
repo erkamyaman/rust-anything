@@ -219,6 +219,38 @@ fn a_ts_library_moves_unit_by_unit() {
 }
 
 #[test]
+fn a_php_library_unit_cannot_be_wired() {
+    let repo = fixture("php-functions");
+    front_door::front_door(&FrontDoorOptions {
+        repo: &repo,
+        library: true,
+        check: false,
+        commands: &[],
+    })
+    .unwrap();
+    let unit = bridged(&repo, "src/");
+    for skip_gate in [true, false] {
+        let error = front_door::wire(&WireOptions {
+            repo: &repo,
+            unit: unit.to_str().unwrap(),
+            commands: &[],
+            routes: &[],
+            skip_gate,
+            check: false,
+        })
+        .unwrap_err()
+        .to_string();
+        assert!(
+            error.starts_with("`app wire` cannot wire a PHP library unit"),
+            "{error}"
+        );
+        assert!(error.contains("require "), "{error}");
+        assert!(State::load(&repo).unwrap().units.is_empty());
+    }
+    std::fs::remove_dir_all(&repo).unwrap();
+}
+
+#[test]
 fn a_python_library_keeps_what_cannot_move() {
     if !common::have("python3") || !common::have("cargo") {
         return;

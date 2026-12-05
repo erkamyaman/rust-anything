@@ -6,6 +6,13 @@
   field declarations such as `private readonly Dictionary<string, int> counts = new();`) under
   hash iteration order, as it already does for `new HashSet<string>()` and
   `new Dictionary<string, int>()` (#1301).
+- `new` rejects the Cargo-reserved binary names `deps`, `examples`, `build` and `incremental` (as the folder name or `--name`) before writing a scaffold (#1537, #1538 by @isnaenihidayat).
+- `app wire` now identifies unsupported PHP, C#, PowerShell and Swift library units before running the gate and explains how to use the wrapper (#1467).
+
+- `gate`'s `error cases` line says what it counts and names it: "the 1 function that raises an
+  error on purpose (`chunk`) has a recorded failing case", and up to three names, then "and N
+  more", when there are several. It no longer reads as if only one function can fail next to a
+  `panics` line that lists the others (#1460, #1548 by @MannXo).
 - TS/JS napi bridge: an export or method named like a Rust keyword, such as `move`, `match` or
   `loop`, gives a crate that builds. napi-derive builds helper names from the binding's Rust name,
   and `r#move_c_callback` is not an identifier, so the binding is now written as `move_` in Rust.
@@ -22,6 +29,10 @@
   `Grid.cell_count` next to `GridCell.count`, or `Box.area` next to `box_area`). Class helpers now
   live as associated functions inside an `impl <Class>` block instead of top-level functions; Python
   callers stay unchanged (#1502).
+- The website's `go` page says `go` runs `enable` only for TS/JS and Python ports. For Go, Java
+  and Ruby it stops once every case matches and the gate passes, and names `rust-anything shadow`
+  to switch the port in. Its `report` example names the report inside the crate,
+  `rust/dedupe-rs/report/REPORT.md`. The Tamil copy matches (#1378, #1559 by @NginxL).
 - `analyze`'s note for a unit whose exports all stay in the original writes the reason as
   `bridge` does (`` `walk` stays in Python: generator: returns a lazy iterator ``), and says "Pass
   what it reads in as a parameter" only when the export is kept for what it reads: the clock, the
@@ -34,6 +45,10 @@
   such as changing a list element from `1` to `True`. Re-record Python cases that may have missed
   this change before comparing them with a port.
 
+- PowerShell: `[datetime]::Parse('9 AM')` (an hour with AM or PM and no colon) and a `ParseExact`
+  whose format has a time field but no date field (`'mm:ss'`, `'ss.fff'`) count as clock reads,
+  since both take today's date, so `bridge` keeps such a function in PowerShell and `analyze` lists
+  it (#1456 by @XiaoBinGan).
 - MCP `fuzz`, `go`, `bench` and `report` now validate zero numeric arguments before resolving paths, and report the tool argument name and value (for example, `` `cases` must be at least 1, not 0 ``) instead of CLI flags. `go` also reports a missing `agent` for `rounds` as `invalid_arguments` (#1310).
 - The tools reference no longer says `build`, `diff`, `shadow` and `spec_check` run the
   original's code: each open-world tool now names what it actually runs. `build` runs
@@ -501,6 +516,10 @@
   counts as printing, like `print(` and `fputs(`, so `bridge` keeps it in Swift: the recording
   holds only the return value, and a port that writes nothing passed (#1507 by @lnuxe).
 - TS/JS: `bridge` keeps a function that takes nothing and calls `Date()` without `new`, and `bridge` and `analyze` count `process.uptime()` as reading the clock (#1451 by @jakalijey).
+- C, PHP and the other languages read by name: a call written with spaces or tabs before its `(`
+  (`getenv ('HOME')`, `time (NULL)`, `printf ("%d", x)`) counts as the call, in `bridge` and
+  `analyze`, and a Python `print (x, file=sys.stderr)` still counts as writing elsewhere (#1499 by
+  @iyazici00).
 
 ## 5.1.1 (2026-12-02)
 

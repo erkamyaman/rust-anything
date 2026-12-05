@@ -212,6 +212,20 @@ fn a_name_cargo_would_refuse_is_refused_before_any_file_is_written() {
 }
 
 #[test]
+fn new_rejects_cargo_reserved_binary_names_before_writing() {
+    let root = temp("reserved-bin");
+    for name in ["deps", "examples", "build", "incremental"] {
+        let dir = root.join(name);
+        for explicit_name in [None, Some(name)] {
+            let error = spec::new_app(&dir, explicit_name).unwrap_err().to_string();
+            assert!(error.contains("--name") && error.contains(name), "{error}");
+            assert!(!dir.exists(), "new wrote to {}", dir.display());
+        }
+        assert!(spec::new_app(&dir, Some("my-tool")).is_ok());
+    }
+}
+
+#[test]
 fn one_changed_case_reads_singular_and_two_changed_cases_keep_the_plural() {
     let root = temp("changed-count");
     let app = root.join("greet");

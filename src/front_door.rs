@@ -1103,7 +1103,27 @@ fn library_front_door(
     )
 }
 
-#[allow(clippy::too_many_arguments)]
+fn check_unit_gate(crate_dir: &Path, crate_name: &str, skip_gate: bool) -> Result<Option<bool>> {
+    if skip_gate {
+        return Ok(None);
+    }
+    let outcome = crate::gate::gate(crate_dir, &[])?;
+    if !outcome.passed {
+        let failed: Vec<String> = outcome
+            .checks
+            .iter()
+            .filter(|c| !c.passed)
+            .map(|c| c.name.to_string())
+            .collect();
+        bail!(
+            "{crate_name} does not pass gate ({}): run `rust-anything gate {}` and fix it before wiring",
+            failed.join(", "),
+            crate::app::cli_path(crate_dir)
+        );
+    }
+    Ok(Some(true))
+}
+
 fn library_wire(
     repo: &Path,
     opts: &WireOptions,
@@ -1112,7 +1132,6 @@ fn library_wire(
     crate_name: String,
     name: String,
     switch: String,
-    gate: Option<bool>,
 ) -> Result<WireOutcome> {
     ensure!(
         opts.commands.is_empty() && opts.routes.is_empty(),
@@ -1126,6 +1145,13 @@ fn library_wire(
         )
     })?;
     let api = crate::library::api_unit(&state, &manifest.unit)?.clone();
+    if let Some(advice) = crate::shadow::unsupported_shadow_advice(crate_dir, &manifest) {
+        bail!(
+            "`app wire` cannot wire a {} library unit yet: {advice}",
+            manifest.language.name()
+        );
+    }
+    let gate = check_unit_gate(crate_dir, &crate_name, opts.skip_gate)?;
     let app_dir = repo.join(APP_DIR);
     let previous = state.units.iter().position(|u| u.name == name);
     let shadow = crate::library::shadow_for(
@@ -1322,31 +1348,11 @@ fn wire_unit(opts: &WireOptions) -> Result<WireOutcome> {
         );
     }
 
-    let gate = if opts.skip_gate {
-        None
-    } else {
-        let outcome = crate::gate::gate(&crate_dir, &[])?;
-        if !outcome.passed {
-            let failed: Vec<String> = outcome
-                .checks
-                .iter()
-                .filter(|c| !c.passed)
-                .map(|c| c.name.to_string())
-                .collect();
-            bail!(
-                "{crate_name} does not pass gate ({}): run `rust-anything gate {}` and fix it before wiring",
-                failed.join(", "),
-                crate::app::cli_path(&crate_dir)
-            );
-        }
-        Some(true)
-    };
     if state.kind == AppKind::Library {
-        return library_wire(
-            &repo, opts, state, &crate_dir, crate_name, name, switch, gate,
-        );
+        return library_wire(&repo, opts, state, &crate_dir, crate_name, name, switch);
     }
 
+    let gate = check_unit_gate(&crate_dir, &crate_name, opts.skip_gate)?;
     let previous = state.units.iter().position(|u| u.name == name);
     let http = state.kind == AppKind::Http;
     ensure!(

@@ -781,16 +781,21 @@ fn passes_arguments(rest: &str) -> bool {
 }
 
 /// Positions of `needle` in `hay` that do not continue a longer name before them, nor, for a
-/// method name such as `.sample`, after them (`.sample_rate`, `.samples`). A call of
-/// `NOW_WITHOUT_ARGUMENTS` that passes an argument is not one.
+/// method name such as `.sample`, after them (`.sample_rate`, `.samples`). A needle ending in `(`
+/// also matches spaces or tabs between the name and `(` (e.g. `getenv ('HOME')`, `time (NULL)`).
+/// A call of `NOW_WITHOUT_ARGUMENTS` that passes an argument is not one.
 fn find_all<'a>(hay: &'a str, needle: &'a str) -> impl Iterator<Item = usize> + 'a {
     let method = needle.starts_with('.') && needle.chars().next_back().is_some_and(is_ident);
     let now = NOW_WITHOUT_ARGUMENTS.contains(&needle);
+    let (search, call_open) = match needle.strip_suffix('(') {
+        Some(stem) if !stem.is_empty() => (stem, true),
+        _ => (needle, false),
+    };
     // These two name a property, so a longer member such as FileHandle.standardOutputEnabled
     // is a different one and does not print. Other qualified needles are effects whatever
     // follows them: Environment.TickCount64 still reads the clock.
     let whole = WHOLE_MEMBERS.contains(&needle);
-    hay.match_indices(needle).filter_map(move |(i, _)| {
+    hay.match_indices(search).filter_map(move |(i, _)| {
         let before = hay[..i].chars().next_back();
         let first = needle.chars().next().unwrap_or(' ');
         // `pprint(` is not `print(`, `x.print(` is not a global print, and neither are
@@ -801,10 +806,11 @@ fn find_all<'a>(hay: &'a str, needle: &'a str) -> impl Iterator<Item = usize> + 
             && !spread
             || after_member_operator(&hay[..i]))
             && !after_system_namespace(&hay[..i], whole);
-        let rest = &hay[i + needle.len()..];
+        let rest = &hay[i + search.len()..];
+        let call_ok = !call_open || rest.trim_start_matches([' ', '\t']).starts_with('(');
         let longer = (method || now || whole) && rest.starts_with(is_ident);
         let fixed = now && passes_arguments(rest);
-        ((!continues || needle.starts_with('$')) && !longer && !fixed).then_some(i)
+        ((!continues || needle.starts_with('$')) && call_ok && !longer && !fixed).then_some(i)
     })
 }
 
@@ -1160,7 +1166,11 @@ pub fn observed(lang: Lang, params: &[&str], code: &str) -> Observed {
 
 /// A Python `print(x, file=f)` goes where `f` says, not to standard output.
 fn writes_elsewhere(lang: Lang, call: &str) -> bool {
-    lang == Lang::Python && call.starts_with("print(") && call.contains("file=")
+    lang == Lang::Python
+        && call
+            .strip_prefix("print")
+            .is_some_and(|rest| rest.trim_start_matches([' ', '\t']).starts_with('('))
+        && call.contains("file=")
 }
 
 /// Why an export with these parameters and this body cannot be checked by its return value:
@@ -1271,7 +1281,14 @@ fn is_time_only(text: &str) -> bool {
     });
     // Six digits in a row are a compact date (`20240229`, `240229`).
     let compact_date = b.split(|c| !c.is_ascii_digit()).any(|run| run.len() >= 6);
-    b.contains(&b':') && b.iter().any(u8::is_ascii_digit) && !date_mark && !compact_date
+    if date_mark || compact_date || !b.iter().any(u8::is_ascii_digit) {
+        return false;
+    }
+    // `9 AM`, `9pm`, `12 am`: an hour with a meridiem and no colon is still a time (issue #1456).
+    let meridiem = text
+        .split(|c: char| !c.is_ascii_alphabetic())
+        .any(|word| matches!(word.to_ascii_lowercase().as_str(), "am" | "pm"));
+    b.contains(&b':') || meridiem
 }
 
 /// Whether a .NET date format reads a time and no date: `HH:mm`, `HHmm`, `h:mm tt`, or the
@@ -1283,7 +1300,9 @@ fn is_time_only_format(format: &str) -> bool {
         return matches!(f, "t" | "T");
     }
     let fields: String = f.chars().filter(char::is_ascii_alphabetic).collect();
-    !fields.contains(['d', 'M', 'y', 'g']) && fields.contains(['H', 'h'])
+    // Any time field counts, not only the hour: `mm:ss` and `ss.fff` read a time and no date
+    // (issue #1456). `d`, `M`, `y` and `g` still make it a date.
+    !fields.contains(['d', 'M', 'y', 'g']) && fields.contains(['H', 'h', 'm', 's', 'f'])
 }
 
 /// PowerShell allows spaces between `::` and a static member (`[datetime]:: Now`); the lists
@@ -1651,6 +1670,7 @@ mod tests {
         // Standard error and a file object are not captured.
         for code in [
             "def f(s):\n    print(s, file=sys.stderr)\n    return s",
+            "def f(s):\n    print (s, file=sys.stderr)\n    return s",
             "def f(s):\n    sys.stderr.write(s)\n    return s",
         ] {
             assert!(
@@ -1936,6 +1956,7 @@ mod tests {
             (Lang::Ruby, "def self.f(x)\n  \"#{x}-#{$$}\"\nend"),
             (Lang::Ruby, "def self.f(x)\n  Socket.gethostname + x\nend"),
             (Lang::Php, "function f($x) { return getenv('HOME') . $x; }"),
+            (Lang::Php, "function f($x) { return getenv ('HOME') . $x; }"),
             (
                 Lang::Php,
                 "function f($x) { return sys_get_temp_dir() . $x; }",
@@ -1957,6 +1978,10 @@ mod tests {
             (
                 Lang::C,
                 "int f(int x) {\n    return getenv(\"HOME\") ? x : 0;\n}",
+            ),
+            (
+                Lang::C,
+                "int f(int x) {\n    return getenv (\"HOME\") ? x : 0;\n}",
             ),
             (
                 Lang::C,
@@ -2056,7 +2081,15 @@ mod tests {
             )
             .is_some()
         );
-        // C's finer clocks (#1319).
+        // C's finer clocks (#1319) and GNU-style space before `(` (#1499).
+        assert!(
+            reason(
+                Lang::C,
+                &[],
+                "long stamp(void) { return (long) time (NULL); }\n"
+            )
+            .is_some()
+        );
         for code in [
             "long now_ns(void) {\n    struct timespec ts;\n    clock_gettime(CLOCK_MONOTONIC, &ts);\n    return ts.tv_sec;\n}\n",
             "long now_us(void) {\n    struct timeval tv;\n    gettimeofday(&tv, 0);\n    return tv.tv_sec;\n}\n",
@@ -2666,6 +2699,21 @@ function f(): string {
                 facts.risks
             );
         }
+        // A meridiem without a colon, and a format with no date field, are times too (#1456).
+        for code in [
+            "function F { [datetime]::Parse('9 AM') }\n",
+            "function F { [datetime]::Parse('9pm') }\n",
+            "function F { [datetime]::Parse('12 am') }\n",
+            "function F { [datetime]::ParseExact('05:30', 'mm:ss', $null) }\n",
+            "function F { [datetime]::ParseExact('05.250', 'ss.fff', $null) }\n",
+        ] {
+            let facts = crate::lang::scan(Lang::Powershell, "x.ps1", code);
+            assert_eq!(
+                facts.risks.get(&Risk::ClockAndRandom),
+                Some(&vec![1]),
+                "{code}"
+            );
+        }
         for code in [
             "function F { [datetime]::IsLeapYear(2024) }\n",
             "function F { [datetime]::DaysInMonth(2024, 2) }\n",
@@ -2730,6 +2778,12 @@ function f(): string {
             "func f() -> String? { return [\"a\", \"b\"].randomElement() }\n",
         );
         assert!(facts.risks.contains_key(&Risk::ClockAndRandom));
+        let facts = crate::lang::scan(
+            Lang::Php,
+            "src/paths.php",
+            "<?php\nfunction home(string $sub): string {\n    return getenv ('HOME') . \"/\" . $sub;\n}\n",
+        );
+        assert_eq!(facts.risks.get(&Risk::SharedState), Some(&vec![3]));
     }
 
     #[test]
