@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- C: when every export of a unit stays in C, `analyze` names the first one and the reason
+  `bridge` gives, as for the other languages, if its signature crosses the C ABI fine: `int
+  home_len(int x)` that reads `getenv` is told to pass what it reads in as a parameter, not to
+  bridge a wrapper with plain arguments. The C ABI note stays for exports that take a function
+  pointer, a pointer or a struct by value (#1583).
 - `enable` on a C crate gives the C steps instead of the shadow-module sentence written for
   TS/JS, Python and the others: link `target/release/lib<name>.a` in place of the C objects to
   switch to Rust, or run `rust-anything shadow`, compile the original C sources with the `-D`
