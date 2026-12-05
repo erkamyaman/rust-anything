@@ -46,7 +46,11 @@ fn crate_name(name: &str, from_flag: bool) -> Result<String> {
     ensure!(
         ok,
         "{} is not a crate name: use letters, digits, `-` and `_`, starting with a letter{}",
-        if from_flag { format!("`--name {name}`") } else { format!("`{name}`") },
+        if from_flag {
+            format!("`--name {name}`")
+        } else {
+            format!("`{name}`")
+        },
         if from_flag { "" } else { " (pass --name)" }
     );
     ensure!(

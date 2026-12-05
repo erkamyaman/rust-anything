@@ -180,7 +180,7 @@ pub fn host_key() -> Option<&'static str> {
 pub fn package(opts: &Options) -> Result<Outcome> {
     let crate_dir = std::path::absolute(opts.crate_dir)?;
     if let Some(v) = &opts.version {
-        validate_version(v, true)?;
+        validate_version(v)?;
     }
     if cli::is_front_door(&crate_dir) {
         return cli::package(&crate_dir, opts);
@@ -421,7 +421,11 @@ fn validate_npm_name(name: &str, from_flag: bool) -> Result<()> {
     if !ok {
         bail!(
             "{} is not a valid npm package name (lowercase, URL-safe){}",
-            if from_flag { format!("`--name {name}`") } else { format!("`{name}`") },
+            if from_flag {
+                format!("`--name {name}`")
+            } else {
+                format!("`{name}`")
+            },
             if from_flag { "" } else { "; pass --name" }
         );
     }
@@ -430,7 +434,7 @@ fn validate_npm_name(name: &str, from_flag: bool) -> Result<()> {
 
 /// `MAJOR.MINOR.PATCH` with an optional `-prerelease`, as npm's semver takes it (and PyPI
 /// accepts): no whitespace, no leading zeros in a number.
-fn validate_version(version: &str, from_flag: bool) -> Result<()> {
+fn validate_version(version: &str) -> Result<()> {
     let number = |s: &str| {
         !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()) && (s == "0" || !s.starts_with('0'))
     };
@@ -450,9 +454,7 @@ fn validate_version(version: &str, from_flag: bool) -> Result<()> {
         });
     if !ok {
         bail!(
-            "{} is not a valid package version (MAJOR.MINOR.PATCH, e.g. 1.2.0){}",
-            if from_flag { format!("`--version {version}`") } else { format!("`{version}`") },
-            if from_flag { "" } else { "; pass --version" }
+            "`--version {version}` is not a valid package version (MAJOR.MINOR.PATCH, e.g. 1.2.0)"
         );
     }
     Ok(())
@@ -1321,12 +1323,17 @@ mod tests {
         assert!(validate_npm_name("fuzzy/extra", true).is_err());
         assert!(validate_npm_name("fuzzy@1", true).is_err());
         assert!(validate_npm_name("@x18n/fuzzy@1", true).is_err());
+        let from_flag = validate_npm_name("Calc", true).unwrap_err().to_string();
+        assert!(from_flag.starts_with("`--name Calc` is not"), "{from_flag}");
+        assert!(!from_flag.contains("pass --name"), "{from_flag}");
+        let from_crate = validate_npm_name("Calc", false).unwrap_err().to_string();
+        assert!(from_crate.ends_with("; pass --name"), "{from_crate}");
     }
 
     #[test]
     fn package_versions() {
         for ok in ["1.2.3", "0.1.0", "1.2.3-beta.1", "10.0.0-rc-1", "1.0.0-0"] {
-            assert!(validate_version(ok, true).is_ok(), "{ok}");
+            assert!(validate_version(ok).is_ok(), "{ok}");
         }
         for bad in [
             "",
@@ -1341,8 +1348,11 @@ mod tests {
             "1.2.3-01",
             "v1.2.3",
         ] {
-            assert!(validate_version(bad, true).is_err(), "{bad:?}");
+            assert!(validate_version(bad).is_err(), "{bad:?}");
         }
+        let refused = validate_version("2.0").unwrap_err().to_string();
+        assert!(refused.starts_with("`--version 2.0` is not"), "{refused}");
+        assert!(!refused.contains("pass --version"), "{refused}");
     }
 
     #[test]
