@@ -271,21 +271,98 @@ fn unordered_collection_type(ty: &str) -> bool {
         || ty.starts_with("Dictionary<")
 }
 
-fn target_typed_creation_type<'a>(node: Node<'a>, source: &'a str) -> Option<&'a str> {
+fn contains_node(outer: Node, inner: Node) -> bool {
+    inner.start_byte() >= outer.start_byte() && inner.end_byte() <= outer.end_byte()
+}
+
+fn type_arguments(ty: Node) -> Vec<Node> {
+    named_children(ty)
+        .into_iter()
+        .find(|child| child.kind() == "type_argument_list")
+        .map(named_children)
+        .unwrap_or_default()
+}
+
+fn collection_type_argument<'t>(ty: Node<'t>, index: usize, source: &str) -> Option<Node<'t>> {
+    let args = type_arguments(ty);
+    let name = text(ty, source);
+    if name.starts_with("Dictionary<") {
+        args.get(index).copied()
+    } else if name.starts_with("HashSet<") {
+        args.first().copied()
+    } else {
+        None
+    }
+}
+
+fn creation_type_node<'t>(node: Node<'t>, source: &str) -> Option<Node<'t>> {
+    match node.kind() {
+        "object_creation_expression" => node.child_by_field_name("type"),
+        "implicit_object_creation_expression" => target_typed_creation_type_node(node, source),
+        _ => None,
+    }
+}
+
+fn initializer_target_type<'t>(
+    original: Node<'t>,
+    child: Node<'t>,
+    initializer: Node<'t>,
+    source: &str,
+) -> Option<Node<'t>> {
+    let index = if child.kind() == "assignment_expression" {
+        if child
+            .child_by_field_name("right")
+            .is_some_and(|right| contains_node(right, original))
+        {
+            Some(1)
+        } else if child
+            .child_by_field_name("left")
+            .is_some_and(|left| contains_node(left, original))
+        {
+            Some(0)
+        } else {
+            None
+        }
+    } else {
+        named_children(initializer)
+            .iter()
+            .position(|candidate| *candidate == child)
+    }?;
+
+    let mut initializer = initializer;
+    loop {
+        let parent = initializer.parent()?;
+        match parent.kind() {
+            "initializer_expression" => initializer = parent,
+            "object_creation_expression" | "implicit_object_creation_expression" => {
+                let outer = creation_type_node(parent, source)?;
+                return collection_type_argument(outer, index, source);
+            }
+            _ => return None,
+        }
+    }
+}
+
+fn target_typed_creation_type_node<'t>(node: Node<'t>, source: &str) -> Option<Node<'t>> {
+    let mut child = node;
     let mut parent = node.parent();
-    while let Some(node) = parent {
-        if matches!(
-            node.kind(),
-            "initializer_expression" | "argument" | "argument_list"
-        ) {
-            return None;
+    while let Some(ancestor) = parent {
+        match ancestor.kind() {
+            "argument" | "argument_list" => return None,
+            "initializer_expression" => {
+                return initializer_target_type(node, child, ancestor, source);
+            }
+            "variable_declaration" => return ancestor.child_by_field_name("type"),
+            _ => {}
         }
-        if node.kind() == "variable_declaration" {
-            return node.child_by_field_name("type").map(|ty| text(ty, source));
-        }
-        parent = node.parent();
+        child = ancestor;
+        parent = ancestor.parent();
     }
     None
+}
+
+fn target_typed_creation_type<'a>(node: Node<'a>, source: &'a str) -> Option<&'a str> {
+    target_typed_creation_type_node(node, source).map(|ty| text(ty, source))
 }
 
 pub fn scan(source: &str) -> FileFacts {
@@ -1224,18 +1301,22 @@ mod tests {
     }
 
     #[test]
-    fn target_typed_type_does_not_cross_initializer_contexts() {
+    fn target_typed_type_resolves_nested_initializer_types() {
         let src = "using System.Collections.Generic;\n\
                    class C {\n\
                    void F() {\n\
-                   Dictionary<string, List<int>> d = new() { [\"x\"] = new() };\n\
-                   Dictionary<string, int> e = new();\n\
+                   Dictionary<string, List<int>> listValues = new() { [\"x\"] = new() };\n\
+                   Dictionary<string, HashSet<int>> hashValues = new() { [\"x\"] = new() };\n\
+                   Dictionary<string, List<int>> listPairs = new() { { \"x\", new() } };\n\
+                   Dictionary<string, HashSet<int>> hashPairs = new() { { \"x\", new() } };\n\
+                   HashSet<HashSet<int>> nestedSets = new() { new() };\n\
+                   Dictionary<string, int> plain = new();\n\
                    }\n\
                    }";
         let facts = scan(src);
         assert_eq!(
             facts.risks.get(&Risk::UnorderedIteration),
-            Some(&vec![4, 5]),
+            Some(&vec![4, 5, 5, 6, 7, 7, 8, 8, 9]),
             "{:?}",
             facts.risks
         );
