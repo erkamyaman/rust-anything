@@ -2,6 +2,79 @@
 
 ## Unreleased
 
+- Java: a method that takes or returns `java.math.BigDecimal` or `BigInteger` still stays in Java,
+  but its reason now calls it an immutable JDK value, suggests a `public static` seam that takes and
+  returns its `toString()` text, and is no longer passed to its callers, so such a seam over money
+  code can be bridged. A method that also reads a singleton, a static field, the clock or the
+  default locale keeps that reason, and callers inherit it as before.
+- HTTP recordings can opt into response bindings: capture a generated resource ID and use it
+  in later request paths. Response references check that later requests reached the same resource;
+  replaying one flow case includes its preceding state changes. Existing recordings are unchanged
+  (#1299 by @shiroha777777).
+- MCP: `bridge`, `refresh` and `enable` are marked open-world (`openWorldHint: true`) with a note
+  saying what they run: `bridge` and `refresh` run rustfmt (and gofmt for a Go crate) on the
+  generated code, and `enable` runs cargo and loads the built module. A client that approves
+  closed-world or non-destructive tools on its own now asks before `bridge` and `refresh` too, as it
+  already did for `build` and `shadow`. The `go` description now says accepted known differences
+  stop it at `mismatch`, and that a parenthesised "(run `rust-anything record` first)" is what marks
+  a missing recording. `docs/tools.md` says the same (#1645 by @XiaoBinGan).
+- C bridge: the link note goes on with the crate folder's own separator, so an `--out` given as
+  `rust\add` or an extended-length `\\?\C:\...` path names files Windows can open (follow-up to
+  #1643).
+- `map` given a crate folder made by `bridge` maps the crate's repository, as `log` and `rules` do:
+  before, it mapped the generated crate, listed its `python/<name>_rs/` wrapper as a unit not
+  ported yet, and `--write` put a `rust/PORT_MAP.md` inside the crate. The MCP `map` tool does the
+  same (#1667, #1695 by @SPD-RYUK).
+- Docs: the Bench page says `bench` prints a slower port as "N.Nx slower" (each row and the overall
+  line) and that only `--json` keeps the raw ratio below 1 in `speedup`. The Bench table, the C, Go,
+  Java and TS/JS pages and the real-world results they quote use the same wording (#1668, #1696 by
+  @SPD-RYUK).
+- TS/JS shadow: the shadow module re-exports what it does not wrap (`export * from` each original
+  file), so an app importing an exported constant, type or interface through it keeps working. A
+  default export is re-exported too when one file of the unit has it; with several, none is, since
+  two would not load (#1629, #1697 by @cosmic399).
+- Skill: the Java notes (`languages/java.md`) add traps a port met: `Long.parseLong`,
+  `Character.digit` and `new BigDecimal(String)` take Unicode digits up to U+FFFF, `String.trim()`
+  and `Character.isWhitespace` leave out U+00A0, `split` drops trailing empty strings,
+  `Math.abs(Integer.MIN_VALUE)` stays negative, and `gate` has no held-out step for Java (#1678 by
+  default locale, or also takes or returns a project class, keeps that reason, and callers inherit
+  it as before; so does a `BigDecimal` imported from the project's own package (#1674, #1677 by
+  @bhesaniaaarish).
+- PHP: `realpath(`, `posix_getpid(`, `posix_getppid(`, `posix_getuid(`, `posix_geteuid(`,
+  `posix_getgid(`, `posix_getlogin(`, `posix_uname(`, `getmygid(` and `date_default_timezone_get(`
+  count as reading the environment, like `getmypid(` and `php_uname(`, so `bridge` keeps a function
+  that uses one in PHP. `$path->realpath(` and `Foo::realpath(` still do not count (#1571).
+- C#: `Environment.ExpandEnvironmentVariables`, `Environment.CommandLine`,
+  `Environment.SystemDirectory`, `Environment.Is64BitProcess` and `Environment.GetLogicalDrives`
+  count as reading the environment, like `Environment.GetEnvironmentVariable` and
+  `Environment.GetCommandLineArgs`, so `bridge` keeps a method that uses one in C# (#1574).
+- Java and Kotlin: `Runtime.getRuntime(` and `ProcessHandle.current(` count as reading the
+  environment, like `System.getenv(`, so `bridge` keeps a method that asks for the core count,
+  memory or process id in the source language. Before, it was bridged and the recording held this
+  machine's values (#1579).
+- Go: `user.Current(`, `user.LookupId(` (`os/user`), `runtime.NumCPU(` and `runtime.GOMAXPROCS(`
+  count as reading the environment, like `os.Getpid(` and `os.Hostname(`, so `bridge` keeps a
+  function that uses one in Go. Before, it was bridged and the recording held this machine's user
+  or core count (#1563).
+- Docs: the risk table in how-it-works (and the website's Analyze page) names C in "Clock and
+  random numbers" (`time`, `rand`, `clock_gettime`) and among the environment reads of "State
+  outside the arguments", which `analyze` already reports for C (#1584).
+- C bridge: the note after `bridge` names the library and header under the crate folder
+  (`rust/add/target/release/libadd_rs.a`, `rust/add/include/add_rs.h`) instead of paths
+  relative to a folder the user is not in, and names the shared library this platform builds:
+  `.so`, `.dylib`, or `.dll` with its `.dll.lib` on Windows, where the static library is
+  `add_rs.lib` (#1586).
+- C: `write(1, ...)`, `write(STDOUT_FILENO, ...)` (and `2` / `STDERR_FILENO`) and the
+  `<wchar.h>` prints (`wprintf`, `fwprintf`, `vwprintf`, `vfwprintf`, `putwchar`, `putwc`,
+  `fputwc`, `fputws`) are seen as printing, so a function that calls them stays in C instead of
+  being bridged. `write` to any other descriptor is not a print (#1582).
+- C exports that reach printing through same-file static helpers stay in C. The recording cannot
+  compare their output (#1640).
+- Python: `os.getlogin(`, `os.getuid(`, `os.getgid(`, `os.cpu_count(`,
+  `multiprocessing.cpu_count(` and `platform.node(` count as reading the environment, like
+  `getpass.getuser(`, `os.getpid(` and `socket.gethostname(`, so `bridge` keeps a function that
+  uses one in Python. Before, it was bridged and the recording held this machine's login name,
+  user id, core count or host name (#1567).
 - C# bridge: captures `Console.Out.Write` and `Console.Out.WriteLine` in recorded cases just
   like `Console.WriteLine`. Functions that use `Console.OpenStandardOutput` stay in C# because
   the raw stream bypasses the recorder's writer (#1573).
@@ -636,6 +709,8 @@
   (`getenv ('HOME')`, `time (NULL)`, `printf ("%d", x)`) counts as the call, in `bridge` and
   `analyze`, and a Python `print (x, file=sys.stderr)` still counts as writing elsewhere (#1499 by
   @iyazici00).
+- Python replay observes changes to dictionary insertion order in arguments. Re-record Python
+  cases that only changed key order. `--ignore-key-order` still permits a different order.
 
 ## 5.1.1 (2026-12-02)
 
