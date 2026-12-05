@@ -104,6 +104,14 @@ fn prints(lang: Lang) -> &'static [&'static str] {
             "vfprintf(",
             "fwrite(",
             "perror(",
+            "wprintf(",
+            "fwprintf(",
+            "vwprintf(",
+            "vfwprintf(",
+            "putwchar(",
+            "putwc(",
+            "fputwc(",
+            "fputws(",
         ],
         Lang::Go => &[
             "fmt.Print",
@@ -132,7 +140,9 @@ fn prints(lang: Lang) -> &'static [&'static str] {
         ],
         Lang::Csharp => &[
             "Console.Write",
+            "Console.Out.",
             "Console.Error",
+            "Console.OpenStandardOutput(",
             "Debug.Write",
             "Trace.Write",
         ],
@@ -189,6 +199,12 @@ fn environment(lang: Lang) -> &'static [&'static str] {
             "getpass.getuser(",
             "tempfile.gettempdir(",
             "socket.gethostname(",
+            "os.getlogin(",
+            "os.getuid(",
+            "os.getgid(",
+            "os.cpu_count(",
+            "multiprocessing.cpu_count(",
+            "platform.node(",
         ],
         Lang::Go => &[
             "os.Getenv(",
@@ -1150,8 +1166,9 @@ fn stdout_printers(lang: Lang) -> &'static [&'static str] {
         Lang::Java => &["System.out."],
         // `println` and `print` write to `System.out`, which the driver swaps.
         Lang::Kotlin => &["println(", "print(", "System.out."],
-        // `Console.Error` is standard error; `Debug` and `Trace` go to listeners.
-        Lang::Csharp => &["Console.Write"],
+        // `Console.SetOut` redirects `Console.Out` and `Console.Write*`, while a stream from
+        // `Console.OpenStandardOutput` writes directly to the original stdout handle.
+        Lang::Csharp => &["Console.Write", "Console.Out."],
         // `error_log` goes to the log. `print_r($x, true)` returns its text and prints nothing,
         // which only makes the function "print" for a port that need not.
         Lang::Php => &[
@@ -1519,7 +1536,25 @@ fn reason_with(lang: Lang, params: &[&str], code: &str, observed: bool) -> Optio
             ));
         }
     }
+    // POSIX `write` prints only to standard output or error: `write(fd, ...)` may be a file.
+    if lang == Lang::C
+        && find_all(lang, hay, "write(").any(|at| writes_to_console(call_text(hay, at)))
+    {
+        return Some(
+            "prints (`write`): the recording only compares return values, not output".into(),
+        );
+    }
     None
+}
+
+/// Whether a C `write(...)` call's first argument is standard output or error.
+fn writes_to_console(call: &str) -> bool {
+    let fd = call
+        .strip_prefix("write")
+        .and_then(call_args)
+        .and_then(|args| args.split(',').next())
+        .map(str::trim);
+    matches!(fd, Some("1" | "2" | "STDOUT_FILENO" | "STDERR_FILENO"))
 }
 
 /// Adds the clock, randomness, environment and shared-state risks to a file's facts, by the
@@ -1989,6 +2024,14 @@ mod tests {
         assert!(reason(Lang::Powershell, &[], "function F { Write-Host 1; 2 }").is_some());
         assert!(
             reason(
+                Lang::Csharp,
+                &[],
+                "int F() { Console.Out.WriteLine(1); return 2; }"
+            )
+            .is_some()
+        );
+        assert!(
+            reason(
                 Lang::C,
                 &[],
                 "int f(int d) { putc('0' + d, stdout); return d; }"
@@ -2019,6 +2062,38 @@ mod tests {
             )
             .is_none()
         );
+        // `write` to standard output or error, and the wide-character prints (#1582).
+        for code in [
+            "int f(int d) { write(STDOUT_FILENO, \"x\", 1); return d; }",
+            "int f(int d) { write(2, \"x\", 1); return d; }",
+            "int f(int d) { wprintf(L\"x\"); return d; }",
+            "int f(int d) { putwchar(L'*'); return d; }",
+            "int f(int d) { fputws(L\"x\", stderr); return d; }",
+        ] {
+            assert!(reason(Lang::C, &[], code).is_some(), "{code}");
+        }
+        for code in [
+            "int f(int fd, int n) { write(fd, \"x\", n); return n; }",
+            "int f(struct ops *ops, int c) { ops->write(1, \"x\", 1); return c; }",
+            "int f(struct s s, int c) { s.write(1, \"x\", 1); return c; }",
+        ] {
+            assert!(reason(Lang::C, &[], code).is_none(), "{code}");
+        }
+    }
+
+    #[test]
+    fn csharp_observes_the_console_writer_but_not_the_raw_stdout_stream() {
+        for captured in [
+            "int F() { Console.Out.Write(1); return 2; }",
+            "int F() { global::System.Console.Out.WriteLine(1); return 2; }",
+        ] {
+            assert!(observed(Lang::Csharp, &[], captured).prints);
+            assert!(function_reason(Lang::Csharp, &[], captured).is_none());
+        }
+
+        let raw = "int F() { Console.OpenStandardOutput().WriteByte(65); return 2; }";
+        assert!(!observed(Lang::Csharp, &[], raw).prints);
+        assert!(function_reason(Lang::Csharp, &[], raw).is_some());
     }
 
     #[test]
@@ -2042,6 +2117,9 @@ mod tests {
                 "def f(x):\n    return getpass.getuser() + ':' + x",
             ),
             (Lang::Python, "def f(x):\n    return os.path.abspath(x)"),
+            (Lang::Python, "def f(x):\n    return os.getlogin() + x"),
+            (Lang::Python, "def f(x):\n    return platform.node() + x"),
+            (Lang::Python, "def f(x):\n    return os.cpu_count() * x"),
             (Lang::Ts, "function f(x){ return process.env.HOME + x }"),
             (Lang::Ts, "function f(x){ return os.tmpdir() + x }"),
             (
