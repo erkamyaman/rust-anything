@@ -104,6 +104,14 @@ fn prints(lang: Lang) -> &'static [&'static str] {
             "vfprintf(",
             "fwrite(",
             "perror(",
+            "wprintf(",
+            "fwprintf(",
+            "vwprintf(",
+            "vfwprintf(",
+            "putwchar(",
+            "putwc(",
+            "fputwc(",
+            "fputws(",
         ],
         Lang::Go => &[
             "fmt.Print",
@@ -191,6 +199,12 @@ fn environment(lang: Lang) -> &'static [&'static str] {
             "getpass.getuser(",
             "tempfile.gettempdir(",
             "socket.gethostname(",
+            "os.getlogin(",
+            "os.getuid(",
+            "os.getgid(",
+            "os.cpu_count(",
+            "multiprocessing.cpu_count(",
+            "platform.node(",
         ],
         Lang::Go => &[
             "os.Getenv(",
@@ -1522,7 +1536,25 @@ fn reason_with(lang: Lang, params: &[&str], code: &str, observed: bool) -> Optio
             ));
         }
     }
+    // POSIX `write` prints only to standard output or error: `write(fd, ...)` may be a file.
+    if lang == Lang::C
+        && find_all(lang, hay, "write(").any(|at| writes_to_console(call_text(hay, at)))
+    {
+        return Some(
+            "prints (`write`): the recording only compares return values, not output".into(),
+        );
+    }
     None
+}
+
+/// Whether a C `write(...)` call's first argument is standard output or error.
+fn writes_to_console(call: &str) -> bool {
+    let fd = call
+        .strip_prefix("write")
+        .and_then(call_args)
+        .and_then(|args| args.split(',').next())
+        .map(str::trim);
+    matches!(fd, Some("1" | "2" | "STDOUT_FILENO" | "STDERR_FILENO"))
 }
 
 /// Adds the clock, randomness, environment and shared-state risks to a file's facts, by the
@@ -2030,6 +2062,23 @@ mod tests {
             )
             .is_none()
         );
+        // `write` to standard output or error, and the wide-character prints (#1582).
+        for code in [
+            "int f(int d) { write(STDOUT_FILENO, \"x\", 1); return d; }",
+            "int f(int d) { write(2, \"x\", 1); return d; }",
+            "int f(int d) { wprintf(L\"x\"); return d; }",
+            "int f(int d) { putwchar(L'*'); return d; }",
+            "int f(int d) { fputws(L\"x\", stderr); return d; }",
+        ] {
+            assert!(reason(Lang::C, &[], code).is_some(), "{code}");
+        }
+        for code in [
+            "int f(int fd, int n) { write(fd, \"x\", n); return n; }",
+            "int f(struct ops *ops, int c) { ops->write(1, \"x\", 1); return c; }",
+            "int f(struct s s, int c) { s.write(1, \"x\", 1); return c; }",
+        ] {
+            assert!(reason(Lang::C, &[], code).is_none(), "{code}");
+        }
     }
 
     #[test]
@@ -2068,6 +2117,9 @@ mod tests {
                 "def f(x):\n    return getpass.getuser() + ':' + x",
             ),
             (Lang::Python, "def f(x):\n    return os.path.abspath(x)"),
+            (Lang::Python, "def f(x):\n    return os.getlogin() + x"),
+            (Lang::Python, "def f(x):\n    return platform.node() + x"),
+            (Lang::Python, "def f(x):\n    return os.cpu_count() * x"),
             (Lang::Ts, "function f(x){ return process.env.HOME + x }"),
             (Lang::Ts, "function f(x){ return os.tmpdir() + x }"),
             (
