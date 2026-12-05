@@ -1542,6 +1542,29 @@ fn stem(word: &str) -> String {
         .unwrap_or_default()
 }
 
+struct ScriptCommand<'a> {
+    interpreter: &'a str,
+    script: &'a str,
+    fixed: &'a [String],
+}
+
+fn script_command<'a>(repo: &Path, run: &'a [String]) -> Option<ScriptCommand<'a>> {
+    let [program, script, fixed @ ..] = run else {
+        return None;
+    };
+    if !NOT_APP_NAMES.contains(&stem(program).as_str())
+        || script.starts_with('-')
+        || !repo.join(script).is_file()
+    {
+        return None;
+    }
+    Some(ScriptCommand {
+        interpreter: program,
+        script,
+        fixed,
+    })
+}
+
 /// Names the app is invoked by, most specific first.
 fn app_names(repo: &Path, run: &[String], explicit: Option<&str>) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
@@ -1554,12 +1577,16 @@ fn app_names(repo: &Path, run: &[String], explicit: Option<&str>) -> Vec<String>
     if let Some(name) = explicit {
         add(name);
     }
-    for word in run {
-        let path = repo.join(word);
-        if word.starts_with('-') || path.is_dir() || Path::new(word).is_dir() {
-            continue;
+    if let Some(command) = script_command(repo, run) {
+        add(&stem(command.script));
+    } else {
+        for word in run {
+            let path = repo.join(word);
+            if word.starts_with('-') || path.is_dir() || Path::new(word).is_dir() {
+                continue;
+            }
+            add(&stem(word));
         }
-        add(&stem(word));
     }
     if let Ok(text) = std::fs::read_to_string(repo.join("package.json"))
         && let Ok(pkg) = serde_json::from_str::<Value>(crate::lang::without_bom(&text))
@@ -1616,7 +1643,13 @@ fn read_input_file(candidates: &[PathBuf]) -> Option<Vec<u8>> {
         .and_then(|p| std::fs::read(p).ok())
 }
 
-fn parse_example(line: &str, names: &[String], repo: &Path, doc_dir: &Path) -> Option<Case> {
+fn parse_example(
+    line: &str,
+    names: &[String],
+    script: Option<&ScriptCommand<'_>>,
+    repo: &Path,
+    doc_dir: &Path,
+) -> Option<Case> {
     let toks = shell_tokens(line)?;
     let ops: Vec<usize> = (0..toks.len()).filter(|&i| toks[i].op).collect();
     let words = |range: &[Tok]| -> Vec<String> { range.iter().map(|t| t.text.clone()).collect() };
@@ -1670,16 +1703,32 @@ fn parse_example(line: &str, names: &[String], repo: &Path, doc_dir: &Path) -> O
         env.insert(k.to_string(), v.to_string());
         rest = tail;
     }
-    let (mut prog, mut args) = rest.split_first()?;
-    if NOT_APP_NAMES.contains(&stem(prog).as_str()) {
-        (prog, args) = args.split_first()?;
-        if prog.starts_with('-') {
+    let (prog, args) = rest.split_first()?;
+    let name = stem(prog);
+    let args = if NOT_APP_NAMES.contains(&name.as_str()) {
+        let script = script?;
+        let (operand, tail) = args.split_first()?;
+        if prog != script.interpreter || repo.join(operand) != repo.join(script.script) {
             return None;
         }
-    }
-    if !names.contains(&stem(prog)) {
-        return None;
-    }
+        // The runner already supplies these arguments before appending the case arguments.
+        tail.strip_prefix(script.fixed)?
+    } else {
+        if !names.contains(&name) {
+            return None;
+        }
+        if let Some(script) = script
+            && name == stem(script.script)
+            && !prog.eq_ignore_ascii_case(&name)
+        {
+            if repo.join(prog) != repo.join(script.script) {
+                return None;
+            }
+            args.strip_prefix(script.fixed).unwrap_or(args)
+        } else {
+            args
+        }
+    };
     let mut case = Case::new(args.to_vec());
     case.env = env;
     case.stdin = stdin;
@@ -1691,12 +1740,13 @@ fn parse_example(line: &str, names: &[String], repo: &Path, doc_dir: &Path) -> O
     Some(case)
 }
 
-fn find_examples(repo: &Path, names: &[String]) -> Vec<Case> {
-    if names.is_empty() {
+fn find_examples(repo: &Path, names: &[String], run: &[String]) -> Vec<Case> {
+    let script = script_command(repo, run);
+    if names.is_empty() && script.is_none() {
         return Vec::new();
     }
     scan_examples(repo, |line, doc_dir| {
-        parse_example(line, names, repo, doc_dir)
+        parse_example(line, names, script.as_ref(), repo, doc_dir)
     })
 }
 
@@ -1710,19 +1760,21 @@ pub(crate) fn unrecorded_examples(repo: &Path, config: &Config) -> Result<Vec<St
         .map(|s| s.case.key())
         .collect();
     let mut seen = BTreeSet::new();
-    Ok(
-        find_examples(repo, &app_names(repo, &config.run, Some(&config.name)))
-            .into_iter()
-            .filter(|case| !recorded.contains(&case.key()) && seen.insert(case.key()))
-            .map(|case| {
-                std::iter::once(config.name.as_str())
-                    .chain(case.args.iter().map(String::as_str))
-                    .map(shell_quote)
-                    .collect::<Vec<_>>()
-                    .join(" ")
-            })
-            .collect(),
+    Ok(find_examples(
+        repo,
+        &app_names(repo, &config.run, Some(&config.name)),
+        &config.run,
     )
+    .into_iter()
+    .filter(|case| !recorded.contains(&case.key()) && seen.insert(case.key()))
+    .map(|case| {
+        std::iter::once(config.name.as_str())
+            .chain(case.args.iter().map(String::as_str))
+            .map(shell_quote)
+            .collect::<Vec<_>>()
+            .join(" ")
+    })
+    .collect())
 }
 
 /// Shell lines in the repository's Markdown code blocks and `.sh` files, each given to `parse`
@@ -2864,7 +2916,7 @@ pub fn record(opts: &RecordOptions) -> Result<RecordOutcome> {
         return Ok(outcome);
     }
 
-    let examples = find_examples(&repo, &names);
+    let examples = find_examples(&repo, &names, &config.run);
     let inputs = match opts.inputs {
         Some(path) => read_inputs(path)?,
         None => Vec::new(),
@@ -5893,11 +5945,13 @@ mod tests {
         std::fs::write(repo.join("in.txt"), "hello\n").unwrap();
         std::fs::write(
             repo.join("README.md"),
-            "# tool\n\n```console\n$ python3 tool.py count in.txt\n3\n$ echo \"a b\" | tool words\n$ git status\n$ python3 -m venv .venv\n$ node --version\n$ python3 other.py tool\n$ git tool\n```\n\n```sh\nLANG=C node ./tool.js upper 'x y'\ntool sort < in.txt\ntool a | grep b\n```\n",
+            "# tool\n\n```console\n$ python3 tool.py count in.txt\n3\n$ echo \"a b\" | tool words\n$ git status\n$ python3 -m venv .venv\n$ node --version\n$ python3 other.py tool\n$ git tool\n```\n\n```sh\nLANG=C python3 ./tool.py upper 'x y'\ntool sort < in.txt\ntool a | grep b\n```\n",
         )
         .unwrap();
-        let names = vec!["tool".to_string()];
-        let cases = find_examples(&repo, &names);
+        std::fs::write(repo.join("tool.py"), "").unwrap();
+        let run = ["python3".to_string(), "tool.py".to_string()];
+        let names = app_names(&repo, &run, None);
+        let cases = find_examples(&repo, &names, &run);
         let args: Vec<Vec<String>> = cases.iter().map(|c| c.args.clone()).collect();
         assert_eq!(
             args,
@@ -5929,7 +5983,7 @@ mod tests {
         )
         .unwrap();
         let names = vec!["tool".to_string()];
-        let args: Vec<Vec<String>> = find_examples(&repo, &names)
+        let args: Vec<Vec<String>> = find_examples(&repo, &names, &[])
             .iter()
             .map(|c| c.args.clone())
             .collect();

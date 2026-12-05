@@ -96,7 +96,8 @@ rust-anything app replay . --build "target/release/mytool"
 
 - `app record` runs the original on the app's own documented examples (`$ mytool ...` lines in
   its Markdown and shell files, including `python3 mytool.py ...` or `node mytool.js ...` when
-  the script name identifies the app, with the files those examples name), an `--inputs` JSONL file
+  they match the configured interpreter, script path and fixed arguments, with the files those
+  examples name), an `--inputs` JSONL file
   (`{"name", "args", "stdin", "env", "files", "remove"}`; `remove` deletes paths from the
   `--fresh` copy before the case runs), and semantic traps derived from those cases
   (non-ASCII and emoji strings, negative division and modulo, overflow, large and tiny floats,

@@ -1553,6 +1553,63 @@ fn app_record_prints_one_case_in_the_singular() {
 }
 
 #[test]
+fn app_record_matches_the_configured_script_and_fixed_arguments() {
+    let Some(python) = common::python() else {
+        return;
+    };
+    let repo = common::Scratch::new(std::env::temp_dir().join(format!(
+        "rust-anything-script-examples-{}",
+        std::process::id()
+    )));
+    std::fs::create_dir_all(repo.0.join("tests")).unwrap();
+    std::fs::write(
+        repo.0.join("cli.py"),
+        "import sys\nprint(' '.join(sys.argv[1:]))\n",
+    )
+    .unwrap();
+    std::fs::write(repo.0.join("tests/cli.py"), "print('other cli')\n").unwrap();
+    std::fs::write(repo.0.join("template.py"), "print('other script')\n").unwrap();
+    std::fs::write(
+        repo.0.join("README.md"),
+        format!(
+            "```sh\n{python} ./cli.py serve template.txt file\n\
+             {python} cli.py serve other.txt wrong-argument\n\
+             ./{python} cli.py serve template.txt wrong-interpreter\n\
+             {python} cli.py wrong-command\n\
+             {python} tests/cli.py serve template.txt wrong-path\n\
+             {python} template.py serve template.txt wrong-script\n\
+             tests/cli.py wrong-direct-path\n\
+             template wrong-direct-name\n```\n"
+        ),
+    )
+    .unwrap();
+
+    let out = common::cli()
+        .args([
+            "app",
+            "record",
+            ".",
+            "--",
+            python,
+            "cli.py",
+            "serve",
+            "template.txt",
+        ])
+        .current_dir(&repo.0)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("1 from examples"), "{stdout}");
+    assert_eq!(
+        std::fs::read_to_string(app::cases_dir(&repo.0).join("example-001-file.stdout"))
+            .unwrap()
+            .trim_end(),
+        "serve template.txt file"
+    );
+}
+
+#[test]
 fn app_record_without_examples_names_the_no_arguments_run() {
     if !common::have("python3") {
         return;
