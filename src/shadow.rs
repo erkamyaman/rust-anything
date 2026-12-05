@@ -221,6 +221,9 @@ pub fn shadow(crate_dir: &Path, out: Option<&Path>) -> Result<ShadowOutcome> {
     code.push_str(&format!(
         "\ntype Mode = 'old' | 'shadow' | 'new'\n\
          export interface Mismatch {{ fn: string, args: unknown[], expected: unknown, actual: unknown }}\n\
+         // The helpers live in one object, so an export named `enc`, `same`, `check`... cannot clash\n\
+         // with them (each export is declared at the top level under its own name).\n\
+         const raShadow = (() => {{\n\
          const mode: Mode = ((globalThis as any).process?.env?.RUST_ANYTHING_MODE ?? 'shadow') as Mode\n\
          let native: any = null\n\
          if (mode !== 'old') {{\n\
@@ -232,12 +235,11 @@ pub fn shadow(crate_dir: &Path, out: Option<&Path>) -> Result<ShadowOutcome> {
          \x20   console.warn('[rust-anything] Rust module not loaded, running the original only:', (error as Error).message)\n\
          \x20 }}\n\
          }}\n\
-         export const shadowStats = {{ calls: 0, mismatches: 0 }}\n\
+         const shadowStats = {{ calls: 0, mismatches: 0 }}\n\
          let report = (m: Mismatch): void => {{\n\
          \x20 if (shadowStats.mismatches <= 10) console.warn('[rust-anything] mismatch in', m.fn, JSON.stringify(encoded(m.args)), 'expected', JSON.stringify(m.expected), 'got', JSON.stringify(m.actual))\n\
          }}\n\
-         /** Replace the default reporter (console.warn for the first 10 mismatches). */\n\
-         export function onMismatch(handler: (m: Mismatch) => void): void {{\n\
+         function onMismatch(handler: (m: Mismatch) => void): void {{\n\
          \x20 report = handler\n\
          }}\n\
          {codec}\n\
@@ -339,6 +341,13 @@ pub fn shadow(crate_dir: &Path, out: Option<&Path>) -> Result<ShadowOutcome> {
          \x20 }}\n\
          \x20 check(name, args, {{ ok: encoded(expected) }}, () => native[name](...args))\n\
          \x20 return expected\n\
+         }}\n\
+         return {{ mode, native, shadowStats, onMismatch, report: (m: Mismatch): void => report(m), encoded, thrown, check, call }}\n\
+         }})()\n\
+         export const shadowStats = raShadow.shadowStats\n\
+         /** Replace the default reporter (console.warn for the first 10 mismatches). */\n\
+         export function onMismatch(handler: (m: Mismatch) => void): void {{\n\
+         \x20 raShadow.onMismatch(handler)\n\
          }}\n",
         native = relative(&dir, &crate_dir.join("index.cjs")),
         effectful = serde_json::to_string(
@@ -357,7 +366,7 @@ pub fn shadow(crate_dir: &Path, out: Option<&Path>) -> Result<ShadowOutcome> {
     for f in &manifest.exports {
         let i = files.iter().position(|file| *file == f.file).unwrap_or(0);
         code.push_str(&format!(
-            "\nexport const {name}: typeof legacy{i}.{name} = ((...args: unknown[]) => call('{name}', legacy{i}.{name}, args)) as any\n",
+            "\nexport const {name}: typeof legacy{i}.{name} = ((...args: unknown[]) => raShadow.call('{name}', legacy{i}.{name}, args)) as any\n",
             name = f.name
         ));
     }
@@ -374,18 +383,18 @@ pub fn shadow(crate_dir: &Path, out: Option<&Path>) -> Result<ShadowOutcome> {
              \x20 #legacy: any = null\n\
              \x20 #native: any = null\n\
              \x20 constructor(...args: any[]) {{\n\
-             \x20   if (mode === 'new' && native) {{\n\
-             \x20     this.#native = new native.{name}(...args)\n\
+             \x20   if (raShadow.mode === 'new' && raShadow.native) {{\n\
+             \x20     this.#native = new raShadow.native.{name}(...args)\n\
              \x20     return\n\
              \x20   }}\n\
              \x20   this.#legacy = new (legacy{i} as any).{name}(...args)\n\
-             \x20   if (mode === 'old' || !native) return\n\
+             \x20   if (raShadow.mode === 'old' || !raShadow.native) return\n\
              \x20   try {{\n\
-             \x20     this.#native = new native.{name}(...args)\n\
+             \x20     this.#native = new raShadow.native.{name}(...args)\n\
              \x20   }}\n\
              \x20   catch (error) {{\n\
              \x20     shadowStats.mismatches++\n\
-             \x20     report({{ fn: '{name} constructor', args, expected: {{ ok: true }}, actual: {{ error: String((error as Error)?.message ?? error) }} }})\n\
+             \x20     raShadow.report({{ fn: '{name} constructor', args, expected: {{ ok: true }}, actual: {{ error: String((error as Error)?.message ?? error) }} }})\n\
              \x20   }}\n\
              \x20 }}\n\
              {methods}             \x20 #call(method: string, args: unknown[]): any {{\n\
@@ -395,10 +404,10 @@ pub fn shadow(crate_dir: &Path, out: Option<&Path>) -> Result<ShadowOutcome> {
              \x20   try {{\n\
              \x20     expected = this.#legacy[method](...args)\n\
              \x20   }} catch (error) {{\n\
-             \x20     check(`{name}.${{method}}`, args, thrown(error), () => this.#native[method](...args))\n\
+             \x20     raShadow.check(`{name}.${{method}}`, args, raShadow.thrown(error), () => this.#native[method](...args))\n\
              \x20     throw error\n\
              \x20   }}\n\
-             \x20   check(`{name}.${{method}}`, args, {{ ok: encoded(expected) }}, () => this.#native[method](...args))\n\
+             \x20   raShadow.check(`{name}.${{method}}`, args, {{ ok: raShadow.encoded(expected) }}, () => this.#native[method](...args))\n\
              \x20   return expected\n\
              \x20 }}\n\
              }}\n",
@@ -1007,6 +1016,41 @@ mod tests {
             String::from_utf8_lossy(&out.stderr)
         );
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "hello-world -");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn typescript_shadow_loads_with_exports_named_like_its_helpers() {
+        if !std::process::Command::new("node")
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| o.status.success())
+        {
+            return;
+        }
+        let source = "export function enc(s: string): string { return s.split('').reverse().join('') }\n\
+                      export function same(a: string, b: string): boolean { return a.toLowerCase() === b.toLowerCase() }\n\
+                      export function check(s: string): boolean { return s.length > 0 }\n";
+        let (root, crate_dir) = bridged("codec-ts", "codec.ts", source);
+        let shadow = super::shadow(&crate_dir, None).unwrap();
+        let out = std::process::Command::new("node")
+            .args(["--no-warnings", "--input-type=module", "-e"])
+            .arg(
+                "import { pathToFileURL } from 'node:url'\n\
+                 const mod = await import(pathToFileURL(process.argv[1]).href)\n\
+                 console.log(mod.enc('abc'), mod.same('A', 'a'), mod.check('x'))",
+            )
+            .arg(&shadow.path)
+            .current_dir(&root)
+            .env("RUST_ANYTHING_MODE", "old")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "cba true true");
         let _ = std::fs::remove_dir_all(root);
     }
 
