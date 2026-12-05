@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The commands printed by `obligations <repo> --check` now target the repository you checked,
+  including when its path contains spaces (#1305).
+
 - MCP: a `build_failed` from a call whose path is a repository (`app_front_door`, `app_wire`,
   `app_drift`, `app_lift`) says the compiler errors to fix are in `<repo>/rust/app`, instead of
   `rust-anything build <repo>`, which builds unit crates and failed on the folder it named. Calls
