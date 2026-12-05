@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- C bridge: the note after `bridge` names the library and header under the crate folder
+  (`rust/add/target/release/libadd_rs.a`, `rust/add/include/add_rs.h`) instead of paths
+  relative to a folder the user is not in, and names the shared library this platform builds:
+  `.so`, `.dylib`, or `.dll` with its `.dll.lib` on Windows, where the static library is
+  `add_rs.lib` (#1586).
 - `enable` on a C crate gives the C steps instead of the shadow-module sentence written for
   TS/JS, Python and the others: link `target/release/lib<name>.a` in place of the C objects to
   switch to Rust, or run `rust-anything shadow`, compile the original C sources with the `-D`
