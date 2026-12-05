@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Docs: the risk table in how-it-works (and the website's Analyze page) names C in "Clock and
+  random numbers" (`time`, `rand`, `clock_gettime`) and among the environment reads of "State
+  outside the arguments", which `analyze` already reports for C (#1584).
 - C# bridge: captures `Console.Out.Write` and `Console.Out.WriteLine` in recorded cases just
   like `Console.WriteLine`. Functions that use `Console.OpenStandardOutput` stay in C# because
   the raw stream bypasses the recorder's writer (#1573).
