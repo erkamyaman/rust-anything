@@ -265,6 +265,23 @@ fn pattern_risk(pattern: Option<Node>, source: &str) -> Option<Risk> {
     regex_needs_fancy(&literal, "").then_some(Risk::RegexSyntax)
 }
 
+fn unordered_collection_type(ty: &str) -> bool {
+    matches!(ty, "HashSet" | "Dictionary")
+        || ty.starts_with("HashSet<")
+        || ty.starts_with("Dictionary<")
+}
+
+fn target_typed_creation_type<'a>(node: Node<'a>, source: &'a str) -> Option<&'a str> {
+    let mut parent = node.parent();
+    while let Some(node) = parent {
+        if node.kind() == "variable_declaration" {
+            return node.child_by_field_name("type").map(|ty| text(ty, source));
+        }
+        parent = node.parent();
+    }
+    None
+}
+
 pub fn scan(source: &str) -> FileFacts {
     let mut facts = FileFacts {
         loc: syntax::loc(source, crate::lang::Lang::Csharp),
@@ -359,11 +376,15 @@ pub fn scan(source: &str) -> FileFacts {
                         add(&mut facts, risk, node);
                     }
                 }
-                "HashSet" | "Dictionary" => add(&mut facts, Risk::UnorderedIteration, node),
-                t if t.starts_with("HashSet<") || t.starts_with("Dictionary<") => {
+                t if unordered_collection_type(t) => {
                     add(&mut facts, Risk::UnorderedIteration, node)
                 }
                 _ => {}
+            }
+        }
+        "implicit_object_creation_expression" => {
+            if target_typed_creation_type(node, source).is_some_and(unordered_collection_type) {
+                add(&mut facts, Risk::UnorderedIteration, node);
             }
         }
         "invocation_expression" => {
@@ -1171,6 +1192,29 @@ mod tests {
                 facts.risks
             );
         }
+    }
+
+    #[test]
+    fn flags_target_typed_hash_collections() {
+        let src = "using System.Collections.Generic;\n\
+                   class C {\n\
+                   private readonly Dictionary<string, int> counts = new();\n\
+                   private readonly HashSet<string> names = new();\n\
+                   void F() {\n\
+                   HashSet<string> seen = new();\n\
+                   Dictionary<string, int> lengths = new();\n\
+                   List<int> xs = new();\n\
+                   var explicitSet = new HashSet<string>();\n\
+                   var explicitMap = new Dictionary<string, int>();\n\
+                   }\n\
+                   }";
+        let facts = scan(src);
+        assert_eq!(
+            facts.risks.get(&Risk::UnorderedIteration),
+            Some(&vec![3, 4, 6, 7, 9, 10]),
+            "{:?}",
+            facts.risks
+        );
     }
 
     #[test]

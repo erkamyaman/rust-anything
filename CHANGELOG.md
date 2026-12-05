@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- C#: `analyze` flags target-typed collection construction (`HashSet<string> seen = new();` and
+  field declarations such as `private readonly Dictionary<string, int> counts = new();`) under
+  hash iteration order, as it already does for `new HashSet<string>()` and
+  `new Dictionary<string, int>()` (#1301).
 - `docs/faq.md`, `docs/STATUS.md`, `docs/languages.md`, their Tamil copies and the skill's Swift
   notes (`languages/swift.md`) no longer list `bench` among what Swift lacks: `bench` has timed
   Swift crates since #1052. The Swift row of `docs/STATUS.md` names `bench` among what was tested in
