@@ -10,6 +10,9 @@
   hash iteration order, as it already does for `new HashSet<string>()` and
   `new Dictionary<string, int>()` (#1301).
 - `new` rejects the Cargo-reserved binary names `deps`, `examples`, `build` and `incremental` (as the folder name or `--name`) before writing a scaffold (#1537, #1538 by @isnaenihidayat).
+- `app replay` tells you to record cases first when the case directory is missing or empty.
+  It suggests `--build` when cases exist without a saved command (#1589).
+
 - `app wire` now identifies unsupported PHP, C#, PowerShell and Swift library units before running the gate and explains how to use the wrapper (#1467).
 
 - `gate`'s `error cases` line says what it counts and names it: "the 1 function that raises an
