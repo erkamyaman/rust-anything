@@ -3,9 +3,9 @@
 ## Unreleased
 
 - Python bridge: a top-level `async def` stays in Python (`async: calling it returns a coroutine,
-  not its result`) instead of being scaffolded into a crate that cannot build; a unit whose
-  exports are all async is refused, and the TypeScript async note no longer appears for Python
-  units (#1481).
+  not its result`, or the async-generator form) instead of being scaffolded into a crate that
+  cannot build; a unit whose exports are all async is refused, and the TypeScript async note no
+  longer appears for Python units (#1481).
 - `app wire` and `app lift` say that a CLI unit is reached through whole commands: `app wire`
   refuses a `rust/app/src/main.rs` that never calls `units::dispatch` (a command answered in Rust
   before it would never reach the unit), its "name the commands" error and lift's "no unit is

@@ -1585,8 +1585,12 @@ fn function(
         blocker = blocker.or_else(|| Some(format!("decorated with `@{d}`")));
     }
     if is_async && !method {
-        blocker = blocker
-            .or_else(|| Some("async: calling it returns a coroutine, not its result".into()));
+        let reason = if generator {
+            "async generator: calling it returns an async generator, not its result"
+        } else {
+            "async: calling it returns a coroutine, not its result"
+        };
+        blocker = blocker.or_else(|| Some(reason.into()));
     }
     let mut returns: String = node
         .child_by_field_name("return_type")
@@ -2241,9 +2245,9 @@ mod tests {
     fn reads_async_def_blocker() {
         let (functions, _) = exports(
             "m.py",
-            "async def f(x: int) -> int:\n    return x\n\ndef g(x: int) -> int:\n    return x\n",
+            "async def f(x: int) -> int:\n    return x\n\ndef g(x: int) -> int:\n    return x\n\nasync def gen() -> int:\n    yield 1\n",
         );
-        assert_eq!(functions.len(), 2);
+        assert_eq!(functions.len(), 3);
         assert_eq!(
             functions[0].blocker.as_deref(),
             Some("async: calling it returns a coroutine, not its result")
@@ -2251,6 +2255,11 @@ mod tests {
         assert!(functions[0].is_async);
         assert!(functions[1].blocker.is_none());
         assert!(!functions[1].is_async);
+        assert_eq!(
+            functions[2].blocker.as_deref(),
+            Some("async generator: calling it returns an async generator, not its result")
+        );
+        assert!(functions[2].is_async && functions[2].is_generator);
     }
 
     #[test]
