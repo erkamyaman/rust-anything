@@ -811,6 +811,88 @@ fn electron_apps_get_a_main_process_decision() {
     assert!(shell.recommendation.contains("Tauri"), "{shell:?}");
 }
 
+fn php_app(name: &str, framework: &str) -> std::path::PathBuf {
+    let root = std::env::temp_dir().join(format!("ra-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("app/Services")).unwrap();
+    std::fs::create_dir_all(root.join("public")).unwrap();
+    std::fs::write(
+        root.join("composer.json"),
+        format!(
+            r#"{{"name":"acme/shop","require":{{"php":"^8.2","{framework}":"*"}},"autoload":{{"psr-4":{{"App\\":"app/"}}}}}}"#
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("public/index.php"),
+        "<?php\nrequire __DIR__.'/../vendor/autoload.php';\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("app/Services/Slugger.php"),
+        "<?php\nnamespace App\\Services;\n\nuse Illuminate\\Support\\Str;\n\nclass Slugger\n{\n    public static function slug(string $title): string\n    {\n        return Str::slug($title);\n    }\n}\n",
+    )
+    .unwrap();
+    root
+}
+
+#[test]
+fn laravel_apps_are_planned_toward_laravel_rust() {
+    let root = php_app("laravel", "laravel/framework");
+    let report = analyze(&root).unwrap();
+    let app = rust_anything::whole_app::whole_app(&root, &report);
+    std::fs::remove_dir_all(&root).unwrap();
+    let services = report
+        .units
+        .iter()
+        .find(|u| u.id == "app/Services/")
+        .unwrap_or_else(|| panic!("{:#?}", report.units));
+    assert!(
+        services
+            .external_deps
+            .iter()
+            .any(|d| d == "laravel/framework"),
+        "{services:?}"
+    );
+    assert_ne!(services.status, Status::Blocked, "{services:?}");
+    assert_eq!(app.shape, "server");
+    let laravel = app
+        .dependencies
+        .iter()
+        .find(|d| d.name == "laravel/framework")
+        .unwrap_or_else(|| panic!("{:#?}", app.dependencies));
+    assert_eq!(
+        (laravel.crates, laravel.fit),
+        (Some("laravel-rust"), "partial")
+    );
+    let framework = app
+        .decisions
+        .iter()
+        .find(|d| d.topic == "framework")
+        .unwrap_or_else(|| panic!("{:#?}", app.decisions));
+    assert!(
+        framework.recommendation.starts_with("Laravel Rust"),
+        "{framework:?}"
+    );
+    assert!(
+        framework.recommendation.contains("app record --http"),
+        "{framework:?}"
+    );
+}
+
+#[test]
+fn other_php_frameworks_get_no_laravel_rust_decision() {
+    let root = php_app("slim", "slim/slim");
+    let report = analyze(&root).unwrap();
+    let app = rust_anything::whole_app::whole_app(&root, &report);
+    std::fs::remove_dir_all(&root).unwrap();
+    assert!(
+        app.decisions.iter().all(|d| d.topic != "framework"),
+        "{:#?}",
+        app.decisions
+    );
+}
+
 #[test]
 fn csharp_units_resolve_namespaces_and_map_nuget_packages() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/csharp");
@@ -1335,6 +1417,73 @@ fn bridgeable_exports_are_counted_as_bridge_judges_them() {
     );
     let sum = unit(&report, "src/sum.js");
     assert_eq!((sum.exports, sum.bridgeable), (1, 1), "{sum:?}");
+}
+
+#[test]
+fn a_unit_kept_for_the_clock_says_so_instead_of_js_shaped() {
+    // #1402: a Python function that reads the clock is a plain function, kept for the clock.
+    let root = std::env::temp_dir().join(format!("ra-analyze-kept-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("stamp")).unwrap();
+    std::fs::write(
+        root.join("stamp/__init__.py"),
+        "import time\n\n\ndef stamp():\n    return time.time()\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("pyproject.toml"),
+        "[project]\nname = \"stamp\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    let report = analyze(&root).unwrap();
+    let text = rust_anything::report::markdown(&report, "t");
+    std::fs::remove_dir_all(&root).unwrap();
+    let u = &report.units[0];
+    assert_eq!(u.status, Status::Caution, "{u:?}");
+    assert_eq!((u.exports, u.bridgeable), (1, 0), "{u:?}");
+    let note = &u.notes[0];
+    assert!(note.contains("`stamp`"), "{note}");
+    assert!(note.contains("time.time"), "{note}");
+    assert!(
+        note.contains("Pass what it reads in as a parameter"),
+        "{note}"
+    );
+    assert!(!note.contains("JS-shaped"), "{note}");
+    assert!(
+        !text.contains("constants, types or nothing a port could call"),
+        "{text}"
+    );
+    // The report itself names the reason, not only the JSON note.
+    assert!(
+        text.contains("`stamp`") && text.contains("time.time"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_unit_kept_for_its_shape_is_not_told_to_pass_what_it_reads() {
+    // #1461: a generator reads nothing, so the advice for the clock does not fit it.
+    let root = std::env::temp_dir().join(format!("ra-analyze-shape-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("gen")).unwrap();
+    std::fs::write(
+        root.join("gen/__init__.py"),
+        "def walk(items):\n    for item in items:\n        yield item\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("pyproject.toml"),
+        "[project]\nname = \"gen\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    let report = analyze(&root).unwrap();
+    std::fs::remove_dir_all(&root).unwrap();
+    let u = &report.units[0];
+    assert_eq!(u.status, Status::Caution, "{u:?}");
+    let note = &u.notes[0];
+    assert!(note.contains("`walk` stays in Python: generator"), "{note}");
+    assert!(note.contains("data-only function"), "{note}");
+    assert!(!note.contains("Pass what it reads"), "{note}");
 }
 
 #[test]

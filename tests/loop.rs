@@ -74,6 +74,52 @@ fn refresh_keeps_the_original_name_for_raw_rust_identifiers() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+#[test]
+fn napi_bindings_of_raw_rust_identifiers_get_plain_names() {
+    let root = common::Scratch::new(std::env::temp_dir().join(format!(
+        "rust-anything-napi-raw-identifiers-{}",
+        std::process::id()
+    )));
+    std::fs::write(
+        root.join("geo.ts"),
+        "export function move(x: number, dx: number): number {\n  return x + dx\n}\n\n\
+         export function loop(xs: number[]): void {\n  xs.push(xs.length)\n}\n\n\
+         export class Pattern {\n  private s: string\n  constructor(s: string) { this.s = s }\n  \
+         match(text: string): boolean { return text.includes(this.s) }\n}\n",
+    )
+    .unwrap();
+    let dir = root.join("rust/geo-rs");
+    bridge::bridge(&bridge::Options {
+        root: &root,
+        unit: "geo.ts",
+        kind: Some(Kind::Napi),
+        out: Some(dir.clone()),
+        name: None,
+        force: false,
+        keep: Vec::new(),
+        lang: None,
+        batch: Vec::new(),
+        as_json: Vec::new(),
+        allocator: Default::default(),
+    })
+    .unwrap();
+
+    // napi-derive builds helper identifiers from the binding's name, and `r#move_c_callback` is not one.
+    let bindings = std::fs::read_to_string(dir.join("src/lib.rs")).unwrap();
+    let mut lines = bindings.lines();
+    while let Some(line) = lines.next() {
+        if line.trim_start().starts_with("#[napi") {
+            let next = lines.next().unwrap_or_default();
+            assert!(!next.contains("fn r#"), "{bindings}");
+        }
+    }
+    assert!(bindings.contains(r#"js_name = "move""#), "{bindings}");
+    assert!(bindings.contains(r#"js_name = "match""#), "{bindings}");
+    assert!(bindings.contains(r#"js_name = "loop""#), "{bindings}");
+    assert!(bindings.contains("port::r#move("), "{bindings}");
+    assert!(bindings.contains(".r#match("), "{bindings}");
+}
+
 /// A crate for one source file, bridged in a scratch repository named `name`.
 fn bridged_file(name: &str, file: &str, source: &str) -> (common::Scratch, PathBuf) {
     let root = common::Scratch::new(
@@ -945,7 +991,7 @@ fn benchmark_marks_functions_whose_cases_do_not_match() {
     let rows = result.unwrap();
     let failing: Vec<(&str, bool)> = rows.iter().map(|r| (r.name.as_str(), r.failing)).collect();
     assert_eq!(failing, [("double", false), ("triple", true)], "{rows:?}");
-    let verdict = harness::verdict(&rows, rust_anything::lang::Lang::Ts);
+    let verdict = harness::verdict(&rows, rust_anything::lang::Lang::Ts, &dir);
     assert_eq!(verdict.left_out, ["triple"]);
     assert!(
         (verdict.speedup - rows[0].speedup).abs() < 1e-9,
@@ -1268,7 +1314,7 @@ fn error_checks(dir: &Path, fails: &str) -> Vec<rust_anything::gate::Check> {
     assert_eq!(errors.name, "error cases");
     assert!(errors.passed, "{errors:?}");
     assert!(
-        errors.detail.starts_with("the 1 function that fails")
+        errors.detail.starts_with("the 1 function that raises")
             || errors.detail.starts_with("each of the"),
         "{fails} fails in the original: {errors:?}"
     );
@@ -4243,11 +4289,25 @@ fn csharp_static_methods_bridge_record_and_diff() {
     ] {
         assert!(wrapper.contains(expected), "{expected}\n{wrapper}");
     }
+    let header = wrapper.lines().take(4).collect::<Vec<_>>().join("\n");
+    assert!(header.contains("Acme.Geo.Rust"), "{header}");
+    assert!(
+        header.contains("using Geometry = Acme.Geo.Rust.Geometry;"),
+        "{header}"
+    );
+    assert!(!wrapper.contains("<namespace>"), "{wrapper}");
+    assert!(!wrapper.contains("Acme.Text.Rust"), "{wrapper}");
+    let readme = std::fs::read_to_string(dir.join("README.md")).unwrap();
+    assert!(readme.contains("Acme.Geo.Rust"), "{readme}");
+    assert!(!readme.contains("<namespace>"), "{readme}");
+    assert!(!readme.contains("Acme.Text.Rust"), "{readme}");
     let refused = shadow::shadow(&dir, None).unwrap_err().to_string();
     assert!(
         refused.contains("C# binds calls when it compiles"),
         "{refused}"
     );
+    assert!(refused.contains("Acme.Geo.Rust"), "{refused}");
+    assert!(!refused.contains("<namespace>"), "{refused}");
     if !common::have("dotnet") {
         return;
     }

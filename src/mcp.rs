@@ -552,12 +552,16 @@ fn error(id: Value, code: i64, message: &str) -> Value {
 }
 
 /// One kind of tool failure: a stable code, whether the same call may succeed when retried,
-/// and the next step, where `{path}` is the call's crate, repo or root.
+/// and the next step, where `{path}` is the call's crate, repo or root and `{app}` the
+/// `rust/app` folder inside a `repo`.
 struct FailureKind {
     code: &'static str,
     retryable: bool,
     matches: fn(&str) -> bool,
     next: Option<&'static str>,
+    /// The next step when the path came from `repo`: the app tools build `{app}`, which
+    /// `rust-anything build {path}` cannot build.
+    next_for_repo: Option<&'static str>,
 }
 
 /// Checked in order; the first match wins, `failed` otherwise.
@@ -567,8 +571,27 @@ const FAILURES: &[FailureKind] = &[
     FailureKind {
         code: "invalid_arguments",
         retryable: false,
-        matches: |t| t.starts_with('`') && t.contains("` must be ") && !t.contains('\n'),
+        // A combination the server refuses itself (`partial` with `force`, `device` without
+        // `profile`) is the same kind of mistake as a value of the wrong type: the call needs its
+        // arguments fixed, not a retry (issue #1471).
+        matches: |t| {
+            // A timeout is its own kind even when the command it quotes holds these words
+            // (review of #1516).
+            t.starts_with('`')
+                && !t.contains('\n')
+                // Only after the quoted command, so a value that merely reads like a timeout
+                // inside the arguments still classifies as what it is (review of #1516).
+                && !t.split('`').nth(2).is_some_and(|rest| {
+                    rest.trim_start().starts_with("is still running after")
+                })
+                && (t.contains("` must be ")
+                    || t.contains("` needs `")
+                    || t.contains("cannot be combined with")
+                    || t.contains("needs profile")
+                    || t.contains("need profile"))
+        },
         next: None,
+        next_for_repo: None,
     },
     // Before the other substantive rules: a refusal of `app_lift` also lists other blockers
     // (replay, gate) whose text could look like another entry; this one is recognised by the very
@@ -579,6 +602,7 @@ const FAILURES: &[FailureKind] = &[
         retryable: false,
         matches: |t| t.lines().any(lift::is_obligation_blocker),
         next: Some("rust-anything obligations {path} --check"),
+        next_for_repo: None,
     },
     FailureKind {
         code: "timed_out",
@@ -587,6 +611,7 @@ const FAILURES: &[FailureKind] = &[
         next: Some(
             "retry; if it times out again, restart the MCP server with RUST_ANYTHING_COMMAND_TIMEOUT set higher",
         ),
+        next_for_repo: None,
     },
     FailureKind {
         code: "no_recording",
@@ -596,63 +621,133 @@ const FAILURES: &[FailureKind] = &[
                 && t.contains("app record` first")
         },
         next: Some("rust-anything app record {path} -- <command that runs the original>"),
+        next_for_repo: None,
     },
     FailureKind {
         code: "no_recording",
         retryable: false,
         matches: |t| t.contains("no recorded cases"),
         next: Some("rust-anything record {path}"),
+        next_for_repo: None,
     },
     FailureKind {
         code: "stale_recording",
         retryable: false,
         matches: |t| t.contains("changed since it was recorded"),
         next: Some("rust-anything record {path}"),
+        next_for_repo: None,
     },
     FailureKind {
         code: "stale_build",
         retryable: false,
         matches: |t| t.contains("is older than the crate's sources"),
         next: Some("rust-anything build {path}"),
+        next_for_repo: None,
     },
     FailureKind {
         code: "missing_tool",
         retryable: false,
         matches: |t| t.contains("` not found") && t.contains("`rust-anything doctor`"),
         next: Some("rust-anything doctor"),
+        next_for_repo: None,
     },
     FailureKind {
         code: "build_failed",
         retryable: false,
         matches: |t| t.contains("cargo build") && t.contains("failed"),
         next: Some("fix the compiler errors in the message, then rust-anything build {path}"),
+        next_for_repo: Some("fix the compiler errors in the message; they are in {app}"),
     },
     FailureKind {
         code: "invalid_arguments",
         retryable: false,
         matches: |t| t.starts_with("missing `") && !t.contains('\n') && !t.contains(": "),
         next: None,
+        next_for_repo: None,
     },
     FailureKind {
         code: "unknown_tool",
         retryable: false,
         matches: |t| t.starts_with("unknown tool `"),
         next: Some("call tools/list for the tool names"),
+        next_for_repo: None,
+    },
+    FailureKind {
+        code: "cases_mismatch",
+        retryable: false,
+        // `enable` inserts ` (custom batch index differs)` before the `;`, so the two halves are
+        // matched separately (review of #1513).
+        matches: |t| {
+            t.contains("recorded cases match") && t.contains("switch it on once they all do")
+        },
+        next: Some("rust-anything diff {path}"),
+        next_for_repo: None,
+    },
+    // `Manifest::missing` ends both of its sentences with this hint, and `error_code` names them
+    // `not_bridged` before it looks at `not_found`; `bench`, `report` and `refresh` reach them with
+    // a crate that was never bridged, so `not_found` below must not take them first.
+    FailureKind {
+        code: "not_bridged",
+        retryable: false,
+        // `Manifest::load` appends the same hint to a read error, which is a different problem
+        // (the manifest is there and cannot be parsed), so only the two "missing" sentences count
+        // (review of #1561).
+        matches: |t| {
+            t.contains("run `rust-anything bridge` first")
+                && (t.contains("no rust-anything.json in") || t.contains("no folder "))
+        },
+        // `bridge` takes the repository and a unit id; the hint names both (review of #1561).
+        next: Some("rust-anything bridge <root> <unit>"),
+        next_for_repo: None,
+    },
+    // Last: "no folder" and "No such file or directory" are what is left when nothing more
+    // specific recognised the message, so this entry goes after all of them (issue #1470).
+    FailureKind {
+        code: "not_found",
+        retryable: false,
+        matches: |t| t.starts_with("no folder") || t.contains("No such file or directory"),
+        next: None,
+        next_for_repo: None,
     },
 ];
 
 /// The structuredContent of a failed tool call.
 fn failure(text: &str, args: &Value) -> Value {
     let kind = FAILURES.iter().find(|k| (k.matches)(text));
-    let path = ["crate", "repo", "root"]
+    // The call's path, from the first of the arguments that carry one.
+    let source = ["crate", "repo", "root"]
         .iter()
-        .find_map(|key| args[key].as_str())
-        .map_or_else(|| "<crate>".to_string(), crate::app::cli_path);
+        .find_map(|key| args[*key].as_str().map(|value| (*key, value)));
+    let path = source.map_or_else(
+        || "<crate>".to_string(),
+        |(_, value)| crate::app::cli_path(value),
+    );
+    // The app tools build the front door in `rust/app` of the repository they were given, so a
+    // hint that names `{app}` fits them where one naming the unit crate does not.
+    let app_dir = source
+        .filter(|(key, _)| *key == "repo")
+        .map_or_else(String::new, |(_, repo)| {
+            crate::app::cli_path(Path::new(repo).join("rust").join("app"))
+        });
+    let next = kind.and_then(|k| match source {
+        Some(("repo", _)) => k.next_for_repo.or(k.next),
+        _ => k.next,
+    });
     json!({
         "code": kind.map_or("failed", |k| k.code),
         "message": text,
         "retryable": kind.is_some_and(|k| k.retryable),
-        "next": kind.and_then(|k| k.next).map(|n| n.replace("{path}", &path)),
+        "next": next.map(|hint| {
+            // `{app}` only appears in the app tools' hint, so its replacement stays inside the
+            // `repo` branch: a crate path that happens to contain `{app}` keeps its text (review
+            // of #1552).
+            let hint = hint.replace("{path}", &path);
+            if app_dir.is_empty() {
+                hint
+            } else {
+                hint.replace("{app}", &app_dir)
+            }
+        }),
     })
 }
 
@@ -664,6 +759,7 @@ struct ToolMeta {
     destructive: bool,
     idempotent: bool,
     open_world: bool,
+    open_world_note: &'static str,
 }
 
 const fn meta(
@@ -678,13 +774,21 @@ const fn meta(
         destructive,
         idempotent,
         open_world,
+        open_world_note: "Runs the original's code or commands",
+    }
+}
+
+impl ToolMeta {
+    const fn note(mut self, note: &'static str) -> Self {
+        self.open_world_note = note;
+        self
     }
 }
 
 /// `[readOnly, destructive, idempotent, openWorld]` per tool. Tools that run the original's
-/// code, test commands or cargo are open-world; app_lift, enable, disable and go rewrite files
-/// the user wrote (enable puts a block in the original sources, go enables), so a client that
-/// approves non-destructive tools by itself still asks.
+/// code, test commands, cargo, the built port or formatters are open-world; app_lift, enable,
+/// disable and go rewrite files the user wrote (enable puts a block in the original sources,
+/// go enables), so a client that approves non-destructive tools by itself still asks.
 const TOOL_META: &[ToolMeta] = &[
     meta("analyze", "Analyze repository", [true, false, true, false]),
     meta(
@@ -702,12 +806,13 @@ const TOOL_META: &[ToolMeta] = &[
         "Record original behavior",
         [false, false, false, true],
     ),
-    meta("build", "Build crate", [false, false, true, true]),
+    meta("build", "Build crate", [false, false, true, true]).note("Runs cargo"),
     meta(
         "diff",
         "Diff port against recording",
         [false, false, true, true],
-    ),
+    )
+    .note("Runs the built port against recorded cases"),
     meta("profile", "Profile workload", [false, false, true, true]),
     meta(
         "go",
@@ -727,7 +832,8 @@ const TOOL_META: &[ToolMeta] = &[
         "shadow",
         "Generate shadow module",
         [false, false, false, true],
-    ),
+    )
+    .note("Runs gofmt for generated Go modules"),
     meta(
         "gate",
         "Check definition of done",
@@ -782,7 +888,8 @@ const TOOL_META: &[ToolMeta] = &[
         "spec_check",
         "Check app against spec",
         [false, false, true, true],
-    ),
+    )
+    .note("Runs cargo and the built app against spec cases"),
 ];
 
 fn tools() -> Value {
@@ -798,6 +905,9 @@ fn tools() -> Value {
                 "idempotentHint": m.idempotent,
                 "openWorldHint": m.open_world,
             });
+            if m.open_world {
+                tool["annotations"]["openWorldNote"] = json!(m.open_world_note);
+            }
         }
     }
     tools
@@ -966,7 +1076,7 @@ fn tool_schemas() -> Value {
         },
         {
             "name": "shadow",
-            "description": "Generate a drop-in shadow (a TS or Python module, Go package, Ruby file, Java classes or C file) that runs the original and the Rust port side by side and reports mismatches; RUST_ANYTHING_MODE=old|shadow|new switches at runtime.",
+            "description": "Generate a drop-in shadow (a TS or Python module, Go package, Ruby file, Java classes or C file) that runs the original and the Rust port side by side and reports mismatches. TS, Python, Go and Ruby read RUST_ANYTHING_MODE=old|shadow|new at runtime; Java and Kotlin read the JVM property -Drust-anything.mode=old|shadow|new; a C shadow has no switch and always returns the original's result. RUST_ANYTHING_UNIT_<NAME>=original sends one unit to the original, in every shadow but C.",
             "inputSchema": { "type": "object", "properties": { "crate": crate_dir, "out": { "type": "string", "description": "Where to write the module; defaults per target: `<crate>/shadow/` (TS, Python, C), `<crate>/ruby/` (Ruby), `<crate>/go/shadow/` (Go), `<crate>/java/` (Java, Kotlin)." } }, "required": ["crate"] },
         },
         {
@@ -1012,7 +1122,7 @@ fn tool_schemas() -> Value {
             "inputSchema": { "type": "object", "properties": {
                 "crate": crate_dir,
                 "node_args": { "type": "array", "items": { "type": "string" }, "description": "Extra arguments for node, e.g. [\"--import=tsx\"]." },
-                "accept_known_diffs": { "type": "integer", "description": "You have read the entries of known-diffs.jsonl (this many): cases they accept count as matches. Without it, entries added since the last passing gate, or more than a tenth of the cases, fail the gate." },
+                "accept_known_diffs": { "type": "integer", "description": "Number of entries added to known-diffs.jsonl since the last passing gate, or, when the entries accept more than a tenth of the cases, the number of cases they accept. Without it, those fail the gate." },
                 "accept_smaller_recording": { "type": "boolean", "description": "The recording has fewer cases than at the last passing gate, and that is meant." },
                 "accept_dropped": { "type": "integer", "description": "record could not record this many generated cases and you have looked at them." },
                 "held_out_cases": { "type": "integer", "minimum": 0, "description": "Fresh inputs per function (and as many perturbed recorded ones) the held-out check runs after behavior passes (default 50); 0 turns it off." },
@@ -1281,6 +1391,18 @@ fn opt_usize(args: &Value, key: &str) -> Result<Option<usize>> {
             usize::try_from(n).with_context(|| format!("`{key}` is too large"))?,
         )),
     }
+}
+
+fn positive_u64(args: &Value, key: &str) -> Result<Option<u64>> {
+    let value = opt_u64(args, key)?;
+    anyhow::ensure!(value != Some(0), "`{key}` must be at least 1, not 0");
+    Ok(value)
+}
+
+fn positive_usize(args: &Value, key: &str) -> Result<Option<usize>> {
+    let value = opt_usize(args, key)?;
+    anyhow::ensure!(value != Some(0), "`{key}` must be at least 1, not 0");
+    Ok(value)
 }
 
 fn opt_u16(args: &Value, key: &str) -> Result<Option<u16>> {
@@ -1641,21 +1763,23 @@ fn call(name: &str, args: &Value) -> Result<Value> {
             value
         }
         "bench" => {
+            let min_ms = positive_u64(args, "min_ms")?.unwrap_or(200);
             let crate_dir = path("crate")?;
             let resolve_from = opt_path("resolve_from")?;
             let rows = harness::bench(&harness::BenchOptions {
                 crate_dir: &crate_dir,
-                min_ms: opt_u64(args, "min_ms")?.unwrap_or(200),
+                min_ms,
                 resolve_from: resolve_from.as_deref(),
                 node_args: &strings("node_args")?,
             })?;
             let lang = bridge::Manifest::load(&crate_dir)
                 .map(|m| m.language)
                 .unwrap_or_default();
-            let verdict = harness::verdict(&rows, lang);
+            let verdict = harness::verdict(&rows, lang, &crate_dir);
             serde_json::json!({ "rows": rows, "verdict": verdict })
         }
         "fuzz" => {
+            let cases = positive_usize(args, "cases")?.unwrap_or(200);
             let crate_dir = path("crate")?;
             let resolve_from = opt_path("resolve_from")?;
             let keep = keep_arg(args)?;
@@ -1672,7 +1796,7 @@ fn call(name: &str, args: &Value) -> Result<Value> {
             };
             serde_json::to_value(crate::fuzz::fuzz(&crate::fuzz::FuzzOptions {
                 crate_dir: &crate_dir,
-                cases: opt_usize(args, "cases")?.unwrap_or(200),
+                cases,
                 seed: opt_u64(args, "seed")?,
                 time,
                 keep,
@@ -1707,14 +1831,17 @@ fn call(name: &str, args: &Value) -> Result<Value> {
             })?)?
         }
         "go" => {
+            let rounds = positive_usize(args, "rounds")?;
+            let agent = opt_string(args, "agent")?;
+            if rounds.is_some() && agent.as_deref().is_none_or(|a| a.trim().is_empty()) {
+                anyhow::bail!("`rounds` needs `agent`");
+            }
             let command = strings("command")?;
             anyhow::ensure!(!command.is_empty(), "missing `command`");
             let lang = lang_arg(args)?;
             let root = path("root")?;
             let count = opt_usize(args, "count")?.unwrap_or(200);
-            let rounds = opt_usize(args, "rounds")?;
             let min_cases = opt_usize(args, "min_cases")?.unwrap_or(crate::go::DEFAULT_MIN_CASES);
-            let agent = opt_string(args, "agent")?;
             let function = opt_string(args, "function")?;
             serde_json::to_value(crate::go::go(&crate::go::Options {
                 root: &root,
@@ -1798,12 +1925,13 @@ fn call(name: &str, args: &Value) -> Result<Value> {
             serde_json::to_value(off)?
         }
         "report" => {
+            let min_ms = positive_u64(args, "min_ms")?.unwrap_or(200);
             let crate_dir = std::path::absolute(path("crate")?)?;
             let out = opt_path("out")?.map(std::path::absolute).transpose()?;
             serde_json::to_value(crate::card::report(&crate::card::Options {
                 crate_dir: &crate_dir,
                 out: out.as_deref(),
-                min_ms: opt_u64(args, "min_ms")?.unwrap_or(200),
+                min_ms,
                 node_args: &strings("node_args")?,
                 resolve_from: opt_path("resolve_from")?.as_deref(),
             })?)?
@@ -2194,6 +2322,97 @@ mod tests {
     }
 
     #[test]
+    fn zero_numeric_tool_arguments_are_named_and_classified_as_invalid_arguments() {
+        let cases = [
+            (
+                "fuzz",
+                json!({ "crate": ".", "cases": 0 }),
+                "`cases` must be at least 1, not 0",
+            ),
+            (
+                "go",
+                json!({ "root": ".", "command": ["true"], "lang": "python", "rounds": 0, "agent": "agent" }),
+                "`rounds` must be at least 1, not 0",
+            ),
+            (
+                "bench",
+                json!({ "crate": ".", "min_ms": 0 }),
+                "`min_ms` must be at least 1, not 0",
+            ),
+            (
+                "report",
+                json!({ "crate": ".", "min_ms": 0 }),
+                "`min_ms` must be at least 1, not 0",
+            ),
+        ];
+
+        for (tool, arguments, expected) in cases {
+            let response = handle(&json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": { "name": tool, "arguments": arguments } }))
+            .unwrap();
+            let result = &response["result"]["structuredContent"];
+            assert_eq!(result["code"], "invalid_arguments", "{tool}: {result}");
+            assert_eq!(result["retryable"], false, "{tool}: {result}");
+            assert_eq!(result["message"], expected, "{tool}: {result}");
+            assert!(
+                !result["message"].as_str().unwrap().contains("--"),
+                "{tool}: {result}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_combination_the_server_refuses_is_classified_as_invalid_arguments() {
+        // Issue #1471: `partial` with `force`, and `device` without `profile`, are the caller's
+        // mistake, not a failure — a client that retries `failed` would loop on them.
+        for (tool, arguments) in [
+            (
+                "enable",
+                json!({ "crate": "rust/slug", "partial": true, "force": true }),
+            ),
+            ("record", json!({ "crate": "rust/slug", "device": true })),
+        ] {
+            let response = handle(&json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": { "name": tool, "arguments": arguments } }))
+            .unwrap();
+            let s = &response["result"]["structuredContent"];
+            assert_eq!(s["code"], "invalid_arguments", "{tool}: {s}");
+            assert_eq!(s["retryable"], false, "{tool}: {s}");
+        }
+    }
+
+    #[test]
+    fn go_rounds_without_an_agent_are_invalid_arguments() {
+        let response = handle(&json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": { "name": "go", "arguments": {
+                "root": ".", "command": ["true"], "lang": "python", "rounds": 1
+            } } }))
+        .unwrap();
+        let result = &response["result"]["structuredContent"];
+        assert_eq!(result["code"], "invalid_arguments", "{result}");
+        assert_eq!(result["retryable"], false, "{result}");
+        assert_eq!(result["message"], "`rounds` needs `agent`", "{result}");
+    }
+
+    #[test]
+    fn a_timeout_that_quotes_those_words_stays_a_timeout() {
+        // Review of #1516: the command a timeout quotes may hold `need profile`; the kind is the
+        // timeout, not an argument mistake.
+        let timed_out = failure(
+            "`cargo test -p rust/slug` is still running after 300s; it needs profile `android`",
+            &json!({ "crate": "rust/slug" }),
+        );
+        assert_eq!(timed_out["code"], "timed_out", "{timed_out}");
+        assert_eq!(timed_out["retryable"], true, "{timed_out}");
+        // A quoted value inside the arguments is not a timeout sentence.
+        let value = failure(
+            "`unit` must be a string, and \"still running after 5s\" is not one",
+            &json!({ "crate": "rust/slug" }),
+        );
+        assert_eq!(value["code"], "invalid_arguments", "{value}");
+    }
+
+    #[test]
     fn a_bad_enum_value_lang_or_timeout_is_classified_as_invalid_arguments() {
         let dir = std::env::temp_dir().join(format!("ra-mcp-codes-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -2362,7 +2581,7 @@ mod tests {
         )
         .unwrap_err()
         .to_string();
-        assert!(err0.contains("`--rounds` must be at least 1"), "{err0}");
+        assert!(err0.contains("`rounds` must be at least 1"), "{err0}");
 
         let err_no_agent = call(
             "go",
@@ -2371,7 +2590,7 @@ mod tests {
         .unwrap_err()
         .to_string();
         assert!(
-            err_no_agent.contains("rounds are agent turns"),
+            err_no_agent.contains("`rounds` needs `agent`"),
             "{err_no_agent}"
         );
     }
@@ -2702,6 +2921,42 @@ mod tests {
     }
 
     #[test]
+    fn open_world_notes_name_what_runs() {
+        let list = tools();
+        for (name, expected) in [
+            ("build", "Runs cargo"),
+            ("diff", "Runs the built port against recorded cases"),
+            ("shadow", "Runs gofmt for generated Go modules"),
+            (
+                "spec_check",
+                "Runs cargo and the built app against spec cases",
+            ),
+        ] {
+            let tool = list
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|t| t["name"] == name)
+                .unwrap();
+            assert_eq!(tool["annotations"]["openWorldNote"], expected, "{name}");
+        }
+        for tool in list.as_array().unwrap() {
+            if tool["annotations"]["openWorldHint"] == true
+                && !matches!(
+                    tool["name"].as_str().unwrap(),
+                    "build" | "diff" | "shadow" | "spec_check"
+                )
+            {
+                assert_eq!(
+                    tool["annotations"]["openWorldNote"], "Runs the original's code or commands",
+                    "{}",
+                    tool["name"]
+                );
+            }
+        }
+    }
+
+    #[test]
     fn tools_carry_annotations() {
         let list = handle(&json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" })).unwrap();
         let tools = list["result"]["tools"].as_array().unwrap();
@@ -3010,6 +3265,21 @@ mod tests {
 
         let args = json!({ "crate": "rust/slug" });
         let cases = [
+            // Issue #1470: an agent reading `code` could not tell a missing folder from a crash.
+            ("no folder repo/nope", "not_found", false, None),
+            (
+                "13/22 recorded cases match; switch it on once they all do, or pass partial, only, or force",
+                "cases_mismatch",
+                false,
+                Some("rust-anything diff rust/slug"),
+            ),
+            // `enable` says the batch index differs in between, which is still a mismatch.
+            (
+                "13/22 recorded cases match (custom batch index differs); switch it on once they all do, or pass partial, only, or force",
+                "cases_mismatch",
+                false,
+                Some("rust-anything diff rust/slug"),
+            ),
             (
                 "no recorded cases to compare; run `rust-anything record` first",
                 "no_recording",
@@ -3083,6 +3353,39 @@ mod tests {
         }
         assert!(failure("something else broke", &args)["next"].is_null());
 
+        // A call whose path is a repository builds the app in `rust/app`, which
+        // `rust-anything build` cannot build: the hint names the folder and the call instead.
+        let repo = json!({ "repo": "repo" });
+        let app = failure("cargo build in repo/rust/app failed:\nerror[E0308]", &repo);
+        assert_eq!(app["code"], "build_failed");
+        // The folder is spelled the way `cli_path` spells it, separators and quotes included, so
+        // the assertion holds on every platform (review of #1552).
+        let spelled = crate::app::cli_path(Path::new("repo").join("rust").join("app"));
+        assert_eq!(
+            app["next"],
+            format!("fix the compiler errors in the message; they are in {spelled}")
+        );
+        assert!(
+            !app["next"]
+                .as_str()
+                .unwrap()
+                .contains("rust-anything build")
+        );
+        // The folder is quoted with the repository it sits in, so a spaced path stays one word.
+        let spaced = failure(
+            "cargo build in /tmp/my app/rust/app failed:\nerror[E0308]",
+            &json!({ "repo": "/tmp/my app" }),
+        );
+        let spaced_dir = crate::app::cli_path(Path::new("/tmp/my app").join("rust").join("app"));
+        assert!(
+            spaced["next"].as_str().unwrap().contains(&spaced_dir),
+            "{spaced}"
+        );
+        assert!(
+            spaced_dir.contains("my app"),
+            "the folder stays one argument: {spaced_dir}"
+        );
+
         // The open registry: recognised by the texts `lift` writes (the read that fails, a
         // sentence of `lift_blockers`), not by copies; any other blocker stays `failed`.
         let unchecked = format!(
@@ -3124,6 +3427,62 @@ mod tests {
             failure("no recorded cases to compare", &json!({}))["next"],
             "rust-anything record <crate>"
         );
+    }
+
+    #[test]
+    fn a_manifest_that_cannot_be_read_is_not_reported_as_unbridged() {
+        // Review of #1561: `Manifest::load` adds the bridge hint to read errors too, and those are
+        // not a missing manifest.
+        let unreadable = failure(
+            "reading rust/slug/rust-anything.json (run `rust-anything bridge` first)",
+            &json!({ "crate": "rust/slug" }),
+        );
+        assert_ne!(unreadable["code"], "not_bridged", "{unreadable}");
+    }
+
+    #[test]
+    fn a_crate_that_was_never_bridged_is_not_bridged_here_too() {
+        // `error_code` in main.rs names these two sentences `not_bridged`, before it looks at
+        // `not_found`; `bench`, `report` and `refresh` reach them through MCP as well, so an agent
+        // that reads `code` and `next` is told the same thing by both front ends.
+        let dir = std::env::temp_dir().join(format!("ra-mcp-unbridged-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let call = |tool: &str, path: &Path| {
+            handle(&json!({
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": { "name": tool, "arguments": { "crate": path } },
+            }))
+            .unwrap()["result"]["structuredContent"]
+                .clone()
+        };
+
+        let missing = dir.join("not-bridged");
+        let gone = call("bench", &missing);
+        assert_eq!(
+            gone["message"],
+            format!(
+                "no folder {} (run `rust-anything bridge` first)",
+                missing.display()
+            )
+        );
+        assert_eq!(gone["code"], "not_bridged", "{gone}");
+        assert_eq!(gone["retryable"], false, "{gone}");
+        assert_eq!(gone["next"], "rust-anything bridge <root> <unit>", "{gone}");
+
+        // A folder that is there but holds no manifest takes the same decision, not `failed`.
+        let empty = call("report", &dir);
+        assert_eq!(
+            empty["message"],
+            format!(
+                "no {} in {} (run `rust-anything bridge` first)",
+                bridge::MANIFEST,
+                dir.display()
+            )
+        );
+        assert_eq!(empty["code"], "not_bridged", "{empty}");
+        assert_eq!(empty["retryable"], false, "{empty}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -9,7 +9,6 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
@@ -18,6 +17,9 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use toml_edit::{DocumentMut, Item, Table, value};
+
+use crate::analyze::par_map;
+use crate::obligations::stack_for;
 
 pub const CASES_DIR: &str = "rust/app-cases";
 pub const CONFIG_FILE: &str = "rust-anything.json";
@@ -865,35 +867,6 @@ fn walk_files(root: &Path) -> Vec<PathBuf> {
     out
 }
 
-fn par_map<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
-    let threads = std::thread::available_parallelism()
-        .map_or(4, |n| n.get())
-        .clamp(1, 8);
-    let next = AtomicUsize::new(0);
-    let results: Vec<Mutex<Option<R>>> = items.iter().map(|_| Mutex::new(None)).collect();
-    let call = crate::mcp::this_call();
-    std::thread::scope(|s| {
-        for _ in 0..threads {
-            s.spawn(|| {
-                call.enter(|| {
-                    loop {
-                        let i = next.fetch_add(1, Ordering::SeqCst);
-                        let Some(item) = items.get(i) else { break };
-                        let r = f(item);
-                        if let Ok(mut slot) = results[i].lock() {
-                            *slot = Some(r);
-                        }
-                    }
-                });
-            });
-        }
-    });
-    results
-        .into_iter()
-        .filter_map(|m| m.into_inner().ok().flatten())
-        .collect()
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Tok {
     pub(crate) text: String,
@@ -1542,6 +1515,29 @@ fn stem(word: &str) -> String {
         .unwrap_or_default()
 }
 
+struct ScriptCommand<'a> {
+    interpreter: &'a str,
+    script: &'a str,
+    fixed: &'a [String],
+}
+
+fn script_command<'a>(repo: &Path, run: &'a [String]) -> Option<ScriptCommand<'a>> {
+    let [program, script, fixed @ ..] = run else {
+        return None;
+    };
+    if !NOT_APP_NAMES.contains(&stem(program).as_str())
+        || script.starts_with('-')
+        || !repo.join(script).is_file()
+    {
+        return None;
+    }
+    Some(ScriptCommand {
+        interpreter: program,
+        script,
+        fixed,
+    })
+}
+
 /// Names the app is invoked by, most specific first.
 fn app_names(repo: &Path, run: &[String], explicit: Option<&str>) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
@@ -1554,12 +1550,16 @@ fn app_names(repo: &Path, run: &[String], explicit: Option<&str>) -> Vec<String>
     if let Some(name) = explicit {
         add(name);
     }
-    for word in run {
-        let path = repo.join(word);
-        if word.starts_with('-') || path.is_dir() || Path::new(word).is_dir() {
-            continue;
+    if let Some(command) = script_command(repo, run) {
+        add(&stem(command.script));
+    } else {
+        for word in run {
+            let path = repo.join(word);
+            if word.starts_with('-') || path.is_dir() || Path::new(word).is_dir() {
+                continue;
+            }
+            add(&stem(word));
         }
-        add(&stem(word));
     }
     if let Ok(text) = std::fs::read_to_string(repo.join("package.json"))
         && let Ok(pkg) = serde_json::from_str::<Value>(crate::lang::without_bom(&text))
@@ -1616,7 +1616,13 @@ fn read_input_file(candidates: &[PathBuf]) -> Option<Vec<u8>> {
         .and_then(|p| std::fs::read(p).ok())
 }
 
-fn parse_example(line: &str, names: &[String], repo: &Path, doc_dir: &Path) -> Option<Case> {
+fn parse_example(
+    line: &str,
+    names: &[String],
+    script: Option<&ScriptCommand<'_>>,
+    repo: &Path,
+    doc_dir: &Path,
+) -> Option<Case> {
     let toks = shell_tokens(line)?;
     let ops: Vec<usize> = (0..toks.len()).filter(|&i| toks[i].op).collect();
     let words = |range: &[Tok]| -> Vec<String> { range.iter().map(|t| t.text.clone()).collect() };
@@ -1671,9 +1677,34 @@ fn parse_example(line: &str, names: &[String], repo: &Path, doc_dir: &Path) -> O
         rest = tail;
     }
     let (prog, args) = rest.split_first()?;
-    if !names.contains(&stem(prog)) {
-        return None;
-    }
+    let name = stem(prog);
+    let args = if NOT_APP_NAMES.contains(&name.as_str()) {
+        let script = script?;
+        let (operand, tail) = args.split_first()?;
+        if prog != script.interpreter
+            || operand.starts_with('-')
+            || repo.join(operand) != repo.join(script.script)
+        {
+            return None;
+        }
+        // The runner already supplies these arguments before appending the case arguments.
+        tail.strip_prefix(script.fixed)?
+    } else {
+        if !names.contains(&name) {
+            return None;
+        }
+        if let Some(script) = script
+            && name == stem(script.script)
+            && !prog.eq_ignore_ascii_case(&name)
+        {
+            if repo.join(prog) != repo.join(script.script) {
+                return None;
+            }
+            args.strip_prefix(script.fixed).unwrap_or(args)
+        } else {
+            args
+        }
+    };
     let mut case = Case::new(args.to_vec());
     case.env = env;
     case.stdin = stdin;
@@ -1685,12 +1716,13 @@ fn parse_example(line: &str, names: &[String], repo: &Path, doc_dir: &Path) -> O
     Some(case)
 }
 
-fn find_examples(repo: &Path, names: &[String]) -> Vec<Case> {
-    if names.is_empty() {
+fn find_examples(repo: &Path, names: &[String], run: &[String]) -> Vec<Case> {
+    let script = script_command(repo, run);
+    if names.is_empty() && script.is_none() {
         return Vec::new();
     }
     scan_examples(repo, |line, doc_dir| {
-        parse_example(line, names, repo, doc_dir)
+        parse_example(line, names, script.as_ref(), repo, doc_dir)
     })
 }
 
@@ -1704,19 +1736,21 @@ pub(crate) fn unrecorded_examples(repo: &Path, config: &Config) -> Result<Vec<St
         .map(|s| s.case.key())
         .collect();
     let mut seen = BTreeSet::new();
-    Ok(
-        find_examples(repo, &app_names(repo, &config.run, Some(&config.name)))
-            .into_iter()
-            .filter(|case| !recorded.contains(&case.key()) && seen.insert(case.key()))
-            .map(|case| {
-                std::iter::once(config.name.as_str())
-                    .chain(case.args.iter().map(String::as_str))
-                    .map(shell_quote)
-                    .collect::<Vec<_>>()
-                    .join(" ")
-            })
-            .collect(),
+    Ok(find_examples(
+        repo,
+        &app_names(repo, &config.run, Some(&config.name)),
+        &config.run,
     )
+    .into_iter()
+    .filter(|case| !recorded.contains(&case.key()) && seen.insert(case.key()))
+    .map(|case| {
+        std::iter::once(config.name.as_str())
+            .chain(case.args.iter().map(String::as_str))
+            .map(shell_quote)
+            .collect::<Vec<_>>()
+            .join(" ")
+    })
+    .collect())
 }
 
 /// Shell lines in the repository's Markdown code blocks and `.sh` files, each given to `parse`
@@ -2858,7 +2892,7 @@ pub fn record(opts: &RecordOptions) -> Result<RecordOutcome> {
         return Ok(outcome);
     }
 
-    let examples = find_examples(&repo, &names);
+    let examples = find_examples(&repo, &names, &config.run);
     let inputs = match opts.inputs {
         Some(path) => read_inputs(path)?,
         None => Vec::new(),
@@ -2964,7 +2998,7 @@ pub fn record(opts: &RecordOptions) -> Result<RecordOutcome> {
     let runs = if effects.is_some_and(crate::effects::EffectsConfig::serial) {
         planned.iter().map(run_twice).collect()
     } else {
-        par_map(&planned, run_twice)
+        par_map(&planned, stack_for(0), run_twice)
     };
     let dir = cases_dir(&repo);
     std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
@@ -4324,13 +4358,20 @@ fn report_body(outcome: &ReplayOutcome) -> String {
 }
 
 fn load_specs(dir: &Path) -> Result<Vec<Spec>> {
-    let mut paths: Vec<PathBuf> = std::fs::read_dir(dir)
-        .with_context(|| {
-            format!(
-                "no cases in {}: run `rust-anything app record` first",
-                dir.display()
-            )
-        })?
+    let no_cases = || {
+        format!(
+            "no cases in {}: run `rust-anything app record` first",
+            dir.display()
+        )
+    };
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => bail!("{}", no_cases()),
+        Err(error) => {
+            return Err(error).with_context(|| format!("reading cases in {}", dir.display()));
+        }
+    };
+    let mut paths: Vec<PathBuf> = entries
         .flatten()
         .map(|e| e.path())
         .filter(|p| p.is_file() && p.extension().is_some_and(|e| e == "toml"))
@@ -4340,11 +4381,7 @@ fn load_specs(dir: &Path) -> Result<Vec<Spec>> {
         .iter()
         .map(|p| load_spec(dir, p))
         .collect::<Result<Vec<_>>>()?;
-    ensure!(
-        !specs.is_empty(),
-        "no cases in {}: run `rust-anything app record` first",
-        dir.display()
-    );
+    ensure!(!specs.is_empty(), "{}", no_cases());
     Ok(specs)
 }
 
@@ -4504,11 +4541,14 @@ fn replay_cases(opts: &ReplayOptions) -> Result<ReplayOutcome> {
     let command = match (opts.build, &config) {
         (Some(build), _) => shell_split(build)?,
         (None, Some(c)) => c.run.clone(),
-        (None, None) => bail!(
-            "no {} in {}: run `rust-anything app record` first, or pass --build",
-            CONFIG_FILE,
-            dir.display()
-        ),
+        (None, None) => {
+            load_specs(&dir)?;
+            bail!(
+                "no {} in {}: run `rust-anything app record` first, or pass --build",
+                CONFIG_FILE,
+                dir.display()
+            );
+        }
     };
     ensure!(!command.is_empty(), "the build command is empty");
     let config = config.unwrap_or_else(|| Config::new("app"));
@@ -4545,7 +4585,7 @@ fn replay_cases(opts: &ReplayOptions) -> Result<ReplayOutcome> {
     // What `app record` wrote: which cases were edited since, which fields hold its wildcards.
     let meta = CaseMeta::load(&dir)?;
     let mut edited: BTreeMap<String, &str> = BTreeMap::new();
-    let mut legacy = 0;
+    let mut legacy: Vec<&str> = Vec::new();
     for spec in &specs {
         match meta.as_ref().and_then(|m| m.cases.get(&spec.name)) {
             Some(entry) => {
@@ -4568,7 +4608,7 @@ fn replay_cases(opts: &ReplayOptions) -> Result<ReplayOutcome> {
                         .values()
                         .any(|t| has_wildcard_text(&String::from_utf8_lossy(t)))
                 {
-                    legacy += 1;
+                    legacy.push(&spec.name);
                 }
             }
         }
@@ -4579,9 +4619,24 @@ fn replay_cases(opts: &ReplayOptions) -> Result<ReplayOutcome> {
         note_once(
             "note: legacy recording: it has no rust-anything.cases.json, so edited, skipped or removed cases cannot be told from the recording and `[..]` / `...` lines are read as wildcards. Record again to fix both.",
         );
-    } else if legacy > 0 {
+    } else if !legacy.is_empty() {
+        let (verb, their) = if legacy.len() == 1 {
+            ("is", "its")
+        } else {
+            ("are", "their")
+        };
+        let mut names = legacy
+            .iter()
+            .take(5)
+            .copied()
+            .collect::<Vec<_>>()
+            .join(", ");
+        if legacy.len() > 5 {
+            names.push_str(&format!(" and {} more", legacy.len() - 5));
+        }
         note_once(&format!(
-            "note: {legacy} cases are not in rust-anything.cases.json (written by hand or by an older recording); their `[..]` and `...` lines are read as wildcards."
+            "note: {} {verb} not in rust-anything.cases.json (written by hand or by an older recording): {names}; {their} `[..]` and `...` lines are read as wildcards.",
+            crate::report::count(legacy.len(), "case")
         ));
     }
     let check_one = |spec: &Spec| {
@@ -4604,7 +4659,7 @@ fn replay_cases(opts: &ReplayOptions) -> Result<ReplayOutcome> {
     let results: Vec<Result<_>> = if effects.is_some_and(crate::effects::EffectsConfig::serial) {
         specs.iter().map(check_one).collect()
     } else {
-        par_map(&specs, check_one)
+        par_map(&specs, stack_for(0), check_one)
     };
     let mut outcome = ReplayOutcome {
         build: command.clone(),
@@ -4722,6 +4777,42 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn replay_only_suggests_build_when_recorded_cases_exist() {
+        let repo = temp_dir("replay-missing-cases").unwrap();
+        let dir = cases_dir(&crate::walk::resolve_root(&repo).unwrap());
+        let replay_error = |build| {
+            let error = replay_unwritten(&ReplayOptions {
+                repo: &repo,
+                build,
+                timeout_secs: None,
+                port: None,
+                case: None,
+            })
+            .expect_err("replay should refuse before running a command");
+            format!("{error:#}")
+        };
+        let missing = replay_error(None);
+        let missing_with_build = replay_error(Some("fixture"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let empty = replay_error(None);
+        std::fs::write(dir.join("first.toml"), "status = \"success\"\n").unwrap();
+        let missing_config = replay_error(None);
+        std::fs::remove_dir_all(repo).unwrap();
+
+        let no_cases = format!(
+            "no cases in {}: run `rust-anything app record` first",
+            dir.display()
+        );
+        assert_eq!(missing, no_cases);
+        assert_eq!(missing_with_build, no_cases);
+        assert_eq!(empty, no_cases);
+        assert!(
+            missing_config.ends_with("or pass --build"),
+            "{missing_config}"
+        );
+    }
 
     #[test]
     fn recording_lock_repairs_missing_ignore_rules_on_retry() {
@@ -5128,7 +5219,7 @@ mod tests {
             ),
         ];
         let start = Instant::now();
-        let runs = par_map(&[0, 1], |_| {
+        let runs = par_map(&[0, 1], stack_for(0), |_| {
             run_case(
                 &command,
                 Path::new("."),
@@ -5872,11 +5963,13 @@ mod tests {
         std::fs::write(repo.join("in.txt"), "hello\n").unwrap();
         std::fs::write(
             repo.join("README.md"),
-            "# tool\n\n```console\n$ tool count in.txt\n3\n$ echo \"a b\" | tool words\n$ git status\n```\n\n```sh\nLANG=C tool upper 'x y'\ntool sort < in.txt\ntool a | grep b\n```\n",
+            "# tool\n\n```console\n$ python3 tool.py count in.txt\n3\n$ echo \"a b\" | tool words\n$ git status\n$ python3 -m venv .venv\n$ node --version\n$ python3 other.py tool\n$ git tool\n```\n\n```sh\nLANG=C python3 ./tool.py upper 'x y'\ntool sort < in.txt\ntool a | grep b\n```\n",
         )
         .unwrap();
-        let names = vec!["tool".to_string()];
-        let cases = find_examples(&repo, &names);
+        std::fs::write(repo.join("tool.py"), "").unwrap();
+        let run = ["python3".to_string(), "tool.py".to_string()];
+        let names = app_names(&repo, &run, None);
+        let cases = find_examples(&repo, &names, &run);
         let args: Vec<Vec<String>> = cases.iter().map(|c| c.args.clone()).collect();
         assert_eq!(
             args,
@@ -5908,7 +6001,7 @@ mod tests {
         )
         .unwrap();
         let names = vec!["tool".to_string()];
-        let args: Vec<Vec<String>> = find_examples(&repo, &names)
+        let args: Vec<Vec<String>> = find_examples(&repo, &names, &[])
             .iter()
             .map(|c| c.args.clone())
             .collect();

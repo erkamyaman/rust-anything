@@ -595,7 +595,7 @@ impl<'a> Visit<'a> for Collector {
                     (Some("Promise"), _) => self.add(Risk::Async, it.span),
                     (Some("Math"), "random")
                     | (Some("Date" | "performance"), "now")
-                    | (Some("process"), "hrtime")
+                    | (Some("process"), "hrtime" | "uptime")
                     | (
                         Some("crypto"),
                         "randomUUID" | "getRandomValues" | "randomInt" | "randomBytes",
@@ -605,6 +605,12 @@ impl<'a> Visit<'a> for Collector {
                     // `process.hrtime.bigint()`
                     (None, "bigint") if is_process_hrtime(&member.object) => {
                         self.add(Risk::ClockAndRandom, it.span);
+                    }
+                    // What `bridge` keeps for reading the environment (`lang::effects`), so
+                    // `analyze` does not call the unit ready over the same calls.
+                    (Some("process"), "cwd")
+                    | (Some("os"), "homedir" | "hostname" | "tmpdir" | "userInfo") => {
+                        self.add(Risk::SharedState, it.span);
                     }
                     (Some("Math"), "round")
                     | (Some("Number"), "parseInt" | "parseFloat")
@@ -1001,12 +1007,19 @@ mod tests {
                 Risk::NumberSemantics,
             ),
             ("export const a = () => process.env.HOME", Risk::SharedState),
+            ("export const a = () => os.homedir()", Risk::SharedState),
+            ("export const a = () => os.tmpdir()", Risk::SharedState),
+            ("export const a = () => process.cwd()", Risk::SharedState),
             (
                 "export const a = () => process.hrtime()",
                 Risk::ClockAndRandom,
             ),
             (
                 "export const a = () => process.hrtime.bigint()",
+                Risk::ClockAndRandom,
+            ),
+            (
+                "export const a = () => process.uptime()",
                 Risk::ClockAndRandom,
             ),
             (

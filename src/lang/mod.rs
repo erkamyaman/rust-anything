@@ -59,6 +59,19 @@ pub fn holds_state(reason: &str) -> bool {
         .any(|p| reason.starts_with(p))
 }
 
+/// Whether `reason` keeps an export for something it reads that a caller could pass in instead
+/// (the environment, the clock or randomness, state outside its arguments), not for its shape.
+pub fn reads_outside_input(reason: &str) -> bool {
+    holds_state(reason)
+        || [
+            "reads ",
+            "takes nothing and reads ",
+            "uses state outside its arguments (",
+        ]
+        .iter()
+        .any(|p| reason.starts_with(p))
+}
+
 /// Whether `call`, as a plugin names it in `ExportedFn::calls`, reaches a singleton through a
 /// static accessor: `LocaleManager.instance`, `AppService.getInstance`, a bare `getInstance`.
 pub fn is_singleton_call(call: &str) -> bool {
@@ -70,6 +83,51 @@ pub fn is_singleton_call(call: &str) -> bool {
         .and_then(|o| o.chars().next())
         .is_some_and(char::is_uppercase);
     accessor && (class || (owner.is_empty() && name == "getInstance"))
+}
+
+fn ends_with_call(call: &str, name: &str) -> bool {
+    call == name
+        || call
+            .strip_suffix(name)
+            .is_some_and(|prefix| prefix.ends_with('.'))
+}
+
+/// Why a Java or Kotlin export that reads the clock stays in the original.
+pub fn reads_clock(calls: &[String]) -> Option<String> {
+    const CLOCK: [&str; 9] = [
+        "System.currentTimeMillis",
+        "System.nanoTime",
+        "Instant.now",
+        "LocalDate.now",
+        "LocalTime.now",
+        "LocalDateTime.now",
+        "ZonedDateTime.now",
+        "OffsetDateTime.now",
+        "Clock.systemUTC",
+    ];
+    calls
+        .iter()
+        .find(|call| CLOCK.iter().any(|name| ends_with_call(call, name)))
+        .map(|call| format!("reads the clock (`{call}`)"))
+}
+
+/// The JVM calls that read the machine's default locale, time zone or charset.
+const DEFAULT_LOCALE: [&str; 4] = [
+    "Locale.getDefault",
+    "TimeZone.getDefault",
+    "ZoneId.systemDefault",
+    "Charset.defaultCharset",
+];
+
+/// Why a Java or Kotlin export that reads the machine's default locale, time zone or charset
+/// stays in the original: case folding, number formatting and the first day of the week follow
+/// the machine the port runs on, not the one the original ran on. `calls` are named as in
+/// `ExportedFn::calls`, so `java.util.Locale.getDefault` matches too.
+pub fn reads_default_locale(calls: &[String]) -> Option<String> {
+    calls
+        .iter()
+        .find(|call| DEFAULT_LOCALE.iter().any(|name| ends_with_call(call, name)))
+        .map(|call| format!("reads the default locale (`{call}`)"))
 }
 
 /// Why a function that calls a singleton's static accessor stays in the original.

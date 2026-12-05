@@ -80,7 +80,7 @@ Tool `build` · CLI `rust-anything build`
 
 Build the crate: the napi-rs .node, wasm-bindgen output, Python extension or shared library. With `profile: "android"`, build the JNI library for Android ABIs into `jniLibs/` (needs the NDK and the Rust Android targets; returned as {ndk, api, libraries} instead of {artifact}).
 
-Runs the original's code or commands.
+Runs cargo.
 
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
@@ -97,7 +97,7 @@ Tool `diff` · CLI `rust-anything diff`
 
 Replay cases.jsonl against the built Rust module and list mismatches. `comparison` says what was loosened (float tolerance, key order, known differences) and `recording` whether the recording can be trusted (changed original, edited cases, no fingerprint, dropped cases); a failed verdict sets isError and `verdict: "fail"`. With `profile: "android"`, replay on the device against the .so built for its ABI.
 
-Runs the original's code or commands.
+Runs the built port against recorded cases.
 
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
@@ -227,9 +227,9 @@ Runs the original's code or commands.
 
 Tool `shadow` · CLI `rust-anything shadow`
 
-Generate a drop-in shadow (a TS or Python module, Go package, Ruby file, Java classes or C file) that runs the original and the Rust port side by side and reports mismatches; RUST_ANYTHING_MODE=old|shadow|new switches at runtime.
+Generate a drop-in shadow (a TS or Python module, Go package, Ruby file, Java classes or C file) that runs the original and the Rust port side by side and reports mismatches. TS, Python, Go and Ruby read RUST_ANYTHING_MODE=old|shadow|new at runtime; Java and Kotlin read the JVM property -Drust-anything.mode=old|shadow|new; a C shadow has no switch and always returns the original's result. RUST_ANYTHING_UNIT_<NAME>=original sends one unit to the original, in every shadow but C.
 
-Runs the original's code or commands.
+Runs gofmt for generated Go modules.
 
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
@@ -301,7 +301,7 @@ Runs the original's code or commands.
 | --- | --- | --- | --- |
 | `crate` | string | yes | Folder of the generated crate (holds rust-anything.json). |
 | `node_args` | string[] |  | Extra arguments for node, e.g. ["--import=tsx"]. |
-| `accept_known_diffs` | integer |  | You have read the entries of known-diffs.jsonl (this many): cases they accept count as matches. Without it, entries added since the last passing gate, or more than a tenth of the cases, fail the gate. |
+| `accept_known_diffs` | integer |  | Number of entries added to known-diffs.jsonl since the last passing gate, or, when the entries accept more than a tenth of the cases, the number of cases they accept. Without it, those fail the gate. |
 | `accept_smaller_recording` | boolean |  | The recording has fewer cases than at the last passing gate, and that is meant. |
 | `accept_dropped` | integer |  | record could not record this many generated cases and you have looked at them. |
 | `held_out_cases` | integer |  | Fresh inputs per function (and as many perturbed recorded ones) the held-out check runs after behavior passes (default 50); 0 turns it off. |
@@ -487,7 +487,7 @@ Tool `spec_check` · CLI `rust-anything spec check`
 
 The verdict for an app made by `new`: builds it, runs every case in spec/cases against the binary, runs fmt, clippy -D warnings, cargo test, the unsafe audit and a todo!/unimplemented! scan, and says whether it is done (`done`): every case approved by the user and passing, none changed or removed since its approval, no open question (`- [ ]`) in spec/SPEC.md. Otherwise `next` names the step. A failing approved case means the code is wrong: never edit an approved case to make it pass. `trend.stalled` means the last changes to src/ gained nothing: stop and ask the user.
 
-Runs the original's code or commands.
+Runs cargo and the built app against spec cases.
 
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |

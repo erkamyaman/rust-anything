@@ -95,7 +95,9 @@ rust-anything app replay . --build "target/release/mytool"
 ```
 
 - `app record` runs the original on the app's own documented examples (`$ mytool ...` lines in
-  its Markdown and shell files, with the files they name), an `--inputs` JSONL file
+  its Markdown and shell files, including `python3 mytool.py ...` or `node mytool.js ...` when
+  they match the configured interpreter, script path and fixed arguments, with the files those
+  examples name), an `--inputs` JSONL file
   (`{"name", "args", "stdin", "env", "files", "remove"}`; `remove` deletes paths from the
   `--fresh` copy before the case runs), and semantic traps derived from those cases
   (non-ASCII and emoji strings, negative division and modulo, overflow, large and tiny floats,
@@ -186,6 +188,13 @@ rust-anything app wire . textkit                          # 100% again, lower fa
 
 Wire the app's own name as a command (`--command mytool`) for argv that names no command: no
 arguments, unknown commands, usage errors.
+
+`app wire` routes whole commands, never single call sites. A unit can hold only helpers (an
+escaping function, a parser) that several commands call: wire those commands to it, and write each
+command's Rust code in the unit's glue, which calls as many `<crate>::port` functions as it needs.
+Rust code that answers a command in `rust/app/src/main.rs` before `units::dispatch` never reaches
+a wired unit, so `app wire` refuses a `main.rs` that does not call `units::dispatch`, and `app
+lift` counts a helper as ported only through a wired command.
 
 When replay passes with fallback rate 0 and every unit passes gate, make it a pure Rust app:
 
@@ -321,6 +330,8 @@ rust-anything app lift .
   the original package imports it in place of the unit, so its callers keep the original API and
   reach the Rust. `RUST_ANYTHING_UNIT_<NAME>=original` sends the unit back (C: build without the
   shadow's flags).
+  PHP, C#, PowerShell and Swift library units have no shadow module yet. For these units,
+  `app wire` stops and tells you how to switch to the generated wrapper.
 - `app replay` runs every wired unit's recorded cases through its bindings. The fallback rate is
   the share of public exports Rust does not answer yet: unwired units, and exports `bridge` keeps
   in the original language.

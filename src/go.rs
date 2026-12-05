@@ -390,7 +390,8 @@ pub fn go(opts: &Options) -> Result<Outcome> {
     let lang = opts.lang.unwrap_or_else(|| Lang::detect(&root));
     let mut steps = Vec::new();
 
-    let report = crate::profile::profile_for("go", &root, opts.command, Some(lang))?;
+    // The root as given, so the hints `profile_for` prints name it as the person typed it.
+    let report = crate::profile::profile_for("go", opts.root, opts.command, Some(lang))?;
     let pick = pick(&report, opts.function)?;
     say(
         &mut steps,
@@ -654,7 +655,7 @@ pub fn go(opts: &Options) -> Result<Outcome> {
         resolve_from: None,
         node_args: &[],
     })?;
-    let speedup = crate::harness::verdict(&rows, manifest.language).speedup;
+    let speedup = crate::harness::verdict(&rows, manifest.language, &crate_dir).speedup;
     say(
         &mut steps,
         format!(

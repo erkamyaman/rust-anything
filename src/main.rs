@@ -25,6 +25,9 @@ use rust_anything::{
 #[derive(Parser)]
 #[command(
     name = "rust-anything",
+    // clap would otherwise print argv[0]'s file name, `rust-anything.exe` on Windows, in every
+    // usage line and error, and the saved website help would differ by platform.
+    bin_name = "rust-anything",
     version,
     about = "Rewrite TypeScript/JavaScript, Python, C, Go, Ruby, Java, Kotlin, PHP, C#, PowerShell or Swift apps in Rust, one verified piece at a time",
     after_help = "Loop per unit: analyze -> bridge -> record -> port src/port.rs -> build -> diff -> shadow (skip for PHP, C#, PowerShell, and Swift) -> gate\nOnly the slow part: go --agent claude -- <workload>, then enable/disable and report"
@@ -470,8 +473,9 @@ enum Cmd {
         /// Extra arguments for node, e.g. `--node-arg=--import=tsx`.
         #[arg(long = "node-arg", allow_hyphen_values = true)]
         node_args: Vec<String>,
-        /// You have read the entries of known-diffs.jsonl (this many): cases they accept count
-        /// as matches. Without it, entries added since the last passing gate fail the gate.
+        /// Number of entries added to known-diffs.jsonl since the last passing gate, or, when
+        /// the entries accept more than a tenth of the cases, the number of cases they accept.
+        /// Without it, those fail the gate.
         #[arg(long, value_name = "N")]
         accept_known_diffs: Option<usize>,
         /// The recording has fewer cases than at the last passing gate, and that is meant.
@@ -613,9 +617,12 @@ enum Cmd {
         /// recorded case, no registry entry and no waiver covers. It is an error when rust/obligations-bindings.toml or
         /// rust/obligations-decisions.toml is invalid. With `--json` it prints the standing
         /// (schema `rust-anything/standing@1`).
-        #[arg(long, conflicts_with_all = ["lang", "write", "evidence"])]
+        #[arg(long, conflicts_with_all = ["write", "evidence"])]
         check: bool,
-        /// Source language; detected from the repository when omitted.
+        /// Source language; rust/obligations-source.toml gives it when omitted, or it is detected
+        /// from the repository. With `--check` it must match that file, which `app lift` reads
+        /// too. The same file names the original's executables (`entry`, read even when ignored
+        /// or extensionless) and the commands and flags no detector can see.
         #[arg(long, value_enum)]
         lang: Option<rust_anything::lang::Lang>,
         /// Write the ledger to rust/OBLIGATIONS.json in the repository instead of printing it.
@@ -1123,7 +1130,11 @@ fn say_replay(replay: &app::ReplayOutcome) {
 }
 
 /// Summary lines printed below the `bench` table.
-fn bench_summary_lines(rows: &[harness::BenchRow], v: &harness::Verdict) -> Vec<String> {
+fn bench_summary_lines(
+    rows: &[harness::BenchRow],
+    v: &harness::Verdict,
+    crate_dir: &std::path::Path,
+) -> Vec<String> {
     let compared = rows.len().saturating_sub(v.left_out.len());
     let mut lines = vec![String::new()];
     if compared > 0 {
@@ -1137,8 +1148,9 @@ fn bench_summary_lines(rows: &[harness::BenchRow], v: &harness::Verdict) -> Vec<
     }
     if !v.left_out.is_empty() {
         lines.push(format!(
-            "Left out of the overall: {} (their recorded cases do not all match, so their time is the cost of failing, not of the work; run `diff`).",
-            v.left_out.join(", ")
+            "Left out of the overall: {} (their recorded cases do not all match, so their time is the cost of failing, not of the work; run `rust-anything diff {}`).",
+            v.left_out.join(", "),
+            rust_anything::app::cli_path(crate_dir)
         ));
     }
     lines.push(v.advice.clone());
@@ -1233,7 +1245,7 @@ fn wants_json() -> bool {
 
 fn error_code(e: &anyhow::Error) -> &'static str {
     let text = format!("{e:#}");
-    if text.contains("recorded cases match; switch it on once they all do") {
+    if text.contains("recorded cases match") && text.contains("switch it on once they all do") {
         "cases_mismatch"
     } else if text.contains("run `rust-anything bridge` first") {
         "not_bridged"
@@ -1299,7 +1311,7 @@ fn run() -> Result<ExitCode> {
     let command = match Cli::try_parse() {
         Ok(cli) => cli.command,
         Err(e) => {
-            use clap::error::ErrorKind::{DisplayHelp, DisplayVersion};
+            use clap::error::ErrorKind::{DisplayHelp, DisplayVersion, MissingRequiredArgument};
             match e.kind() {
                 // Not errors: print exactly what `Cli::parse()` prints today.
                 DisplayHelp | DisplayVersion => {
@@ -1310,7 +1322,22 @@ fn run() -> Result<ExitCode> {
                     if wants_json() {
                         let rendered = e.to_string();
                         let first_line = rendered.lines().next().unwrap_or_default();
-                        let message = first_line.strip_prefix("error: ").unwrap_or(first_line);
+                        let lead = first_line.strip_prefix("error: ").unwrap_or(first_line);
+                        let message = if matches!(e.kind(), MissingRequiredArgument) {
+                            let names: Vec<&str> = rendered
+                                .lines()
+                                .skip(1)
+                                .map(str::trim)
+                                .take_while(|line| !line.is_empty() && !line.starts_with("Usage:"))
+                                .collect();
+                            if names.is_empty() {
+                                lead.to_string()
+                            } else {
+                                format!("{lead} {}", names.join(", "))
+                            }
+                        } else {
+                            lead.to_string()
+                        };
                         println!(
                             "{}",
                             serde_json::json!({
@@ -1957,8 +1984,8 @@ fn run() -> Result<ExitCode> {
                 let lang = bridge::Manifest::load(&crate_dir)
                     .map(|m| m.language)
                     .unwrap_or_default();
-                let v = harness::verdict(&rows, lang);
-                for line in bench_summary_lines(&rows, &v) {
+                let v = harness::verdict(&rows, lang, &crate_dir);
+                for line in bench_summary_lines(&rows, &v, &crate_dir) {
                     say!("{line}");
                 }
             }
@@ -2063,10 +2090,11 @@ fn run() -> Result<ExitCode> {
                     let d = harness::diff(&diff_opts)?;
                     if d.failed > 0 || d.batches.iter().any(|b| !b.ok()) || !d.missing.is_empty() {
                         anyhow::bail!(
-                            "{}/{} recorded cases match{}; switch it on once they all do (`rust-anything diff` shows them), or pass --partial / --only / --force",
+                            "{}/{} recorded cases match{}; switch it on once they all do (`rust-anything diff {}` shows them), or pass --partial / --only / --force",
                             d.passed,
                             d.total,
-                            rust_anything::batch_check::failure_summary_suffix(&d.batches)
+                            rust_anything::batch_check::failure_summary_suffix(&d.batches),
+                            rust_anything::app::cli_path(&crate_dir)
                         );
                     }
                     rust_anything::enable::guard_cases(
@@ -2470,8 +2498,25 @@ fn run() -> Result<ExitCode> {
             repo,
             check: true,
             json,
+            lang,
             ..
         } => {
+            if let Some(lang) = lang {
+                let root = rust_anything::walk::resolve_root(&repo)?;
+                let declared = rust_anything::obligations::source::read(&root)?;
+                if declared.lang != Some(lang) {
+                    anyhow::bail!(
+                        "`--check` reads the language from {file}, as `app lift` does: write \
+                         `lang = \"{name}\"` there (and `entry = [\"path/to/script\"]` for an \
+                         executable that is ignored or has no extension), then run \
+                         `rust-anything obligations --check` again",
+                        file = rust_anything::obligations::source::SOURCE_FILE,
+                        name = clap::ValueEnum::to_possible_value(&lang)
+                            .map(|v| v.get_name().to_string())
+                            .unwrap_or_default(),
+                    );
+                }
+            }
             let standing = rust_anything::obligations::standing::standing(&repo)?;
             if json {
                 say!("{}", serde_json::to_string_pretty(&standing)?);
@@ -2923,27 +2968,24 @@ fn run_app(command: AppCmd) -> Result<ExitCode> {
                 if let Some(replay) = &outcome.replay {
                     say_replay(replay);
                 }
-                if !outcome.api.is_empty() {
-                    say!(
-                        "Every export is still only in the original. After a unit's crate (from `bridge`) passes gate: rust-anything app wire {} <unit crate>",
-                        rust_anything::app::cli_path(&repo)
-                    );
-                } else if let Some(root) = &root {
-                    say!(
-                        "Every command runs the original. After a unit passes gate: rust-anything app wire {} <unit> --command {}",
-                        rust_anything::app::cli_path(&repo),
-                        rust_anything::app::cli_path(root)
-                    );
+                let kind = if !outcome.api.is_empty() {
+                    front_door::AppKind::Library
                 } else if outcome.routes.is_empty() {
-                    say!(
-                        "Every command runs the original. After a unit passes gate: rust-anything app wire {} <unit> --command <name>",
-                        rust_anything::app::cli_path(&repo)
-                    );
+                    front_door::AppKind::Cli
                 } else {
-                    say!(
-                        "Every request goes to the original. After a unit passes gate: rust-anything app wire {} <unit> --route 'GET /path/{{param}}'",
-                        rust_anything::app::cli_path(&repo)
-                    );
+                    front_door::AppKind::Http
+                };
+                let wire = front_door::wire_hint(&repo, kind, root.as_deref());
+                match kind {
+                    front_door::AppKind::Library => say!(
+                        "Every export is still only in the original. After a unit's crate (from `bridge`) passes gate: {wire}"
+                    ),
+                    front_door::AppKind::Cli => {
+                        say!("Every command runs the original. After a unit passes gate: {wire}")
+                    }
+                    front_door::AppKind::Http => {
+                        say!("Every request goes to the original. After a unit passes gate: {wire}")
+                    }
                 }
             }
             if outcome
@@ -3136,8 +3178,8 @@ fn rules_empty_hint(root: &std::path::Path, file: &std::path::Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        bench_summary_lines, diff_group_lines, fuzz_mismatch_lines, group_lines, recorded_summary,
-        rules_empty_hint,
+        bench_summary_lines, diff_group_lines, error_code, fuzz_mismatch_lines, group_lines,
+        recorded_summary, rules_empty_hint,
     };
     use rust_anything::harness::{BenchRow, DiffOutcome, verdict};
     use rust_anything::lang::Lang;
@@ -3202,8 +3244,9 @@ mod tests {
             bench_row("words", 0.02, true),
             bench_row("count", 0.03, true),
         ];
-        let v_all = verdict(&all_failing, Lang::Ts);
-        let lines_all = bench_summary_lines(&all_failing, &v_all);
+        let cd = Path::new("rust/text-rs");
+        let v_all = verdict(&all_failing, Lang::Ts, cd);
+        let lines_all = bench_summary_lines(&all_failing, &v_all, cd);
         let joined_all = lines_all.join("\n");
         assert!(!joined_all.contains("Overall"), "{joined_all}");
         assert!(!joined_all.contains("0 of 0"), "{joined_all}");
@@ -3211,14 +3254,14 @@ mod tests {
             lines_all,
             vec![
                 String::new(),
-                "Left out of the overall: rangeOf, words, count (their recorded cases do not all match, so their time is the cost of failing, not of the work; run `diff`).".to_string(),
-                "Nothing to compare: no function matches all its recorded cases yet. Run `diff`.".to_string(),
+                "Left out of the overall: rangeOf, words, count (their recorded cases do not all match, so their time is the cost of failing, not of the work; run `rust-anything diff rust/text-rs`).".to_string(),
+                "Nothing to compare: no function matches all its recorded cases yet. Run `rust-anything diff rust/text-rs`.".to_string(),
             ]
         );
 
         let empty: Vec<BenchRow> = Vec::new();
-        let v_empty = verdict(&empty, Lang::Ts);
-        let lines_empty = bench_summary_lines(&empty, &v_empty);
+        let v_empty = verdict(&empty, Lang::Ts, cd);
+        let lines_empty = bench_summary_lines(&empty, &v_empty, cd);
         assert_eq!(
             lines_empty,
             vec![
@@ -3228,9 +3271,9 @@ mod tests {
         );
 
         let one = vec![bench_row("double", 2.0, false)];
-        let v_one = verdict(&one, Lang::Ts);
+        let v_one = verdict(&one, Lang::Ts, cd);
         assert_eq!(
-            bench_summary_lines(&one, &v_one),
+            bench_summary_lines(&one, &v_one, cd),
             vec![
                 String::new(),
                 "Timed as callers call it, crossing included. Overall 2.0x faster (geometric mean); 1 of 1 function at least 1.1x faster.".to_string(),
@@ -3243,16 +3286,20 @@ mod tests {
             bench_row("triple", 0.5, false),
             bench_row("broken", 0.01, true),
         ];
-        let v_mixed = verdict(&mixed, Lang::Ts);
+        let v_mixed = verdict(&mixed, Lang::Python, cd);
         assert_eq!(
-            bench_summary_lines(&mixed, &v_mixed),
+            bench_summary_lines(&mixed, &v_mixed, cd),
             vec![
                 String::new(),
                 "Timed as callers call it, crossing included. Overall 1.4x faster (geometric mean); 1 of 2 functions at least 1.1x faster.".to_string(),
-                "Left out of the overall: broken (their recorded cases do not all match, so their time is the cost of failing, not of the work; run `diff`).".to_string(),
-                "Ship the faster functions. Keep the slower one in the original (`bridge --keep`) or move its callers to Rust too: triple.".to_string(),
+                "Left out of the overall: broken (their recorded cases do not all match, so their time is the cost of failing, not of the work; run `rust-anything diff rust/text-rs`).".to_string(),
+                "Ship the faster functions. Keep the slower one in the original (`rust-anything enable rust/text-rs --only double`) or move its callers to Rust too: triple.".to_string(),
             ]
         );
+
+        let v_go = verdict(&mixed, Lang::Go, cd);
+        assert!(!v_go.advice.contains("bridge --keep"));
+        assert!(!v_go.advice.contains("enable"));
     }
 
     #[test]
@@ -3396,6 +3443,35 @@ mod tests {
                 panic!("expected app front-door");
             };
             assert_eq!(commands, ["check", "fmt"]);
+        }
+    }
+
+    #[test]
+    fn a_folder_named_like_a_cases_note_keeps_the_not_found_error_code() {
+        assert_eq!(
+            error_code(&anyhow::anyhow!("no folder recorded cases match")),
+            "not_found"
+        );
+        assert_eq!(
+            error_code(&anyhow::anyhow!(
+                "no folder rust/x (run `rust-anything bridge` first)"
+            )),
+            "not_bridged"
+        );
+    }
+
+    #[test]
+    fn a_custom_batch_index_note_keeps_the_cases_mismatch_error_code() {
+        for note in [
+            "",
+            " (custom batch index differs)",
+            " (custom batch index check failed to run)",
+            " (custom batch index differs and check failed to run)",
+        ] {
+            let e = anyhow::anyhow!(
+                "1/2 recorded cases match{note}; switch it on once they all do (`rust-anything diff` shows them), or pass --partial / --only / --force"
+            );
+            assert_eq!(error_code(&e), "cases_mismatch", "{e}");
         }
     }
 }
