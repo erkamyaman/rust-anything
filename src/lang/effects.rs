@@ -223,6 +223,10 @@ fn environment(lang: Lang) -> &'static [&'static str] {
             "os.Getppid(",
             "os.Getuid(",
             "os.Getgid(",
+            "user.Current(",
+            "user.LookupId(",
+            "runtime.NumCPU(",
+            "runtime.GOMAXPROCS(",
         ],
         Lang::Java | Lang::Kotlin => &[
             "System.getenv(",
@@ -233,6 +237,8 @@ fn environment(lang: Lang) -> &'static [&'static str] {
             "TimeZone.getDefault(",
             "ZoneId.systemDefault(",
             "Charset.defaultCharset(",
+            "Runtime.getRuntime(",
+            "ProcessHandle.current(",
         ],
         Lang::Ruby => &[
             "ENV[",
@@ -262,6 +268,16 @@ fn environment(lang: Lang) -> &'static [&'static str] {
             "getmyuid(",
             "get_current_user(",
             "php_uname(",
+            "realpath(",
+            "posix_getpid(",
+            "posix_getppid(",
+            "posix_getuid(",
+            "posix_geteuid(",
+            "posix_getgid(",
+            "posix_getlogin(",
+            "posix_uname(",
+            "getmygid(",
+            "date_default_timezone_get(",
         ],
         Lang::Csharp => &[
             "Environment.GetEnvironmentVariable",
@@ -277,6 +293,11 @@ fn environment(lang: Lang) -> &'static [&'static str] {
             "Environment.UserDomainName",
             "Environment.GetCommandLineArgs",
             "AppContext.BaseDirectory",
+            "Environment.ExpandEnvironmentVariables",
+            "Environment.CommandLine",
+            "Environment.SystemDirectory",
+            "Environment.Is64BitProcess",
+            "Environment.GetLogicalDrives",
         ],
         Lang::Powershell => &["$env:", "[environment]::", "get-location", "$pwd", "$home"],
         Lang::Swift => &[
@@ -1520,31 +1541,36 @@ fn reason_with(lang: Lang, params: &[&str], code: &str, observed: bool) -> Optio
     } else {
         &code
     };
-    for p in prints(lang) {
-        // What `record` captures is not a reason: standard output, for a function of a language
-        // that observes it.
-        if observed
-            && stdout_printers(lang).contains(p)
-            && find_all(lang, hay, p).all(|at| !writes_elsewhere(lang, call_text(hay, at)))
-        {
-            continue;
-        }
-        if find_all(lang, hay, p).next().is_some() {
-            return Some(format!(
-                "prints (`{}`): the recording only compares return values, not output",
-                p.trim_end_matches(['(', ' ', '.'])
-            ));
-        }
-    }
-    // POSIX `write` prints only to standard output or error: `write(fd, ...)` may be a file.
-    if lang == Lang::C
-        && find_all(lang, hay, "write(").any(|at| writes_to_console(call_text(hay, at)))
-    {
-        return Some(
-            "prints (`write`): the recording only compares return values, not output".into(),
-        );
-    }
-    None
+    unobserved_print(lang, hay, observed)
+        .map(|p| format!("prints (`{p}`): the recording only compares return values, not output"))
+}
+
+fn unobserved_print(lang: Lang, hay: &str, observed: bool) -> Option<&'static str> {
+    prints(lang)
+        .iter()
+        .copied()
+        .find(|p| {
+            let mut calls = find_all(lang, hay, p);
+            if observed && stdout_printers(lang).contains(p) {
+                calls.any(|at| writes_elsewhere(lang, call_text(hay, at)))
+            } else {
+                calls.next().is_some()
+            }
+        })
+        .map(|p| p.trim_end_matches(['(', ' ', '.']))
+        .or_else(|| {
+            // POSIX `write` may write to a file, so check the descriptor.
+            (lang == Lang::C
+                && find_all(lang, hay, "write(").any(|at| writes_to_console(call_text(hay, at))))
+            .then_some("write")
+        })
+}
+
+pub(super) fn c_output_name(name: &str) -> bool {
+    name == "write"
+        || prints(Lang::C)
+            .iter()
+            .any(|needle| call_name(needle) == name)
 }
 
 /// Whether a C `write(...)` call's first argument is standard output or error.
@@ -1554,7 +1580,11 @@ fn writes_to_console(call: &str) -> bool {
         .and_then(call_args)
         .and_then(|args| args.split(',').next())
         .map(str::trim);
-    matches!(fd, Some("1" | "2" | "STDOUT_FILENO" | "STDERR_FILENO"))
+    fd.is_some_and(is_console_descriptor)
+}
+
+pub(super) fn is_console_descriptor(fd: &str) -> bool {
+    matches!(fd, "1" | "2" | "STDOUT_FILENO" | "STDERR_FILENO")
 }
 
 /// Adds the clock, randomness, environment and shared-state risks to a file's facts, by the
@@ -2139,8 +2169,24 @@ mod tests {
                 "func F(x string) string { return strconv.Itoa(os.Getpid()) + x }",
             ),
             (
+                Lang::Go,
+                "func F(x int) int { return runtime.NumCPU() * x }",
+            ),
+            (
+                Lang::Go,
+                "func F(x string) string { u, _ := user.Current(); return u.Username + x }",
+            ),
+            (
                 Lang::Java,
                 "String f(String x){ return System.getenv(\"HOME\") + x; }",
+            ),
+            (
+                Lang::Java,
+                "int f(int x){ return Runtime.getRuntime().availableProcessors() * x; }",
+            ),
+            (
+                Lang::Java,
+                "long f(long x){ return ProcessHandle.current().pid() + x; }",
             ),
             (
                 Lang::Csharp,
@@ -2149,6 +2195,10 @@ mod tests {
             (
                 Lang::Csharp,
                 "public static string F(string x) => Path.Combine(AppContext.BaseDirectory, x);",
+            ),
+            (
+                Lang::Csharp,
+                "public static string F(string x) => Environment.ExpandEnvironmentVariables(\"%HOME%\") + x;",
             ),
             (Lang::Ruby, "def self.f(x)\n  ENV.fetch('HOME') + x\nend"),
             (Lang::Ruby, "def self.f(x)\n  File.join(Dir.tmpdir, x)\nend"),
@@ -2166,6 +2216,8 @@ mod tests {
                 "function f($x) { return sys_get_temp_dir() . $x; }",
             ),
             (Lang::Php, "function f($x) { return getmypid() . $x; }"),
+            (Lang::Php, "function f($x) { return realpath('.') . $x; }"),
+            (Lang::Php, "function f($x) { return posix_getpid() . $x; }"),
             (
                 Lang::Swift,
                 "public func f(_ x: String) -> String {\n    return FileManager.default.temporaryDirectory.path + x\n}",
@@ -2279,6 +2331,12 @@ mod tests {
             ),
             None
         );
+        for code in [
+            "function f($p) {\n    return $p->realpath('.');\n}\n",
+            "function f() {\n    return Files::realpath('.');\n}\n",
+        ] {
+            assert_eq!(reason(Lang::Php, &[], code), None, "{code}");
+        }
         // Ruby's `Kernel::` is the global function itself.
         assert!(reason(Lang::Ruby, &[], "def self.roll\n  Kernel::rand(6)\nend\n").is_some());
         assert!(
