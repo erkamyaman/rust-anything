@@ -1600,7 +1600,7 @@ fn app_record_matches_the_configured_script_and_fixed_arguments() {
         .unwrap();
     assert!(out.status.success(), "{out:?}");
     let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(stdout.contains("1 from examples"), "{stdout}");
+    assert!(stdout.contains("(1 from examples,"), "{stdout}");
     assert_eq!(
         std::fs::read_to_string(app::cases_dir(&repo.0).join("example-001-file.stdout"))
             .unwrap()

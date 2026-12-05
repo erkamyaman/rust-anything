@@ -1681,7 +1681,10 @@ fn parse_example(
     let args = if NOT_APP_NAMES.contains(&name.as_str()) {
         let script = script?;
         let (operand, tail) = args.split_first()?;
-        if prog != script.interpreter || repo.join(operand) != repo.join(script.script) {
+        if prog != script.interpreter
+            || operand.starts_with('-')
+            || repo.join(operand) != repo.join(script.script)
+        {
             return None;
         }
         // The runner already supplies these arguments before appending the case arguments.
