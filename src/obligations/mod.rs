@@ -21,6 +21,7 @@ use anyhow::{Context, Result};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
+use crate::analyze::par_map;
 use crate::lang::Lang;
 use crate::ts::discover::{FileKind, Workspace};
 use crate::walk::Canonical;
@@ -325,7 +326,7 @@ fn package_of(lang: Lang, spec: &str) -> Option<&str> {
 }
 
 /// The surface detector of a file: `(path, text)`.
-pub type Detector<'a> = &'a dyn Fn(&str, &str) -> Surface;
+pub type Detector<'a> = &'a (dyn Fn(&str, &str) -> Surface + Sync);
 
 /// The obligation registry of the repository `root`. `lang` forces the language; otherwise
 /// `rust/obligations-source.toml` does, or it is detected.
@@ -453,6 +454,14 @@ fn build(root: &Path, lang: Option<Lang>, injected: Option<Detector>) -> Result<
             queued.1 = Depth::Entry;
         }
     }
+    // The files of the inventory, loaded on several threads; the loop applies them in order.
+    let mut loaded: HashMap<String, Loaded> = HashMap::new();
+    if reader.loads_anywhere() && sources.len() > 1 {
+        let files = par_map(&sources, facts::stack_for(biggest), |path| {
+            reader.load(path)
+        });
+        loaded.extend(sources.iter().cloned().zip(files));
+    }
     let mut configs_queued = false;
     // The external packages unknown to the detectors, (package, file, line), and the packages
     // with an import that is already an "is not followed" site.
@@ -479,7 +488,8 @@ fn build(root: &Path, lang: Option<Lang>, injected: Option<Detector>) -> Result<
             continue;
         };
         let unit = units.get(path.as_str()).copied();
-        let imports = reader.read(&mut inventory, &path, unit, depth);
+        let file = loaded.remove(&path).unwrap_or_else(|| reader.load(&path));
+        let imports = reader.read(&mut inventory, &path, unit, depth, file);
         let mut by_package: HashMap<&str, Vec<&str>> = HashMap::new();
         for spec in imports.iter().map(|i| i.specifier.as_str()) {
             if let Some(package) = package_of(lang, spec) {
@@ -619,15 +629,23 @@ struct Reader<'a> {
     own: &'a HashSet<String>,
 }
 
+/// What a file gives before it touches the inventory. It depends on the file alone, so the files of
+/// the inventory are loaded on several threads and applied in order.
+enum Loaded {
+    /// A link that leads outside the repository: not opened.
+    Outside,
+    Unreadable,
+    Read {
+        facts: Box<FileFacts>,
+        /// `None` without a detector for the language.
+        surface: Option<Surface>,
+        imports: Vec<Import>,
+    },
+}
+
 impl Reader<'_> {
-    /// Reads a file and returns the specifiers of its imports, for the closure.
-    fn read(
-        &self,
-        inv: &mut Inventory,
-        path: &str,
-        unit: Option<&str>,
-        depth: Depth,
-    ) -> Vec<Import> {
+    /// Opens and reads a file; the inventory is not touched.
+    fn load(&self, path: &str) -> Loaded {
         // Every file of the registry is opened here: a link that leads outside the repository is
         // not followed, wherever it comes from (an import, a manifest, discovery).
         if self
@@ -635,17 +653,53 @@ impl Reader<'_> {
             .as_deref()
             .is_some_and(|real| !resolves_under(real, self.root, path))
         {
-            inv.site_at(depth, path, 1, OUTSIDE);
-            return Vec::new();
+            return Loaded::Outside;
         }
         let Ok(text) = std::fs::read_to_string(self.root.join(path)) else {
-            inv.site_at(depth, path, 1, "the file could not be read as text");
-            return Vec::new();
+            return Loaded::Unreadable;
         };
         let facts = match self.lang {
             Lang::Ts => ts_file::read(path, &text),
             Lang::Python => py_file::read(path, &text, self.own),
             lang => other_facts(lang, path, &text),
+        };
+        Loaded::Read {
+            facts: Box::new(facts),
+            surface: self.detector.map(|detect| detect(path, &text)),
+            imports: self.imports(path, &text),
+        }
+    }
+
+    /// Whether `load` may run on any thread: the languages whose reading keeps no state on the
+    /// thread (C and C# read the project's typedefs and shapes from the thread that set them).
+    fn loads_anywhere(&self) -> bool {
+        matches!(self.lang, Lang::Ts | Lang::Python)
+    }
+
+    /// Records what a loaded file offers and returns the specifiers of its imports, for the
+    /// closure.
+    fn read(
+        &self,
+        inv: &mut Inventory,
+        path: &str,
+        unit: Option<&str>,
+        depth: Depth,
+        loaded: Loaded,
+    ) -> Vec<Import> {
+        let (facts, surface, imports) = match loaded {
+            Loaded::Outside => {
+                inv.site_at(depth, path, 1, OUTSIDE);
+                return Vec::new();
+            }
+            Loaded::Unreadable => {
+                inv.site_at(depth, path, 1, "the file could not be read as text");
+                return Vec::new();
+            }
+            Loaded::Read {
+                facts,
+                surface,
+                imports,
+            } => (*facts, surface, imports),
         };
         if facts.parse_errors > 0 {
             inv.site_at(
@@ -664,10 +718,10 @@ impl Reader<'_> {
         if depth != Depth::Surface {
             self.record(inv, path, unit, facts, depth == Depth::Whole);
         }
-        if let Some(detect) = self.detector {
-            self.surface(inv, path, unit, detect(path, &text));
+        if let Some(surface) = surface {
+            self.surface(inv, path, unit, surface);
         }
-        self.imports(path, &text)
+        imports
     }
 
     /// The specifiers, literal or not, that the file imports, read by the existing scanner.
