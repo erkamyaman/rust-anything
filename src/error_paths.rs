@@ -291,6 +291,10 @@ pub struct RaiseSite {
 /// exports of one file come together, so the file is read and cleaned of its block comments once
 /// for all of them.
 pub fn raise_sites(lang: Lang, root: &Path, exports: &[(String, String, u32)]) -> Vec<RaiseSite> {
+    // A language with no error paths to read has nothing to find: do not open its files.
+    if !reads_raises(lang) {
+        return Vec::new();
+    }
     let mut out = Vec::new();
     for same_file in exports.chunk_by(|a, b| a.1 == b.1) {
         let file = &same_file[0].1;
@@ -316,6 +320,10 @@ pub fn raise_sites(lang: Lang, root: &Path, exports: &[(String, String, u32)]) -
 
 /// Exports whose original fails on purpose somewhere, with the place.
 pub fn raises(lang: Lang, root: &Path, exports: &[(String, String, u32)]) -> Vec<Raise> {
+    // A language with no error paths to read has nothing to find: do not open its files.
+    if !reads_raises(lang) {
+        return Vec::new();
+    }
     let mut out = Vec::new();
     for same_file in exports.chunk_by(|a, b| a.1 == b.1) {
         let file = &same_file[0].1;
