@@ -1214,6 +1214,39 @@ fn switching_a_unit_on_does_not_make_its_recording_look_stale() {
 }
 
 #[test]
+fn switching_a_ts_unit_on_does_not_create_error_paths_from_the_enable_block() {
+    if !common::have("node") {
+        return;
+    }
+    let root = scratch("enable-error-paths", "mini");
+    let crate_dir = bridged(&root, "packages/a/src/util.ts", "util-rs", &[]);
+    let manifest = bridge::Manifest::load(&crate_dir).unwrap();
+    stand_in_node(&crate_dir, &["rangeOf", "words", "count"]);
+    enable::enable(&crate_dir).unwrap();
+    assert!(enable::is_enabled(&crate_dir).unwrap());
+
+    let exports: Vec<(String, String, u32)> = manifest
+        .exports
+        .iter()
+        .map(|f| (f.name.clone(), f.file.clone(), f.line))
+        .collect();
+    let raised = rust_anything::error_paths::raises(manifest.language, &manifest.root, &exports);
+    assert!(
+        raised.is_empty(),
+        "enable block should not look like an export error path: {raised:?}"
+    );
+    let sites =
+        rust_anything::error_paths::raise_sites(manifest.language, &manifest.root, &exports);
+    assert!(
+        sites.is_empty(),
+        "enable block should not produce raise sites: {sites:?}"
+    );
+
+    enable::disable(&crate_dir).unwrap();
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn enable_says_the_module_does_not_load_instead_of_printing_on() {
     // The block falls back to the original on any load error. A unit shipped without its module
     // therefore runs the original everywhere, and `enable` used to say "On".

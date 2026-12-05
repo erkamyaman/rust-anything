@@ -65,16 +65,25 @@ pub fn fingerprint(m: &Manifest) -> Option<(String, usize)> {
 /// in the reverse order of `enable` does.
 fn original_bytes(file: &Path) -> Option<Vec<u8>> {
     let bytes = std::fs::read(file).ok()?;
-    let Ok(text) = std::str::from_utf8(&bytes) else {
-        return Some(bytes);
-    };
-    let mut text = text.to_string();
+    match String::from_utf8(bytes) {
+        Ok(text) => Some(strip_enable_blocks(text).into_bytes()),
+        Err(err) => Some(err.into_bytes()),
+    }
+}
+
+/// UTF-8 source of `file` as the original wrote it, without any `enable` block.
+pub(crate) fn original_text(file: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(file).ok()?;
+    Some(strip_enable_blocks(text))
+}
+
+fn strip_enable_blocks(mut text: String) -> String {
     while let Some(owner) = last_block_owner(&text)
         && let Some(restored) = crate::enable::remove(&text, &owner)
     {
         text = restored;
     }
-    Some(text.into_bytes())
+    text
 }
 
 /// The crate whose `enable` block starts last in `text`.

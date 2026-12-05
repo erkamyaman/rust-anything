@@ -298,7 +298,7 @@ pub fn raise_sites(lang: Lang, root: &Path, exports: &[(String, String, u32)]) -
     let mut out = Vec::new();
     for same_file in exports.chunk_by(|a, b| a.1 == b.1) {
         let file = &same_file[0].1;
-        let Ok(text) = std::fs::read_to_string(root.join(file)) else {
+        let Some(text) = crate::recording::original_text(&root.join(file)) else {
             continue;
         };
         let lines: Vec<&str> = text.lines().collect();
@@ -327,7 +327,7 @@ pub fn raises(lang: Lang, root: &Path, exports: &[(String, String, u32)]) -> Vec
     let mut out = Vec::new();
     for same_file in exports.chunk_by(|a, b| a.1 == b.1) {
         let file = &same_file[0].1;
-        let Ok(text) = std::fs::read_to_string(root.join(file)) else {
+        let Some(text) = crate::recording::original_text(&root.join(file)) else {
             continue;
         };
         let lines: Vec<&str> = text.lines().collect();
@@ -900,6 +900,42 @@ mod tests {
         assert_eq!(
             checks_four[0].detail,
             "each of the 4 functions that raise an error on purpose (`parse`, `second`, `third` and 1 more) has a recorded failing case"
+        );
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn raises_and_raise_sites_ignore_enable_blocks() {
+        let dir = crate::app::temp_dir("error-paths-enable-block").unwrap();
+        let original = "export function add(a: number, b: number): number {\n  return a + b;\n}\nexport function div(a: number, b: number): number {\n  if (b === 0) throw new Error('zero');\n  return a / b;\n}\n";
+        let block = "// >>> rust-anything: calc-rs is on. `rust-anything disable rust/calc-rs` removes this block.\nconst __rustAnything_calc_rs = (() => {\n  try { return null; } catch (e) { if (process.env.RUST_ANYTHING_MODE === 'new') throw e; return null; }\n})();\n// <<< rust-anything: calc-rs\n";
+        let enabled = format!("{block}{original}");
+        std::fs::write(dir.join("calc.ts"), enabled).unwrap();
+
+        let exports = vec![
+            ("add".to_string(), "calc.ts".to_string(), 1),
+            ("div".to_string(), "calc.ts".to_string(), 4),
+        ];
+
+        let found = raises(Lang::Ts, &dir, &exports);
+        assert_eq!(
+            found,
+            vec![Raise {
+                export: "div".to_string(),
+                site: "calc.ts:5".to_string(),
+            }]
+        );
+
+        let sites = raise_sites(Lang::Ts, &dir, &exports);
+        assert_eq!(
+            sites,
+            vec![RaiseSite {
+                export: "div".to_string(),
+                file: "calc.ts".to_string(),
+                line: 5,
+                text: "if (b === 0) throw new Error('zero');".to_string(),
+            }]
         );
 
         std::fs::remove_dir_all(&dir).unwrap();
