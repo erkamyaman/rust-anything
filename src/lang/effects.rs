@@ -288,7 +288,14 @@ fn clock_and_random(lang: Lang) -> &'static [&'static str] {
         ],
         Lang::Python => &[
             "time.time(",
+            "time.time_ns(",
             "time.monotonic(",
+            "time.monotonic_ns(",
+            "time.perf_counter(",
+            "time.perf_counter_ns(",
+            "os.urandom(",
+            // An aliased import (`from time import time as now_s`) is not seen here: this list
+            // reads the text, and `now_s(` names nothing it knows. `analyze` resolves the alias.
             "datetime.now(",
             "datetime.utcnow(",
             "date.today(",
@@ -363,6 +370,13 @@ fn clock_and_random(lang: Lang) -> &'static [&'static str] {
             "gmmktime(",
             "strtotime(",
             "gettimeofday(",
+            // The date objects read now when given no time or a relative one, as `strtotime`
+            // does; `new \DateTime(` matches too, since a leading `\` names the global class.
+            "DateTime(",
+            "DateTimeImmutable(",
+            "date_create(",
+            "date_create_immutable(",
+            "hrtime(",
         ],
         Lang::Csharp => &[
             "DateTime.Now",
@@ -2018,6 +2032,11 @@ mod tests {
             ),
             None
         );
+        // #1320
+        for body in ["time.time_ns()", "time.perf_counter()", "os.urandom(8)"] {
+            let code = format!("def f():\n    return {body}\n");
+            assert!(reason(Lang::Python, &[], &code).is_some(), "{body}");
+        }
         for body in ["process.hrtime.bigint()", "crypto.randomInt(6)"] {
             let code = format!("export function f() {{\n  return {body}\n}}\n");
             assert!(reason(Lang::Ts, &[], &code).is_some(), "{body}");
@@ -2321,6 +2340,31 @@ mod tests {
                 Lang::Php,
                 "x.php",
                 "<?php\nfunction f() { return strtotime('tomorrow'); }\n",
+                Risk::ClockAndRandom,
+            ),
+            // #1308
+            (
+                Lang::Php,
+                "x.php",
+                "<?php\nfunction f() { return (new DateTime())->format('Y'); }\n",
+                Risk::ClockAndRandom,
+            ),
+            (
+                Lang::Php,
+                "x.php",
+                "<?php\nfunction f() { return (new \\DateTimeImmutable())->format('Y'); }\n",
+                Risk::ClockAndRandom,
+            ),
+            (
+                Lang::Php,
+                "x.php",
+                "<?php\nfunction f() { return date_create()->format('Y'); }\n",
+                Risk::ClockAndRandom,
+            ),
+            (
+                Lang::Php,
+                "x.php",
+                "<?php\nfunction f() { return hrtime(true); }\n",
                 Risk::ClockAndRandom,
             ),
             (
