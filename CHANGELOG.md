@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Python recording and replay detect mutations that replace an integer with an equal boolean,
+  such as changing a list element from `1` to `True`. Re-record Python cases that may have missed
+  this change before comparing them with a port.
+
 - `docs/faq.md`, `docs/STATUS.md`, `docs/languages.md`, their Tamil copies and the skill's Swift
   notes (`languages/swift.md`) no longer list `bench` among what Swift lacks: `bench` has timed
   Swift crates since #1052. The Swift row of `docs/STATUS.md` names `bench` among what was tested in
