@@ -12,6 +12,9 @@
   binding that would repeat one of those names is written with a trailing `_` in Rust (`run_`),
   and a wire function whose `<name>Wire` is an export's name is registered as `<name>Wire_`.
   Each export keeps its `js_name` (#1496, #1512 by @kolinabir).
+- TS/JS bridge: a wire function's `js_name` also stays clear of a class's: with exports `area` and
+  `areaWire` and a class `areaWire_`, the wire function of `area` is registered as `areaWire__`
+  (#1496).
 - TS/JS bridge: a class named `Box`, `String`, `Result`, `Vec`, `Option`, `JsError` or `JsValue`
   gives a crate that builds. The Rust struct would hide the standard or wasm-bindgen type for the
   rest of `port.rs` and `lib.rs`, so it is written as `BoxClass` and so on. JavaScript still sees
