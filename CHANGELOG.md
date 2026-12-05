@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+- `obligations` is faster on large repositories, with the same ledger. For Python and TypeScript it
+  reads the files of the inventory on up to 8 threads and applies them in the same order. For the
+  languages with a line-based error-path reader, the error paths of all the functions of a file
+  are read from one reading of the file instead of one per function; a language with no error
+  paths (C) no longer opens its files for them; and a language without a tree reader no longer
+  scans for risks just to count syntax errors. Median of 3 runs: on django 5.9 s to 3.8 s, on
+  redis 11.4 s to 5.2 s (#1634 by @kolinabir).
+- Ruby: `record` gives a file's string parameters the Unicode regex traps when the file holds a
+  regex literal anywhere: a `case` pattern (`when /\A[a-z]+\z/`), a `%r` with any delimiter
+  (`%r[…]`, `%r!…!`), and a literal passed where the text check did not look (`s.grep(/re/)`,
+  `s.gsub( /re/, " ")`). The file is now parsed for the literal, as `lang::ruby::scan` already
+  parses it for the regexes that need `fancy-regex`, instead of the text being searched for the
+  shapes a file might use. Before, `/\w/` in a `case` pattern left the port's `\w` untested
+  (ASCII in Ruby, Unicode in Rust), so such a port could pass `diff` and `gate` while answering
+  differently on `ſ` or `K`.
+- `enable` on a C crate gives the C steps instead of the shadow-module sentence written for
+  TS/JS, Python and the others: link `target/release/lib<name>.a` in place of the C objects to
+  switch to Rust, or run `rust-anything shadow`, compile the original C sources with the `-D`
+  flags in `shadow/flags.txt` and link the shadow to compare both. A C shadow is linked, not
+  imported, and never reads `RUST_ANYTHING_MODE` (#1410, #1418 by @jay23606).
 - MCP: a `build_failed` from a call whose path is a repository (`app_front_door`, `app_wire`,
   `app_drift`, `app_lift`) says the compiler errors to fix are in `<repo>/rust/app`, instead of
   `rust-anything build <repo>`, which builds unit crates and failed on the folder it named. Calls
@@ -47,6 +67,9 @@
   hash iteration order, as it already does for `new HashSet<string>()` and
   `new Dictionary<string, int>()` (#1301).
 - `new` rejects the Cargo-reserved binary names `deps`, `examples`, `build` and `incremental` (as the folder name or `--name`) before writing a scaffold (#1537, #1538 by @isnaenihidayat).
+- `app replay` tells you to record cases first when the case directory is missing or empty.
+  It suggests `--build` when cases exist without a saved command (#1589).
+
 - `app wire` now identifies unsupported PHP, C#, PowerShell and Swift library units before running the gate and explains how to use the wrapper (#1467).
 
 - Ruby: `DateTime.now`, `Time.current` and `Process.clock_gettime` count as clock reads, also
@@ -355,6 +378,10 @@
 - Java `record`, `diff` and the other commands that compile the driver pass javac the source
   files in an argument file instead of on the command line, so a project with hundreds of
   sources no longer fails on Windows with `os error 206` (#1292 by @jakalijey).
+- Java and Kotlin bridges use positional parameter names inside generated JNI glue, and the
+  wrapper and `<Class>Shadow` methods name their own locals `raFx`, `raAfter`, `raExpected`,
+  `raActual` and `raErr`. Source parameters such as `env`, `e`, `slot`, `fx` or `expected` no
+  longer collide with generated bindings, so the crate builds and javac compiles the Java (#1334).
 - `diff` no longer calls a library stale on a file system that keeps only whole seconds (a crate
   on a Windows drive under WSL): a library dated on a whole second is compared with the sources
   by seconds, so the `Cargo.lock` its build wrote earlier in that second is not newer (#1293 by
@@ -572,6 +599,8 @@
   before (#1380 by @jakalijey).
 - TS/JS: `bridge` keeps a function that takes nothing and calls `Date()` without `new`, and `bridge` and `analyze` count `process.uptime()` as reading the clock (#1451 by @jakalijey).
 - Python: `bridge` and `analyze` treat `os.path.expanduser`, `os.path.abspath`, `os.getpid`, `getpass.getuser` and `tempfile.gettempdir` as reads of the environment, so a function that calls one stays in Python (#1452 by @jakalijey).
+- Kotlin functions that read the clock stay in Kotlin, even when they take parameters. The bridge
+  reports the clock call, as it does for Java (#1581).
 - Java and Kotlin: `bridge` and `analyze` count `new Date()`, `new java.util.Date()` and Kotlin's `Date()` as reading the clock, so a method that takes nothing and calls one stays in the original (#1446 by @jakalijey).
 - PHP: `bridge` and `analyze` count `new DateTime()`, `new DateTimeImmutable()` (also with a leading `\`), `date_create()`, `date_create_immutable()` and `hrtime()` as reading the clock (#1308 by @jakalijey).
 - Python: `bridge` counts `time.time_ns`, `time.monotonic_ns`, `time.perf_counter`, `time.perf_counter_ns` and `os.urandom` as clock or randomness reads, and `analyze` counts `time.monotonic`, `time.monotonic_ns`, `time.perf_counter` and `time.perf_counter_ns`, so both now name these `time` and `os` calls (#1320 by @jakalijey).

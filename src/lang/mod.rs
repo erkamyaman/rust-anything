@@ -85,6 +85,32 @@ pub fn is_singleton_call(call: &str) -> bool {
     accessor && (class || (owner.is_empty() && name == "getInstance"))
 }
 
+fn ends_with_call(call: &str, name: &str) -> bool {
+    call == name
+        || call
+            .strip_suffix(name)
+            .is_some_and(|prefix| prefix.ends_with('.'))
+}
+
+/// Why a Java or Kotlin export that reads the clock stays in the original.
+pub fn reads_clock(calls: &[String]) -> Option<String> {
+    const CLOCK: [&str; 9] = [
+        "System.currentTimeMillis",
+        "System.nanoTime",
+        "Instant.now",
+        "LocalDate.now",
+        "LocalTime.now",
+        "LocalDateTime.now",
+        "ZonedDateTime.now",
+        "OffsetDateTime.now",
+        "Clock.systemUTC",
+    ];
+    calls
+        .iter()
+        .find(|call| CLOCK.iter().any(|name| ends_with_call(call, name)))
+        .map(|call| format!("reads the clock (`{call}`)"))
+}
+
 /// The JVM calls that read the machine's default locale, time zone or charset.
 const DEFAULT_LOCALE: [&str; 4] = [
     "Locale.getDefault",
@@ -100,14 +126,7 @@ const DEFAULT_LOCALE: [&str; 4] = [
 pub fn reads_default_locale(calls: &[String]) -> Option<String> {
     calls
         .iter()
-        .find(|call| {
-            DEFAULT_LOCALE.iter().any(|name| {
-                call.as_str() == *name
-                    || call
-                        .strip_suffix(name)
-                        .is_some_and(|head| head.ends_with('.'))
-            })
-        })
+        .find(|call| DEFAULT_LOCALE.iter().any(|name| ends_with_call(call, name)))
         .map(|call| format!("reads the default locale (`{call}`)"))
 }
 
@@ -404,7 +423,7 @@ pub fn scan(lang: Lang, _path: &str, text: &str) -> crate::ts::scan::FileFacts {
     facts
 }
 
-fn scan_syntax(lang: Lang, text: &str) -> crate::ts::scan::FileFacts {
+pub(crate) fn scan_syntax(lang: Lang, text: &str) -> crate::ts::scan::FileFacts {
     match lang {
         Lang::Python => python::scan(text),
         Lang::C => c::scan(text),

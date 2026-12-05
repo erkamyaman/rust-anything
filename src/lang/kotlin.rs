@@ -1123,8 +1123,9 @@ fn collect(
         let calls = calls(function, source);
         // A port would read the machine it runs on, as in Java (issue #1409).
         if blocker.is_none() {
-            blocker =
-                super::reads_default_locale(&calls).or_else(|| super::reads_singleton(&calls));
+            blocker = super::reads_clock(&calls)
+                .or_else(|| super::reads_default_locale(&calls))
+                .or_else(|| super::reads_singleton(&calls));
         }
         if blocker.is_none() {
             blocker = state.touched_by(function, source, owner_of(container, source).as_deref());
@@ -1525,6 +1526,18 @@ mod tests {
             "{fns:?}"
         );
         assert_eq!(reason("plain"), None, "a fixed locale is not the machine's");
+    }
+
+    #[test]
+    fn a_function_with_parameters_that_reads_the_clock_stays_in_kotlin() {
+        let fns = exports(
+            "src/main/kotlin/When.kt",
+            r#"fun stamp(label: String): String = "$label@${System.currentTimeMillis()}""#,
+        );
+        assert_eq!(
+            fns[0].blocker.as_deref(),
+            Some("reads the clock (`System.currentTimeMillis`)"),
+        );
     }
 
     #[test]

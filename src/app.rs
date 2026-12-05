@@ -4358,13 +4358,20 @@ fn report_body(outcome: &ReplayOutcome) -> String {
 }
 
 fn load_specs(dir: &Path) -> Result<Vec<Spec>> {
-    let mut paths: Vec<PathBuf> = std::fs::read_dir(dir)
-        .with_context(|| {
-            format!(
-                "no cases in {}: run `rust-anything app record` first",
-                dir.display()
-            )
-        })?
+    let no_cases = || {
+        format!(
+            "no cases in {}: run `rust-anything app record` first",
+            dir.display()
+        )
+    };
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => bail!("{}", no_cases()),
+        Err(error) => {
+            return Err(error).with_context(|| format!("reading cases in {}", dir.display()));
+        }
+    };
+    let mut paths: Vec<PathBuf> = entries
         .flatten()
         .map(|e| e.path())
         .filter(|p| p.is_file() && p.extension().is_some_and(|e| e == "toml"))
@@ -4374,11 +4381,7 @@ fn load_specs(dir: &Path) -> Result<Vec<Spec>> {
         .iter()
         .map(|p| load_spec(dir, p))
         .collect::<Result<Vec<_>>>()?;
-    ensure!(
-        !specs.is_empty(),
-        "no cases in {}: run `rust-anything app record` first",
-        dir.display()
-    );
+    ensure!(!specs.is_empty(), "{}", no_cases());
     Ok(specs)
 }
 
@@ -4538,11 +4541,14 @@ fn replay_cases(opts: &ReplayOptions) -> Result<ReplayOutcome> {
     let command = match (opts.build, &config) {
         (Some(build), _) => shell_split(build)?,
         (None, Some(c)) => c.run.clone(),
-        (None, None) => bail!(
-            "no {} in {}: run `rust-anything app record` first, or pass --build",
-            CONFIG_FILE,
-            dir.display()
-        ),
+        (None, None) => {
+            load_specs(&dir)?;
+            bail!(
+                "no {} in {}: run `rust-anything app record` first, or pass --build",
+                CONFIG_FILE,
+                dir.display()
+            );
+        }
     };
     ensure!(!command.is_empty(), "the build command is empty");
     let config = config.unwrap_or_else(|| Config::new("app"));
@@ -4771,6 +4777,42 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn replay_only_suggests_build_when_recorded_cases_exist() {
+        let repo = temp_dir("replay-missing-cases").unwrap();
+        let dir = cases_dir(&crate::walk::resolve_root(&repo).unwrap());
+        let replay_error = |build| {
+            let error = replay_unwritten(&ReplayOptions {
+                repo: &repo,
+                build,
+                timeout_secs: None,
+                port: None,
+                case: None,
+            })
+            .expect_err("replay should refuse before running a command");
+            format!("{error:#}")
+        };
+        let missing = replay_error(None);
+        let missing_with_build = replay_error(Some("fixture"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let empty = replay_error(None);
+        std::fs::write(dir.join("first.toml"), "status = \"success\"\n").unwrap();
+        let missing_config = replay_error(None);
+        std::fs::remove_dir_all(repo).unwrap();
+
+        let no_cases = format!(
+            "no cases in {}: run `rust-anything app record` first",
+            dir.display()
+        );
+        assert_eq!(missing, no_cases);
+        assert_eq!(missing_with_build, no_cases);
+        assert_eq!(empty, no_cases);
+        assert!(
+            missing_config.ends_with("or pass --build"),
+            "{missing_config}"
+        );
+    }
 
     #[test]
     fn recording_lock_repairs_missing_ignore_rules_on_retry() {

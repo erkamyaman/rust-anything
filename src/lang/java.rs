@@ -648,7 +648,9 @@ pub fn exports(path: &str, source: &str) -> Vec<ExportedFn> {
             // method that reads the clock or the default locale stays here (issue #745, after its
             // first part landed in 36c426e).
             if blocker.is_none() {
-                blocker = reads_environment(&calls)
+                blocker = super::reads_clock(&calls)
+                    .or_else(|| super::reads_default_locale(&calls))
+                    .or_else(|| super::reads_singleton(&calls))
                     .or_else(|| reads_static_field(method, source, &class_name, &fields));
             }
             if blocker.is_none() {
@@ -696,36 +698,6 @@ pub fn exports(path: &str, source: &str) -> Vec<ExportedFn> {
         }
     }
     out
-}
-
-/// Why a method that reads the clock, the machine's default locale or a singleton stays in the
-/// original.
-///
-/// Both are environment a port would take from the machine it runs on instead of the one the
-/// original ran on: a timestamp is not reproducible, and a locale changes case folding, number
-/// formatting and the first day of the week.
-fn reads_environment(calls: &[String]) -> Option<String> {
-    const CLOCK: [&str; 9] = [
-        "System.currentTimeMillis",
-        "System.nanoTime",
-        "Instant.now",
-        "LocalDate.now",
-        "LocalTime.now",
-        "LocalDateTime.now",
-        "ZonedDateTime.now",
-        "OffsetDateTime.now",
-        "Clock.systemUTC",
-    ];
-    let hit = |set: &[&str]| {
-        calls
-            .iter()
-            .find(|call| set.iter().any(|name| ends_with_call(call, name)))
-            .cloned()
-    };
-    if let Some(call) = hit(&CLOCK) {
-        return Some(format!("reads the clock (`{call}`)"));
-    }
-    super::reads_default_locale(calls).or_else(|| super::reads_singleton(calls))
 }
 
 /// Whether a field declaration is `static` and not `final`.
@@ -824,11 +796,6 @@ fn reads_static_field(
         }
     });
     hit
-}
-
-/// Whether `call`, as [`calls`] names it, ends with `name`.
-fn ends_with_call(call: &str, name: &str) -> bool {
-    call == name || call.ends_with(&format!(".{name}"))
 }
 
 /// The methods a body of `class` calls, as `Owner.name`: `class.name` for an unqualified call,
