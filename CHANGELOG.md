@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The Port page no longer tells Java ports to use the generated `src/utf16.rs`: only a TS/JS unit
+  with string offsets gets one, and a Java port indexes through `encode_utf16()`. A test checks
+  that a Java crate gets no `src/utf16.rs` (#1660, #1706 by @iyazici00).
 - `app shadow --keep` names the repository in the `app record` command it prints for the kept
   requests. Before, it printed `app record --inputs <file>`, which reads `.`, so run from any
   folder but the repository root it was refused with "give the command that runs the original
