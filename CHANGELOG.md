@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- C bridge: the link note goes on with the crate folder's own separator, so an `--out` given as
+  `rust\add` or an extended-length `\\?\C:\...` path names files Windows can open (follow-up to
+  #1643).
 - C bridge: the note after `bridge` names the library and header under the crate folder
   (`rust/add/target/release/libadd_rs.a`, `rust/add/include/add_rs.h`) instead of paths
   relative to a folder the user is not in, and names the shared library this platform builds:
