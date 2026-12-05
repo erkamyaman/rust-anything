@@ -2,6 +2,38 @@
 
 ## Unreleased
 
+- TS/JS napi bridge: an export or method named like a Rust keyword, such as `move`, `match` or
+  `loop`, gives a crate that builds. napi-derive builds helper names from the binding's Rust name,
+  and `r#move_c_callback` is not an identifier, so the binding is now written as `move_` in Rust.
+  JavaScript still calls `move`, through the unchanged `#[napi(js_name = "move")]`, and the
+  binding still calls `port::r#move` (#1483).
+- `analyze`, `map` and `obligations` scan the files of a repository on up to 8 threads instead of
+  one, and the results come back in the same order. On django, `analyze` went from 2.3 s to 1.0 s
+  and `obligations` from 5.9 s to 4.6 s; on redis, `analyze` went from 3.7 s to 2.3 s, and
+  `analyze` on typeorm is 14 to 17% faster.
+  Each thread gets the stack `obligations` gives the biggest file. `app` shares the same helper
+  for its parallel runs.
+- Python bridge: a class method or constructor helper can no longer clash with a top-level function
+  or another class (`Square.area` next to `square_area`, `Square.__init__` next to `square_new`,
+  `Grid.cell_count` next to `GridCell.count`, or `Box.area` next to `box_area`). Class helpers now
+  live as associated functions inside an `impl <Class>` block instead of top-level functions; Python
+  callers stay unchanged (#1502).
+- `analyze`'s note for a unit whose exports all stay in the original writes the reason as
+  `bridge` does (`` `walk` stays in Python: generator: returns a lazy iterator ``), and says "Pass
+  what it reads in as a parameter" only when the export is kept for what it reads: the clock, the
+  environment, app state. One kept for its shape, such as a generator or a function that calls its
+  parameter, is told that porting it means adding a data-only function (#1461).
+- Python: `diff` compares a mutated keyword argument under its original name. A port that
+  sorts the same list passed as `itemList` now matches even when the binding calls it `item_list`.
+
+- Python recording and replay detect mutations that replace an integer with an equal boolean,
+  such as changing a list element from `1` to `True`. Re-record Python cases that may have missed
+  this change before comparing them with a port.
+
+- PowerShell: `[datetime]::Parse('9 AM')` (an hour with AM or PM and no colon) and a `ParseExact`
+  whose format has a time field but no date field (`'mm:ss'`, `'ss.fff'`) count as clock reads,
+  since both take today's date, so `bridge` keeps such a function in PowerShell and `analyze` lists
+  it (#1456 by @XiaoBinGan).
 - MCP `fuzz`, `go`, `bench` and `report` now validate zero numeric arguments before resolving paths, and report the tool argument name and value (for example, `` `cases` must be at least 1, not 0 ``) instead of CLI flags. `go` also reports a missing `agent` for `rounds` as `invalid_arguments` (#1310).
 - The tools reference no longer says `build`, `diff`, `shadow` and `spec_check` run the
   original's code: each open-world tool now names what it actually runs. `build` runs
@@ -459,6 +491,7 @@
   stays in Ruby with the reason, as PHP does: the wrapper and the shadow define the method outside
   the original's module, where the constant raised `NameError`. Literal defaults are bridged as
   before (#1380 by @jakalijey).
+- TS/JS: `bridge` keeps a function that takes nothing and calls `Date()` without `new`, and `bridge` and `analyze` count `process.uptime()` as reading the clock (#1451 by @jakalijey).
 - Python: `bridge` and `analyze` treat `os.path.expanduser`, `os.path.abspath`, `os.getpid`, `getpass.getuser` and `tempfile.gettempdir` as reads of the environment, so a function that calls one stays in Python (#1452 by @jakalijey).
 - Java and Kotlin: `bridge` and `analyze` count `new Date()`, `new java.util.Date()` and Kotlin's `Date()` as reading the clock, so a method that takes nothing and calls one stays in the original (#1446 by @jakalijey).
 - PHP: `bridge` and `analyze` count `new DateTime()`, `new DateTimeImmutable()` (also with a leading `\`), `date_create()`, `date_create_immutable()` and `hrtime()` as reading the clock (#1308 by @jakalijey).
@@ -467,6 +500,7 @@
 - Swift: a function that writes through `FileHandle.standardOutput` or `FileHandle.standardError`
   counts as printing, like `print(` and `fputs(`, so `bridge` keeps it in Swift: the recording
   holds only the return value, and a port that writes nothing passed (#1507 by @lnuxe).
+- TS/JS: `bridge` keeps a function that takes nothing and calls `Date()` without `new`, and `bridge` and `analyze` count `process.uptime()` as reading the clock (#1451 by @jakalijey).
 
 ## 5.1.1 (2026-12-02)
 
