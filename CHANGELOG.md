@@ -501,6 +501,10 @@
   counts as printing, like `print(` and `fputs(`, so `bridge` keeps it in Swift: the recording
   holds only the return value, and a port that writes nothing passed (#1507 by @lnuxe).
 - TS/JS: `bridge` keeps a function that takes nothing and calls `Date()` without `new`, and `bridge` and `analyze` count `process.uptime()` as reading the clock (#1451 by @jakalijey).
+- C, PHP and the other languages read by name: a call written with spaces or tabs before its `(`
+  (`getenv ('HOME')`, `time (NULL)`, `printf ("%d", x)`) counts as the call, in `bridge` and
+  `analyze`, and a Python `print (x, file=sys.stderr)` still counts as writing elsewhere (#1499 by
+  @iyazici00).
 
 ## 5.1.1 (2026-12-02)
 

@@ -1166,7 +1166,11 @@ pub fn observed(lang: Lang, params: &[&str], code: &str) -> Observed {
 
 /// A Python `print(x, file=f)` goes where `f` says, not to standard output.
 fn writes_elsewhere(lang: Lang, call: &str) -> bool {
-    lang == Lang::Python && call.starts_with("print(") && call.contains("file=")
+    lang == Lang::Python
+        && call
+            .strip_prefix("print")
+            .is_some_and(|rest| rest.trim_start_matches([' ', '\t']).starts_with('('))
+        && call.contains("file=")
 }
 
 /// Why an export with these parameters and this body cannot be checked by its return value:
@@ -1666,6 +1670,7 @@ mod tests {
         // Standard error and a file object are not captured.
         for code in [
             "def f(s):\n    print(s, file=sys.stderr)\n    return s",
+            "def f(s):\n    print (s, file=sys.stderr)\n    return s",
             "def f(s):\n    sys.stderr.write(s)\n    return s",
         ] {
             assert!(
