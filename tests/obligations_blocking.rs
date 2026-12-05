@@ -431,7 +431,7 @@ fn an_attestation_goes_stale_when_the_source_changes() {
     );
 
     // The message gives the two numbers and the ADR.
-    let text = standing_text(&s);
+    let text = standing_text(&s, &root);
     assert!(
         text.contains("ADR-001") && text.contains(&stale.obligations.to_string()),
         "{text}"

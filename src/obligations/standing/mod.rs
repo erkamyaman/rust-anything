@@ -596,13 +596,9 @@ fn by_family(families: impl Iterator<Item = Family>) -> String {
 }
 
 /// The standing for a human: per group the count per family and the first items, the command
-/// that unblocks, then what is waived and attested.
-pub fn standing_text(s: &Standing) -> String {
-    standing_text_for_repo(s, ".")
-}
-
-/// Render the unblocking commands with the repository path as the caller supplied it.
-pub fn standing_text_for_repo(s: &Standing, repo: impl AsRef<Path>) -> String {
+/// that unblocks, then what is waived and attested. Use the repository path as the caller
+/// supplied it, or `"."` for the current directory.
+pub fn standing_text(s: &Standing, repo: impl AsRef<Path>) -> String {
     let mut out = String::new();
     let _ = render(&mut out, s, &crate::app::cli_path(repo));
     out
@@ -829,7 +825,7 @@ mod tests {
 
     #[test]
     fn the_text_names_each_group_and_the_command_that_unblocks_it() {
-        let text = standing_text_for_repo(&sample(), "../my app");
+        let text = standing_text(&sample(), "../my app");
         assert!(text.contains("5 block `app lift`"), "{text}");
         assert!(
             text.contains("Obligations with no recorded case: 2 (export 1, flag 1)"),
@@ -924,7 +920,7 @@ mod tests {
                 candidate: None,
             })
             .collect();
-        let text = standing_text(&s);
+        let text = standing_text(&s, ".");
         assert!(text.contains("... and 10 more (see --json)"), "{text}");
         assert!(text.contains("export:a.ts#f49"));
         assert!(!text.contains("export:a.ts#f50"));
@@ -937,7 +933,7 @@ mod tests {
         let mut s = sample();
         s.blocking = Blocking::default();
         assert!(!s.blocks());
-        assert!(standing_text(&s).contains("nothing blocks `app lift`"));
+        assert!(standing_text(&s, ".").contains("nothing blocks `app lift`"));
         assert!(lift_blockers(&s, ".").is_empty());
     }
 }

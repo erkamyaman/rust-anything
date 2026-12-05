@@ -2524,7 +2524,7 @@ fn run() -> Result<ExitCode> {
             } else {
                 say_raw!(
                     "{}",
-                    rust_anything::obligations::standing::standing_text_for_repo(&standing, &repo)
+                    rust_anything::obligations::standing::standing_text(&standing, &repo)
                 );
             }
             if standing.blocks() {
