@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `app wire` now identifies unsupported PHP, C#, PowerShell and Swift library units before running the gate and explains how to use the wrapper (#1467).
+
 - `docs/faq.md`, `docs/STATUS.md`, `docs/languages.md`, their Tamil copies and the skill's Swift
   notes (`languages/swift.md`) no longer list `bench` among what Swift lacks: `bench` has timed
   Swift crates since #1052. The Swift row of `docs/STATUS.md` names `bench` among what was tested in
