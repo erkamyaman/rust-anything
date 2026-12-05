@@ -489,8 +489,8 @@ enum Cmd {
     /// a tiny built-in original in a scratch folder, and require `diff` or `gate` to refuse
     /// each one and to pass one correct port. Prints each planted bug and whether it was caught.
     Selftest {
-        /// Languages to test; every one whose toolchain is on PATH when omitted.
-        #[arg(long, value_enum)]
+        /// Languages to test: ts or python; any other language is listed as not run.
+        #[arg(long, value_enum, hide_possible_values = true)]
         lang: Vec<rust_anything::lang::Lang>,
         /// Leave the scratch folder in place and print where it is.
         #[arg(long)]
@@ -2407,14 +2407,7 @@ fn run() -> Result<ExitCode> {
             if json {
                 say!("{}", serde_json::to_string_pretty(&map)?);
             } else if write {
-                let path = map.root.join(rust_anything::port_map::MAP_FILE);
-                if let Some(dir) = path.parent() {
-                    std::fs::create_dir_all(dir)?;
-                }
-                std::fs::write(
-                    &path,
-                    rust_anything::port_map::markdown_with(&map, &repo, true),
-                )?;
+                let path = rust_anything::port_map::write(&map, &repo)?;
                 say!("Wrote {}", path.display());
             } else {
                 say_raw!(
@@ -2894,11 +2887,7 @@ fn run_app(command: AppCmd) -> Result<ExitCode> {
                     .as_ref()
                     .filter(|_| !outcome.mismatches.is_empty())
                 {
-                    say!(
-                        "Kept: {} (`rust-anything app record --inputs {}` makes them cases)",
-                        inputs.display(),
-                        rust_anything::app::cli_path(inputs)
-                    );
+                    say!("{}", shadow_kept_hint(&repo, inputs));
                 }
             }
             if !outcome.mismatches.is_empty() {
@@ -3170,6 +3159,18 @@ fn absolute(arg: &str) -> Result<PathBuf, String> {
     std::path::absolute(arg).map_err(|e| e.to_string())
 }
 
+/// The `--inputs` hint after `app shadow --keep`: the file, and the repository it was kept in.
+/// `app record` reads `.` when no folder is given, so `app shadow <repo>` run from anywhere but
+/// the repository root printed a command that could not be run there.
+fn shadow_kept_hint(repo: &std::path::Path, inputs: &std::path::Path) -> String {
+    format!(
+        "Kept: {} (`rust-anything app record {} --inputs {}` makes them cases)",
+        inputs.display(),
+        rust_anything::app::cli_path(repo),
+        rust_anything::app::cli_path(inputs)
+    )
+}
+
 fn rules_empty_hint(root: &std::path::Path, file: &std::path::Path) -> String {
     format!(
         "No port rules yet in {}. Add one with `rust-anything rules{} --add \"...\"`.",
@@ -3182,7 +3183,7 @@ fn rules_empty_hint(root: &std::path::Path, file: &std::path::Path) -> String {
 mod tests {
     use super::{
         bench_summary_lines, diff_group_lines, error_code, fuzz_mismatch_lines, group_lines,
-        recorded_summary, rules_empty_hint,
+        recorded_summary, rules_empty_hint, shadow_kept_hint,
     };
     use rust_anything::harness::{BenchRow, DiffOutcome, verdict};
     use rust_anything::lang::Lang;
@@ -3423,6 +3424,28 @@ mod tests {
             format!(
                 "No port rules yet in my repo/rust/RULES.md. Add one with `rust-anything rules {quoted} --add \"...\"`."
             )
+        );
+    }
+
+    #[test]
+    fn the_kept_inputs_hint_names_the_repository_the_cases_go_into() {
+        // `app shadow <repo> --keep` printed `app record --inputs <file>`: `app record` reads `.`
+        // when no folder is given, so from any folder but the repository root the command failed
+        // with "give the command that runs the original after `--`".
+        assert_eq!(
+            shadow_kept_hint(
+                Path::new("/tmp/sh/repo"),
+                Path::new("/tmp/sh/repo/rust/app-cases/shadow/inputs.jsonl")
+            ),
+            "Kept: /tmp/sh/repo/rust/app-cases/shadow/inputs.jsonl (`rust-anything app record /tmp/sh/repo --inputs /tmp/sh/repo/rust/app-cases/shadow/inputs.jsonl` makes them cases)"
+        );
+        // Recorded in the folder itself: `.`, spelled the way the rest of the hints spell it.
+        assert_eq!(
+            shadow_kept_hint(
+                Path::new("."),
+                Path::new("./rust/app-cases/shadow/inputs.jsonl")
+            ),
+            "Kept: ./rust/app-cases/shadow/inputs.jsonl (`rust-anything app record . --inputs ./rust/app-cases/shadow/inputs.jsonl` makes them cases)"
         );
     }
 
