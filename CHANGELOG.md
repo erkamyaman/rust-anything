@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- C: `write(1, ...)`, `write(STDOUT_FILENO, ...)` (and `2` / `STDERR_FILENO`) and the
+  `<wchar.h>` prints (`wprintf`, `fwprintf`, `vwprintf`, `vfwprintf`, `putwchar`, `putwc`,
+  `fputwc`, `fputws`) are seen as printing, so a function that calls them stays in C instead of
+  being bridged. `write` to any other descriptor is not a print (#1582).
 - `enable` on a C crate gives the C steps instead of the shadow-module sentence written for
   TS/JS, Python and the others: link `target/release/lib<name>.a` in place of the C objects to
   switch to Rust, or run `rust-anything shadow`, compile the original C sources with the `-D`
