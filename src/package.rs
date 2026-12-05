@@ -180,7 +180,7 @@ pub fn host_key() -> Option<&'static str> {
 pub fn package(opts: &Options) -> Result<Outcome> {
     let crate_dir = std::path::absolute(opts.crate_dir)?;
     if let Some(v) = &opts.version {
-        validate_version(v)?;
+        validate_version(v, true)?;
     }
     if cli::is_front_door(&crate_dir) {
         return cli::package(&crate_dir, opts);
@@ -259,7 +259,7 @@ pub fn package(opts: &Options) -> Result<Outcome> {
             module = Some(m);
         }
         Kind::Napi => {
-            validate_npm_name(&name)?;
+            validate_npm_name(&name, opts.name.is_some())?;
             platforms = PLATFORMS
                 .iter()
                 .map(|p| format!("{name}-{}", p.key))
@@ -269,7 +269,7 @@ pub fn package(opts: &Options) -> Result<Outcome> {
             )?;
         }
         Kind::Wasm => {
-            validate_npm_name(&name)?;
+            validate_npm_name(&name, opts.name.is_some())?;
             wasm_files(&crate_dir, &manifest, &name, &version, &mut files)?;
             notes.push(format!(
                 "npm pack {} gives one tarball that runs on every platform.",
@@ -400,7 +400,7 @@ fn safe_relative(path: &str) -> bool {
         .all(|c| matches!(c, Component::Normal(_)))
 }
 
-fn validate_npm_name(name: &str) -> Result<()> {
+fn validate_npm_name(name: &str, from_flag: bool) -> Result<()> {
     // A scoped name is exactly `@scope/name`, and npm applies the `.`/`_` rule to each segment:
     // `@x18n/.hidden`, `@x18n/_private`, `@x18n/fuzzy/extra`, `@x18n` and `@/fuzzy` are all
     // refused at publish time, so they are refused here instead of in the generated package.
@@ -419,14 +419,18 @@ fn validate_npm_name(name: &str) -> Result<()> {
             c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '-' | '.' | '_' | '@' | '/')
         });
     if !ok {
-        bail!("`{name}` is not a valid npm package name (lowercase, URL-safe); pass --name");
+        bail!(
+            "{} is not a valid npm package name (lowercase, URL-safe){}",
+            if from_flag { format!("`--name {name}`") } else { format!("`{name}`") },
+            if from_flag { "" } else { "; pass --name" }
+        );
     }
     Ok(())
 }
 
 /// `MAJOR.MINOR.PATCH` with an optional `-prerelease`, as npm's semver takes it (and PyPI
 /// accepts): no whitespace, no leading zeros in a number.
-fn validate_version(version: &str) -> Result<()> {
+fn validate_version(version: &str, from_flag: bool) -> Result<()> {
     let number = |s: &str| {
         !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()) && (s == "0" || !s.starts_with('0'))
     };
@@ -446,7 +450,9 @@ fn validate_version(version: &str) -> Result<()> {
         });
     if !ok {
         bail!(
-            "`{version}` is not a valid package version (MAJOR.MINOR.PATCH, e.g. 1.2.0); pass --version"
+            "{} is not a valid package version (MAJOR.MINOR.PATCH, e.g. 1.2.0){}",
+            if from_flag { format!("`--version {version}`") } else { format!("`{version}`") },
+            if from_flag { "" } else { "; pass --version" }
         );
     }
     Ok(())
@@ -1302,25 +1308,25 @@ mod tests {
 
     #[test]
     fn npm_names() {
-        assert!(validate_npm_name("fuzzy-rs").is_ok());
-        assert!(validate_npm_name("@x18n/fuzzy").is_ok());
-        assert!(validate_npm_name("Fuzzy").is_err());
-        assert!(validate_npm_name("@x18n/").is_err());
+        assert!(validate_npm_name("fuzzy-rs", true).is_ok());
+        assert!(validate_npm_name("@x18n/fuzzy", true).is_ok());
+        assert!(validate_npm_name("Fuzzy", true).is_err());
+        assert!(validate_npm_name("@x18n/", true).is_err());
         // npm applies the `.`/`_` rule to each segment, and a scope is `@scope/name` exactly.
-        assert!(validate_npm_name("@x18n/.hidden").is_err());
-        assert!(validate_npm_name("@x18n/_private").is_err());
-        assert!(validate_npm_name("@x18n/fuzzy/extra").is_err());
-        assert!(validate_npm_name("@x18n").is_err());
-        assert!(validate_npm_name("@/fuzzy").is_err());
-        assert!(validate_npm_name("fuzzy/extra").is_err());
-        assert!(validate_npm_name("fuzzy@1").is_err());
-        assert!(validate_npm_name("@x18n/fuzzy@1").is_err());
+        assert!(validate_npm_name("@x18n/.hidden", true).is_err());
+        assert!(validate_npm_name("@x18n/_private", true).is_err());
+        assert!(validate_npm_name("@x18n/fuzzy/extra", true).is_err());
+        assert!(validate_npm_name("@x18n", true).is_err());
+        assert!(validate_npm_name("@/fuzzy", true).is_err());
+        assert!(validate_npm_name("fuzzy/extra", true).is_err());
+        assert!(validate_npm_name("fuzzy@1", true).is_err());
+        assert!(validate_npm_name("@x18n/fuzzy@1", true).is_err());
     }
 
     #[test]
     fn package_versions() {
         for ok in ["1.2.3", "0.1.0", "1.2.3-beta.1", "10.0.0-rc-1", "1.0.0-0"] {
-            assert!(validate_version(ok).is_ok(), "{ok}");
+            assert!(validate_version(ok, true).is_ok(), "{ok}");
         }
         for bad in [
             "",
@@ -1335,7 +1341,7 @@ mod tests {
             "1.2.3-01",
             "v1.2.3",
         ] {
-            assert!(validate_version(bad).is_err(), "{bad:?}");
+            assert!(validate_version(bad, true).is_err(), "{bad:?}");
         }
     }
 
