@@ -28,6 +28,7 @@ fn shape_ty(s: &Shape, types: &[LocalType], depth: usize) -> Ty {
         Shape::Null
         | Shape::Undefined
         | Shape::Any
+        | Shape::BigInt
         | Shape::Bytes
         | Shape::Path
         | Shape::Tuple(_) => Ty::Dyn,

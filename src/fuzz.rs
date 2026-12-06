@@ -851,7 +851,7 @@ fn conforms(v: &Value, shape: &Shape, types: &[LocalType], depth: usize) -> bool
     let undefined = marker(v) == Some("undefined");
     let next = depth + 1;
     match shape {
-        Shape::Any | Shape::Bytes | Shape::Path => true,
+        Shape::Any | Shape::BigInt | Shape::Bytes | Shape::Path => true,
         Shape::Union(items) => {
             items.is_empty() || items.iter().any(|i| conforms(v, i, types, next))
         }

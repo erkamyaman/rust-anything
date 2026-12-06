@@ -2711,10 +2711,11 @@ fn args_for(
         // Structured parameters: values that fit the TS type, and now and then a value
         // that does not, so error paths get recorded too.
         let structured = |rng: &mut Rng| {
-            if rng.below(100) < 15 {
+            let s = shape::parse(&p.ts_type);
+            if s != Shape::BigInt && rng.below(100) < 15 {
                 value(&RType::Json, rng)
             } else {
-                shaped(&shape::parse(&p.ts_type), types, rng, 0)
+                shaped(&s, types, rng, 0)
             }
         };
         if p.rest {
@@ -2833,6 +2834,23 @@ fn shaped(s: &Shape, types: &[LocalType], rng: &mut Rng, depth: usize) -> Value 
     match s {
         Shape::Str => value(&RType::Str, rng),
         Shape::Num => value(&RType::F64, rng),
+        Shape::BigInt => {
+            let values = [
+                "0",
+                "1",
+                "-1",
+                "9007199254740991",
+                "9007199254740992",
+                "9007199254740993",
+                "-9007199254740993",
+                "18446744073709551615",
+                "18446744073709551616",
+                "18446744073709551617",
+                "-18446744073709551617",
+                "1267650600228229401496703205376",
+            ];
+            json!({ "$bigint": values[rng.below(values.len())] })
+        }
         Shape::Int => value(&RType::Int, rng),
         Shape::Bool => value(&RType::Bool, rng),
         Shape::Bytes => value(&RType::Bytes, rng),
@@ -4808,6 +4826,28 @@ assert(round(new Uint8Array([1])) instanceof Uint8Array, 'bytes stay bytes')
             .filter(|e| e["range"]["start"].is_number() || e["range"]["start"].is_object())
             .count();
         assert!(fitting > 20, "{fitting}");
+    }
+
+    #[test]
+    fn generates_bigint_values_without_losing_precision() {
+        let cases = generate(&f(&[("n", "bigint")]), 100, &[]);
+        assert!(!cases.is_empty());
+        let values: Vec<i128> = cases
+            .iter()
+            .map(|args| {
+                args[0]["$bigint"]
+                    .as_str()
+                    .unwrap_or_else(|| panic!("not a BigInt argument: {args}"))
+                    .parse()
+                    .unwrap()
+            })
+            .collect();
+        assert!(values.contains(&0));
+        assert!(values.iter().any(|&n| n < 0));
+        assert!(values.contains(&9_007_199_254_740_993));
+        assert!(values.contains(&18_446_744_073_709_551_617));
+        assert!(values.contains(&-18_446_744_073_709_551_617));
+        assert_eq!(cases, generate(&f(&[("n", "bigint")]), 100, &[]));
     }
 
     #[test]

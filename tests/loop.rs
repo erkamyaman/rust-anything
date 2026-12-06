@@ -429,6 +429,53 @@ fn record_rejects_a_device_on_host_before_saving_settings() {
     assert_eq!(before, after, "record changed the manifest");
 }
 
+#[test]
+fn record_generates_bigint_arguments_that_do_not_throw() {
+    if !common::have("node") {
+        return;
+    }
+    let root = common::Scratch::new(std::env::temp_dir().join(format!(
+        "rust-anything-record-bigint-{}",
+        std::process::id()
+    )));
+    std::fs::write(
+        root.join("big.ts"),
+        "export function double(x: bigint): bigint { return x * 2n }\n",
+    )
+    .unwrap();
+    let bin = env!("CARGO_BIN_EXE_rust-anything");
+    let bridged = Command::new(bin)
+        .arg("bridge")
+        .arg(&*root)
+        .arg("big.ts")
+        .output()
+        .unwrap();
+    assert!(bridged.status.success(), "{bridged:?}");
+    let dir = root.join("rust/big-rs");
+    let recorded = Command::new(bin)
+        .arg("record")
+        .arg(&dir)
+        .args(["--count", "100"])
+        .output()
+        .unwrap();
+    assert!(recorded.status.success(), "{recorded:?}");
+    let text = std::fs::read_to_string(dir.join("cases.jsonl")).unwrap();
+    let cases: Vec<serde_json::Value> = text
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert!(!cases.is_empty());
+    for case in cases {
+        assert!(case.get("error").is_none(), "{case}");
+        let n: i128 = case["args"][0]["$bigint"]
+            .as_str()
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert_eq!(case["ok"]["$bigint"], (n * 2).to_string(), "{case}");
+    }
+}
+
 /// #1050: after its summary, `record` points functions that decode a parameter at real inputs.
 #[test]
 fn record_points_a_decoded_parameter_at_inputs() {
