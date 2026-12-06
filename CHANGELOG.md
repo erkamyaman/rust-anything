@@ -5,7 +5,7 @@
 - `obligations` on a Python repository is 11 to 20% faster, with the same ledger: each file is
   parsed once and the facts, the surface and the imports read from that tree, instead of four
   times, and the tree walks no longer allocate a list per node. django 6.1.4 and sympy 1.14.0 give
-  byte-identical `obligations --json` and `--evidence` output (#PR by @kolinabir).
+  byte-identical `obligations --json` and `--evidence` output (#1878 by @kolinabir).
 
 ## 5.2.0 (2026-12-06)
 
