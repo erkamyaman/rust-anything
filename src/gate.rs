@@ -1378,6 +1378,15 @@ fn known_diffs_added(crate_dir: &Path) -> usize {
     known_diff_entries(crate_dir).saturating_sub(before)
 }
 
+/// "a known difference" for one, "known differences" for any other count.
+fn known_differences(n: usize) -> &'static str {
+    if n == 1 {
+        "a known difference"
+    } else {
+        "known differences"
+    }
+}
+
 /// What gate says about the cases a recording accepts through `known-diffs.jsonl`. The numbers
 /// are cases the port answers differently from the original; each is a judgement a person made.
 fn behavior_detail(passed: usize, total: usize, accepted: usize) -> String {
@@ -1385,9 +1394,9 @@ fn behavior_detail(passed: usize, total: usize, accepted: usize) -> String {
         format!("{passed}/{total} recorded cases match")
     } else {
         format!(
-            "{}/{total} recorded cases match exactly, {accepted} more accepted as known \
-             differences ({})",
+            "{}/{total} recorded cases match exactly, {accepted} more accepted as {} ({})",
             passed - accepted.min(passed),
+            known_differences(accepted),
             crate::recording::KNOWN_DIFFS
         )
     }
@@ -1466,7 +1475,8 @@ fn accepted_diffs_check(
         passed: problems.is_empty(),
         detail: if problems.is_empty() {
             format!(
-                "{accepted} of {total} cases accepted as known differences, {entries} {} in {}{said_note}",
+                "{accepted} of {total} cases accepted as {}, {entries} {} in {}{said_note}",
+                known_differences(accepted),
                 if entries == 1 { "entry" } else { "entries" },
                 crate::recording::KNOWN_DIFFS
             )
@@ -2086,7 +2096,12 @@ fn run(crate_dir: &Path, node_args: &[String], opts: &GateOptions) -> Result<Gat
                     );
                     if let Some(n) = opts.accept_known_diffs.filter(|_| c.passed) {
                         notes.push(format!(
-                            "{n} known differences accepted with --accept-known-diffs"
+                            "{n} {} accepted with --accept-known-diffs",
+                            if n == 1 {
+                                "known difference"
+                            } else {
+                                "known differences"
+                            }
                         ));
                     }
                     checks.push(c);
@@ -3323,6 +3338,11 @@ mod tests {
         assert_eq!(
             behavior_detail(10, 10, 3),
             "7/10 recorded cases match exactly, 3 more accepted as known differences \
+             (known-diffs.jsonl)"
+        );
+        assert_eq!(
+            behavior_detail(10, 10, 1),
+            "9/10 recorded cases match exactly, 1 more accepted as a known difference \
              (known-diffs.jsonl)"
         );
     }
@@ -4738,6 +4758,15 @@ mod guard_tests {
             c.passed && c.detail.contains("named by --accept-known-diffs"),
             "{c:?}"
         );
+        // One accepted case reads in the singular.
+        write(1);
+        let c = accepted_diffs_check(&dir, 1, 100, &opts(Some(1))).unwrap();
+        assert_eq!(
+            c.detail,
+            "1 of 100 cases accepted as a known difference, 1 entry in known-diffs.jsonl; \
+             1 named by --accept-known-diffs"
+        );
+        write(2);
         // After a passing gate they are the baseline; one more is new again.
         save_baseline(&dir, Some(2), None).unwrap();
         assert!(

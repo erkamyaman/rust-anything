@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `gate` says "1 known difference" for a single accepted case on the `behavior` row, the
+  `accepted diffs` row and the `--accept-known-diffs` note, as the `comparison loosened` line does.
+  Before, those three lines said "1 more accepted as known differences", "1 of 215 cases accepted
+  as known differences" and "1 known differences accepted" (#1710, #1812 by @luciertanner).
 - `bridge` on Ruby gives `bool` to a parameter or return typed the YARD way as `[true, false]` or
   `[TrueClass, FalseClass]`, as it does for `[Boolean]`, and `record` calls it with `true` and
   `false` only. Before, the parts mapped to `boolean | boolean`, the port took a
