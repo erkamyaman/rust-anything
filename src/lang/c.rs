@@ -1770,8 +1770,9 @@ mod tests {
         for (path, text) in walked.iter().zip(texts) {
             std::fs::write(path, text).unwrap();
         }
-        // Definition, then opaque: gone.
-        std::fs::remove_file(&walked[2]).unwrap();
+        // Definition, then opaque: gone. Empty the last file instead of removing it, so its
+        // directory entry (and so the walk order) stays put when it is rewritten below.
+        std::fs::write(&walked[2], "").unwrap();
         let (_, structs) = project_types(&root);
         assert!(!structs.contains_key("struct S"), "{structs:?}");
         // Definition, opaque, then a redefinition: the last one stands.
