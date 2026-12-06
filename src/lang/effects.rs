@@ -333,6 +333,14 @@ fn environment(lang: Lang) -> &'static [&'static str] {
             "NSUserName(",
             "NSFullUserName(",
             "getenv(",
+            // The machine's time zone, locale and calendar, as Java's `TimeZone.getDefault(`
+            // and `Locale.getDefault(` (#1746).
+            "TimeZone.current",
+            "TimeZone.autoupdatingCurrent",
+            "Locale.current",
+            "Locale.autoupdatingCurrent",
+            "Calendar.current",
+            "Calendar.autoupdatingCurrent",
         ],
         Lang::C => &[
             "getenv(",
@@ -2354,6 +2362,18 @@ mod tests {
             (
                 Lang::Swift,
                 "public func f(_ x: String) -> String {\n    return NSFullUserName() + x\n}",
+            ),
+            (
+                Lang::Swift,
+                "public func f(_ x: Int) -> Int {\n    return (TimeZone.current.secondsFromGMT() + x) / 3600\n}",
+            ),
+            (
+                Lang::Swift,
+                "public func f(_ x: Int) -> String {\n    return Locale.current.identifier + String(x)\n}",
+            ),
+            (
+                Lang::Swift,
+                "public func f(_ x: Int) -> Int {\n    return Calendar.autoupdatingCurrent.firstWeekday + x\n}",
             ),
             (Lang::Powershell, "function F { param($X) $env:HOME + $X }"),
             (
