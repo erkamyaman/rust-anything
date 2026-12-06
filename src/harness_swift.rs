@@ -138,6 +138,19 @@ impl Drop for Driver {
     }
 }
 
+/// The Swift wrapper of the crate, or an error that names the file and the crate to refresh.
+fn swift_wrapper(crate_dir: &Path, m: &Manifest) -> Result<PathBuf> {
+    let rel = crate::codegen_swift::wrapper_path(m);
+    let path = crate_dir.join(&rel);
+    if !path.exists() {
+        bail!(
+            "the Swift wrapper {rel} is missing (run `rust-anything refresh {}`)",
+            crate::app::cli_path(crate_dir)
+        );
+    }
+    Ok(path.canonicalize()?)
+}
+
 /// Compiles the driver, with the originals or with the wrapper over the Rust library.
 fn prepare(crate_dir: &Path, m: &Manifest, rust: bool) -> Result<Driver> {
     let dir = crate::app::temp_dir(if rust { "swift-rust" } else { "swift-original" })?;
@@ -158,10 +171,7 @@ fn compile(crate_dir: &Path, m: &Manifest, rust: bool, driver: &Driver) -> Resul
     let mut cmd = Command::new(swiftc());
     cmd.args(["-O", "-module-name", crate::codegen_swift::DRIVER_MODULE]);
     if rust {
-        let wrapper = crate_dir
-            .join(crate::codegen_swift::wrapper_path(m))
-            .canonicalize()
-            .context("the Swift wrapper is missing (run `rust-anything refresh`)")?;
+        let wrapper = swift_wrapper(crate_dir, m)?;
         let swift = swift_dir(crate_dir).canonicalize()?;
         cmd.arg(wrapper)
             .arg("-I")
