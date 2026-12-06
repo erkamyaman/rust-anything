@@ -56,6 +56,18 @@ pub fn guard(
     force: bool,
     whole: bool,
 ) -> Result<Vec<String>> {
+    guard_as(crate_dir, manifest, force, whole, "--force")
+}
+
+/// `guard`, naming the way past a failing check as the caller spells it: `--force` on the command
+/// line, `force` for the MCP tool.
+pub fn guard_as(
+    crate_dir: &Path,
+    manifest: &Manifest,
+    force: bool,
+    whole: bool,
+    force_name: &str,
+) -> Result<Vec<String>> {
     let pre = crate::gate::enable_preflight(crate_dir, manifest, whole);
     let mut notes = pre.notes;
     if !pre.problems.is_empty() {
@@ -63,7 +75,7 @@ pub fn guard(
             bail!(
                 "not switching {} on: `gate` fails these checks, and a unit that does not pass \
                  them says nothing about the original:\n{}\nFix them and run `rust-anything gate {}`; \
-                 `--force` switches it on anyway and records that it did",
+                 `{force_name}` switches it on anyway and records that it did",
                 manifest.crate_name,
                 pre.problems.join("\n"),
                 crate::app::cli_path(crate_dir)
