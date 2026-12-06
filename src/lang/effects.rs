@@ -943,12 +943,25 @@ fn find_all<'a>(lang: Lang, hay: &'a str, needle: &'a str) -> impl Iterator<Item
         let not_call = bare
             && (ruby_suffix
                 || (rest.starts_with(':') && !rest.starts_with("::"))
-                || (before == Some(':') && !hay[..i].ends_with("::"))
+                // A symbol has no `(` after it; `cond ? 0:rand(6)` is a call.
+                || (before == Some(':') && !hay[..i].ends_with("::") && !rest.starts_with('('))
                 || matches!(before, Some('@' | '$'))
-                || hay[..i].trim_end_matches([' ', '\t']).ends_with("def"));
+                || after_def(&hay[..i]));
         ((!continues || needle.starts_with('$')) && call_ok && !longer && !fixed && !not_call)
             .then_some(i)
     })
+}
+
+/// Whether `before` ends with the keyword `def` and spaces: `def rand`, not `mydef rand(6)`.
+fn after_def(before: &str) -> bool {
+    let code = before.trim_end_matches([' ', '\t']);
+    code.len() < before.len()
+        && code.strip_suffix("def").is_some_and(|head| {
+            !head
+                .chars()
+                .next_back()
+                .is_some_and(|c| is_ident(c) || c == '.')
+        })
 }
 
 /// Ruby calls that are often written without parentheses (`rand 1..6`, `rand < 0.5`), so the
@@ -2530,6 +2543,8 @@ mod tests {
             "def self.pick\n  (rand * 10).floor\nend\n",
             "def self.unit\n  rand\nend\n",
             "def self.roll\n  rand(1..6)\nend\n",
+            "def self.roll(c)\n  c ? 0:rand(6)\nend\n",
+            "def self.roll\n  mydef rand(6)\nend\n",
         ] {
             assert!(reason(Lang::Ruby, &[], code).is_some(), "{code}");
         }
