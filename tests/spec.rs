@@ -349,6 +349,41 @@ fn a_changed_case_that_still_passes_is_not_reported_as_failing() {
 }
 
 #[test]
+fn a_failing_stdout_is_named_by_where_it_differs_not_by_a_matching_line() {
+    let root = temp("failing-at");
+    let app = root.join("greet");
+    spec::new_app(&app, None).unwrap();
+    write(&app.join("src/main.rs"), SIMPLE_HELLO);
+    write(
+        &app.join(spec::CASES).join("hello.toml"),
+        "bin.name = \"greet\"
+args = []
+status.code = 0
+fs.sandbox = true
+",
+    );
+    write(
+        &app.join(spec::CASES).join("hello.stdout"),
+        "Hello, world!
+Bye
+",
+    );
+    spec::approve(&app, &[]).unwrap();
+
+    let check = spec::check(&app, None).unwrap();
+    let text = spec::text(&check);
+    let failing = text.lines().find(|l| l.contains("failing hello")).unwrap();
+    assert!(
+        failing.contains("at stdout (lines missing), line 2"),
+        "{text}"
+    );
+    assert!(!failing.contains("stdout:   Hello, world!"), "{text}");
+    let next = check.next.as_deref().unwrap();
+    assert!(next.contains("at stdout (lines missing), line 2"), "{next}");
+    assert!(!next.contains("stdout:   Hello, world!"), "{next}");
+}
+
+#[test]
 fn spec_check_with_case_reads_the_approved_case_singular() {
     let root = temp("with-case");
     let app = root.join("greet");

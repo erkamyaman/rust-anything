@@ -434,6 +434,16 @@ fn first_line(text: &str) -> &str {
     text.lines().find(|l| !l.trim().is_empty()).unwrap_or("")
 }
 
+/// Why a problem fails: where the output first differs when it says, else the first line of the
+/// detail (a line diff starts with whatever comes first, which can be a line that matches). An
+/// `at` that names only a kind, such as a skipped case, says less than its detail.
+fn reason(p: &crate::app::Problem) -> String {
+    match &p.at {
+        Some(at) if at.line.is_some() || at.path.is_some() || at.context.is_some() => at.describe(),
+        _ => first_line(&p.detail).to_string(),
+    }
+}
+
 fn tail(text: &str, n: usize) -> String {
     let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
     lines[lines.len().saturating_sub(n)..].join("\n")
@@ -576,7 +586,7 @@ pub fn check(dir: &Path, case: Option<&str>) -> Result<CheckOutcome> {
             let why = f
                 .problems
                 .first()
-                .map(|p| format!(" ({}: {})", p.field, first_line(&p.detail)))
+                .map(|p| format!(" ({}: {})", p.field, reason(p)))
                 .unwrap_or_default();
             Some(format!(
                 "make `{}` pass{why}; {}",
@@ -663,7 +673,7 @@ pub fn text(outcome: &CheckOutcome) -> String {
         let why: Vec<String> = f
             .problems
             .iter()
-            .map(|p| format!("{}: {}", p.field, first_line(&p.detail)))
+            .map(|p| format!("{}: {}", p.field, reason(p)))
             .collect();
         out.push_str(&format!("  failing {}: {}\n", f.case, why.join("; ")));
     }
@@ -720,6 +730,31 @@ pub fn approve_text(outcome: &ApproveOutcome) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_problem_is_named_by_its_location_only_when_it_has_one() {
+        let skipped = crate::app::Problem::new(
+            "recording",
+            "the case says `status = \"skipped\"`, so it was not run: remove the case or its `skipped` status
+",
+        )
+        .at(crate::mismatch::At::new("skipped"));
+        assert_eq!(
+            reason(&skipped),
+            "the case says `status = \"skipped\"`, so it was not run: remove the case or its `skipped` status"
+        );
+        let missing = crate::app::Problem::new(
+            "stdout",
+            "  Hello, world!
+- Bye
+",
+        )
+        .at(crate::mismatch::At {
+            line: Some(2),
+            ..crate::mismatch::At::new("lines missing")
+        });
+        assert_eq!(reason(&missing), "at stdout (lines missing), line 2");
+    }
 
     #[test]
     fn a_changed_case_that_passes_counts_as_passing() {
