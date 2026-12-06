@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `obligations waive` and `obligations attest` write the ADR in the singular for one item and in the
+  plural for two or more: "no longer stops on it ... make it block again", "this family", and "the
+  families as they are listed today ... the ledger of any of them". Before, a waive of one
+  obligation said "them" and an attest of one family said "these families", while an attest of two
+  or more said "the family" (#1724, #1820 by @luciertanner).
 - `bridge` on Ruby gives `bool` to a parameter or return typed the YARD way as `[true, false]` or
   `[TrueClass, FalseClass]`, as it does for `[Boolean]`, and `record` calls it with `true` and
   `false` only. Before, the parts mapped to `boolean | boolean`, the port took a
