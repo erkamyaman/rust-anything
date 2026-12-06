@@ -6,7 +6,7 @@
   "2 .pyx files are not read", the same for symlinked, UI, other-language and `testing/` files, and
   "holds 1 file" for a folder skipped by name. Before, it said "1 .pyx file(s) are not read" and
   "1 files are not read". The attestation of a family is tied to this text, so a family attested
-  over one of these sites needs `obligations attest` again (#1654 by @luciertanner).
+  over one of these sites needs `obligations attest` again (#1654, #1816 by @luciertanner).
 - `bridge` on Ruby gives `bool` to a parameter or return typed the YARD way as `[true, false]` or
   `[TrueClass, FalseClass]`, as it does for `[Boolean]`, and `record` calls it with `true` and
   `false` only. Before, the parts mapped to `boolean | boolean`, the port took a
