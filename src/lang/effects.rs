@@ -477,7 +477,11 @@ fn clock_and_random(lang: Lang) -> &'static [&'static str] {
             // boundary: `TimeProvider.Systematic` is another member. `find` trims it from the
             // reason, and `System.TimeProvider.System.` still matches.
             "TimeProvider.System.",
-            "Random",
+            // Each ends where the name ends, so `RandomSeed` and `Randomized` are other
+            // names (#1759): `new Random()`, `Random.Shared`, `RandomNumberGenerator.GetInt32`.
+            "Random(",
+            "Random.",
+            "RandomNumberGenerator.",
             "Guid.NewGuid",
             // Also `Environment.TickCount64`.
             "Environment.TickCount",
@@ -2772,6 +2776,36 @@ function f(): string {
         let cases: &[(Lang, &str, &str, Risk)] = &[
             (
                 Lang::Csharp,
+                "Dice.cs",
+                "namespace A;
+public static class D {
+    public static int Roll() => Random.Shared.Next(1, 7);
+}
+",
+                Risk::ClockAndRandom,
+            ),
+            (
+                Lang::Csharp,
+                "Dice.cs",
+                "namespace A;
+public static class D {
+    public static int Roll() => new System.Random().Next(1, 7);
+}
+",
+                Risk::ClockAndRandom,
+            ),
+            (
+                Lang::Csharp,
+                "Dice.cs",
+                "namespace A;
+public static class D {
+    public static int Roll() => RandomNumberGenerator.GetInt32(1, 7);
+}
+",
+                Risk::ClockAndRandom,
+            ),
+            (
+                Lang::Csharp,
                 "Stamp.cs",
                 "namespace A;\npublic static class S {\n    public static long Full() => System.DateTime.Now.Ticks;\n}\n",
                 Risk::ClockAndRandom,
@@ -3253,6 +3287,12 @@ function f(): string {
                 Lang::Csharp,
                 "X.cs",
                 "class X { static long F() { return TimeProvider.Systematic.GetUtcNow().ToUnixTimeSeconds(); } }",
+                Risk::ClockAndRandom,
+            ),
+            (
+                Lang::Csharp,
+                "X.cs",
+                "class X { const int RandomSeed = 42; static int F() { return RandomSeed * 2; } static bool Randomized() { return false; } }",
                 Risk::ClockAndRandom,
             ),
         ] {
