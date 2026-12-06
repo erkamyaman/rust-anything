@@ -1579,6 +1579,20 @@ fn relative_to(repo: &Path, paths: &[PathBuf]) -> Vec<String> {
         .collect()
 }
 
+/// What a lift with nothing recorded says. One condition, one spelling: a lift with a front door
+/// but no cases, and a lift with neither, both name `app record`.
+const NO_RECORDED_CASES: &str = "no recorded cases: run `app record` first";
+
+/// Whether `app front-door` would build a library for `repo`: the same reading it makes, the
+/// folder's shape and the exports it would wire. A library needs no recording, so a lift must not
+/// send it to `app record`.
+fn reads_as_a_library(repo: &Path) -> bool {
+    crate::analyze::analyze(repo).is_ok_and(|report| {
+        crate::whole_app::whole_app(repo, &report).shape == "library"
+            && !crate::library::public_api(repo, &report).is_empty()
+    })
+}
+
 /// Lifts the app and, when it did, appends the lift to the repository's audit log.
 pub fn lift(opts: &LiftOptions) -> Result<LiftOutcome> {
     let outcome = lift_app_dir(opts)?;
@@ -1610,16 +1624,22 @@ fn lift_app_dir(opts: &LiftOptions) -> Result<LiftOutcome> {
         });
     }
     refuse_leftover(&repo)?;
+    let config = app::Config::load(&repo)?;
+    // With no front door and nothing recorded, the front door is not the step that comes first:
+    // it needs the recording too, and refuses until there is one. Only a library needs neither,
+    // and there `State::load` names the front door, which is what builds it.
+    // `exists()` follows the link, so a state file that is a dangling symlink would read as absent
+    // and send a recorded app to `app record` (review of #1767).
+    let state_present = std::fs::symlink_metadata(front_door::state_file(&repo)).is_ok();
+    if config.is_none() && !state_present && !reads_as_a_library(&repo) {
+        bail!("{NO_RECORDED_CASES}");
+    }
     let mut state = State::load(&repo)?;
     if state.lifted {
         bail!("{} is already lifted", repo.join(APP_DIR).display());
     }
     let library = state.kind == AppKind::Library;
-    let config = app::Config::load(&repo)?;
-    ensure!(
-        library || config.is_some(),
-        "no recorded cases: run `app record` first"
-    );
+    ensure!(library || config.is_some(), "{NO_RECORDED_CASES}");
     let case_bin = config
         .as_ref()
         .map_or_else(|| state.name.clone(), |c| c.name.clone());
@@ -2063,6 +2083,47 @@ fn lift_app_dir(opts: &LiftOptions) -> Result<LiftOutcome> {
 
 #[cfg(test)]
 mod tests {
+    /// A lift with nothing to lift must name the step that comes first: `app front-door` needs
+    /// the recording, so it is not that step for an app; for a library, which needs no recording,
+    /// it is.
+    #[test]
+    fn a_lift_with_nothing_to_lift_names_the_step_that_comes_first() {
+        let repo = crate::app::temp_dir("lift-nothing-to-lift").unwrap();
+        let said = |repo: &Path| {
+            lift(&LiftOptions { repo })
+                .err()
+                .map(|e| format!("{e:#}"))
+                .unwrap_or_else(|| "the lift went ahead".to_string())
+        };
+        // Nothing recorded and no front door: `app front-door` refuses until something is
+        // recorded, so a lift that named it would send people to a dead end.
+        assert_eq!(said(&repo), NO_RECORDED_CASES);
+        // A library needs no recording, so a folder that reads as one keeps the front door as the
+        // step, which is what `State::load` says.
+        let library_dir = repo.join("mylib");
+        std::fs::create_dir_all(&library_dir).unwrap();
+        std::fs::write(
+            library_dir.join("__init__.py"),
+            "def hello(name):\n    return \"hi \" + name\n",
+        )
+        .unwrap();
+        let library = said(&repo);
+        assert!(library.contains("app front-door"), "{library}");
+        assert_ne!(library, NO_RECORDED_CASES);
+        // With a recording in place the front door is genuinely next, and the lift still says so.
+        let cases = crate::app::cases_dir(&repo);
+        std::fs::create_dir_all(&cases).unwrap();
+        std::fs::write(
+            cases.join(crate::app::CONFIG_FILE),
+            serde_json::to_vec(&crate::app::Config::new("tool")).unwrap(),
+        )
+        .unwrap();
+        let recorded = said(&repo);
+        assert!(recorded.contains("app front-door"), "{recorded}");
+        assert_ne!(recorded, NO_RECORDED_CASES);
+        std::fs::remove_dir_all(&repo).unwrap();
+    }
+
     #[test]
     fn re_recording_a_lifted_app_refreshes_its_trycmd_skips() {
         let repo = crate::app::temp_dir("lift-refresh-skips").unwrap();

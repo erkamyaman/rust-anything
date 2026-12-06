@@ -114,9 +114,15 @@ pub struct WiredUnit {
     pub kept: Vec<String>,
 }
 
+/// `rust/app/rust-anything.json`, where `app front-door` keeps the front door's state. One
+/// spelling for `load`, `save` and any command that only needs to know whether it is there.
+pub(crate) fn state_file(repo: &Path) -> PathBuf {
+    repo.join(APP_DIR).join(STATE_FILE)
+}
+
 impl State {
     pub fn load(repo: &Path) -> Result<State> {
-        let path = repo.join(APP_DIR).join(STATE_FILE);
+        let path = state_file(repo);
         let text = std::fs::read_to_string(&path).with_context(|| {
             format!(
                 "reading {}: run `rust-anything app front-door` first",
@@ -127,7 +133,7 @@ impl State {
     }
 
     fn save(&self, repo: &Path) -> Result<()> {
-        let path = repo.join(APP_DIR).join(STATE_FILE);
+        let path = state_file(repo);
         let tmp = path.with_file_name(format!("{STATE_FILE}.{}.tmp", std::process::id()));
         std::fs::write(&tmp, serde_json::to_string_pretty(self)? + "\n")
             .and_then(|()| std::fs::rename(&tmp, &path))
