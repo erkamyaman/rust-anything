@@ -4,7 +4,7 @@
 
 - `shadow` on a Java or Kotlin crate tells you to compile the shadow classes with the originals and
   `<crate>/java/rustanything`, the folder `bridge` wrote. Before, it said `java/rust-anything`,
-  which does not exist (#1715 by @luciertanner).
+  which does not exist (#1715, #1819 by @luciertanner).
 - `bridge` on Ruby gives `bool` to a parameter or return typed the YARD way as `[true, false]` or
   `[TrueClass, FalseClass]`, as it does for `[Boolean]`, and `record` calls it with `true` and
   `false` only. Before, the parts mapped to `boolean | boolean`, the port took a
