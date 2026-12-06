@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Without cargo on PATH, `spec check`, `app front-door`, `app wire`, `app lift` and `app drift`
+  say "`cargo` not found on PATH" with how to install it, like the other commands, and `spec
+  check`'s next step is to install cargo or run `rust-anything doctor` rather than "fix the
+  build". Before, the build said only "running cargo: No such file or directory (os error 2)".
+  The front door's build also gets the same time limit as other builds (#1585).
 - `bridge` on Ruby gives `bool` to a parameter or return typed the YARD way as `[true, false]` or
   `[TrueClass, FalseClass]`, as it does for `[Boolean]`, and `record` calls it with `true` and
   `false` only. Before, the parts mapped to `boolean | boolean`, the port took a

@@ -25,7 +25,7 @@ pub struct Check {
 }
 
 /// Recovery guidance when an outside tool failed to start (structured `SpawnError`).
-fn spawn_fix(err: &anyhow::Error) -> Option<String> {
+pub(crate) fn spawn_fix(err: &anyhow::Error) -> Option<String> {
     let spawn = err.downcast_ref::<crate::process::SpawnError>()?;
     Some(if spawn.missing {
         match crate::doctor::missing_command(&spawn.program) {
