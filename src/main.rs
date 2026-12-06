@@ -1251,7 +1251,9 @@ fn error_code(e: &anyhow::Error) -> &'static str {
     let text = format!("{e:#}");
     if text.contains("recorded cases match") && text.contains("switch it on once they all do") {
         "cases_mismatch"
-    } else if text.contains("run `rust-anything bridge` first") {
+    } else if text.contains("run `rust-anything bridge` first")
+        || text.contains(bridge::PASS_THE_CRATE)
+    {
         "not_bridged"
     } else if text.contains("run `rust-anything record` first") {
         "not_recorded"
@@ -3497,6 +3499,14 @@ mod tests {
         assert_eq!(
             error_code(&anyhow::anyhow!(
                 "no folder rust/x (run `rust-anything bridge` first)"
+            )),
+            "not_bridged"
+        );
+        // Issue #1590: the repository root names its crates instead of the bridge advice.
+        assert_eq!(
+            error_code(&anyhow::anyhow!(
+                "no rust-anything.json in /r; the crate here is rust/x-rs: {} `rust-anything gate rust/x-rs`",
+                rust_anything::bridge::PASS_THE_CRATE
             )),
             "not_bridged"
         );
