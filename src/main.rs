@@ -2248,7 +2248,8 @@ fn run() -> Result<ExitCode> {
             );
             if outcome.path.extension().is_some_and(|e| e == "java") {
                 say!(
-                    "Call the <Class>Shadow classes in place of the originals; compile them with the originals and java/rust-anything. -Drust-anything.mode=old|shadow|new switches at runtime."
+                    "Call the <Class>Shadow classes in place of the originals; compile them with the originals and {}. -Drust-anything.mode=old|shadow|new switches at runtime.",
+                    rust_anything::app::cli_path(crate_dir.join("java").join("rustanything"))
                 );
             } else if outcome.path.extension().is_some_and(|e| e == "rb") {
                 say!(
