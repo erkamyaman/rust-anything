@@ -354,7 +354,13 @@ pub struct CheckOutcome {
 pub fn open_questions(dir: &Path) -> Vec<String> {
     let text = std::fs::read_to_string(dir.join(SPEC)).unwrap_or_default();
     text.lines()
-        .filter_map(|l| l.trim_start().strip_prefix("- [ ]"))
+        .filter_map(|l| {
+            // Markdown writes an unchecked task item with `-`, `*` or `+` (#1764).
+            let l = l.trim_start();
+            ["- [ ]", "* [ ]", "+ [ ]"]
+                .iter()
+                .find_map(|marker| l.strip_prefix(marker))
+        })
         .map(|q| q.trim().to_string())
         .filter(|q| !q.is_empty())
         .collect()

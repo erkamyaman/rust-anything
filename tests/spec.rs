@@ -101,11 +101,29 @@ fn a_new_app_is_done_only_when_every_approved_case_passes_unchanged() {
         asked.open_questions,
         ["Should a name with spaces be quoted?"]
     );
-    write(
-        &spec_md,
-        &format!("{text}\n- [x] Should a name with spaces be quoted? No.\n"),
-    );
-    assert!(spec::check(&app, None).unwrap().done);
+    // Markdown's other task-item markers are the same open question (#1764).
+    for marker in ["*", "+"] {
+        write(
+            &spec_md,
+            &format!("{text}\n{marker} [ ] Should a name with spaces be quoted?\n"),
+        );
+        let asked = spec::check(&app, None).unwrap();
+        assert!(!asked.done, "`{marker} [ ]` is an open question");
+        assert_eq!(
+            asked.open_questions,
+            ["Should a name with spaces be quoted?"]
+        );
+    }
+    for marker in ["-", "*", "+"] {
+        write(
+            &spec_md,
+            &format!("{text}\n{marker} [x] Should a name with spaces be quoted? No.\n"),
+        );
+        assert!(
+            spec::check(&app, None).unwrap().done,
+            "`{marker} [x]` is answered"
+        );
+    }
 
     std::fs::remove_file(app.join(spec::CASES).join("no-name.toml")).unwrap();
     std::fs::remove_file(app.join(spec::CASES).join("no-name.stderr")).unwrap();
