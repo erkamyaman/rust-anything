@@ -1774,6 +1774,14 @@ fn ignores_key_order(opts: &DiffOptions) -> bool {
     opts.ignore_key_order || Manifest::load(opts.crate_dir).is_ok_and(|m| m.ignore_key_order)
 }
 
+fn key_order_note_source(opts: &DiffOptions) -> &'static str {
+    if opts.ignore_key_order {
+        "this run's `--ignore-key-order`"
+    } else {
+        "saved by `record --ignore-key-order`"
+    }
+}
+
 /// What a driver compares of a thrown error: `messages` when `record --messages` saved it, else
 /// `classes`.
 pub(crate) fn error_text(crate_dir: &Path) -> &'static str {
@@ -1996,9 +2004,10 @@ pub(crate) fn settle(opts: &DiffOptions, exact: DiffOutcome) -> Result<DiffOutco
         }
     }
     if ignores_key_order(opts) {
-        outcome.notes.push(
-            "object key order is ignored (`--ignore-key-order`, saved by `record`)".to_string(),
-        );
+        outcome.notes.push(format!(
+            "object key order is ignored ({})",
+            key_order_note_source(opts)
+        ));
     }
     if outcome.untyped_errors > 0 {
         outcome.notes.push(format!(
@@ -4835,6 +4844,10 @@ name = \"x\"
             node_args: &[],
             float_tolerance: None,
         };
+        let assert_notes = |flag: bool, expected: &[&str]| {
+            let outcome = settle(&opts(flag), DiffOutcome::default()).unwrap();
+            assert_eq!(outcome.notes, expected);
+        };
         // No crate at all: the flag alone decides, and nothing panics.
         assert!(!ignores_key_order(&opts(false)));
         assert!(ignores_key_order(&opts(true)));
@@ -4850,10 +4863,23 @@ name = \"x\"
         .unwrap();
         manifest.save(&dir).unwrap();
         assert!(!ignores_key_order(&opts(false)));
+        assert_notes(false, &[]);
+        assert_notes(
+            true,
+            &["object key order is ignored (this run's `--ignore-key-order`)"],
+        );
         let mut saved = Manifest::load(&dir).unwrap();
         saved.ignore_key_order = true;
         saved.save(&dir).unwrap();
         assert!(ignores_key_order(&opts(false)));
+        assert_notes(
+            false,
+            &["object key order is ignored (saved by `record --ignore-key-order`)"],
+        );
+        assert_notes(
+            true,
+            &["object key order is ignored (this run's `--ignore-key-order`)"],
+        );
         saved.ignore_key_order = false;
         saved.save(&dir).unwrap();
         assert!(!ignores_key_order(&opts(false)));
