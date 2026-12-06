@@ -483,7 +483,9 @@ fn clock_and_random(lang: Lang) -> &'static [&'static str] {
             "Random(",
             "Random.",
             "Random ",
+            "Random?",
             "RandomNumberGenerator.",
+            "RandomNumberGenerator ",
             "Guid.NewGuid",
             // Also `Environment.TickCount64`.
             "Environment.TickCount",
@@ -2798,6 +2800,18 @@ function f(): string {
                 Lang::Csharp,
                 "Dice.cs",
                 "namespace A;\npublic static class D {\n    public static int Roll() { Random rng = new(); return rng.Next(1, 7); }\n}\n",
+                Risk::ClockAndRandom,
+            ),
+            (
+                Lang::Csharp,
+                "Dice.cs",
+                "namespace A;\npublic static class D {\n    public static int Roll() { Random? rng = new(); return rng!.Next(1, 7); }\n}\n",
+                Risk::ClockAndRandom,
+            ),
+            (
+                Lang::Csharp,
+                "Dice.cs",
+                "namespace A;\npublic static class D {\n    public static int Roll() { using RandomNumberGenerator rng = Make(); return rng.GetHashCode(); }\n}\n",
                 Risk::ClockAndRandom,
             ),
             (
