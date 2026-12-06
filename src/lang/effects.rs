@@ -428,7 +428,9 @@ fn clock_and_random(lang: Lang) -> &'static [&'static str] {
             // `Time.now` does not match inside `DateTime.now`, as a match starts at a name.
             "DateTime.now",
             "Process.clock_gettime",
-            "rand(",
+            // A whole name, with or without parentheses: `rand(6)`, `rand 1..6`, `rand < 0.5`
+            // (#1748). See `RUBY_BARE_CALLS`.
+            "rand",
             "Random.",
             "SecureRandom",
             ".shuffle",
@@ -898,6 +900,7 @@ fn find_all<'a>(lang: Lang, hay: &'a str, needle: &'a str) -> impl Iterator<Item
     let ruby_member =
         lang == Lang::Ruby && !needle.starts_with('.') && needle.contains('.') && ends_ident;
     let now = NOW_WITHOUT_ARGUMENTS.contains(&needle);
+    let bare = lang == Lang::Ruby && RUBY_BARE_CALLS.contains(&needle);
     let (search, call_open) = match needle.strip_suffix('(') {
         Some(stem) if !stem.is_empty() => (stem, true),
         _ => (needle, false),
@@ -935,9 +938,22 @@ fn find_all<'a>(lang: Lang, hay: &'a str, needle: &'a str) -> impl Iterator<Item
         let longer = ((method || now || whole) && rest.starts_with(is_ident))
             || (ruby_member && ruby_suffix);
         let fixed = now && passes_arguments(rest);
-        ((!continues || needle.starts_with('$')) && call_ok && !longer && !fixed).then_some(i)
+        // A Ruby call written without parentheses is the name alone: not `rand_seed`, `rand?`,
+        // a `rand:` keyword, a `:rand` symbol, `@rand`, `$rand` or `def rand`.
+        let not_call = bare
+            && (ruby_suffix
+                || (rest.starts_with(':') && !rest.starts_with("::"))
+                || (before == Some(':') && !hay[..i].ends_with("::"))
+                || matches!(before, Some('@' | '$'))
+                || hay[..i].trim_end_matches([' ', '\t']).ends_with("def"));
+        ((!continues || needle.starts_with('$')) && call_ok && !longer && !fixed && !not_call)
+            .then_some(i)
     })
 }
+
+/// Ruby calls that are often written without parentheses (`rand 1..6`, `rand < 0.5`), so the
+/// needle is the bare name and `find_all` checks that the name ends there.
+const RUBY_BARE_CALLS: &[&str] = &["rand"];
 
 /// Whether `before` ends with a member operator: `->` (PHP and C), or `::` after a class name
 /// (`Calendar::time(` in PHP), with or without spaces after it (`$request-> date(`). A leading
@@ -2507,6 +2523,16 @@ mod tests {
             "Kernel::puts prints"
         );
         assert!(reason(Lang::Ruby, &[], "def self.roll\n  Kernel.rand(6)\nend\n").is_some());
+        // `rand` without parentheses is the same call (#1748).
+        for code in [
+            "def self.roll\n  rand 1..6\nend\n",
+            "def self.coin\n  rand < 0.5\nend\n",
+            "def self.pick\n  (rand * 10).floor\nend\n",
+            "def self.unit\n  rand\nend\n",
+            "def self.roll\n  rand(1..6)\nend\n",
+        ] {
+            assert!(reason(Lang::Ruby, &[], code).is_some(), "{code}");
+        }
         assert!(
             observed(Lang::Ruby, &[], "def self.say\n  Kernel.puts(1)\nend\n").prints,
             "Kernel.puts prints"
@@ -2525,6 +2551,13 @@ mod tests {
             "def self.roll(x)\n  x.rand(6)\nend\n",
             "def self.roll\n  Foo.rand(6)\nend\n",
             "def self.roll\n  MyKernel.rand(6)\nend\n",
+            "def self.roll\n  Foo.rand 6\nend\n",
+            "def self.roll(x)\n  x.rand\nend\n",
+            "def self.tag(brand)\n  brand\nend\n",
+            "def self.seed(rand_seed)\n  rand_seed + 1\nend\n",
+            "def self.opts(n)\n  { rand: n }\nend\n",
+            "def self.call(n)\n  go(rand: n)\nend\n",
+            "def self.name\n  :rand\nend\n",
         ] {
             assert_eq!(reason(Lang::Ruby, &[], code), None, "{code}");
         }
