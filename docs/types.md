@@ -92,7 +92,8 @@ A parameter with no hint takes the type of its default, else `f64` if the body u
 else `serde_json::Value`. These count: `-`, `/`, `//` and `**` with it; a comparison with a number
 literal (`x < 1`); `min`, `max`, `abs`, `round`, `divmod` and `math.*` calls; `*` next to a float
 literal (`x * 0.5`); `+` next to a number literal; `%` after one. `x * 2` does not, since `"ab" * 2`
-repeats a string. `*args`, `**kwargs`, generators and decorators other than `@cache` and
+repeats a string. Only a plain parameter name as an operand or call argument counts: `(x) - 1`, `-x` and
+`abs(f(x))` do not. `*args`, `**kwargs`, generators and decorators other than `@cache` and
 `@lru_cache` are refused.
 
 ## Go

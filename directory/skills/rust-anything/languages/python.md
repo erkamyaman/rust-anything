@@ -5,7 +5,8 @@ unhinted parameter takes its default's type, else `f64` when the body uses it as
 `serde_json::Value`. These count: `-`, `/`, `//` and `**` with it; a comparison with a number literal
 (`x < 1`); `min`, `max`, `abs`, `round`, `divmod` and `math.*` calls; `*` next to a float literal
 (`x * 0.5`); `+` next to a number literal; `%` after one. `x * 2` does not, since `"ab" * 2` repeats
-a string. `*args`, `**kwargs` and generators keep a function in Python.
+a string. Only a plain parameter name as an operand or call argument counts: `(x) - 1`, `-x` and
+`abs(f(x))` do not. `*args`, `**kwargs` and generators keep a function in Python.
 
 ## Constructs
 
