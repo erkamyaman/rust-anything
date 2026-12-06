@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The website's Gate page lists the `batch` check (a custom `<Fn>Index` must match the recorded
+  cases through `run` and `rank`) and the `lifted` check (after `app lift`, gate skips `build`,
+  `api` and `behavior`). The Batches page says gate runs the index against the recording (#1588).
 - `bridge` on Ruby gives `bool` to a parameter or return typed the YARD way as `[true, false]` or
   `[TrueClass, FalseClass]`, as it does for `[Boolean]`, and `record` calls it with `true` and
   `false` only. Before, the parts mapped to `boolean | boolean`, the port took a
