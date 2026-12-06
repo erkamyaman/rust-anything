@@ -908,6 +908,13 @@ const WHOLE_MEMBERS: &[&str] = &[
     "SuspendingClock.now",
     "SuspendingClock().now",
     "Date.timeIntervalSinceReferenceDate",
+    // Swift's `Calendar.current` is not an extension's `Calendar.currentCentury` (#1746).
+    "TimeZone.current",
+    "TimeZone.autoupdatingCurrent",
+    "Locale.current",
+    "Locale.autoupdatingCurrent",
+    "Calendar.current",
+    "Calendar.autoupdatingCurrent",
 ];
 
 /// Whether `rest`, the text right after such a call, passes it an argument: `(2000, 1, 1)`, or
@@ -2458,6 +2465,14 @@ mod tests {
 
     #[test]
     fn environment_clock_and_state_are_found() {
+        // A longer member is another property, not the machine's calendar or locale (#1746).
+        for code in [
+            "public func f(_ x: Int) -> Int {\n    return Calendar.currentCentury + x\n}",
+            "public func f(_ x: Int) -> String {\n    return Locale.currentTag + String(x)\n}",
+        ] {
+            assert_eq!(reason(Lang::Swift, &[], code), None, "{code}");
+        }
+
         let env: &[(Lang, &str)] = &[
             (
                 Lang::Python,
