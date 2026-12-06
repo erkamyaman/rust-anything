@@ -194,15 +194,9 @@ impl World {
         Self::assemble(root, decisions, ledger, sources)
     }
 
-    /// What `listed` read. Under the lock of `waive` and `attest` the decisions are read again,
-    /// since the ones read before it may be stale.
-    pub(super) fn from_listed(listed: Listed, reread: bool) -> Result<Self> {
-        let decisions = if reread {
-            decisions::read(&listed.root)?
-        } else {
-            listed.decisions
-        };
-        Self::assemble(listed.root, decisions, listed.ledger, listed.sources)
+    /// What `listed` read.
+    pub(super) fn from_listed(listed: Listed) -> Result<Self> {
+        Self::assemble(listed.root, listed.decisions, listed.ledger, listed.sources)
     }
 
     fn assemble(
@@ -497,7 +491,9 @@ pub(super) fn listed(repo: &Path, verb: &str) -> Result<Listed> {
     if let Some(refusal) = ledger.nothing_to(verb, repo)
         && !decided_here
     {
-        anyhow::bail!("{refusal}, and no recorded case");
+        anyhow::bail!(
+            "{refusal}, and nothing recorded: no case, no stored fallback and no bindings file"
+        );
     }
     Ok(Listed {
         root,
@@ -514,7 +510,7 @@ pub(crate) fn standing_and_bound(repo: &Path) -> Result<(Standing, Vec<String>)>
 /// `obligations --check` and the MCP `obligations_check`: the standing and the obligations bound
 /// by hand, refused in a folder with nothing to decide (see `listed`).
 pub(crate) fn check_and_bound(repo: &Path) -> Result<(Standing, Vec<String>)> {
-    Ok(World::from_listed(listed(repo, "check")?, false)?.standing_and_bound())
+    Ok(World::from_listed(listed(repo, "check")?)?.standing_and_bound())
 }
 
 /// `obligations --check`: the standing, refused in a folder with nothing to decide.

@@ -616,8 +616,9 @@ enum Cmd {
         /// lines or that cannot be opened, and an entry of rust/obligations-fallbacks.jsonl that no
         /// recorded case, no registry entry and no waiver covers. It is an error when rust/obligations-bindings.toml or
         /// rust/obligations-decisions.toml is invalid, and when the folder has no source of a
-        /// supported language, nothing listed and no recorded case. With `--json` it prints the standing
-        /// (schema `rust-anything/standing@1`).
+        /// supported language, nothing listed and nothing recorded (no case, no stored fallback
+        /// and no bindings file). With `--json` it prints the standing (schema
+        /// `rust-anything/standing@1`).
         #[arg(long, conflicts_with_all = ["write", "evidence"])]
         check: bool,
         /// Source language; rust/obligations-source.toml gives it when omitted, or it is detected
@@ -730,8 +731,9 @@ enum ObligationsCmd {
     /// or a pattern with `*`, expanded now into the ids that block today. It refuses (and writes
     /// nothing) an item that is not blocking, that is already waived, or that names a file that
     /// could not be opened, and a reason that is empty or on several lines. A folder with no
-    /// source of a supported language, nothing listed and no recorded case is refused the same
-    /// way.
+    /// source of a supported language, nothing listed and nothing recorded (no case, no stored
+    /// fallback and no bindings file) is refused the same way, though where
+    /// rust/.rust-anything/ is already there that refusal leaves its empty lock file.
     Waive {
         /// Obligation ids (`export:src/a.ts#f`) or patterns with `*` (`export:src/*`).
         #[arg(required = true)]
@@ -747,7 +749,9 @@ enum ObligationsCmd {
     /// entry that holds the state and a fingerprint of the family, so it stops holding when the
     /// ledger of that family changes. It refuses a family that is complete, one already attested
     /// with the current ledger, and an empty reason; and, without writing anything, a folder with
-    /// no source of a supported language, nothing listed and no recorded case.
+    /// no source of a supported language, nothing listed and nothing recorded (no case, no
+    /// stored fallback and no bindings file). Where rust/.rust-anything/ is already there, that
+    /// refusal leaves its empty lock file.
     Attest {
         /// Families: export, command, flag, route, env or error-path.
         #[arg(required = true)]
