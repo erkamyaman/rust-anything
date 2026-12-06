@@ -1431,7 +1431,7 @@ fn run() -> Result<ExitCode> {
             say!(
                 "Created {} ({}) for {}",
                 outcome.crate_dir.display(),
-                outcome.kind.label(),
+                outcome.kind.label_for(outcome.language),
                 outcome.exports.join(", ")
             );
             for file in &outcome.files {
@@ -1486,6 +1486,17 @@ fn run() -> Result<ExitCode> {
             let mut _run_inputs = rust_anything::from_tests::RunInputsGuard::new(&crate_dir);
             let mut captured_inputs = None;
             let inputs = if from_tests {
+                if !test_command.is_empty()
+                    && (module.is_some() || resolve_from.is_some() || !node_args.is_empty())
+                    && let Ok(manifest) = bridge::Manifest::load(&crate_dir)
+                {
+                    harness::check_node_flags(
+                        module.as_deref(),
+                        resolve_from.as_deref(),
+                        &node_args,
+                        &manifest,
+                    )?;
+                }
                 let c = rust_anything::from_tests::capture(&crate_dir, &test_command)?;
                 _run_inputs.track(&c.inputs);
                 let total_calls = c.per_function.values().sum::<usize>();
@@ -1807,11 +1818,8 @@ fn run() -> Result<ExitCode> {
                 }
                 if d.accepted > 0 {
                     say!(
-                        "{}/{} cases match exactly, {} more accepted as known differences ({})",
-                        d.passed - d.accepted.min(d.passed),
-                        d.total,
-                        d.accepted,
-                        rust_anything::recording::KNOWN_DIFFS
+                        "{}",
+                        rust_anything::recording::accepted_line(d.passed, d.total, d.accepted)
                     );
                 } else {
                     say!("{}/{} cases match", d.passed, d.total);
@@ -2250,7 +2258,8 @@ fn run() -> Result<ExitCode> {
             );
             if outcome.path.extension().is_some_and(|e| e == "java") {
                 say!(
-                    "Call the <Class>Shadow classes in place of the originals; compile them with the originals and java/rust-anything. -Drust-anything.mode=old|shadow|new switches at runtime."
+                    "Call the <Class>Shadow classes in place of the originals; compile them with the originals and {}. -Drust-anything.mode=old|shadow|new switches at runtime.",
+                    rust_anything::app::cli_path(crate_dir.join("java").join("rustanything"))
                 );
             } else if outcome.path.extension().is_some_and(|e| e == "rb") {
                 say!(
