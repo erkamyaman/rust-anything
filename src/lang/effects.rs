@@ -447,9 +447,15 @@ fn clock_and_random(lang: Lang) -> &'static [&'static str] {
             "array_rand(",
             "random_bytes(",
             "lcg_value(",
+            "openssl_random_pseudo_bytes(",
+            // `new \Random\Randomizer` matches too, with or without `()`, as a leading `\` is not
+            // part of the name.
+            "Randomizer",
             // A match starts at a name boundary, so `date(` and `time(` miss these. Each reads
             // now when given no timestamp or a relative string.
             "gmdate(",
+            "strftime(",
+            "gmstrftime(",
             "idate(",
             "getdate(",
             "localtime(",
@@ -844,6 +850,8 @@ const WHOLE_MEMBERS: &[&str] = &[
     // `process.pid` is not `process.pidfd` (#1565).
     "process.pid",
     "process.ppid",
+    // `Randomizer` is not `RandomizerFactory`.
+    "Randomizer",
 ];
 
 /// Whether `rest`, the text right after such a call, passes it an argument: `(2000, 1, 1)`, or
@@ -2751,6 +2759,18 @@ function f(): string {
 
     /// The same risk written the way each language spells it: listed, not silent.
     #[test]
+    fn a_randomizer_is_random_without_parentheses_but_a_longer_name_is_not() {
+        for code in [
+            "function f() { return (new \\Random\\Randomizer)->getInt(1, 6); }",
+            "function f() { return (new Randomizer())->getInt(1, 6); }",
+        ] {
+            assert!(reason(Lang::Php, &[], code).is_some(), "{code}");
+        }
+        let code = "function f() { return (new RandomizerFactory())->name(); }";
+        assert_eq!(reason(Lang::Php, &[], code), None, "{code}");
+    }
+
+    #[test]
     fn scans_list_environment_clock_and_hash_order_in_every_spelling() {
         use crate::risks::Risk;
         // A call the syntax scan and the text list both know is counted once (#1401).
@@ -3117,6 +3137,30 @@ function f(): string {
                 Lang::Php,
                 "deck.php",
                 "<?php\nfunction f() { return lcg_value(); }\n",
+                Risk::ClockAndRandom,
+            ),
+            (
+                Lang::Php,
+                "now.php",
+                "<?php\nfunction f() { return strftime('%B'); }\n",
+                Risk::ClockAndRandom,
+            ),
+            (
+                Lang::Php,
+                "now.php",
+                "<?php\nfunction f() { return gmstrftime('%B'); }\n",
+                Risk::ClockAndRandom,
+            ),
+            (
+                Lang::Php,
+                "now.php",
+                "<?php\nfunction f() { return bin2hex(openssl_random_pseudo_bytes(8)); }\n",
+                Risk::ClockAndRandom,
+            ),
+            (
+                Lang::Php,
+                "now.php",
+                "<?php\nfunction f() { return (new \\Random\\Randomizer())->getInt(1, 6); }\n",
                 Risk::ClockAndRandom,
             ),
             (
