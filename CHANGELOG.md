@@ -534,6 +534,8 @@
 - C#: `DateTimeOffset.Now` and `DateTimeOffset.UtcNow` count as reading the clock, as `DateTime.Now`
   does. Before, a function that read the clock through `DateTimeOffset` was bridged as pure, and its
   one recorded case was one moment that `diff` never matched again (#1256 by @jakalijey).
+- `bridge -o` and `package -o` name the output directory when it cannot be read or created.
+  The error also includes the underlying filesystem error (#1756).
 - `package` takes `-o` for `--out`, as `analyze` and `bridge` do. Before, `package -o dir` was
   refused as an unknown argument (#1249 by @jakalijey).
 - PHP, Swift and C: when a unit has functions that stay in the original language (a variadic one,

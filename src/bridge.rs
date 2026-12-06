@@ -2242,7 +2242,12 @@ pub fn bridge(opts: &Options) -> Result<Outcome> {
         .out
         .clone()
         .unwrap_or_else(|| root.join("rust").join(&crate_name));
-    if crate_dir.exists() && std::fs::read_dir(&crate_dir)?.next().is_some() {
+    if crate_dir.exists()
+        && std::fs::read_dir(&crate_dir)
+            .with_context(|| format!("reading {}", crate_dir.display()))?
+            .next()
+            .is_some()
+    {
         bail!(
             "{dir} already exists and is not empty; rust-anything never overwrites a port in \
              progress. Run `rust-anything refresh {arg}` to regenerate the bindings, pass --out or \
@@ -2383,7 +2388,8 @@ fn write_files(crate_dir: &Path, files: &[(String, String)]) -> Result<()> {
     for (path, text) in files {
         let target = crate_dir.join(path);
         if let Some(parent) = target.parent() {
-            std::fs::create_dir_all(parent)?;
+            std::fs::create_dir_all(parent)
+                .with_context(|| format!("creating {}", parent.display()))?;
         }
         write_atomic(&target, text).with_context(|| format!("writing {}", target.display()))?;
     }
@@ -3076,6 +3082,51 @@ mod tests {
         );
         assert!(!out.exists());
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn bridge_names_an_output_path_blocked_by_a_file() {
+        let dir = crate::app::temp_dir("bridge-blocked-output").unwrap();
+        std::fs::write(dir.join("package.json"), r#"{"name":"demo"}"#).unwrap();
+        std::fs::create_dir(dir.join("src")).unwrap();
+        std::fs::write(
+            dir.join("src/add.ts"),
+            "export function add(a: number, b: number): number { return a + b; }\n",
+        )
+        .unwrap();
+        let file = dir.join("notes.txt");
+        std::fs::write(&file, "notes\n").unwrap();
+        let child = file.join("add-rs");
+        let run = |out: &Path| {
+            bridge(&Options {
+                root: &dir,
+                unit: "src/add.ts",
+                kind: Some(Kind::Napi),
+                out: Some(out.to_path_buf()),
+                name: None,
+                force: false,
+                lang: None,
+                keep: vec![],
+                batch: vec![],
+                allocator: Allocator::default(),
+                as_json: vec![],
+            })
+            .unwrap_err()
+        };
+        let read = run(&file);
+        let create = run(&child);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(
+            read.to_string()
+                .contains(&format!("reading {}", file.display())),
+            "{read:#}"
+        );
+        assert!(
+            create
+                .to_string()
+                .contains(&format!("creating {}", child.display())),
+            "{create:#}"
+        );
     }
 
     #[test]
