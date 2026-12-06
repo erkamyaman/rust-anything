@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `bridge` on Java and Kotlin keeps a method that reads `Year.now()`, `YearMonth.now()`,
+  `MonthDay.now()`, `OffsetTime.now()`, `Clock.systemDefaultZone()` or `Clock.system(zone)` in
+  Java or Kotlin, with the reason "reads the clock", as it does for `LocalDate.now()`. Before, a
+  method with a parameter that read one of them was bridged, and a port that hard-coded the year
+  passed `diff` until New Year (#1580, #1815 by @luciertanner).
 - `bridge` on Ruby gives `bool` to a parameter or return typed the YARD way as `[true, false]` or
   `[TrueClass, FalseClass]`, as it does for `[Boolean]`, and `record` calls it with `true` and
   `false` only. Before, the parts mapped to `boolean | boolean`, the port took a

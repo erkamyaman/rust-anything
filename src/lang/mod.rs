@@ -94,7 +94,7 @@ fn ends_with_call(call: &str, name: &str) -> bool {
 
 /// Why a Java or Kotlin export that reads the clock stays in the original.
 pub fn reads_clock(calls: &[String]) -> Option<String> {
-    const CLOCK: [&str; 9] = [
+    const CLOCK: [&str; 15] = [
         "System.currentTimeMillis",
         "System.nanoTime",
         "Instant.now",
@@ -103,7 +103,13 @@ pub fn reads_clock(calls: &[String]) -> Option<String> {
         "LocalDateTime.now",
         "ZonedDateTime.now",
         "OffsetDateTime.now",
+        "OffsetTime.now",
+        "Year.now",
+        "YearMonth.now",
+        "MonthDay.now",
         "Clock.systemUTC",
+        "Clock.systemDefaultZone",
+        "Clock.system",
     ];
     calls
         .iter()
