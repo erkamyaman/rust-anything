@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- `app record` and `obligations --evidence` on a repository whose ledger lists no obligation
+  point to the ledger of that repository, quoted when its path has a space: "run `rust-anything
+  obligations '../my app'` to see which families could not be enumerated". `obligations --evidence
+  --lang python` also keeps `--lang python` in that command, so it shows the Python ledger the
+  report was built from, not the one detection or rust/obligations-source.toml picks. Before, they
+  said "run `rust-anything obligations`", which showed the ledger of the current folder. Rust
+  callers name the repository and the language with `evidence_text_for(&evidence, repo, lang)`;
+  `evidence_text(&evidence)` is unchanged.
 - `map` shows the last gate outcome for every port in its Markdown report and marks
   results from an earlier port version (#1893 by @jakezwang).
 - `spec check` and the MCP `spec_check` tool report the path when `spec/SPEC.md`

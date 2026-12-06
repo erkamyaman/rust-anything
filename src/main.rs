@@ -2768,7 +2768,9 @@ fn run() -> Result<ExitCode> {
                 } else {
                     say_raw!(
                         "{}",
-                        rust_anything::obligations::evidence::evidence_text(&found)
+                        rust_anything::obligations::evidence::evidence_text_for(
+                            &found, &repo, lang
+                        )
                     );
                 }
                 return Ok(ExitCode::SUCCESS);
