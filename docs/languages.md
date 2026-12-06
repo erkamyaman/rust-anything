@@ -23,8 +23,9 @@ a `.csproj`, `.sln` or `.slnx`, or `Directory.Build.props`, `pyproject.toml`, `s
 `composer.json`, `package.json`, `Package.swift`,
 else the most common source files); a Gradle module with `.kt` sources and no `.java` sources is Kotlin, mixed
 modules stay Java. `--lang` overrides it. Types come from the source: TS types, Python hints, C, Go,
-Java, Kotlin and C# signatures, Ruby YARD tags, PHP types and phpdoc; untyped parameters used as
-numbers are inferred as numbers. [Types](types.md) lists what each one becomes in the port,
+Java, Kotlin and C# signatures, Ruby YARD tags, PHP types and phpdoc. Only Python and Ruby infer an
+untyped parameter the body uses as a number (`f64`); in TS/JS it takes its JSDoc type or its default's
+type, in PHP its default's type, else `serde_json::Value`. [Types](types.md) lists what each one becomes in the port,
 and which keep a function in its language.
 
 A Java unit is compiled with the rest of its source tree. When those sources import classes from
