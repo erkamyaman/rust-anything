@@ -619,7 +619,6 @@ fn check_bridgeable(root: &Path, report: &mut Report, lang: Lang) {
                 continue;
             };
             let types = crate::bridge::types_in_scope_cached(root, file, &text, &mut type_cache);
-            let types = crate::bridge::types_in_scope_cached(root, file, &text, &mut type_cache);
             // A component's markup is not TypeScript: count from its `<script>` blocks, as the scan does.
             let code = crate::ts::script_of(file, &text);
             for f in crate::bridge::ts_functions(root, file, &code, &types) {
