@@ -5,7 +5,7 @@
 - `bridge` on PHP keeps a function that calls `strftime()`, `gmstrftime()`,
   `openssl_random_pseudo_bytes()` or `new \Random\Randomizer()` in PHP when it takes nothing,
   as it does for `date()` and `random_bytes()`. Before, such a function was bridged and its one
-  recorded case was one moment (#1572 by @luciertanner).
+  recorded case was one moment (#1572, #1823 by @luciertanner).
 - `bridge` on Ruby gives `bool` to a parameter or return typed the YARD way as `[true, false]` or
   `[TrueClass, FalseClass]`, as it does for `[Boolean]`, and `record` calls it with `true` and
   `false` only. Before, the parts mapped to `boolean | boolean`, the port took a
