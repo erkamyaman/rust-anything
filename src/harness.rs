@@ -682,11 +682,12 @@ pub fn record_allowing_dropped(opts: &RecordOptions, allowed: usize) -> Result<R
     let (inapplicable, dropped): (Vec<DroppedCase>, Vec<DroppedCase>) =
         counted.into_iter().partition(|d| d.kind == INAPPLICABLE);
     if dropped.len() > allow_dropped(allowed) {
+        let had_previous = previous.is_some();
         restore_recording(&out, previous);
-        bail!("{}", dropped_message(generated, &dropped));
-    }
-    if !dropped.is_empty() {
-        eprintln!("{}", dropped_message(generated, &dropped));
+        bail!(
+            "{}",
+            dropped_refusal(generated, &dropped, opts.crate_dir, had_previous)
+        );
     }
     if !inapplicable.is_empty() {
         eprintln!(
@@ -788,10 +789,28 @@ fn dropped_message(generated: usize, dropped: &[DroppedCase]) -> String {
     if dropped.len() > 20 {
         let _ = write!(text, "\n  ... and {} more", dropped.len() - 20);
     }
-    text.push_str(
+    text
+}
+
+/// The message for refusing a recording that leaves inputs out, with the command that accepts it.
+fn dropped_refusal(
+    generated: usize,
+    dropped: &[DroppedCase],
+    crate_dir: &Path,
+    had_previous: bool,
+) -> String {
+    let mut text = dropped_message(generated, dropped);
+    let _ = write!(
+        text,
         "\nChange the original or the inputs so each one records. To accept the loss, run \
-         `record --allow-dropped N` (N = the number of inputs above). The previous cases.jsonl \
-         was kept.",
+         `rust-anything record {} --allow-dropped {}`. {}",
+        crate::app::cli_path(crate_dir),
+        dropped.len(),
+        if had_previous {
+            "The previous cases.jsonl was kept."
+        } else {
+            "No cases.jsonl was written."
+        }
     );
     text
 }
@@ -4198,6 +4217,26 @@ mod tests {
         );
         assert!(lengths.iter().all(|&n| n == 4 || n == 5), "{lengths:?}");
         assert!(traps.iter().any(|args| args[0][0] == i64::MAX));
+    }
+
+    #[test]
+    fn the_dropped_refusal_names_the_command_and_whether_a_recording_was_kept() {
+        let dropped = vec![
+            super::dropped_case("exit", &serde_json::json!({"fn": "half", "args": [3]})),
+            super::dropped_case("exit", &serde_json::json!({"fn": "half", "args": [4]})),
+        ];
+        let dir = std::path::Path::new("rust/calc-rs");
+        let command = "`rust-anything record rust/calc-rs --allow-dropped 2`";
+        let kept = super::dropped_refusal(25, &dropped, dir, true);
+        assert!(kept.contains(command), "{kept}");
+        assert!(
+            kept.ends_with("The previous cases.jsonl was kept."),
+            "{kept}"
+        );
+        let first = super::dropped_refusal(25, &dropped, dir, false);
+        assert!(first.contains(command), "{first}");
+        assert!(!first.contains("previous"), "{first}");
+        assert!(first.ends_with("No cases.jsonl was written."), "{first}");
     }
 
     #[test]

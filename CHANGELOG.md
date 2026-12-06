@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `record` names the full command when it refuses inputs it could not record, as in `rust-anything
+  record rust/calc-rs --allow-dropped 14`, and says "The previous cases.jsonl was kept." only when
+  there was one; on a first recording it says no `cases.jsonl` was written. With `--allow-dropped`
+  the refusal text is no longer printed, since the "Left out ..." list says what was dropped.
+  Before, it always said "run `record --allow-dropped N`" and "The previous cases.jsonl was kept",
+  even on a first recording and right before "Recorded 11 cases" (#1717, #1814 by @luciertanner).
 - `bridge` on Ruby gives `bool` to a parameter or return typed the YARD way as `[true, false]` or
   `[TrueClass, FalseClass]`, as it does for `[Boolean]`, and `record` calls it with `true` and
   `false` only. Before, the parts mapped to `boolean | boolean`, the port took a
