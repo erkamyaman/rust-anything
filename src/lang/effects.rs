@@ -478,9 +478,11 @@ fn clock_and_random(lang: Lang) -> &'static [&'static str] {
             // reason, and `System.TimeProvider.System.` still matches.
             "TimeProvider.System.",
             // Each ends where the name ends, so `RandomSeed` and `Randomized` are other
-            // names (#1759): `new Random()`, `Random.Shared`, `RandomNumberGenerator.GetInt32`.
+            // names (#1759): `new Random()`, `Random.Shared`, `RandomNumberGenerator.GetInt32`,
+            // and `Random rng = new();`, where the type is written before a target-typed `new()`.
             "Random(",
             "Random.",
+            "Random ",
             "RandomNumberGenerator.",
             "Guid.NewGuid",
             // Also `Environment.TickCount64`.
@@ -2777,31 +2779,25 @@ function f(): string {
             (
                 Lang::Csharp,
                 "Dice.cs",
-                "namespace A;
-public static class D {
-    public static int Roll() => Random.Shared.Next(1, 7);
-}
-",
+                "namespace A;\npublic static class D {\n    public static int Roll() => Random.Shared.Next(1, 7);\n}\n",
                 Risk::ClockAndRandom,
             ),
             (
                 Lang::Csharp,
                 "Dice.cs",
-                "namespace A;
-public static class D {
-    public static int Roll() => new System.Random().Next(1, 7);
-}
-",
+                "namespace A;\npublic static class D {\n    public static int Roll() => new System.Random().Next(1, 7);\n}\n",
                 Risk::ClockAndRandom,
             ),
             (
                 Lang::Csharp,
                 "Dice.cs",
-                "namespace A;
-public static class D {
-    public static int Roll() => RandomNumberGenerator.GetInt32(1, 7);
-}
-",
+                "namespace A;\npublic static class D {\n    public static int Roll() => RandomNumberGenerator.GetInt32(1, 7);\n}\n",
+                Risk::ClockAndRandom,
+            ),
+            (
+                Lang::Csharp,
+                "Dice.cs",
+                "namespace A;\npublic static class D {\n    public static int Roll() { Random rng = new(); return rng.Next(1, 7); }\n}\n",
                 Risk::ClockAndRandom,
             ),
             (
