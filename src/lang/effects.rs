@@ -333,6 +333,14 @@ fn environment(lang: Lang) -> &'static [&'static str] {
             "NSUserName(",
             "NSFullUserName(",
             "getenv(",
+            // The machine's time zone, locale and calendar, as Java's `TimeZone.getDefault(`
+            // and `Locale.getDefault(` (#1746).
+            "TimeZone.current",
+            "TimeZone.autoupdatingCurrent",
+            "Locale.current",
+            "Locale.autoupdatingCurrent",
+            "Calendar.current",
+            "Calendar.autoupdatingCurrent",
         ],
         Lang::C => &[
             "getenv(",
@@ -844,6 +852,13 @@ const WHOLE_MEMBERS: &[&str] = &[
     // `process.pid` is not `process.pidfd` (#1565).
     "process.pid",
     "process.ppid",
+    // Swift's `Calendar.current` is not an extension's `Calendar.currentCentury` (#1746).
+    "TimeZone.current",
+    "TimeZone.autoupdatingCurrent",
+    "Locale.current",
+    "Locale.autoupdatingCurrent",
+    "Calendar.current",
+    "Calendar.autoupdatingCurrent",
 ];
 
 /// Whether `rest`, the text right after such a call, passes it an argument: `(2000, 1, 1)`, or
@@ -2247,6 +2262,14 @@ mod tests {
 
     #[test]
     fn environment_clock_and_state_are_found() {
+        // A longer member is another property, not the machine's calendar or locale (#1746).
+        for code in [
+            "public func f(_ x: Int) -> Int {\n    return Calendar.currentCentury + x\n}",
+            "public func f(_ x: Int) -> String {\n    return Locale.currentTag + String(x)\n}",
+        ] {
+            assert_eq!(reason(Lang::Swift, &[], code), None, "{code}");
+        }
+
         let env: &[(Lang, &str)] = &[
             (
                 Lang::Python,
@@ -2354,6 +2377,18 @@ mod tests {
             (
                 Lang::Swift,
                 "public func f(_ x: String) -> String {\n    return NSFullUserName() + x\n}",
+            ),
+            (
+                Lang::Swift,
+                "public func f(_ x: Int) -> Int {\n    return (TimeZone.current.secondsFromGMT() + x) / 3600\n}",
+            ),
+            (
+                Lang::Swift,
+                "public func f(_ x: Int) -> String {\n    return Locale.current.identifier + String(x)\n}",
+            ),
+            (
+                Lang::Swift,
+                "public func f(_ x: Int) -> Int {\n    return Calendar.autoupdatingCurrent.firstWeekday + x\n}",
             ),
             (Lang::Powershell, "function F { param($X) $env:HOME + $X }"),
             (

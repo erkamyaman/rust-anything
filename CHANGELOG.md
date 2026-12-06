@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `bridge` and `analyze` on Swift keep a function that reads `TimeZone.current`,
+  `Locale.current` or `Calendar.current` (or their `autoupdatingCurrent` forms) in Swift, as
+  Java's `TimeZone.getDefault(` and `Locale.getDefault(` are. Before, such a function was bridged
+  and its recording held this machine's UTC offset, locale or first weekday (#1746 by @jakalijey).
 - `bridge` on Ruby gives `bool` to a parameter or return typed the YARD way as `[true, false]` or
   `[TrueClass, FalseClass]`, as it does for `[Boolean]`, and `record` calls it with `true` and
   `false` only. Before, the parts mapped to `boolean | boolean`, the port took a
