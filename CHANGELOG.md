@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `analyze` on a Python project reads each unit's exports on up to 8 threads, and no longer runs
+  every non-TypeScript file through the TypeScript type scanner to count them. The output is
+  byte-identical. Median of 5 runs: on django `analyze` went from 1.27 s to 0.85 s, on sympy from
+  3.15 s to 1.60 s (#PR by @kolinabir).
+
 ## 5.2.0 (2026-12-06)
 
 - `app replay` and `app drift` on a folder that was never recorded name it and the command a
