@@ -694,7 +694,16 @@ pub fn text(outcome: &CheckOutcome) -> String {
 pub fn approve_text(outcome: &ApproveOutcome) -> String {
     let mut out = String::new();
     for s in &outcome.approved {
-        out.push_str(&format!("Approved {}: {}\n", s.name, s.args.join(" ")));
+        let args = if s.args.is_empty() {
+            "(no arguments)".to_string()
+        } else {
+            s.args
+                .iter()
+                .map(|a| crate::app::shell_quote(a))
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        out.push_str(&format!("Approved {}: {args}\n", s.name));
         if let Some(stdout) = &s.stdout {
             for line in stdout.lines().take(3) {
                 out.push_str(&format!("    {line}\n"));
