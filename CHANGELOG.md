@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Python bridge: float defaults written without a leading zero (`.5`, `-.5`) now become
+  `0.5` and `-0.5` in PyO3 signatures, so the generated crate compiles (#1622).
 - `bridge` on Ruby gives `bool` to a parameter or return typed the YARD way as `[true, false]` or
   `[TrueClass, FalseClass]`, as it does for `[Boolean]`, and `record` calls it with `true` and
   `false` only. Before, the parts mapped to `boolean | boolean`, the port took a
