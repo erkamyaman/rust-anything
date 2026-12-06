@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- PowerShell: `$HOME`, `$PWD` and `$PSHOME` match whole variable names, so longer names such
+  as `$homeScore`, `$pwdLength` and `$pshomeBackup` no longer count as reading the environment.
+  Pure functions using these parameters can be bridged, and `analyze` no longer reports a
+  false state risk for them (#1745).
 - `bridge` on Ruby gives `bool` to a parameter or return typed the YARD way as `[true, false]` or
   `[TrueClass, FalseClass]`, as it does for `[Boolean]`, and `record` calls it with `true` and
   `false` only. Before, the parts mapped to `boolean | boolean`, the port took a
