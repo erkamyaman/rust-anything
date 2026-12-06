@@ -2720,11 +2720,14 @@ mod tests {
     #[test]
     fn infers_numbers_from_arithmetic() {
         let src = "def rgb_to_hsv(r, g, b):\n    maxc = max(r, g, b)\n    return maxc - r\n\n\
-                   def greet(name):\n    return 'hi ' + name\n";
+                   def greet(name):\n    return 'hi ' + name\n\n\
+                   def twice(x):\n    return x * 2\n";
         let (fns, _) = exports("colorsys.py", src);
         let types: Vec<&str> = fns[0].params.iter().map(|p| p.ts_type.as_str()).collect();
         assert_eq!(types, ["number", "number", "number"]);
         assert_eq!(fns[1].params[0].ts_type, "unknown");
+        // `x * 2` also repeats a string, so it does not make `x` a number.
+        assert_eq!(fns[2].params[0].ts_type, "unknown");
     }
 
     #[test]

@@ -88,8 +88,12 @@ Types are read from the hints. `typing.` and quotes around a forward reference a
 | `Callable[[int], int]` | refused | takes or returns a function |
 | `Iterator[int]`, `Generator[int, None, None]` | refused | a lazy iterator |
 
-A parameter with no hint takes the type of its default, else `f64` if the body does arithmetic
-with it, else `serde_json::Value`. `*args`, `**kwargs`, generators and decorators other than `@cache` and
+A parameter with no hint takes the type of its default, else `f64` if the body uses it as a number,
+else `serde_json::Value`. These count: `-`, `/`, `//` and `**` with it; a comparison with a number
+literal (`x < 1`); `min`, `max`, `abs`, `round`, `divmod` and `math.*` calls; `*` next to a float
+literal (`x * 0.5`); `+` next to a number literal; `%` after one. `x * 2` does not, since `"ab" * 2`
+repeats a string. Only a plain parameter name as an operand or call argument counts: `(x) - 1`, `-x` and
+`abs(f(x))` do not. `*args`, `**kwargs`, generators and decorators other than `@cache` and
 `@lru_cache` are refused.
 
 ## Go
