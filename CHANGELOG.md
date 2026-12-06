@@ -56,6 +56,8 @@
   `null`, not `undefined` (#1663, #1701, #1708 by @AyhamJo7).
 - CLI: `-V --json` and `--json -V` now print the same version and schemas as `--version --json`
   (#1664).
+- `map --crates` names a missing folder and the flag that supplied it. JSON errors still use
+  `not_found` (#1750).
 - `map --write` (also with `--check`) refuses a folder with nothing to map (no source of a
   supported language and nothing else to list) and exits 2, instead of creating
   `rust/PORT_MAP.md` that holds only the "Nothing to map" line. A map written before is left as

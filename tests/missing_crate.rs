@@ -165,6 +165,25 @@ fn app_spec_map_and_obligations_name_a_missing_folder_once() {
 }
 
 #[test]
+fn map_names_a_missing_extra_crates_folder() {
+    let root = common::Scratch::new(missing("map-extra-crates"));
+    let repo = root.join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    let out = common::cli()
+        .current_dir(repo)
+        .args(["map", ".", "--crates", "../ports", "--json"])
+        .output()
+        .unwrap();
+    let message = "no folder ../ports (`--crates` takes folders)";
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "{stderr}");
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(json["error"]["code"], "not_found");
+    assert_eq!(json["error"]["message"], message);
+    assert_eq!(stderr.trim(), format!("error: {message}"));
+}
+
+#[test]
 fn crate_commands_name_a_missing_or_empty_folder_once() {
     // A folder that is not there, and one with no manifest: one line each, no operating system
     // error, and the `bridge` hint that `--json` keys `not_bridged` on.

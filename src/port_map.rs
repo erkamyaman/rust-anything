@@ -182,6 +182,7 @@ pub fn map(root: &Path, extra: &[PathBuf]) -> Result<PortMap> {
         std::fs::canonicalize(&root).with_context(|| format!("mapping {}", root.display()))?;
     let mut crate_dirs = manifests(&root);
     for dir in extra {
+        crate::walk::require_existing_path(dir, " (`--crates` takes folders)")?;
         let dir =
             std::fs::canonicalize(dir).with_context(|| format!("mapping {}", dir.display()))?;
         if !dir.is_dir() {
