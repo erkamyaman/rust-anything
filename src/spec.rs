@@ -535,16 +535,31 @@ pub fn check(dir: &Path, case: Option<&str>) -> Result<CheckOutcome> {
         Some("fix the build (see `build`)".to_string())
     } else if !removed.is_empty() && names.is_empty() {
         // `spec approve` refuses a folder with no cases, so it is not advice here (issue #1490).
-        Some(format!(
-            "approved cases were removed: {}. Put them back, or write new cases in {CASES}, then ask \
-             the user to approve them",
-            removed.join(", ")
-        ))
+        Some(if removed.len() == 1 {
+            format!(
+                "the approved case `{}` was removed. Put it back, or write new cases in {CASES}, then ask \
+                 the user to approve them",
+                removed[0]
+            )
+        } else {
+            format!(
+                "approved cases were removed: {}. Put them back, or write new cases in {CASES}, then ask \
+                 the user to approve them",
+                removed.join(", ")
+            )
+        })
     } else if !removed.is_empty() {
-        Some(format!(
-            "approved cases were removed: {}. Put them back, or ask the user to approve the spec without them (`{approve_cmd}`)",
-            removed.join(", ")
-        ))
+        Some(if removed.len() == 1 {
+            format!(
+                "the approved case `{}` was removed. Put it back, or ask the user to approve the spec without it (`{approve_cmd}`)",
+                removed[0]
+            )
+        } else {
+            format!(
+                "approved cases were removed: {}. Put them back, or ask the user to approve the spec without them (`{approve_cmd}`)",
+                removed.join(", ")
+            )
+        })
     } else if !changed.is_empty() {
         Some(if changed.len() == 1 {
             format!(
@@ -595,10 +610,17 @@ pub fn check(dir: &Path, case: Option<&str>) -> Result<CheckOutcome> {
                 .unwrap_or_else(|| format!("{}: {}", c.name, first_line(&c.detail))),
         )
     } else if !drafts.is_empty() {
-        Some(format!(
-            "{} not approved: show the user and ask them to run `{approve_cmd}`, or delete the ones they reject",
-            drafts.join(", ")
-        ))
+        Some(if drafts.len() == 1 {
+            format!(
+                "`{}` is not approved: show the user and ask them to run `{approve_cmd}`, or delete it if they reject it",
+                drafts[0]
+            )
+        } else {
+            format!(
+                "{} not approved: show the user and ask them to run `{approve_cmd}`, or delete the ones they reject",
+                drafts.join(", ")
+            )
+        })
     } else if case.is_some() {
         Some(format!(
             "run `rust-anything spec check {}` without --case for the verdict",

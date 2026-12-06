@@ -262,6 +262,111 @@ fn one_changed_case_reads_singular_and_two_changed_cases_keep_the_plural() {
     assert!(!two_next.contains("the approved case `"), "{two_next}");
 }
 
+fn copy_case(app: &Path, from: &str, to: &str) {
+    let cases = app.join(spec::CASES);
+    for ext in ["toml", "stdout"] {
+        std::fs::copy(
+            cases.join(format!("{from}.{ext}")),
+            cases.join(format!("{to}.{ext}")),
+        )
+        .unwrap();
+    }
+}
+
+fn remove_case(app: &Path, name: &str) {
+    let cases = app.join(spec::CASES);
+    for ext in ["toml", "stdout"] {
+        std::fs::remove_file(cases.join(format!("{name}.{ext}"))).unwrap();
+    }
+}
+
+#[test]
+fn one_removed_case_reads_singular_and_two_removed_cases_keep_the_plural() {
+    let root = temp("removed-count");
+    let app = root.join("greet");
+    spec::new_app(&app, None).unwrap();
+    copy_case(&app, "hello", "bye");
+    copy_case(&app, "hello", "later");
+    spec::approve(&app, &[]).unwrap();
+
+    remove_case(&app, "bye");
+    let one = spec::check(&app, None).unwrap();
+    let one_next = one.next.as_deref().unwrap();
+    assert!(
+        one_next.contains(
+            "the approved case `bye` was removed. Put it back, or ask the user to approve the spec without it"
+        ),
+        "{one_next}"
+    );
+    assert!(!one_next.contains("cases were removed"), "{one_next}");
+
+    remove_case(&app, "later");
+    let two = spec::check(&app, None).unwrap();
+    let two_next = two.next.as_deref().unwrap();
+    assert!(
+        two_next.contains("approved cases were removed: bye, later. Put them back, or ask the user to approve the spec without them"),
+        "{two_next}"
+    );
+
+    remove_case(&app, "hello");
+    let none_left = spec::check(&app, None).unwrap();
+    let none_next = none_left.next.as_deref().unwrap();
+    assert!(
+        none_next.contains(
+            "approved cases were removed: bye, hello, later. Put them back, or write new cases"
+        ),
+        "{none_next}"
+    );
+}
+
+#[test]
+fn one_removed_case_with_no_cases_left_reads_singular() {
+    let root = temp("removed-last");
+    let app = root.join("greet");
+    spec::new_app(&app, None).unwrap();
+    spec::approve(&app, &[]).unwrap();
+    remove_case(&app, "hello");
+    let next = spec::check(&app, None).unwrap().next.unwrap();
+    assert!(
+        next.contains("the approved case `hello` was removed. Put it back, or write new cases"),
+        "{next}"
+    );
+    assert!(next.contains("then ask the user to approve them"), "{next}");
+}
+
+#[test]
+fn one_draft_case_reads_singular_and_two_drafts_keep_the_plural() {
+    let root = temp("draft-count");
+    let app = root.join("greet");
+    spec::new_app(&app, None).unwrap();
+    write(&app.join("src/main.rs"), SIMPLE_HELLO);
+    spec::approve(&app, &[]).unwrap();
+
+    copy_case(&app, "hello", "bye");
+    let one = spec::check(&app, None).unwrap();
+    let one_next = one.next.as_deref().unwrap();
+    assert!(
+        one_next.contains("`bye` is not approved: show the user and ask them to run `"),
+        "{one_next}"
+    );
+    assert!(
+        one_next.ends_with(", or delete it if they reject it"),
+        "{one_next}"
+    );
+
+    copy_case(&app, "hello", "later");
+    let two = spec::check(&app, None).unwrap();
+    let two_next = two.next.as_deref().unwrap();
+    assert!(
+        two_next.contains("bye, later not approved: show the user and ask them to run `"),
+        "{two_next}"
+    );
+    assert!(
+        two_next.ends_with(", or delete the ones they reject"),
+        "{two_next}"
+    );
+}
+
 const SIMPLE_HELLO: &str = r#"fn main() {
     println!("Hello, world!");
 }
