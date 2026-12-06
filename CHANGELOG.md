@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `profile` ends its advice for a hot exported function with `rust-anything bench <repo>/rust/<crate>`,
+  the folder `bridge` creates for that unit (also the `advice` of `profile --json`). Before, it
+  said a bare `rust-anything bench`, which looks for a crate in the current folder and fails with
+  `no rust-anything.json` (#1610, #1809 by @luciertanner).
 - `bridge` on Ruby gives `bool` to a parameter or return typed the YARD way as `[true, false]` or
   `[TrueClass, FalseClass]`, as it does for `[Boolean]`, and `record` calls it with `true` and
   `false` only. Before, the parts mapped to `boolean | boolean`, the port took a

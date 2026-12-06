@@ -1894,6 +1894,23 @@ fn validate_crate_name(name: &str) -> Result<&str> {
     Ok(name)
 }
 
+/// The crate folder `bridge` creates for a unit when `--out` and `--name` are not given.
+pub(crate) fn default_crate_dir(root: &Path, unit_id: &str) -> PathBuf {
+    root.join("rust").join(default_unit_crate_name(unit_id))
+}
+
+fn default_unit_crate_name(unit_id: &str) -> String {
+    let stem = unit_id
+        .trim_end_matches('/')
+        .rsplit('/')
+        .next()
+        .unwrap_or("unit")
+        .split('.')
+        .next()
+        .unwrap_or("unit");
+    default_crate_name(stem)
+}
+
 /// Derives a valid Cargo crate name from a unit's file/folder stem.
 fn default_crate_name(stem: &str) -> String {
     let clean: String = stem
@@ -2226,18 +2243,9 @@ pub fn bridge(opts: &Options) -> Result<Outcome> {
         );
     }
 
-    let stem = unit
-        .id
-        .trim_end_matches('/')
-        .rsplit('/')
-        .next()
-        .unwrap_or("unit")
-        .split('.')
-        .next()
-        .unwrap_or("unit");
     let crate_name = explicit_name
         .map(str::to_string)
-        .unwrap_or_else(|| default_crate_name(stem));
+        .unwrap_or_else(|| default_unit_crate_name(&unit.id));
     let crate_dir = opts
         .out
         .clone()
