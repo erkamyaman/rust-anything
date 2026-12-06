@@ -231,6 +231,7 @@ pub struct Shown {
 
 #[derive(Debug, Serialize)]
 pub struct ApproveOutcome {
+    pub schema: String,
     pub file: PathBuf,
     pub approved: Vec<Shown>,
     pub unchanged: Vec<String>,
@@ -305,6 +306,7 @@ pub fn approve(dir: &Path, cases: &[String]) -> Result<ApproveOutcome> {
     std::fs::write(&file, serde_json::to_string_pretty(&approvals)? + "\n")
         .with_context(|| format!("writing {}", file.display()))?;
     Ok(ApproveOutcome {
+        schema: crate::state::schema("spec-approve"),
         file,
         approved,
         unchanged,

@@ -29,7 +29,7 @@ pub fn schema(command: &str) -> String {
 }
 
 /// The commands whose JSON carries a `schema`, for `--version --json`.
-pub const SCHEMAS: [&str; 16] = [
+pub const SCHEMAS: [&str; 17] = [
     "map",
     "gate",
     "diff",
@@ -39,6 +39,7 @@ pub const SCHEMAS: [&str; 16] = [
     "selftest",
     "error",
     "spec-check",
+    "spec-approve",
     "spec-approved",
     "analyze",
     "profile",
