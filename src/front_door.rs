@@ -117,12 +117,14 @@ pub struct WiredUnit {
 impl State {
     pub fn load(repo: &Path) -> Result<State> {
         let path = repo.join(APP_DIR).join(STATE_FILE);
-        let text = std::fs::read_to_string(&path).with_context(|| {
-            format!(
-                "reading {}: run `rust-anything app front-door` first",
-                path.display()
-            )
-        })?;
+        let text = match std::fs::read_to_string(&path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => bail!(
+                "no front door in {}: run `rust-anything app front-door {}` first",
+                crate::app::cli_path(repo.join(APP_DIR)),
+                crate::app::cli_path(repo)
+            ),
+            read => read.with_context(|| format!("reading {}", path.display()))?,
+        };
         serde_json::from_str(&text).with_context(|| format!("parsing {}", path.display()))
     }
 

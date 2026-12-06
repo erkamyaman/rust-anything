@@ -15,7 +15,7 @@ const HOW_DOCS = [
   [['Switch on and off', '/docs/concepts/switch'], ['Port a whole app', '/docs/whole-apps/overview']],
 ]
 
-function Head({ id, title, desc, locale, dark }: { id: string; title: string; desc: string; locale: string; dark?: boolean }) {
+export function Head({ id, title, desc, locale, dark }: { id: string; title: string; desc: string; locale: string; dark?: boolean }) {
   const cut = /^(.+?[.。!?])\s*([\s\S]+)$/.exec(desc)
   const short = !!cut && cut[1].length <= 34 && !cut[1].includes('`')
   const lead = short && cut ? cut[1] : ''
@@ -251,6 +251,37 @@ export default function Home({ hero, install, locale = 'en' }: { hero: React.Rea
               </div>
             </div>
           </div>
+        </div>
+      </section>
+
+      <section className="section" aria-labelledby="vs-title">
+        <div className="wrap">
+          <Head id="vs-title" title={m.vsTitle} desc={m.vsDesc} locale={locale} />
+          <div className="panel vs-panel">
+            <table className="vs">
+              <thead>
+                <tr>
+                  {m.vsHead.map((h, i) => (
+                    <th key={i} scope="col">{h}</th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {m.vsRows.map(([k, a, b]) => (
+                  <tr key={k}>
+                    <th scope="row">{k}</th>
+                    <td data-label={m.vsHead[1]}>{a}</td>
+                    <td data-label={m.vsHead[2]}>
+                      <Rich text={b} locale={locale} />
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <p className="vs-more">
+            <a href={L('/verify')}>{m.vsLink}</a>
+          </p>
         </div>
       </section>
 

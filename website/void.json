@@ -13,6 +13,7 @@
       "/": "/en",
       "/about": "/en/about",
       "/brand": "/en/brand",
+      "/verify": "/en/verify",
       "/docs/*": "/en/docs/:splat"
     },
     "headers": {
