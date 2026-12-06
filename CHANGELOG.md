@@ -5,7 +5,7 @@
 - `spec check` speaks of one case when one is removed or not approved: "the approved case `bye` was
   removed. Put it back, or ask the user to approve the spec without it" and "`bye` is not approved:
   ..., or delete it if they reject it". Before, it said "approved cases were removed: bye. Put them
-  back" and "delete the ones they reject" for a single case (#1722 by @luciertanner).
+  back" and "delete the ones they reject" for a single case (#1722, #1818 by @luciertanner).
 - `bridge` on Ruby gives `bool` to a parameter or return typed the YARD way as `[true, false]` or
   `[TrueClass, FalseClass]`, as it does for `[Boolean]`, and `record` calls it with `true` and
   `false` only. Before, the parts mapped to `boolean | boolean`, the port took a
