@@ -7,7 +7,7 @@
   `rust-anything gate rust/score-rs --accept-known-diffs 1` and
   `rust-anything enable rust/score-rs`. Before, both lines kept the plural, and the commands had
   no folder, so copied from the repository root they failed with "run `rust-anything bridge`
-  first" (#1711 by @luciertanner).
+  first" (#1711, #1811 by @luciertanner).
 - `bridge` on Ruby gives `bool` to a parameter or return typed the YARD way as `[true, false]` or
   `[TrueClass, FalseClass]`, as it does for `[Boolean]`, and `record` calls it with `true` and
   `false` only. Before, the parts mapped to `boolean | boolean`, the port took a
