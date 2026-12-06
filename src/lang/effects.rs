@@ -309,6 +309,11 @@ fn environment(lang: Lang) -> &'static [&'static str] {
             "Environment.SystemDirectory",
             "Environment.Is64BitProcess",
             "Environment.GetLogicalDrives",
+            // The machine's time zone and culture, as Java's `TimeZone.getDefault(` and
+            // `Locale.getDefault(` (#1747).
+            "TimeZoneInfo.Local",
+            "CultureInfo.CurrentCulture",
+            "CultureInfo.CurrentUICulture",
         ],
         Lang::Powershell => &[
             "$env:",
@@ -972,7 +977,12 @@ fn after_member_operator(lang: Lang, before: &str) -> bool {
     let owner = &head[start..];
     !owner.is_empty() && !matches!(owner, "global" | "Kernel" | "Random")
 }
-const SYSTEM_NAMESPACES: &[&str] = &["System.IO.", "System.Diagnostics.", "System."];
+const SYSTEM_NAMESPACES: &[&str] = &[
+    "System.IO.",
+    "System.Diagnostics.",
+    "System.Globalization.",
+    "System.",
+];
 
 /// Whether `before` ends with a .NET `System` namespace written in full (`System.`,
 /// `System.IO.`, `System.Diagnostics.`, `global::System.`): `System.DateTime.Now` is
@@ -2324,6 +2334,26 @@ mod tests {
             (
                 Lang::Csharp,
                 "public static string F(string x) => Environment.ExpandEnvironmentVariables(\"%HOME%\") + x;",
+            ),
+            (
+                Lang::Csharp,
+                "public static double F(int x) => TimeZoneInfo.Local.BaseUtcOffset.TotalHours + x;",
+            ),
+            (
+                Lang::Csharp,
+                "public static double F(int x) => System.TimeZoneInfo.Local.BaseUtcOffset.TotalHours + x;",
+            ),
+            (
+                Lang::Csharp,
+                "public static string F(double x) => x.ToString(\"C\", CultureInfo.CurrentCulture);",
+            ),
+            (
+                Lang::Csharp,
+                "public static string F(double x) => x.ToString(\"C\", System.Globalization.CultureInfo.CurrentCulture);",
+            ),
+            (
+                Lang::Csharp,
+                "public static string F(int x) => CultureInfo.CurrentUICulture.Name + x;",
             ),
             (Lang::Ruby, "def self.f(x)\n  ENV.fetch('HOME') + x\nend"),
             (Lang::Ruby, "def self.f(x)\n  File.join(Dir.tmpdir, x)\nend"),
