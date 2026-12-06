@@ -1502,7 +1502,12 @@ mod tests {
         // Issue #1585: it said only "running cargo: No such file or directory (os error 2)".
         let app_dir = Path::new("rust/app");
         let mut cmd = cargo_build_command(app_dir, None);
-        cmd.env_remove("PATH");
+        // A folder that does not exist, not a removed or empty PATH: without PATH the child
+        // searches the default /bin:/usr/bin, and an empty entry means the current folder, so a
+        // system cargo could still start (review of #1849).
+        let nowhere = std::env::temp_dir().join(format!("ra-no-cargo-{}", std::process::id()));
+        assert!(!nowhere.exists());
+        cmd.env("PATH", &nowhere);
         let err = build_binary(&mut cmd, app_dir).unwrap_err();
         let msg = format!("{err:#}");
         assert!(msg.starts_with("`cargo` not found on PATH"), "{msg}");
