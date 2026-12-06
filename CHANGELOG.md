@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `record`, `diff`, `fuzz`, `bench`, `report` and `gate` now refuse `--node-arg` on non-TS/JS
+  crates before running, and `record`, `fuzz`, `bench` and `report` refuse `--resolve-from` the
+  same way, matching `--module` (#1661).
 - `bridge` on Ruby gives `bool` to a parameter or return typed the YARD way as `[true, false]` or
   `[TrueClass, FalseClass]`, as it does for `[Boolean]`, and `record` calls it with `true` and
   `false` only. Before, the parts mapped to `boolean | boolean`, the port took a
