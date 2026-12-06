@@ -579,6 +579,7 @@ fn check_bridgeable(root: &Path, report: &mut Report, lang: Lang) {
     let mut type_cache = crate::bridge::TypeCache::default();
     let mut outside_index = None;
     // Python's exports are read on several threads, in the order the loop below takes them.
+    // Only Python: C and C# keep project types in thread-local state the workers would not see.
     let mut python_exports = if lang == Lang::Python {
         let files: Vec<&String> = report.units.iter().flat_map(|u| &u.files).collect();
         let biggest = files

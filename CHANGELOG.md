@@ -2,8 +2,8 @@
 
 ## Unreleased
 
-- `analyze` on a Python project reads each unit's exports on up to 8 threads, and no longer runs
-  every non-TypeScript file through the TypeScript type scanner to count them. The output is
+- `analyze` no longer runs files in languages other than TypeScript through the TypeScript type
+  scanner, and on a Python project it reads each unit's exports on up to 8 threads. The output is
   byte-identical. Median of 5 runs: on django `analyze` went from 1.27 s to 0.85 s, on sympy from
   3.15 s to 1.60 s (#PR by @kolinabir).
 
