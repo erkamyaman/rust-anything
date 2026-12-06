@@ -7,7 +7,7 @@
   `console.groupCollapsed`, `console.timeEnd`, `console.timeLog`, `console.trace` and
   `console.assert` as printing a port cannot repeat (a counter, an indentation, a timing, standard
   error), so the function stays in TypeScript. Before, a function that called one was bridged as if
-  it printed nothing, with neither the parameter nor a reason (#1566 by @luciertanner).
+  it printed nothing, with neither the parameter nor a reason (#1566, #1827 by @luciertanner).
 - `bridge` on Ruby gives `bool` to a parameter or return typed the YARD way as `[true, false]` or
   `[TrueClass, FalseClass]`, as it does for `[Boolean]`, and `record` calls it with `true` and
   `false` only. Before, the parts mapped to `boolean | boolean`, the port took a
