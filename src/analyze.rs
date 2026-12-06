@@ -291,39 +291,58 @@ fn compiled_hint() -> &'static str {
 /// as one language, and a file of another one is not a source file here. Counting them lets the plan
 /// say why a mixed folder came out empty instead of saying nothing.
 fn other_language_sources(root: &Path, lang: Lang) -> Vec<(Lang, usize)> {
-    use clap::ValueEnum;
-    let mut counts: BTreeMap<&'static str, (Lang, usize)> = BTreeMap::new();
-    for entry in crate::walk::builder(root).build().flatten() {
+    let mut counts: HashMap<Lang, usize> = HashMap::new();
+    for entry in crate::walk::discovery(root).build().flatten() {
         // `.flatten()` yields directories too: a folder called `example.py` is not a Python source.
-        if !entry.file_type().is_some_and(|t| t.is_file()) {
-            continue;
-        }
-        let Some(ext) = entry.path().extension().and_then(|e| e.to_str()) else {
-            continue;
-        };
-        for other in Lang::value_variants() {
-            if *other == lang || !other.extensions().contains(&ext) {
-                continue;
+        if entry.file_type().is_some_and(|t| t.is_file()) {
+            for other in source_languages(root, entry.path()) {
+                *counts.entry(other).or_insert(0) += 1;
             }
-            // That language's own discovery skips its dependency tree and virtual environments, so
-            // counting those files would suggest a language that then finds nothing. Only components
-            // inside `root` count: a project that happens to live under a folder called `docs` is not
-            // skipped by discovery, which starts at `root`.
-            let skipped = other.skip_dirs();
-            let Ok(rel) = entry.path().strip_prefix(root) else {
-                continue;
-            };
-            if rel
-                .components()
-                .any(|c| skipped.contains(&c.as_os_str().to_string_lossy().as_ref()))
-            {
-                continue;
-            }
-            let slot = counts.entry(other.name()).or_insert((*other, 0));
-            slot.1 += 1;
         }
     }
-    counts.into_values().collect()
+    others_by_name(counts, lang)
+}
+
+/// "1 file of Go, 2 files of Python": counts of files by language, as the warnings name them.
+fn files_of(counts: &[(Lang, usize)]) -> String {
+    counts
+        .iter()
+        .map(|(lang, n)| format!("{} of {}", crate::report::count(*n, "file"), lang.name()))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// `counts` without `lang`, in the order of the languages' names.
+fn others_by_name(counts: HashMap<Lang, usize>, lang: Lang) -> Vec<(Lang, usize)> {
+    let mut others: Vec<(Lang, usize)> = counts.into_iter().filter(|(l, _)| *l != lang).collect();
+    others.sort_by_key(|(l, _)| l.name());
+    others
+}
+
+/// The languages `path`, a file under `root`, would be a source of: its extension is theirs, and
+/// it is not under a folder their discovery skips (`Lang::skip_dirs`: a dependency tree, a
+/// virtual environment), so counting it does not suggest a language that then finds nothing. Only
+/// components inside `root` count: a project that happens to live under a folder called `docs` is
+/// not skipped by discovery, which starts at `root`.
+fn source_languages(root: &Path, path: &Path) -> Vec<Lang> {
+    use clap::ValueEnum;
+    let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+        return Vec::new();
+    };
+    let Ok(rel) = path.strip_prefix(root) else {
+        return Vec::new();
+    };
+    Lang::value_variants()
+        .iter()
+        .copied()
+        .filter(|l| {
+            l.extensions().contains(&ext)
+                && !rel.components().any(|c| {
+                    l.skip_dirs()
+                        .contains(&c.as_os_str().to_string_lossy().as_ref())
+                })
+        })
+        .collect()
 }
 
 pub fn analyze(root: &Path) -> Result<Report> {
@@ -957,7 +976,15 @@ fn build(
     let dependencies = dependency_reports(&reports, lang);
     let mut warnings = Vec::new();
     if ws.files.is_empty() {
-        let hidden = crate::walk::ignored_files(root, lang.extensions());
+        // Ignored files of every supported language, counted in one pass: a folder whose only
+        // source is an ignored file of another language is not a folder without source.
+        let ignored = crate::walk::ignored_counts(root, |path| source_languages(root, path));
+        let hidden = ignored.get(&lang).copied().unwrap_or(0);
+        let hidden_others = if hidden == 0 {
+            others_by_name(ignored, lang)
+        } else {
+            Vec::new()
+        };
         let compiled = crate::walk::builder(root)
             .standard_filters(false)
             .max_depth(Some(4))
@@ -969,7 +996,7 @@ fn build(
                 })
             })
             .count();
-        if hidden == 0 && compiled > 0 {
+        if hidden == 0 && hidden_others.is_empty() && compiled > 0 {
             warnings.push(format!(
                 "no source files were found, only {}. {}",
                 crate::report::count(compiled, "compiled or packaged file"),
@@ -986,25 +1013,31 @@ fn build(
                 if hidden == 1 { "is" } else { "are" },
             ));
         }
+        if !hidden_others.is_empty() {
+            let total: usize = hidden_others.iter().map(|(_, n)| n).sum();
+            warnings.push(format!(
+                "no {} source file was analyzed, and {} under {} {} excluded by ignore rules \
+                 (.gitignore or .ignore files in this repository)",
+                lang.name(),
+                files_of(&hidden_others),
+                root.display(),
+                if total == 1 { "is" } else { "are" },
+            ));
+        }
         // A mixed folder: files of another language are there, but this plan is for `lang`, so they
         // are not sources here. Saying so beats "No unit to port was found" with no reason.
         let others = other_language_sources(root, lang);
         if !others.is_empty() {
-            let listed: Vec<String> = others
-                .iter()
-                .map(|(other, n)| {
-                    format!("{} of {}", crate::report::count(*n, "file"), other.name())
-                })
-                .collect();
             warnings.push(format!(
                 "no {} source file was analyzed, but {} under {}: one repository is analyzed as one \
                  language, and passing `--lang` picks another",
                 lang.name(),
-                listed.join(", "),
+                files_of(&others),
                 root.display()
             ));
         }
         if hidden == 0
+            && hidden_others.is_empty()
             && compiled == 0
             && others.is_empty()
             && requested_lang.is_none()

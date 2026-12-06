@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- `analyze` names source of another language that ignore rules exclude, such as an ignored
+  `tool.py` in a folder analyzed as TypeScript: "no TypeScript/JavaScript source file was
+  analyzed, and 1 file of Python under . is excluded by ignore rules (...)". Before, it said the
+  folder had no source of a supported language, and `obligations attest`, `waive`, `--check` and
+  `--write` and `map --write` refused it; now they decide or write as for any folder with source.
+  An ignored `venv/` is still no source, and so is C# build output under `obj/` or `bin/`, which
+  the mixed-folder warning no longer names as C# source either. Next to the ignored source, its
+  own bytecode no longer gets the warning for a compiled app. A file counts as ignored only when
+  ignore rules exclude it: files under `rust/` once a port lives there, in a crate `bridge`
+  generated, or under a repository that sits in a folder called `build` or `vendor` were counted
+  as ignored before. The mixed-folder warning reads a `.gitignore` outside a git repository as
+  language discovery does, so a file it names is not also named as a source of another language
+  (#1758, #1769 by @Plastic-time).
 - `bridge` on Ruby gives `bool` to a parameter or return typed the YARD way as `[true, false]` or
   `[TrueClass, FalseClass]`, as it does for `[Boolean]`, and `record` calls it with `true` and
   `false` only. Before, the parts mapped to `boolean | boolean`, the port took a

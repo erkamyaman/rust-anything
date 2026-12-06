@@ -2,6 +2,8 @@
 //! scanned folder and below it, never from folders above the repository (a `*` in a home-folder
 //! `.gitignore` would otherwise hide every file).
 
+use std::collections::HashMap;
+use std::hash::Hash;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -168,33 +170,59 @@ pub fn builder(root: &Path) -> WalkBuilder {
 /// Files with one of `extensions` under `root` that ignore rules exclude, outside folders that
 /// never hold source (dependencies, build output, version control).
 pub fn ignored_files(root: &Path, extensions: &[&str]) -> usize {
-    const SKIP: [&str; 6] = ["node_modules", "target", "vendor", ".git", "dist", "build"];
     let has_ext = |p: &Path| {
         p.extension()
             .and_then(|e| e.to_str())
             .is_some_and(|e| extensions.contains(&e))
     };
-    let all = WalkBuilder::new(root)
-        .standard_filters(false)
+    ignored_counts(root, |p| if has_ext(p) { vec![()] } else { vec![] })
+        .into_values()
+        .sum()
+}
+
+/// A walk of `root` as language discovery makes it: what git would ignore is skipped, and so is
+/// what a `.gitignore` names outside a git repository.
+pub fn discovery(root: &Path) -> WalkBuilder {
+    let mut walk = builder(root);
+    walk.require_git(false);
+    walk
+}
+
+/// Files under `root` that ignore rules keep out of `discovery`, outside folders that never hold
+/// source (dependencies, build output, version control), counted under each key `keys` gives the
+/// file. Both walks skip the same folders, so a file only one of them sees is an ignored one.
+pub fn ignored_counts<K: Eq + Hash>(
+    root: &Path,
+    keys: impl Fn(&Path) -> Vec<K>,
+) -> HashMap<K, usize> {
+    const NEVER: [&str; 6] = ["node_modules", "target", "vendor", ".git", "dist", "build"];
+    // The walks never filter `root` itself, so a repository in a folder called `build` is walked.
+    let never = |e: &DirEntry| NEVER.contains(&e.file_name().to_string_lossy().as_ref());
+    let count = |walk: &WalkBuilder| {
+        let mut counts: HashMap<K, usize> = HashMap::new();
+        for entry in walk.build().flatten() {
+            if entry.file_type().is_some_and(|t| t.is_file()) {
+                for key in keys(entry.path()) {
+                    *counts.entry(key).or_insert(0) += 1;
+                }
+            }
+        }
+        counts
+    };
+    let mut all = WalkBuilder::new(root);
+    all.standard_filters(false)
         .hidden(true)
-        .filter_entry(|e| !SKIP.contains(&e.file_name().to_string_lossy().as_ref()))
-        .build()
-        .flatten()
-        .filter(|e| e.file_type().is_some_and(|t| t.is_file()) && has_ext(e.path()))
-        .count();
-    let kept = builder(root)
-        .hidden(true)
-        .require_git(false)
-        .build()
-        .flatten()
-        .filter(|e| e.file_type().is_some_and(|t| t.is_file()) && has_ext(e.path()))
-        .filter(|e| {
-            !e.path()
-                .components()
-                .any(|c| SKIP.contains(&c.as_os_str().to_string_lossy().as_ref()))
+        .filter_entry(move |e| !never(e) && !bridge_crate(e) && !port_folder(e));
+    let mut kept = filtered(root, move |e| !never(e));
+    kept.require_git(false);
+    let kept = count(&kept);
+    count(&all)
+        .into_iter()
+        .filter_map(|(key, n)| {
+            let n = n.saturating_sub(kept.get(&key).copied().unwrap_or(0));
+            (n > 0).then_some((key, n))
         })
-        .count();
-    all.saturating_sub(kept)
+        .collect()
 }
 
 #[cfg(test)]

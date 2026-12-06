@@ -698,6 +698,194 @@ fn ignore_rules_above_the_repository_are_skipped_and_hiding_everything_warns() {
 }
 
 #[test]
+fn ignored_source_of_another_language_is_named_and_is_not_a_missing_source() {
+    let root = std::env::temp_dir().join(format!("ra-ignored-other-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let write = |path: &str, text: &str| {
+        let path = root.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    // A Python file that no rule ignores, in a folder `package.json` makes TypeScript: it is named
+    // as a file of another language, not as an ignored one.
+    write("package.json", r#"{"name":"x"}"#);
+    write("tool.py", "def tool():\n    return 1\n");
+    let kept = analyze(&root).unwrap().warnings;
+    std::fs::remove_file(root.join("package.json")).unwrap();
+    std::fs::remove_file(root.join("tool.py")).unwrap();
+
+    // A virtual environment, ignored: Python's own discovery skips it, so it is no source.
+    write(".ignore", "venv/\n");
+    write("venv/lib/site.py", "def site():\n    return 1\n");
+    let venv = analyze(&root).unwrap();
+
+    // C# build output, ignored or not: C#'s discovery skips `obj/`, so it is no source either.
+    write(".ignore", "venv/\nobj/\n");
+    write("obj/Debug/App.AssemblyInfo.cs", "class App {}\n");
+    let obj = analyze(&root).unwrap();
+    write(".ignore", "venv/\n");
+    write("package.json", r#"{"name":"x"}"#);
+    let obj_kept = analyze(&root).unwrap().warnings;
+    std::fs::remove_file(root.join("package.json")).unwrap();
+    std::fs::remove_dir_all(root.join("obj")).unwrap();
+
+    write(".ignore", "venv/\ntool.py\n");
+    write("tool.py", "def tool():\n    return 1\n");
+    let one = analyze(&root).unwrap();
+
+    write(".ignore", "venv/\ntool.py\nmain.go\n");
+    write("main.go", "package main\n\nfunc main() {}\n");
+    let two = analyze(&root).unwrap();
+    std::fs::remove_dir_all(&root).unwrap();
+
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert!(
+        kept[0].contains("1 file of Python under") && !kept[0].contains("ignore rules"),
+        "{}",
+        kept[0]
+    );
+    assert!(venv.no_source_warning().is_some(), "{:?}", venv.warnings);
+    assert!(obj.no_source_warning().is_some(), "{:?}", obj.warnings);
+    assert!(obj_kept.is_empty(), "{obj_kept:?}");
+    assert_eq!(one.warnings.len(), 1, "{:?}", one.warnings);
+    assert!(one.no_source_warning().is_none());
+    assert!(
+        one.warnings[0].starts_with(
+            "no TypeScript/JavaScript source file was analyzed, and 1 file of Python under "
+        ) && one.warnings[0].contains(" is excluded by ignore rules"),
+        "{}",
+        one.warnings[0]
+    );
+    assert_eq!(two.warnings.len(), 1, "{:?}", two.warnings);
+    assert!(
+        two.warnings[0].contains("1 file of Go, 1 file of Python under")
+            && two.warnings[0].contains(" are excluded by ignore rules"),
+        "{}",
+        two.warnings[0]
+    );
+}
+
+#[test]
+fn only_files_ignore_rules_exclude_count_as_ignored() {
+    let tmp = std::env::temp_dir().join(format!("ra-ignored-only-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let warnings = |name: &str, files: &[(&str, &str)]| {
+        let root = tmp.join(name);
+        for (path, text) in files {
+            let path = root.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        analyze(&root).unwrap().warnings
+    };
+    let ignored = |w: &[String]| w.iter().any(|w| w.contains("excluded by ignore rules"));
+    let py = "def tool():\n    return 1\n";
+
+    // What rust-anything writes is skipped by both walks, not ignored: a recorded input of a
+    // binary original, and a crate `bridge` generated.
+    let port = warnings(
+        "port",
+        &[
+            ("README.md", "# docs\n"),
+            ("rust/app-cases/rust-anything.json", "{}"),
+            ("rust/app-cases/c1/files/input.py", py),
+        ],
+    );
+    assert!(!ignored(&port), "{port:?}");
+    let bridge = warnings(
+        "bridge",
+        &[
+            ("README.md", "# docs\n"),
+            ("x-rs/rust-anything.json", "{}"),
+            ("x-rs/java/A.java", "class A {}\n"),
+        ],
+    );
+    assert!(!ignored(&bridge), "{bridge:?}");
+
+    // A folder above the repository named like build output hides nothing in it.
+    let above = warnings(
+        "build/proj",
+        &[("go.mod", "module x\n\ngo 1.22\n"), ("main.py", py)],
+    );
+    assert!(!ignored(&above), "{above:?}");
+
+    // A repository whose own folder is named like build output is walked all the same.
+    let named = warnings(
+        "named/build",
+        &[
+            ("package.json", r#"{"name":"x"}"#),
+            (".ignore", "a.ts\n"),
+            ("a.ts", "export const a = 1;\n"),
+        ],
+    );
+    assert!(ignored(&named), "{named:?}");
+
+    // A `.gitignore` outside a git repository is read as discovery reads it: the file is ignored,
+    // and not also a source of another language.
+    let gitignore = warnings("gitignore", &[(".gitignore", "tool.py\n"), ("tool.py", py)]);
+    assert_eq!(gitignore.len(), 1, "{gitignore:?}");
+    assert!(ignored(&gitignore), "{gitignore:?}");
+
+    // Dependencies and build output are not source even when ignored, and one of them that is
+    // not ignored does not stand in for a file that is.
+    let deps = warnings(
+        "deps",
+        &[
+            (".ignore", "node_modules/\n"),
+            ("node_modules/x/index.js", "module.exports = 1;\n"),
+        ],
+    );
+    assert!(!ignored(&deps), "{deps:?}");
+    let go = "package main\n\nfunc main() {}\n";
+    let vendor = warnings(
+        "vendor",
+        &[
+            ("package.json", r#"{"name":"x"}"#),
+            (".ignore", "main.go\n"),
+            ("main.go", go),
+            ("vendor/lib/lib.go", go),
+        ],
+    );
+    assert!(
+        vendor
+            .iter()
+            .any(|w| w.contains("1 file of Go under") && w.contains("excluded by ignore rules")),
+        "{vendor:?}"
+    );
+
+    // Ignored source next to its own bytecode: the source is named, and the folder is not called
+    // a compiled app as well.
+    let bytecode = warnings(
+        "bytecode",
+        &[
+            (".gitignore", "tool.py\n__pycache__/\n"),
+            ("tool.py", py),
+            ("__pycache__/tool.cpython-312.pyc", "\0"),
+        ],
+    );
+    assert_eq!(bytecode.len(), 1, "{bytecode:?}");
+    assert!(ignored(&bytecode), "{bytecode:?}");
+
+    // Ignored files of the analysed language come first: the others are not named as well.
+    let both = warnings(
+        "both",
+        &[
+            ("package.json", r#"{"name":"x"}"#),
+            (".ignore", "a.ts\ntool.py\n"),
+            ("a.ts", "export const a = 1;\n"),
+            ("tool.py", py),
+        ],
+    );
+    std::fs::remove_dir_all(&tmp).unwrap();
+    assert_eq!(both.len(), 1, "{both:?}");
+    assert!(
+        both[0].contains("1 TypeScript/JavaScript file under"),
+        "{}",
+        both[0]
+    );
+}
+
+#[test]
 fn platform_specific_c_stays_in_c_and_compiled_apps_are_refused() {
     let root = std::env::temp_dir().join(format!("ra-platform-c-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);

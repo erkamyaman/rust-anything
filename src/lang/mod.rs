@@ -336,11 +336,13 @@ impl Lang {
     }
 
     /// File extensions of the language's source files.
-    /// Directories this language's own discovery skips: a dependency tree, a virtual environment.
-    /// Counting another language's files without them would promise a language that finds nothing.
+    /// Directories this language's own discovery skips: a dependency tree, a virtual environment,
+    /// build output. Counting another language's files without them would promise a language that
+    /// finds nothing. Only languages whose discovery skips these names at any depth are listed.
     pub fn skip_dirs(self) -> &'static [&'static str] {
         match self {
             Self::Python => crate::lang::python::SKIP_DIRS,
+            Self::Csharp => crate::lang::csharp::SKIP_DIRS,
             _ => &[],
         }
     }
