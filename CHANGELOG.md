@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- `record` explores the states of every TS/JS and Python class it records, as a model checker explores a spec
+  (after [everystate](https://github.com/mattzcarey/everystate), rebuilt here): from each constructor it calls
+  every method on small shared arguments in every state found, breadth first, so each state is reached by its
+  shortest call sequence. A state is the instance's own fields plus what every call answers there. Every
+  transition is recorded, followed by the calls that tell the state it reaches from every other state, so a port
+  that answers each call right but keeps the wrong state fails `diff`: an LRU cache whose `get` forgot to mark the
+  key as recently used passed all 356 cases recorded when each transition was taken once, and fails 22 of the
+  1,163 recorded now. `--explore-states N` (default 100, 0 turns it off) and `--explore-depth N` (default 8) bound the search, the
+  output names the bound that stopped it, and `explore.json` in the crate sets the arguments, fields to ignore and
+  bounds per class. `record` prints a line per class, `recorded-from.json` keeps it, and `gate` and the
+  `report` card repeat it as a note. The new `explore` command (and MCP tool) lists each state by its shortest call sequence with its fields,
+  transitions per method, states where every call throws and states only their fields tell apart, and writes the
+  graph as Graphviz DOT with `--dot` (#1228).
+
 ## 5.2.0 (2026-12-06)
 
 - `app replay` and `app drift` on a folder that was never recorded name it and the command a
