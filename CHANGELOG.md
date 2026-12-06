@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `bridge` and `analyze` on C# no longer read a name that starts with `Random` (`RandomSeed`,
+  `Randomized`, `RandomPick`) as a random number read. The list now has `Random(`, `Random.` and
+  `RandomNumberGenerator.`, so `new Random()`, `new System.Random()`, `Random.Shared` and
+  `RandomNumberGenerator.GetInt32` are still found. Before, a method that took nothing and read
+  `RandomSeed` stayed in C# for "reads the clock or randomness" (#1759 by @jakalijey).
 - `bridge` on Ruby gives `bool` to a parameter or return typed the YARD way as `[true, false]` or
   `[TrueClass, FalseClass]`, as it does for `[Boolean]`, and `record` calls it with `true` and
   `false` only. Before, the parts mapped to `boolean | boolean`, the port took a
