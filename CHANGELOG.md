@@ -5,7 +5,7 @@
 - `go` names the caller in its advice when the port matches but is slower as its caller calls it:
   "run the same `rust-anything go` with `--function BenchmarkScore`". Before, it said
   `rust-anything go --function <name>`, with a placeholder for a name it already had and no
-  workload, which is a usage error as written (#1723 by @luciertanner).
+  workload, which is a usage error as written (#1723, #1810 by @luciertanner).
 - `bridge` on Ruby gives `bool` to a parameter or return typed the YARD way as `[true, false]` or
   `[TrueClass, FalseClass]`, as it does for `[Boolean]`, and `record` calls it with `true` and
   `false` only. Before, the parts mapped to `boolean | boolean`, the port took a
