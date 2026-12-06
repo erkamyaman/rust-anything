@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `bridge` and `analyze` on C# keep a function that reads `TimeZoneInfo.Local`,
+  `CultureInfo.CurrentCulture` or `CultureInfo.CurrentUICulture` in C#, also written in full
+  (`System.Globalization.CultureInfo.CurrentCulture`), as Java's `TimeZone.getDefault(` and
+  `Locale.getDefault(` are. Before, such a function was bridged and its recording held this
+  machine's UTC offset, currency format or UI language (#1747 by @jakalijey).
 - `bridge` on Ruby gives `bool` to a parameter or return typed the YARD way as `[true, false]` or
   `[TrueClass, FalseClass]`, as it does for `[Boolean]`, and `record` calls it with `true` and
   `false` only. Before, the parts mapped to `boolean | boolean`, the port took a
