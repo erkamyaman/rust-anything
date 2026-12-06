@@ -1068,7 +1068,10 @@ mod tests {
             "{}",
             String::from_utf8_lossy(&out.stderr)
         );
-        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "cba true true OK");
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout).trim(),
+            "cba true true OK"
+        );
         let _ = std::fs::remove_dir_all(root);
     }
 
