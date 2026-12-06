@@ -1429,7 +1429,7 @@ fn run() -> Result<ExitCode> {
             say!(
                 "Created {} ({}) for {}",
                 outcome.crate_dir.display(),
-                outcome.kind.label(),
+                outcome.kind.label_for(outcome.language),
                 outcome.exports.join(", ")
             );
             for file in &outcome.files {

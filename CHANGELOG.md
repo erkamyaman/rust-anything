@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `bridge` names the language's bridge for Go, Ruby, Java and Kotlin in its `Created ...` line and
+  in the generated crate README (`cgo`, `magnus`, `JNI`) instead of only "a JSON dispatcher"
+  (#1311).
 - `bridge` on Ruby gives `bool` to a parameter or return typed the YARD way as `[true, false]` or
   `[TrueClass, FalseClass]`, as it does for `[Boolean]`, and `record` calls it with `true` and
   `false` only. Before, the parts mapped to `boolean | boolean`, the port took a

@@ -44,6 +44,16 @@ impl Kind {
             Kind::Ffi => "a JSON dispatcher",
         }
     }
+
+    /// The label naming the language's bridge when it is more specific than the kind.
+    pub fn label_for(self, lang: crate::lang::Lang) -> &'static str {
+        match (self, Bridge::for_lang(lang)) {
+            (Kind::Ffi, Bridge::Cgo) => "cgo, a JSON dispatcher",
+            (Kind::Ffi, Bridge::Magnus) => "magnus, a JSON dispatcher",
+            (Kind::Ffi, Bridge::Jni) => "JNI, a JSON dispatcher",
+            _ => self.label(),
+        }
+    }
 }
 
 /// The global allocator of a crate with batches (`bridge --allocator`).
@@ -832,6 +842,7 @@ pub struct Options<'a> {
 pub struct Outcome {
     pub crate_dir: PathBuf,
     pub kind: Kind,
+    pub language: crate::lang::Lang,
     pub files: Vec<String>,
     pub exports: Vec<String>,
     pub notes: Vec<String>,
@@ -2369,6 +2380,7 @@ pub fn bridge(opts: &Options) -> Result<Outcome> {
     Ok(Outcome {
         crate_dir,
         kind,
+        language: lang,
         files: files.into_iter().map(|(p, _)| p).collect(),
         exports: exports
             .iter()
@@ -2599,6 +2611,7 @@ fn bridge_ffi(
     Ok(Outcome {
         crate_dir: crate_dir.to_path_buf(),
         kind: Kind::Ffi,
+        language: manifest.language,
         files: files.into_iter().map(|(p, _)| p).collect(),
         exports: manifest.exports.iter().map(|f| f.name.clone()).collect(),
         notes,
@@ -2702,6 +2715,7 @@ fn bridge_c(
     Ok(Outcome {
         crate_dir: crate_dir.to_path_buf(),
         kind: Kind::CAbi,
+        language: manifest.language,
         files: files.into_iter().map(|(p, _)| p).collect(),
         exports: manifest.exports.iter().map(|f| f.name.clone()).collect(),
         notes,
@@ -2865,7 +2879,7 @@ fn readme(m: &Manifest) -> String {
          rust-anything gate .     # fmt, clippy, tests, unsafe, API, diff\n```\n{switch}",
         name = m.crate_name,
         unit = m.unit,
-        kind = m.kind.label(),
+        kind = m.kind.label_for(m.language),
     )
 }
 
@@ -3002,6 +3016,24 @@ mod tests {
         assert_eq!(Kind::Pyo3.label(), "PyO3");
         assert_eq!(Kind::CAbi.label(), "the C ABI");
         assert_eq!(Kind::Ffi.label(), "a JSON dispatcher");
+    }
+
+    #[test]
+    fn bridge_labels_name_the_language_bridge() {
+        use crate::lang::Lang;
+        assert_eq!(Kind::Ffi.label_for(Lang::Ruby), "magnus, a JSON dispatcher");
+        assert_eq!(Kind::Ffi.label_for(Lang::Go), "cgo, a JSON dispatcher");
+        assert_eq!(Kind::Ffi.label_for(Lang::Kotlin), "JNI, a JSON dispatcher");
+        assert_eq!(Kind::Ffi.label_for(Lang::Php), "a JSON dispatcher");
+        for lang in [Lang::Ruby, Lang::Go, Lang::Java, Lang::Kotlin] {
+            assert!(
+                Kind::Ffi
+                    .label_for(lang)
+                    .contains(Bridge::for_lang(lang).label()),
+                "{lang:?}: {}",
+                Kind::Ffi.label_for(lang)
+            );
+        }
     }
 
     #[test]
@@ -3724,6 +3756,21 @@ mod tests {
         assert!(!cs.contains("rust-anything shadow") && cs.contains("C# has no shadow module"));
         let php = readme(&manifest("php", "ffi"));
         assert!(!php.contains("rust-anything shadow") && php.contains("PHP has no shadow module"));
+    }
+
+    #[test]
+    fn readme_names_the_language_bridge() {
+        let readme = |language: &str| -> String {
+            let manifest: Manifest = serde_json::from_str(&format!(
+                r#"{{"schema": "rust-anything/bridge@1", "root": ".", "unit": "src/X", "language": "{language}", "kind": "ffi", "crate_name": "x-rs", "exports": []}}"#
+            ))
+            .unwrap();
+            readme(&manifest)
+        };
+        assert!(readme("ruby").contains("bridged with magnus, a JSON dispatcher"));
+        assert!(readme("go").contains("bridged with cgo, a JSON dispatcher"));
+        assert!(readme("kotlin").contains("bridged with JNI, a JSON dispatcher"));
+        assert!(readme("php").contains("bridged with a JSON dispatcher"));
     }
 
     #[test]
