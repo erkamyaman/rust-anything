@@ -18,6 +18,23 @@ use crate::walk::Canonical;
 pub const RECORDED_FROM: &str = "recorded-from.json";
 pub const KNOWN_DIFFS: &str = "known-diffs.jsonl";
 
+/// The line `diff` prints when a `known-diffs.jsonl` entry accepts some of the cases: they are
+/// not counted as exact matches.
+pub fn accepted_line(passed: usize, total: usize, accepted: usize) -> String {
+    format!(
+        "{}/{} cases match exactly, {} more accepted as {} ({})",
+        passed - accepted.min(passed),
+        total,
+        accepted,
+        if accepted == 1 {
+            "a known difference"
+        } else {
+            "known differences"
+        },
+        KNOWN_DIFFS
+    )
+}
+
 /// FNV-1a over the unit's files (relative path and contents, in path order): stable across Rust
 /// versions and platforms, unlike `DefaultHasher`.
 pub fn fingerprint(m: &Manifest) -> Option<(String, usize)> {
@@ -1097,6 +1114,19 @@ pub fn listed(entry: &Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_diff_line_says_difference_for_one_accepted_case() {
+        assert_eq!(
+            accepted_line(215, 215, 1),
+            "214/215 cases match exactly, 1 more accepted as a known difference \
+             (known-diffs.jsonl)"
+        );
+        assert_eq!(
+            accepted_line(10, 10, 2),
+            "8/10 cases match exactly, 2 more accepted as known differences (known-diffs.jsonl)"
+        );
+    }
 
     #[test]
     fn settings_refuse_a_file_they_cannot_read_and_put_back_a_missing_one() {
