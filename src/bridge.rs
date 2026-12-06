@@ -332,6 +332,24 @@ impl<'a> TypesByName<'a> {
 /// The exported functions of a TS/JS `file` with the types `bridge` judges them by: a sibling
 /// `.d.ts` applied, aliases resolved and generic constraints substituted. `analyze` counts
 /// bridgeable exports from the same list.
+/// Original 1-based declaration line of every exported function and class method in `text`.
+pub(crate) fn export_lines(lang: crate::lang::Lang, file: &str, text: &str) -> Vec<(String, u32)> {
+    let (functions, classes) = if lang == crate::lang::Lang::Ts {
+        (exported_functions(file, text), exported_classes(file, text))
+    } else {
+        crate::lang::exports(lang, file, text)
+    };
+    let mut out: Vec<(String, u32)> = functions.into_iter().map(|f| (f.name, f.line)).collect();
+    for class in classes {
+        out.push((class.name.clone(), class.line));
+        for m in class.methods {
+            out.push((format!("{}.{}", class.name, m.name), m.line));
+            out.push((m.name, m.line));
+        }
+    }
+    out
+}
+
 pub fn ts_functions(root: &Path, file: &str, text: &str, types: &[LocalType]) -> Vec<ExportedFn> {
     let mut functions = exported_functions(file, text);
     crate::ts::jsdoc::apply_declarations(root, file, &mut functions);
@@ -1115,7 +1133,7 @@ impl TypeCache {
         let text = match text {
             Some(text) => text,
             None => {
-                read = std::fs::read_to_string(root.join(file)).ok()?;
+                read = crate::recording::original_text(&root.join(file))?;
                 &read
             }
         };
@@ -2018,8 +2036,9 @@ pub fn bridge(opts: &Options) -> Result<Outcome> {
         if file.ends_with(".vue") || file.ends_with(".svelte") || file.ends_with(".astro") {
             continue;
         }
-        let text =
-            std::fs::read_to_string(root.join(file)).with_context(|| format!("reading {file}"))?;
+        let text = crate::recording::strip_enable_blocks(
+            std::fs::read_to_string(root.join(file)).with_context(|| format!("reading {file}"))?,
+        );
         if lang != crate::lang::Lang::Ts {
             let (functions, foreign_classes) = crate::lang::exports(lang, file, &text);
             if lang == crate::lang::Lang::Php {
