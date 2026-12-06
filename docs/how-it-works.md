@@ -82,7 +82,8 @@ they also compare what it did besides returning:
   `kwargs_after`). `diff` does the same to the port's arguments and compares the two. It is done
   whether the call returned or threw, since a function can change its argument before it fails.
 - **What it printed to standard output**, as `stdout`: `console.log`, `console.info`,
-  `console.debug` and `process.stdout.write` in TS/JS, `print` and `sys.stdout.write` in Python, `puts`, `print`, `pp` and
+  `console.debug`, `console.dir`, `console.dirxml` and
+  `process.stdout.write` in TS/JS, `print` and `sys.stdout.write` in Python, `puts`, `print`, `pp` and
   `$stdout` in Ruby (the `STDOUT` constant is not swapped, so a function that writes there stays
   in the original), `fmt.Print*` in Go (`os.Stdout` is swapped for a pipe), `System.out` in Java and
   Kotlin (`println` too), `echo`, `print`, `printf`, `var_dump` and `print_r` in PHP and

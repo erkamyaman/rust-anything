@@ -87,6 +87,15 @@ fn prints(lang: Lang) -> &'static [&'static str] {
             "console.info(",
             "console.debug(",
             "console.table(",
+            "console.dir(",
+            "console.dirxml(",
+            "console.count(",
+            "console.group(",
+            "console.groupCollapsed(",
+            "console.timeEnd(",
+            "console.timeLog(",
+            "console.trace(",
+            "console.assert(",
             "process.stdout.write(",
             "process.stderr.write(",
         ],
@@ -1234,6 +1243,8 @@ fn stdout_printers(lang: Lang) -> &'static [&'static str] {
             "console.log(",
             "console.info(",
             "console.debug(",
+            "console.dir(",
+            "console.dirxml(",
             "process.stdout.write(",
         ],
         Lang::Python => &["print(", "sys.stdout.write("],
@@ -2098,6 +2109,43 @@ mod tests {
     #[test]
     fn prints_are_found_but_not_look_alikes() {
         assert!(reason(Lang::Ts, &[], "function f(){ console.log(1); return 2 }").is_some());
+        // The other `console` methods that write, and a user object with the same method names.
+        for call in [
+            "console.dir(x)",
+            "console.dirxml(x)",
+            "console.count('n')",
+            "console.group('g')",
+            "console.groupCollapsed('g')",
+            "console.timeEnd('t')",
+            "console.timeLog('t')",
+            "console.trace()",
+            "console.assert(false, 'x')",
+        ] {
+            let code = format!("function f(x){{ {call}; return 2 }}");
+            assert!(reason(Lang::Ts, &[], &code).is_some(), "{code}");
+        }
+        for code in [
+            "function f(x){ x.dir(1); return 2 }",
+            "function f(x){ counter.count('n'); return 2 }",
+            "function f(x){ myconsole.trace(); return 2 }",
+            "function f(x){ this.console.dir(1); return 2 }",
+        ] {
+            assert!(reason(Lang::Ts, &[], code).is_none(), "{code}");
+        }
+        // Standard output is recorded, standard error and timings are not, and `count` and `group`
+        // change the caller's console (its counters, its indentation), which a port cannot do.
+        for (call, seen) in [
+            ("console.dir(x)", true),
+            ("console.count('n')", false),
+            ("console.group('g')", false),
+            ("console.groupCollapsed('g')", false),
+            ("console.trace()", false),
+            ("console.assert(false)", false),
+            ("console.timeEnd('t')", false),
+        ] {
+            let code = format!("function f(x){{ {call}; return 2 }}");
+            assert_eq!(observed(Lang::Ts, &[], &code).prints, seen, "{code}");
+        }
         assert!(reason(Lang::Python, &[], "def f():\n    print(1)\n    return 2").is_some());
         assert!(reason(Lang::Python, &[], "def f():\n    pprint(1)\n    return 2").is_none());
         assert!(
