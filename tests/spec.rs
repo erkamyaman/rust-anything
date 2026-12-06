@@ -361,3 +361,44 @@ fn spec_check_with_case_reads_the_approved_case_singular() {
     assert!(next.contains("the approved case fails"), "{next}");
     assert!(!next.contains("1 of 1 approved cases"), "{next}");
 }
+
+#[test]
+fn spec_approve_quotes_arguments_and_labels_empty_args() {
+    let root = temp("approve-quote");
+    let app = root.join("greet");
+    let made = common::cli().arg("new").arg(&app).output().unwrap();
+    assert!(made.status.success(), "{made:?}");
+    write(
+        &app.join("src/main.rs"),
+        "fn main() {\n    let name = std::env::args().nth(1).unwrap_or_default();\n    println!(\"Hello, {name}!\");\n}\n",
+    );
+    write(
+        &app.join(spec::CASES).join("two.toml"),
+        "bin.name = \"greet\"\nargs = [\"hello world\", \"\"]\nstatus.code = 0\n",
+    );
+    write(
+        &app.join(spec::CASES).join("bare.toml"),
+        "bin.name = \"greet\"\nargs = []\nstatus.code = 0\n",
+    );
+    write(
+        &app.join(spec::CASES).join("split.toml"),
+        "bin.name = \"greet\"\nargs = [\"hello\", \"world\"]\nstatus.code = 0\n",
+    );
+
+    let approved = common::cli()
+        .args([
+            "spec", "approve", "--case", "two", "--case", "bare", "--case", "split",
+        ])
+        .arg(&app)
+        .output()
+        .unwrap();
+    assert!(approved.status.success(), "{approved:?}");
+    let stdout = String::from_utf8_lossy(&approved.stdout);
+    let lines: Vec<&str> = stdout.lines().collect();
+    assert!(lines.contains(&"Approved bare: (no arguments)"), "{stdout}");
+    assert!(lines.contains(&"Approved split: hello world"), "{stdout}");
+    assert!(
+        lines.contains(&"Approved two: 'hello world' ''"),
+        "{stdout}"
+    );
+}
