@@ -851,16 +851,12 @@ fn check(crate_dir: &Path, steps: &mut Vec<String>) -> Result<CheckResult> {
         return Ok(CheckResult {
             cases: diff.total,
             matched: diff.passed - diff.accepted.min(diff.passed),
-            problems: vec![format!(
-                "{} of {} cases are accepted as known differences ({}{batch_note}), not matches: \
-                 `go` does not switch a unit on over them. Make the port match, or read the \
-                 entries and run `rust-anything gate` with `--accept-known-diffs {}` and \
-                 `enable` yourself. Do not create or edit {}.",
+            problems: vec![known_diffs_stop(
                 diff.accepted,
                 diff.total,
-                crate::recording::KNOWN_DIFFS,
+                &batch_note,
                 diff.accepted.max(batch_known),
-                crate::recording::KNOWN_DIFFS
+                crate_dir,
             )],
             failed_stage: Some(Stage::Mismatch),
             next: None,
@@ -931,11 +927,40 @@ fn recording_facts(crate_dir: &Path) -> RecordingFacts {
     }
 }
 
+/// The stop message for a diff that leaned on `known-diffs.jsonl`, with the commands to run.
+fn known_diffs_stop(
+    accepted: usize,
+    total: usize,
+    batch_note: &str,
+    accept: usize,
+    crate_dir: &Path,
+) -> String {
+    let (are, a_known) = if accepted == 1 {
+        ("is", "a known difference")
+    } else {
+        ("are", "known differences")
+    };
+    let krate = crate::app::cli_path(crate_dir);
+    format!(
+        "{accepted} of {total} cases {are} accepted as {a_known} ({}{batch_note}), not matches: \
+         `go` does not switch a unit on over them. Make the port match, or read the entries and \
+         run `rust-anything gate {krate} --accept-known-diffs {accept}` and \
+         `rust-anything enable {krate}` yourself. Do not create or edit {}.",
+        crate::recording::KNOWN_DIFFS,
+        crate::recording::KNOWN_DIFFS
+    )
+}
+
 /// The diff's own line: accepted cases are counted apart from the cases that match.
 fn diff_line(diff: &crate::harness::DiffOutcome) -> String {
     if diff.accepted > 0 {
+        let known = if diff.accepted == 1 {
+            "a known difference"
+        } else {
+            "known differences"
+        };
         format!(
-            "diff: {}/{} cases match exactly, {} accepted as known differences ({})",
+            "diff: {}/{} cases match exactly, {} accepted as {known} ({})",
             diff.passed - diff.accepted.min(diff.passed),
             diff.total,
             diff.accepted,
@@ -1550,8 +1575,36 @@ mod tests {
             diff_line(&diff),
             "diff: 5/13 cases match exactly, 8 accepted as known differences (known-diffs.jsonl)"
         );
+        diff.accepted = 1;
+        assert_eq!(
+            diff_line(&diff),
+            "diff: 12/13 cases match exactly, 1 accepted as a known difference (known-diffs.jsonl)"
+        );
         diff.accepted = 0;
         assert_eq!(diff_line(&diff), "diff: 13/13 cases match");
+    }
+
+    #[test]
+    fn the_known_difference_stop_names_the_crate_and_the_singular() {
+        let dir = Path::new("rust/score-rs");
+        let one = known_diffs_stop(1, 225, "", 1, dir);
+        assert!(
+            one.starts_with("1 of 225 cases is accepted as a known difference ("),
+            "{one}"
+        );
+        assert!(
+            one.contains("`rust-anything gate rust/score-rs --accept-known-diffs 1`"),
+            "{one}"
+        );
+        assert!(
+            one.contains("`rust-anything enable rust/score-rs` yourself"),
+            "{one}"
+        );
+        let two = known_diffs_stop(2, 225, "", 2, dir);
+        assert!(
+            two.starts_with("2 of 225 cases are accepted as known differences ("),
+            "{two}"
+        );
     }
 
     #[test]
