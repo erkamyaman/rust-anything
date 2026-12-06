@@ -140,6 +140,7 @@ fn prints(lang: Lang) -> &'static [&'static str] {
             "print ",
             "print(",
             "printf(",
+            "vprintf(",
             "var_dump(",
             "print_r(",
             "error_log(",
@@ -1251,12 +1252,14 @@ fn stdout_printers(lang: Lang) -> &'static [&'static str] {
         // `Console.OpenStandardOutput` writes directly to the original stdout handle.
         Lang::Csharp => &["Console.Write", "Console.Out."],
         // `error_log` goes to the log. `print_r($x, true)` returns its text and prints nothing,
-        // which only makes the function "print" for a port that need not.
+        // which only makes the function "print" for a port that need not. `fwrite(STDOUT, ...)`
+        // writes to the stream, which `ob_start` does not see: see `php_stream_write`.
         Lang::Php => &[
             "echo ",
             "print ",
             "print(",
             "printf(",
+            "vprintf(",
             "var_dump(",
             "print_r(",
         ],
@@ -1618,12 +1621,37 @@ fn unobserved_print(lang: Lang, hay: &str, observed: bool) -> Option<&'static st
             }
         })
         .map(|p| p.trim_end_matches(['(', ' ', '.']))
+        .or_else(|| php_stream_write(lang, hay))
         .or_else(|| {
             // POSIX `write` may write to a file, so check the descriptor.
             (lang == Lang::C
                 && find_all(lang, hay, "write(").any(|at| writes_to_console(call_text(hay, at))))
             .then_some("write")
         })
+}
+
+/// A PHP `fwrite(STDOUT, ...)`, `fputs(STDERR, ...)` or `fprintf(\STDOUT, ...)`. A write to a file
+/// handle (`fwrite($fh, ...)`) is not a print. The stream bypasses output buffering, so the
+/// recording never sees it, which is why it is not in `stdout_printers`.
+fn php_stream_write(lang: Lang, hay: &str) -> Option<&'static str> {
+    if lang != Lang::Php {
+        return None;
+    }
+    ["fwrite", "fputs", "fprintf"].into_iter().find(|name| {
+        find_all(lang, hay, &format!("{name}(")).any(|at| {
+            let args = call_text(hay, at)
+                .strip_prefix(name)
+                .and_then(call_args)
+                .unwrap_or("")
+                .trim_start();
+            let stream = args.strip_prefix('\\').unwrap_or(args);
+            ["STDOUT", "STDERR"].iter().any(|std| {
+                stream
+                    .strip_prefix(std)
+                    .is_some_and(|tail| tail.trim_start().starts_with([',', ')']))
+            })
+        })
+    })
 }
 
 pub(super) fn c_output_name(name: &str) -> bool {
@@ -2122,6 +2150,27 @@ mod tests {
         assert!(reason(Lang::Go, &[], "func F() int { x.print(1); return 2 }").is_none());
         assert!(reason(Lang::Ruby, &[], "def f\n  puts 1\n  2\nend").is_some());
         assert!(reason(Lang::Php, &[], "function f() { echo 1; return 2; }").is_some());
+        for code in [
+            "function f($a) { vprintf('%d', [$a]); return 2; }",
+            "function f($a) { fwrite(STDOUT, 'x'); return 2; }",
+            "function f($a) { fwrite( STDOUT , 'x'); return 2; }",
+            "function f($a) { fwrite (\\STDOUT, 'x'); return 2; }",
+            "function f($a) { fputs(STDERR, 'x'); return 2; }",
+            "function f($a) { fprintf(STDOUT, '%s', $a); return 2; }",
+        ] {
+            assert!(reason(Lang::Php, &[], code).is_some(), "{code}");
+        }
+        for code in [
+            "function f($fh) { fwrite($fh, 'x'); return 2; }",
+            "function f($fh) { fprintf($fh, '%s', STDOUT); return 2; }",
+            "function f($fh) { fputs(STDOUT_LOG, 'x'); return 2; }",
+            "function f($fh) { $o->fwrite(STDOUT, 'x'); return 2; }",
+        ] {
+            assert!(reason(Lang::Php, &[], code).is_none(), "{code}");
+        }
+        // `ob_start` does not see the STDOUT stream, so only `vprintf` is a captured print.
+        assert!(observed(Lang::Php, &[], "function f() { vprintf('x', []); }").prints);
+        assert!(!observed(Lang::Php, &[], "function f() { fwrite(STDOUT, 'x'); }").prints);
         assert!(reason(Lang::Powershell, &[], "function F { Write-Host 1; 2 }").is_some());
         assert!(
             reason(

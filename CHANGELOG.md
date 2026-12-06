@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `bridge` on PHP gives a function that calls `vprintf(` a `stdout` parameter, and keeps in PHP one that
+  writes with `fwrite(STDOUT, ...)`, `fputs(STDERR, ...)` or `fprintf(STDOUT, ...)`, since the recording
+  does not see those streams. A write to a file handle such as `fwrite($fh, ...)` is not a print.
+  Before, none of them was seen as printing, so the port had no `stdout` and `diff` failed
+  (#1570, #1813 by @luciertanner).
 - `bridge` on Ruby gives `bool` to a parameter or return typed the YARD way as `[true, false]` or
   `[TrueClass, FalseClass]`, as it does for `[Boolean]`, and `record` calls it with `true` and
   `false` only. Before, the parts mapped to `boolean | boolean`, the port took a
