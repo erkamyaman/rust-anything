@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `diff` says "1 more accepted as a known difference" for one accepted case and keeps "2 more
+  accepted as known differences" for two. Before, it said "1 more accepted as known differences"
+  (#1709, #1808 by @luciertanner).
 - `bridge` on Ruby gives `bool` to a parameter or return typed the YARD way as `[true, false]` or
   `[TrueClass, FalseClass]`, as it does for `[Boolean]`, and `record` calls it with `true` and
   `false` only. Before, the parts mapped to `boolean | boolean`, the port took a

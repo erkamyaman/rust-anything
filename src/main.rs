@@ -1805,11 +1805,8 @@ fn run() -> Result<ExitCode> {
                 }
                 if d.accepted > 0 {
                     say!(
-                        "{}/{} cases match exactly, {} more accepted as known differences ({})",
-                        d.passed - d.accepted.min(d.passed),
-                        d.total,
-                        d.accepted,
-                        rust_anything::recording::KNOWN_DIFFS
+                        "{}",
+                        rust_anything::recording::accepted_line(d.passed, d.total, d.accepted)
                     );
                 } else {
                     say!("{}/{} cases match", d.passed, d.total);
