@@ -140,6 +140,7 @@ fn prints(lang: Lang) -> &'static [&'static str] {
             "print ",
             "print(",
             "printf(",
+            "vprintf(",
             "var_dump(",
             "print_r(",
             "error_log(",
@@ -839,8 +840,11 @@ const NOW_WITHOUT_ARGUMENTS: &[&str] = &["Time.new"];
 const WHOLE_MEMBERS: &[&str] = &[
     "FileHandle.standardOutput",
     "FileHandle.standardError",
-    // `$pid` is not `$pidfile` (#1576).
+    // PowerShell automatic variables match whole names (#1576, #1745).
     "$pid",
+    "$home",
+    "$pwd",
+    "$pshome",
     // `process.pid` is not `process.pidfd` (#1565).
     "process.pid",
     "process.ppid",
@@ -907,6 +911,7 @@ fn find_all<'a>(lang: Lang, hay: &'a str, needle: &'a str) -> impl Iterator<Item
     // Other qualified needles are effects whatever
     // follows them: Environment.TickCount64 still reads the clock.
     let whole = WHOLE_MEMBERS.contains(&needle);
+    let powershell_variable = lang == Lang::Powershell && whole && needle.starts_with('$');
     hay.match_indices(search).filter_map(move |(i, _)| {
         let before = hay[..i].chars().next_back();
         let first = needle.chars().next().unwrap_or(' ');
@@ -932,8 +937,9 @@ fn find_all<'a>(lang: Lang, hay: &'a str, needle: &'a str) -> impl Iterator<Item
         let ruby_suffix = rest.starts_with(is_ident)
             || rest.starts_with('?')
             || (rest.starts_with('!') && !rest.starts_with("!=") && !rest.starts_with("!~"));
-        let longer = ((method || now || whole) && rest.starts_with(is_ident))
-            || (ruby_member && ruby_suffix);
+        // In PowerShell, another `$` starts a new variable rather than continuing the name.
+        let longer_name = rest.starts_with(|c| is_ident(c) && !(powershell_variable && c == '$'));
+        let longer = ((method || now || whole) && longer_name) || (ruby_member && ruby_suffix);
         let fixed = now && passes_arguments(rest);
         ((!continues || needle.starts_with('$')) && call_ok && !longer && !fixed).then_some(i)
     })
@@ -1251,12 +1257,14 @@ fn stdout_printers(lang: Lang) -> &'static [&'static str] {
         // `Console.OpenStandardOutput` writes directly to the original stdout handle.
         Lang::Csharp => &["Console.Write", "Console.Out."],
         // `error_log` goes to the log. `print_r($x, true)` returns its text and prints nothing,
-        // which only makes the function "print" for a port that need not.
+        // which only makes the function "print" for a port that need not. `fwrite(STDOUT, ...)`
+        // writes to the stream, which `ob_start` does not see: see `php_stream_write`.
         Lang::Php => &[
             "echo ",
             "print ",
             "print(",
             "printf(",
+            "vprintf(",
             "var_dump(",
             "print_r(",
         ],
@@ -1618,12 +1626,37 @@ fn unobserved_print(lang: Lang, hay: &str, observed: bool) -> Option<&'static st
             }
         })
         .map(|p| p.trim_end_matches(['(', ' ', '.']))
+        .or_else(|| php_stream_write(lang, hay))
         .or_else(|| {
             // POSIX `write` may write to a file, so check the descriptor.
             (lang == Lang::C
                 && find_all(lang, hay, "write(").any(|at| writes_to_console(call_text(hay, at))))
             .then_some("write")
         })
+}
+
+/// A PHP `fwrite(STDOUT, ...)`, `fputs(STDERR, ...)` or `fprintf(\STDOUT, ...)`. A write to a file
+/// handle (`fwrite($fh, ...)`) is not a print. The stream bypasses output buffering, so the
+/// recording never sees it, which is why it is not in `stdout_printers`.
+fn php_stream_write(lang: Lang, hay: &str) -> Option<&'static str> {
+    if lang != Lang::Php {
+        return None;
+    }
+    ["fwrite", "fputs", "fprintf"].into_iter().find(|name| {
+        find_all(lang, hay, &format!("{name}(")).any(|at| {
+            let args = call_text(hay, at)
+                .strip_prefix(name)
+                .and_then(call_args)
+                .unwrap_or("")
+                .trim_start();
+            let stream = args.strip_prefix('\\').unwrap_or(args);
+            ["STDOUT", "STDERR"].iter().any(|std| {
+                stream
+                    .strip_prefix(std)
+                    .is_some_and(|tail| tail.trim_start().starts_with([',', ')']))
+            })
+        })
+    })
 }
 
 pub(super) fn c_output_name(name: &str) -> bool {
@@ -2122,6 +2155,27 @@ mod tests {
         assert!(reason(Lang::Go, &[], "func F() int { x.print(1); return 2 }").is_none());
         assert!(reason(Lang::Ruby, &[], "def f\n  puts 1\n  2\nend").is_some());
         assert!(reason(Lang::Php, &[], "function f() { echo 1; return 2; }").is_some());
+        for code in [
+            "function f($a) { vprintf('%d', [$a]); return 2; }",
+            "function f($a) { fwrite(STDOUT, 'x'); return 2; }",
+            "function f($a) { fwrite( STDOUT , 'x'); return 2; }",
+            "function f($a) { fwrite (\\STDOUT, 'x'); return 2; }",
+            "function f($a) { fputs(STDERR, 'x'); return 2; }",
+            "function f($a) { fprintf(STDOUT, '%s', $a); return 2; }",
+        ] {
+            assert!(reason(Lang::Php, &[], code).is_some(), "{code}");
+        }
+        for code in [
+            "function f($fh) { fwrite($fh, 'x'); return 2; }",
+            "function f($fh) { fprintf($fh, '%s', STDOUT); return 2; }",
+            "function f($fh) { fputs(STDOUT_LOG, 'x'); return 2; }",
+            "function f($fh) { $o->fwrite(STDOUT, 'x'); return 2; }",
+        ] {
+            assert!(reason(Lang::Php, &[], code).is_none(), "{code}");
+        }
+        // `ob_start` does not see the STDOUT stream, so only `vprintf` is a captured print.
+        assert!(observed(Lang::Php, &[], "function f() { vprintf('x', []); }").prints);
+        assert!(!observed(Lang::Php, &[], "function f() { fwrite(STDOUT, 'x'); }").prints);
         assert!(reason(Lang::Powershell, &[], "function F { Write-Host 1; 2 }").is_some());
         assert!(
             reason(
@@ -2362,6 +2416,18 @@ mod tests {
             ),
             (Lang::Powershell, "function F { param($X) $X + $PID }"),
             (Lang::Powershell, "function F { param($X) \"$X-$PID\" }"),
+            (Lang::Powershell, "function F { param($X) $HOME + $X }"),
+            (Lang::Powershell, "function F { param($X) $PWD.Path }"),
+            (Lang::Powershell, "function F { param($X) $PSHOME }"),
+            (
+                Lang::Powershell,
+                "function F { param($X) Join-Path $HOME 'x' }",
+            ),
+            (Lang::Powershell, "function F { param($X) \"$HOME\\docs\" }"),
+            (Lang::Powershell, "function F { param($X) \"$HOME$X\" }"),
+            (Lang::Powershell, "function F { param($X) \"$PWD$X\" }"),
+            (Lang::Powershell, "function F { param($X) \"$PSHOME$X\" }"),
+            (Lang::Powershell, "function F { param($X) \"$PID$X\" }"),
             (
                 Lang::Powershell,
                 "function F { param($X) [IO.Path]::GetTempPath() + $X }",
@@ -2390,12 +2456,36 @@ mod tests {
                 "{lang:?}: {why:?}"
             );
         }
-        // A longer name is another member or variable (#1576).
+        // A longer name is another member or variable (#1576, #1745).
         assert_eq!(
             reason(
                 Lang::Powershell,
                 &[],
                 "function F { param($X) $PidFile + $X }"
+            ),
+            None
+        );
+        assert_eq!(
+            reason(
+                Lang::Powershell,
+                &[],
+                "function F { param($homeScore) $homeScore + 1 }"
+            ),
+            None
+        );
+        assert_eq!(
+            reason(
+                Lang::Powershell,
+                &[],
+                "function F { param($pwdLength) $pwdLength - 1 }"
+            ),
+            None
+        );
+        assert_eq!(
+            reason(
+                Lang::Powershell,
+                &[],
+                "function F { param($pshomeBackup) $pshomeBackup }"
             ),
             None
         );
@@ -2405,6 +2495,14 @@ mod tests {
                 Lang::Powershell,
                 &[],
                 "function F { param($X) \"$X-`$PID\" }"
+            ),
+            None
+        );
+        assert_eq!(
+            reason(
+                Lang::Powershell,
+                &[],
+                "function F { param($home_Score) $home_Score + 1 }"
             ),
             None
         );
