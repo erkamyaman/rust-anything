@@ -1733,9 +1733,12 @@ mod tests {
             structs.contains_key("struct s0"),
             bodies.contains_key("struct s0")
         );
+        // An alias is there only when the struct it names is (`struct s0` may end up opaque).
         assert_eq!(
             structs.contains_key("Alias0"),
-            aliases.contains_key("Alias0")
+            aliases
+                .get("Alias0")
+                .is_some_and(|target| structs.contains_key(target))
         );
     }
 
