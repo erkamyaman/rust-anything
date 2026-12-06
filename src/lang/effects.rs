@@ -493,6 +493,15 @@ fn clock_and_random(lang: Lang) -> &'static [&'static str] {
             "get-date",
             "get-random",
             "new-guid",
+            "[guid]::newguid(",
+            "[system.guid]::newguid(",
+            "[random]::new(",
+            "[system.random]::new(",
+            "new-object system.random",
+            "[diagnostics.stopwatch]::gettimestamp(",
+            "[system.diagnostics.stopwatch]::gettimestamp(",
+            "[diagnostics.stopwatch]::startnew(",
+            "[system.diagnostics.stopwatch]::startnew(",
             "[datetime]::now",
             "[datetime]::utcnow",
             "[datetime]::today",
@@ -605,22 +614,46 @@ pub fn blank(lang: Lang, code: &str) -> String {
                 .map_or(b.len(), |p| i + p);
             blank_range(&mut out, i, end);
             i = end;
-        } else if c == b'"' || c == b'\'' || c == b'`' {
+        } else if lang == Lang::Powershell && c == b'`' {
+            // A backtick escapes the next character, including a line break.
+            i = (i + 2).min(b.len());
+        } else if matches!(c, b'"' | b'\'' | b'`')
+            || (lang == Lang::Powershell
+                && c == b'@'
+                && matches!(rest.get(1), Some(b'"' | b'\''))
+                && rest[2..]
+                    .iter()
+                    .find(|&&c| !matches!(c, b' ' | b'\t' | b'\r'))
+                    == Some(&b'\n'))
+        {
+            let here_string = c == b'@';
+            let open = i + usize::from(here_string);
+            let c = b[open];
             // Python and Swift/Kotlin triple quotes run to the matching triple.
             let triple = [c; 3];
             let long = rest.starts_with(&triple) && c != b'`';
             let quote_len = if long { 3 } else { 1 };
-            let mut j = i + quote_len;
+            let mut j = open + quote_len;
             // Code inside an interpolation (`"${System.getenv("HOME")}"`, `f"{os.environ['X']}"`)
             // runs, so it stays visible to the checks; only the literal text around it is blanked.
             let mut kept: Vec<(usize, usize)> = Vec::new();
             while j < b.len() {
-                if let Some(end) = interpolation_end(lang, c, b, i, j) {
+                if here_string && b[j - 1] == b'\n' && b[j..].starts_with(&[c, b'@']) {
+                    break;
+                }
+                if lang == Lang::Powershell && c == b'"' && b[j] == b'`' {
+                    j += 2;
+                    continue;
+                }
+                if let Some(end) = interpolation_end(lang, c, b, open, j) {
                     kept.push((j, end));
                     j = end;
                     continue;
                 }
-                if long {
+                if here_string {
+                    j += 1;
+                    continue;
+                } else if long {
                     if b[j..].starts_with(&triple) {
                         break;
                     }
@@ -636,13 +669,14 @@ pub fn blank(lang: Lang, code: &str) -> String {
                 j += 1;
             }
             let end = j.min(b.len());
-            let mut from = i + quote_len;
+            let mut from = open + quote_len;
             for (keep_from, keep_to) in kept {
                 blank_range(&mut out, from, keep_from);
                 from = keep_to;
             }
             blank_range(&mut out, from, end);
-            i = (end + quote_len).min(b.len());
+            let close_len = if here_string { 2 } else { quote_len };
+            i = (end + close_len).min(b.len());
         } else {
             i += 1;
         }
@@ -831,9 +865,13 @@ fn is_ident(c: char) -> bool {
     c.is_alphanumeric() || c == '_' || c == '$'
 }
 
-/// Calls that read the clock only with no arguments: Ruby's `Time.new` is now, `Time.new(2000, 1, 1)`
-/// is a fixed date.
-const NOW_WITHOUT_ARGUMENTS: &[&str] = &["Time.new"];
+/// Calls with a clock or random default that an explicit date or seed replaces.
+const NOW_WITHOUT_ARGUMENTS: &[&str] = &[
+    "Time.new",
+    "[random]::new(",
+    "[system.random]::new(",
+    "new-object system.random",
+];
 
 /// Members whose name is exactly this much: a longer identifier names another property.
 const WHOLE_MEMBERS: &[&str] = &[
@@ -849,8 +887,19 @@ const WHOLE_MEMBERS: &[&str] = &[
 /// Whether `rest`, the text right after such a call, passes it an argument: `(2000, 1, 1)`, or
 /// `2000, 1, 1` with no parentheses. `()`, `.year`, the end of the line and a keyword such as
 /// `if` pass none.
-fn passes_arguments(rest: &str) -> bool {
-    let spaced = rest.trim_start_matches([' ', '\t']);
+fn passes_arguments(lang: Lang, rest: &str) -> bool {
+    let mut spaced = rest.trim_start_matches([' ', '\t']);
+    if lang == Lang::Powershell {
+        while let Some(next) = spaced
+            .strip_prefix("`\n")
+            .or_else(|| spaced.strip_prefix("`\r\n"))
+        {
+            spaced = next.trim_start_matches([' ', '\t']);
+        }
+        if let Some(array) = spaced.strip_prefix("@(") {
+            return !array.trim_start().starts_with(')');
+        }
+    }
     if let Some(inside) = spaced.strip_prefix('(') {
         let inside = inside.trim_start();
         return !inside.starts_with(')') && !inside.starts_with("in:");
@@ -893,6 +942,16 @@ fn call_args(rest: &str) -> Option<&str> {
 /// between the name and `(` (e.g. `getenv ('HOME')`, `time (NULL)`). A call of
 /// `NOW_WITHOUT_ARGUMENTS` that passes an argument is not one.
 fn find_all<'a>(lang: Lang, hay: &'a str, needle: &'a str) -> impl Iterator<Item = usize> + 'a {
+    find_all_in_prefix(lang, hay, needle, hay.len())
+}
+
+/// Match names in the prefix, allowing their arguments to continue beyond it.
+fn find_all_in_prefix<'a>(
+    lang: Lang,
+    hay: &'a str,
+    needle: &'a str,
+    prefix_len: usize,
+) -> impl Iterator<Item = usize> + 'a {
     let ends_ident = needle.chars().next_back().is_some_and(is_ident);
     let method = needle.starts_with('.') && ends_ident;
     let ruby_member =
@@ -907,7 +966,8 @@ fn find_all<'a>(lang: Lang, hay: &'a str, needle: &'a str) -> impl Iterator<Item
     // Other qualified needles are effects whatever
     // follows them: Environment.TickCount64 still reads the clock.
     let whole = WHOLE_MEMBERS.contains(&needle);
-    hay.match_indices(search).filter_map(move |(i, _)| {
+    let matches = hay[..prefix_len].match_indices(search);
+    matches.filter_map(move |(i, _)| {
         let before = hay[..i].chars().next_back();
         let first = needle.chars().next().unwrap_or(' ');
         // `pprint(` is not `print(`, `x.print(` is not a global print, and neither are
@@ -934,7 +994,7 @@ fn find_all<'a>(lang: Lang, hay: &'a str, needle: &'a str) -> impl Iterator<Item
             || (rest.starts_with('!') && !rest.starts_with("!=") && !rest.starts_with("!~"));
         let longer = ((method || now || whole) && rest.starts_with(is_ident))
             || (ruby_member && ruby_suffix);
-        let fixed = now && passes_arguments(rest);
+        let fixed = now && passes_arguments(lang, rest);
         ((!continues || needle.starts_with('$')) && call_ok && !longer && !fixed).then_some(i)
     })
 }
@@ -1675,14 +1735,24 @@ pub fn scan_risks(lang: Lang, source: &str, facts: &mut crate::ts::scan::FileFac
         (clock_and_random(lang), Risk::ClockAndRandom),
     ];
     let raw_lines: Vec<&str> = source.lines().collect();
+    // Keep the following lines available for PowerShell's backtick continuations. Only
+    // report matches starting on the current physical line.
+    let squeezed;
+    let mut powershell_tail = if lang == Lang::Powershell {
+        squeezed = squeeze_static_members(&code);
+        squeezed.as_str()
+    } else {
+        ""
+    };
     for (n, line) in code.lines().enumerate() {
         let line_no = u32::try_from(n + 1).unwrap_or(u32::MAX);
-        let squeezed;
-        let hay = if lang == Lang::Powershell {
-            squeezed = squeeze_static_members(line);
-            squeezed.as_str()
+        let (hay, prefix_len) = if lang == Lang::Powershell {
+            let tail = powershell_tail;
+            let (head, remaining) = tail.split_once('\n').unwrap_or((tail, ""));
+            powershell_tail = remaining;
+            (tail, head.trim_end_matches('\r').len())
         } else {
-            line
+            (line, line.len())
         };
         let time_only = match lang {
             Lang::Powershell => {
@@ -1700,7 +1770,9 @@ pub fn scan_risks(lang: Lang, source: &str, facts: &mut crate::ts::scan::FileFac
                 } else {
                     (*needle).to_string()
                 };
-                find_all(lang, hay, &needle).next().is_some()
+                find_all_in_prefix(lang, hay, &needle, prefix_len)
+                    .next()
+                    .is_some()
             }) || (*risk == Risk::ClockAndRandom && time_only);
             // The Swift and PowerShell syntax scans already add some of these calls (`Date(`,
             // `Get-Date`): one call is one hit, not one per pass (#1401).
@@ -2746,6 +2818,91 @@ function f(): string {
                 "def f(x):\n    # os.environ\n    return 'os.environ' + x"
             ),
             None
+        );
+    }
+
+    #[test]
+    fn powershell_dotnet_clock_and_random_reads() {
+        use crate::risks::Risk;
+
+        let cases = [
+            ("[GUID]:: NewGuid()", true),
+            ("[System.Guid]::NewGuid()", true),
+            ("[Random]::new().Next(6)", true),
+            ("[System.Random]::new().Next(6)", true),
+            ("(New-Object System.Random).Next(6)", true),
+            ("[Diagnostics.Stopwatch]::StartNew()", true),
+            ("[System.Diagnostics.Stopwatch]::GetTimestamp()", true),
+            ("[System.Random]::new(42).Next(6)", false),
+            ("(New-Object System.Random -ArgumentList 42).Next(6)", false),
+            ("[Diagnostics.Stopwatch]::IsHighResolution", false),
+            ("New-Object System.Randomizer", false),
+            ("'[GUID]::NewGuid()'", false),
+        ];
+        for (expression, reads) in cases {
+            let code = format!("function F {{ return {expression} }}");
+            let why = reason(Lang::Powershell, &[], &code);
+            assert_eq!(
+                why.as_deref()
+                    .is_some_and(|s| s.contains("clock or randomness")),
+                reads,
+                "{expression}: {why:?}"
+            );
+
+            let mut facts = crate::ts::scan::FileFacts::default();
+            scan_risks(Lang::Powershell, &code, &mut facts);
+            assert_eq!(
+                facts.risks.contains_key(&Risk::ClockAndRandom),
+                reads,
+                "{expression}"
+            );
+        }
+    }
+
+    #[test]
+    fn powershell_here_strings_only_scan_executable_code() {
+        let cases: &[(&str, &[u32])] = &[
+            ("@'\n[Guid]::NewGuid()\n'@\n", &[]),
+            ("@\"\r\n[Guid]::NewGuid()\r\n\"@\r\n", &[]),
+            ("@\"\n`$([Guid]::NewGuid())\n\"@\n", &[]),
+            ("@\"\n$([Guid]::NewGuid())\n\"@\n", &[2]),
+            ("@'\n[Guid]::NewGuid()\n'@\n[Guid]::NewGuid()\n", &[4]),
+        ];
+        for (code, lines) in cases {
+            powershell_random_read_lines(code, lines);
+        }
+    }
+
+    #[test]
+    fn powershell_new_object_seed_across_continuations() {
+        powershell_random_read_lines(
+            "(New-Object System.Random `\n    -ArgumentList 42).Next()",
+            &[],
+        );
+        powershell_random_read_lines("(New-Object System.Random `\r\n    ).Next()", &[1]);
+        powershell_random_read_lines("New-Object System.Random\n42", &[1]);
+    }
+
+    #[test]
+    fn powershell_new_object_seed_in_positional_array() {
+        powershell_random_read_lines("(New-Object System.Random @(42)).Next()", &[]);
+        powershell_random_read_lines("(New-Object System.Random @( )).Next()", &[1]);
+    }
+
+    fn powershell_random_read_lines(code: &str, lines: &[u32]) {
+        use crate::risks::Risk;
+
+        let why = reason(Lang::Powershell, &[], code);
+        assert_eq!(why.is_some(), !lines.is_empty(), "{code}: {why:?}");
+        let mut facts = crate::ts::scan::FileFacts::default();
+        scan_risks(Lang::Powershell, code, &mut facts);
+        assert_eq!(
+            facts
+                .risks
+                .get(&Risk::ClockAndRandom)
+                .map_or(&[][..], Vec::as_slice),
+            lines,
+            "{code}"
         );
     }
 

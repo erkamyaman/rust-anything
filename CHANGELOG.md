@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- PowerShell: `bridge` keeps parameterless functions that generate a GUID, create an unseeded
+  `System.Random`, or read a `Stopwatch` timestamp in PowerShell. `analyze` flags those same .NET
+  calls as clock or randomness reads (#1577).
 - `bridge` on Ruby gives `bool` to a parameter or return typed the YARD way as `[true, false]` or
   `[TrueClass, FalseClass]`, as it does for `[Boolean]`, and `record` calls it with `true` and
   `false` only. Before, the parts mapped to `boolean | boolean`, the port took a
