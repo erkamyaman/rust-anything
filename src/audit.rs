@@ -412,7 +412,19 @@ pub fn text(log: &Log) -> String {
     use std::fmt::Write as _;
     let mut out = String::new();
     if log.entries.is_empty() {
-        let _ = writeln!(out, "No changes logged yet in {}.", log.file.display());
+        if log.unreadable == 0 {
+            let _ = writeln!(out, "No changes logged yet in {}.", log.file.display());
+        } else {
+            let _ = writeln!(
+                out,
+                "No entry in {} could be read: {} {} {} skipped.",
+                log.file.display(),
+                log.unreadable,
+                if log.unreadable == 1 { "line" } else { "lines" },
+                if log.unreadable == 1 { "was" } else { "were" }
+            );
+        }
+        return out;
     }
     for e in &log.entries {
         let _ = writeln!(
@@ -651,5 +663,54 @@ mod tests {
             ..Entry::default()
         };
         assert_eq!(summary(&two), "lifted to pure Rust (2 units)");
+    }
+
+    #[test]
+    fn text_distinguishes_empty_log_from_only_unreadable_lines() {
+        let empty = Log {
+            file: PathBuf::from(FILE),
+            entries: Vec::new(),
+            unreadable: 0,
+        };
+        assert_eq!(text(&empty), "No changes logged yet in rust/audit.jsonl.\n");
+
+        let one_bad = Log {
+            file: PathBuf::from(FILE),
+            entries: Vec::new(),
+            unreadable: 1,
+        };
+        let one_out = text(&one_bad);
+        assert!(!one_out.contains("No changes logged yet"), "{one_out}");
+        assert_eq!(
+            one_out,
+            "No entry in rust/audit.jsonl could be read: 1 line was skipped.\n"
+        );
+
+        let two_bad = Log {
+            file: PathBuf::from(FILE),
+            entries: Vec::new(),
+            unreadable: 2,
+        };
+        assert_eq!(
+            text(&two_bad),
+            "No entry in rust/audit.jsonl could be read: 2 lines were skipped.\n"
+        );
+
+        let mixed = Log {
+            file: PathBuf::from(FILE),
+            entries: vec![Entry {
+                time: "2026-01-01T00:00:00Z".into(),
+                command: "gate".into(),
+                change: "gate".into(),
+                version: "1.0.0".into(),
+                ..Entry::default()
+            }],
+            unreadable: 1,
+        };
+        let mixed_out = text(&mixed);
+        assert!(
+            mixed_out.ends_with("1 line in rust/audit.jsonl could not be read and was skipped.\n"),
+            "{mixed_out}"
+        );
     }
 }
