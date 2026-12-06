@@ -1576,6 +1576,10 @@ fn call(name: &str, args: &Value) -> Result<Value> {
             let device = opt_string(args, "device")?;
             let test_command = strings("test_command")?;
             anyhow::ensure!(
+                count != 0 || inputs.is_some() || !test_command.is_empty(),
+                "`count` must be at least 1 unless `inputs` or `test_command` gives the cases, not 0"
+            );
+            anyhow::ensure!(
                 !sandbox || test_command.is_empty(),
                 crate::from_tests::NOT_SANDBOXED
             );
@@ -2349,6 +2353,11 @@ mod tests {
                 "`rounds` must be at least 1, not 0",
             ),
             (
+                "record",
+                json!({ "crate": ".", "count": 0 }),
+                "`count` must be at least 1 unless `inputs` or `test_command` gives the cases, not 0",
+            ),
+            (
                 "bench",
                 json!({ "crate": ".", "min_ms": 0 }),
                 "`min_ms` must be at least 1, not 0",
@@ -2371,6 +2380,31 @@ mod tests {
             assert!(
                 !result["message"].as_str().unwrap().contains("--"),
                 "{tool}: {result}"
+            );
+        }
+    }
+
+    #[test]
+    fn record_count_zero_with_inputs_or_a_test_command_is_not_refused_for_the_count() {
+        for extra in [
+            json!({ "inputs": "cases.json" }),
+            json!({ "test_command": ["true"] }),
+        ] {
+            let mut arguments = json!({ "crate": ".", "count": 0 });
+            arguments
+                .as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            let response = handle(&json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": { "name": "record", "arguments": arguments } }))
+            .unwrap();
+            let result = &response["result"]["structuredContent"];
+            assert!(
+                !result["message"]
+                    .as_str()
+                    .unwrap_or("")
+                    .contains("`count` must be at least 1"),
+                "{arguments}: {result}"
             );
         }
     }

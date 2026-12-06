@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- MCP `record` with `count: 0` and neither `inputs` nor `test_command` is refused as
+  `invalid_arguments` before anything runs, with a message that names `count`, `inputs` and
+  `test_command`. Before, it came back as `failed` and told the client to pass `--count`,
+  `--inputs` or `--from-tests`, which an MCP client does not have (#1615, #1825 by @luciertanner).
 - `bridge` on Ruby gives `bool` to a parameter or return typed the YARD way as `[true, false]` or
   `[TrueClass, FalseClass]`, as it does for `[Boolean]`, and `record` calls it with `true` and
   `false` only. Before, the parts mapped to `boolean | boolean`, the port took a
