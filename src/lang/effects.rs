@@ -129,8 +129,15 @@ fn prints(lang: Lang) -> &'static [&'static str] {
             "slog.Debug(",
             "slog.Log(",
         ],
-        Lang::Java => &["System.out.", "System.err."],
-        Lang::Kotlin => &["println(", "print(", "System.out.", "System.err."],
+        // `printStackTrace()` with no argument writes to standard error (#1755).
+        Lang::Java => &["System.out.", "System.err.", ".printStackTrace()"],
+        Lang::Kotlin => &[
+            "println(",
+            "print(",
+            "System.out.",
+            "System.err.",
+            ".printStackTrace()",
+        ],
         Lang::Ruby => &[
             "puts ", "puts(", "print ", "print(", "$stdout", "$stderr", "STDOUT", "STDERR",
             "warn ", "warn(", "pp ", "pp(",
@@ -2107,6 +2114,32 @@ mod tests {
                 "int f(){ System.out.println(1); return 2; }"
             )
             .is_some()
+        );
+        // A stack trace with no argument goes to standard error; one written to a
+        // `PrintWriter` prints nothing (#1755).
+        assert!(
+            reason(
+                Lang::Java,
+                &[],
+                "int f(String s){ try { return Integer.parseInt(s); } catch (Exception e) { e.printStackTrace(); return 0; } }"
+            )
+            .is_some()
+        );
+        assert!(
+            reason(
+                Lang::Kotlin,
+                &[],
+                "fun f(s: String): Int { try { return s.toInt() } catch (e: Exception) { e.printStackTrace(); return 0 } }"
+            )
+            .is_some()
+        );
+        assert!(
+            reason(
+                Lang::Java,
+                &[],
+                "String f(Exception e){ StringWriter sw = new StringWriter(); e.printStackTrace(new PrintWriter(sw)); return sw.toString(); }"
+            )
+            .is_none()
         );
         assert!(reason(Lang::Go, &[], "func F() int { fmt.Println(1); return 2 }").is_some());
         for code in [

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `bridge` on Java and Kotlin keeps a function that calls `e.printStackTrace()` with no argument
+  in the original: it prints to standard error, as `System.err.println(e)` does. Before, a `catch`
+  that printed this way was bridged, and a port that printed nothing passed `diff`.
+  `e.printStackTrace(new PrintWriter(sw))` still prints nothing (#1755 by @jakalijey).
 - `bridge` on Ruby gives `bool` to a parameter or return typed the YARD way as `[true, false]` or
   `[TrueClass, FalseClass]`, as it does for `[Boolean]`, and `record` calls it with `true` and
   `false` only. Before, the parts mapped to `boolean | boolean`, the port took a
