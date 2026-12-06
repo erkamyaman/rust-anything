@@ -19,7 +19,7 @@ use serde_json::Value;
 
 use crate::bridge::{Manifest, snake_case};
 use crate::codegen::{PortApi, PortFn, Wire, wire};
-use crate::codegen_batch::{Batch, Spec, fixed, rank_body, spec_with};
+use crate::codegen_batch::{Batch, Spec, fixed, ranked, spec_with};
 use crate::harness::{CASES, WORK_DIR};
 use crate::lang::Lang;
 use crate::ts::exports::ExportedFn;
@@ -721,7 +721,7 @@ fn build_batch_test_body(
     let ret_ty = s.f.ret.trim();
     let fixed_params = fixed(s);
     let fixed_indices: Vec<usize> = (0..s.f.params.len()).filter(|i| *i != s.item).collect();
-    let has_rank = s.custom_rank && rank_body(ret_ty).is_some();
+    let has_rank = s.custom_rank && ranked(ret_ty);
     if has_rank {
         *uses_rank = true;
     }

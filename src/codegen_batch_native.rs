@@ -6,7 +6,7 @@ use std::fmt::Write as _;
 use crate::bridge::Manifest;
 use crate::codegen::PortApi;
 use crate::codegen_batch::{
-    Batch, default_index, fixed, rank_body, rank_for, spec_with, use_custom_rank,
+    Batch, default_index, fixed, local, rank_for, ranked, spec_with, use_custom_rank,
 };
 use crate::ts::exports::ExportedFn;
 
@@ -139,11 +139,12 @@ pub fn ruby_rs(m: &Manifest, api: &PortApi) -> Result<(String, String), String> 
              class.define_method(\"run\", method!({class}::run, {n}))?;\n",
             class = s.class,
         );
-        if let Some(rank) = rank_for(&s) {
+        if let Some(rank) = rank_for(&s, &names) {
             let from = code.len();
+            let min = local("min", &names);
             let _ = write!(
                 code,
-                "\n    fn rank(ruby: &Ruby, rb_self: &Self{sep}{params}, min: f64) -> Result<Vec<u32>, Error> {{\n{convert}        \
+                "\n    fn rank(ruby: &Ruby, rb_self: &Self{sep}{params}, {min}: f64) -> Result<Vec<u32>, Error> {{\n{convert}        \
                  let out = guard(ruby, || rb_self.inner.run({names}))?;\n        {rank}\n        Ok(order)\n    }}\n",
                 params = params.join(", "),
                 names = names.join(", "),
@@ -190,11 +191,15 @@ pub fn ruby_wrapper(m: &Manifest, api: &PortApi) -> Result<String, String> {
             crate::codegen_ruby::camel(&lib),
             s.class
         );
-        let mut rank_sig = rest.clone();
-        rank_sig.push("min: 0".into());
-        let mut rank_args: Vec<&str> = args.clone();
-        rank_args.push("min");
-        let rank = if rank_body(s.f.ret.trim()).is_some() {
+        let rank = if ranked(s.f.ret.trim()) {
+            // The port's own parameters are `rank`'s parameter list too: its threshold must not
+            // take one of their names.
+            let names: Vec<&str> = rest.iter().map(|p| param_name(p)).collect();
+            let min = local("min", &names);
+            let mut rank_sig = rest.clone();
+            rank_sig.push(format!("{min}: 0"));
+            let mut rank_args: Vec<&str> = args.clone();
+            rank_args.push(&min);
             format!(
                 "\n\n  # Indexes of the items whose result is at least `min`, highest result first.\n  \
                  def rank({})\n    @native.rank({})\n  end",
@@ -390,10 +395,14 @@ pub fn go_prototypes(m: &Manifest, api: &PortApi) -> String {
             out,
             "int rust_anything_b_{name}_run(const void *h{pre}, {outs}, char **err);"
         );
-        if rank_body(g.s.f.ret.trim()).is_some() {
+        if ranked(g.s.f.ret.trim()) {
+            // The port's parameters are declared in the same C parameter list: a second `min`
+            // is a redefinition there, as it is in the Rust shim.
+            let names: Vec<&str> = g.fixed.iter().map(|(n, ..)| n.as_str()).collect();
+            let min = local("min", &names);
             let _ = writeln!(
                 out,
-                "int rust_anything_b_{name}_rank(const void *h{pre}, double min, uint32_t *order, size_t cap, size_t *n, char **err);"
+                "int rust_anything_b_{name}_rank(const void *h{pre}, double {min}, uint32_t *order, size_t cap, size_t *n, char **err);"
             );
         }
     }
@@ -549,15 +558,16 @@ pub fn go_rs(m: &Manifest, api: &PortApi) -> Result<String, String> {
             class = s.class,
             args = names.join(", "),
         );
-        if let Some(rank) = rank_for(s) {
+        if let Some(rank) = rank_for(s, &names) {
             let from = out.len();
+            let min = local("min", &names);
             let _ = write!(
                 out,
                 "\n/// Indexes of the items whose result is at least `min`, best first: 0, or 1 with the error.\n///\n/// # Safety\n///\n\
                  /// Called by the generated Go wrapper with a live handle and valid pointers.\n\
                  // SAFETY: exported unmangled under a name only rust-anything defines.\n#[unsafe(no_mangle)]\n\
                  // SAFETY: callers uphold the contract under `# Safety`.\n\
-                 pub unsafe extern \"C\" fn rust_anything_b_{name}_rank(h: *const {index}{pre}, min: f64, order_out: *mut u32, cap: usize, n: *mut usize, err: *mut *mut c_char) -> i32 {{\n    \
+                 pub unsafe extern \"C\" fn rust_anything_b_{name}_rank(h: *const {index}{pre}, {min}: f64, order_out: *mut u32, cap: usize, n: *mut usize, err: *mut *mut c_char) -> i32 {{\n    \
                  if h.is_null() {{\n        // SAFETY: Go passes a valid `err`.\n        return unsafe {{ fail(err, \"{class} is closed\".into()) }};\n    }}\n{convert}    \
                  // SAFETY: Go keeps the batch alive during the call.\n    let index = unsafe {{ &*h }};\n    \
                  match run(|| index.run({args})) {{\n        Ok(out) => {{\n            {rank}\n            \
@@ -666,15 +676,19 @@ pub fn go_wrapper(m: &Manifest, api: &PortApi) -> Result<String, String> {
                 )
             }
         };
-        let rank = if rank_body(g.s.f.ret.trim()).is_some() {
+        let rank = if ranked(g.s.f.ret.trim()) {
+            // `Rank`'s own parameter list is the port's: a parameter called `min` must not be
+            // declared twice.
+            let names: Vec<&str> = g.fixed.iter().map(|(n, ..)| n.as_str()).collect();
+            let min = local("min", &names);
             let mut rank_params = params.clone();
-            rank_params.push("min float64".into());
+            rank_params.push(format!("{min} float64"));
             format!(
                 "\n// Rank returns the indexes of the items whose result is at least min, highest first.\n\
                  func (b *{class}) Rank({}) {} {{\n\
                  \tb.mu.RLock()\n\tdefer b.mu.RUnlock()\n\tif b.h == nil {{\n\t\tpanic(\"rust-anything: {class} is closed\")\n\t}}\n\
                  \tvar errp *C.char\n\torder := make([]C.uint32_t, b.n)\n\tvar n C.size_t\n\
-                 \tstatus := C.rust_anything_b_{name}_rank(b.h{args}, C.double(min), rustAnythingPtr(order), C.size_t(b.n), &n, &errp)\n\
+                 \tstatus := C.rust_anything_b_{name}_rank(b.h{args}, C.double({min}), rustAnythingPtr(order), C.size_t(b.n), &n, &errp)\n\
                  \truntime.KeepAlive(b)\n{}\
                  \tout := make([]int, int(n))\n\tfor i := range out {{\n\t\tout[i] = int(order[i])\n\t}}\n\treturn out{ok}\n}}\n",
                 rank_params.join(", "),
@@ -1047,13 +1061,16 @@ pub fn java_rs(m: &Manifest, api: &PortApi) -> Result<String, String> {
             },
             args = args.join(", "),
         );
-        if let Some(rank) = rank_for(s) {
+        if let Some(rank) = rank_for(s, &args) {
             let from = out.len();
+            // The port's parameters are in `nRank`'s own parameter list: a parameter called `min`
+            // must not be declared twice.
+            let min = local("min", &args);
             let _ = write!(
                 out,
                 "\n/// Indexes of the items whose result is at least `min`, best first.\n\
                  // SAFETY: the JNI symbol of `{package}.{class}.nRank`; nothing else defines it.\n#[unsafe(no_mangle)]\n\
-                 pub extern \"system\" fn {rank_sym}<'local>(mut env: jni::JNIEnv<'local>, _class: jni::objects::JClass<'local>, handle: jni::sys::jlong{params}, min: jni::sys::jdouble, slot: jni::objects::JObjectArray<'local>) -> jni::sys::jintArray {{\n    \
+                 pub extern \"system\" fn {rank_sym}<'local>(mut env: jni::JNIEnv<'local>, _class: jni::objects::JClass<'local>, handle: jni::sys::jlong{params}, {min}: jni::sys::jdouble, slot: jni::objects::JObjectArray<'local>) -> jni::sys::jintArray {{\n    \
                  if handle == 0 {{\n        report(&mut env, &slot, \"IllegalStateException: {class} is closed\");\n        return std::ptr::null_mut();\n    }}\n\
                  {convert}    // SAFETY: Java passes a live handle (it checks for 0 and holds the read lock across the call).\n    \
                  let index: &{index} = unsafe {{ batch_ref(handle) }};\n    \
@@ -1096,17 +1113,21 @@ pub fn java_files(m: &Manifest, api: &PortApi) -> Result<Vec<(String, String)>, 
         } else {
             String::new()
         };
-        let rank = if rank_body(g.s.f.ret.trim()).is_some() {
+        let rank = if ranked(g.s.f.ret.trim()) {
+            // `rank`'s own parameter list is the port's: a parameter called `min` must not be
+            // declared twice.
+            let names: Vec<&str> = g.fixed.iter().map(|(_, n, _)| n.as_str()).collect();
+            let min = local("min", &names);
             let mut rank_params = params.clone();
-            rank_params.push("double min".into());
+            rank_params.push(format!("double {min}"));
             format!(
                 "\n    /** Indexes of the items whose result is at least {{@code min}}, highest result first. */\n    \
                  public int[] rank({}) {{\n        state.lock.readLock().lock();\n        try {{\n            \
                  String[] slot = RustAnythingError.slot();\n            \
-                 int[] out = nRank(state.requireHandle(){args}, min, slot);\n            RustAnythingError.check(slot);\n            \
+                 int[] out = nRank(state.requireHandle(){args}, {min}, slot);\n            RustAnythingError.check(slot);\n            \
                  java.lang.ref.Reference.reachabilityFence(this);\n            return out;\n        }} finally {{\n            \
                  state.lock.readLock().unlock();\n        }}\n    }}\n\n    \
-                 private static native int[] nRank(long handle{native_params}, double min, String[] slot);\n",
+                 private static native int[] nRank(long handle{native_params}, double {min}, String[] slot);\n",
                 rank_params.join(", ")
             )
         } else {
@@ -1189,5 +1210,51 @@ mod tests {
         assert_eq!(param_name("max: nil"), "max");
         assert_eq!(param_name("*rest"), "rest");
         assert_eq!(param_name("sep = \"-\""), "sep");
+    }
+
+    #[test]
+    fn go_rank_threshold_avoids_a_port_parameter_called_min() {
+        let api = crate::codegen::parse_port(
+            "pub fn clamp(v: i64, min: i64) -> f64 {\n    v.max(min) as f64\n}\n",
+        );
+        let item = |name: &str| crate::ts::exports::Param {
+            name: name.into(),
+            native_type: Some("int64".into()),
+            ..Default::default()
+        };
+        let m = crate::bridge::Manifest {
+            schema: "1".into(),
+            root: std::path::PathBuf::from("/tmp"),
+            root_written: None,
+            unit: "rankkit/rankkit.go".into(),
+            language: crate::lang::Lang::Go,
+            kind: crate::bridge::Kind::CAbi,
+            crate_name: "rankkit-rs".into(),
+            exports: vec![ExportedFn {
+                name: "clamp".into(),
+                file: "rankkit/rankkit.go".into(),
+                line: 1,
+                params: vec![item("v"), item("min")],
+                returns: "float64".into(),
+                native_return: Some("float64".into()),
+                ..Default::default()
+            }],
+            classes: Vec::new(),
+            js_only: Vec::new(),
+            batches: vec![Batch::parse("clamp:v").unwrap()],
+            allocator: Default::default(),
+            float_tolerance: None,
+            ignore_key_order: false,
+            messages: false,
+            end_state: None,
+        };
+        // The C prototype and the Rust shim declare the port's parameters and the threshold in
+        // one parameter list: the threshold takes a free name instead of a second `min`.
+        let proto = go_prototypes(&m, &api);
+        assert!(proto.contains("int64_t min, double min_,"), "{proto}");
+        let rs = go_rs(&m, &api).unwrap();
+        assert!(rs.contains(", min: i64, min_: f64,"), "{rs}");
+        assert_eq!(rs.matches(">= min_)").count(), 1, "{rs}");
+        assert_eq!(rs.matches(">= min)").count(), 0, "{rs}");
     }
 }
