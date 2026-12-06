@@ -2986,6 +2986,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn matches_js_indexing() {
+        let s = units("a👍b");
+        assert_eq!(s.len(), 4);
+        assert_eq!(index_of(&s, &units("b"), 0), Some(3));
+        assert_eq!(last_index_of(&s, &units("a")), Some(0));
+        assert_eq!(slice(&s, 3, 4), "b");
+        // A cut surrogate pair: JS keeps the half, `slice_units` too, `slice` cannot.
+        assert_eq!(slice_units(&units("😀"), 0, 1), &[0xD83D]);
+        assert_eq!(slice(&units("😀"), 0, 1), "\u{FFFD}");
+        assert_eq!(byte_offset("a👍b", 3), 5);
+        assert_eq!(utf16_offset("a👍b", 5), 3);
+    }
+}
+"#;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
     fn a_folder_with_a_crate_under_rust_names_it_instead_of_advising_bridge() {
         // Issue #1590: run in the repository root, the crate commands said "run `rust-anything
         // bridge` first" with the crate already under `rust/`.
@@ -3030,27 +3050,6 @@ mod tests {
         );
         let _ = std::fs::remove_dir_all(&root);
     }
-
-    #[test]
-    fn matches_js_indexing() {
-        let s = units("a👍b");
-        assert_eq!(s.len(), 4);
-        assert_eq!(index_of(&s, &units("b"), 0), Some(3));
-        assert_eq!(last_index_of(&s, &units("a")), Some(0));
-        assert_eq!(slice(&s, 3, 4), "b");
-        // A cut surrogate pair: JS keeps the half, `slice_units` too, `slice` cannot.
-        assert_eq!(slice_units(&units("😀"), 0, 1), &[0xD83D]);
-        assert_eq!(slice(&units("😀"), 0, 1), "\u{FFFD}");
-        assert_eq!(byte_offset("a👍b", 3), 5);
-        assert_eq!(utf16_offset("a👍b", 5), 3);
-    }
-}
-"#;
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
     fn manifest_json(extra: &str) -> String {
         format!(
             r#"{{"schema":"{SCHEMA}","root":".","unit":"u","kind":"napi","crate_name":"u-rs","exports":[]{extra}}}"#
