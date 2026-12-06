@@ -2,7 +2,7 @@
 //! `extern "C"` replacement can take over: scalars and `const char *` in, scalars out.
 
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 use tree_sitter::Node;
@@ -487,27 +487,32 @@ pub fn typedefs(root: &Path) -> HashMap<String, String> {
 /// (`typedef struct AVRational { int num, den; } AVRational;`), by the name a declaration uses
 /// (`AVRational`, `struct AVRational`).
 fn project_types(root: &Path) -> (HashMap<String, String>, HashMap<String, Fields>) {
-    let mut raw = HashMap::new();
-    let mut bodies = HashMap::new();
-    let mut aliases = HashMap::new();
-    for entry in crate::walk::builder(root)
+    let files: Vec<PathBuf> = crate::walk::builder(root)
         .require_git(false)
         .build()
         .flatten()
-    {
-        if !entry
-            .path()
-            .extension()
-            .is_some_and(|e| e == "h" || e == "c")
-        {
-            continue;
-        }
-        if let Ok(source) = std::fs::read_to_string(entry.path()) {
-            let Some(tree) = syntax::parse(&language(), &source) else {
-                continue;
-            };
-            collect_typedefs_in(tree.root_node(), &source, &mut raw);
-            collect_structs(tree.root_node(), &source, &mut bodies, &mut aliases);
+        .map(ignore::DirEntry::into_path)
+        .filter(|p| p.extension().is_some_and(|e| e == "h" || e == "c"))
+        .collect();
+    // Parse in parallel; fold the files in walk order, so a name defined twice resolves as it did
+    // one file at a time.
+    let parsed = crate::analyze::par_map(&files, 8 << 20, |path| {
+        let source = std::fs::read_to_string(path).ok()?;
+        let tree = syntax::parse(&language(), &source)?;
+        let (mut raw, mut bodies, mut aliases) = Default::default();
+        collect_typedefs_in(tree.root_node(), &source, &mut raw);
+        let opaque = collect_structs(tree.root_node(), &source, &mut bodies, &mut aliases);
+        Some((raw, bodies, aliases, opaque))
+    });
+    let mut raw = HashMap::new();
+    let mut bodies = HashMap::new();
+    let mut aliases = HashMap::new();
+    for (r, b, a, opaque) in parsed.into_iter().flatten() {
+        raw.extend(r);
+        bodies.extend(b);
+        aliases.extend(a);
+        for name in opaque {
+            bodies.remove(&name);
         }
     }
     let mut out = HashMap::new();
@@ -634,7 +639,7 @@ fn collect_structs(
     source: &str,
     bodies: &mut HashMap<String, Fields>,
     aliases: &mut HashMap<String, String>,
-) {
+) -> Vec<String> {
     let mut opaque = Vec::new();
     syntax::walk(root, |node| match node.kind() {
         "struct_specifier" if node.child_by_field_name("body").is_some() => {
@@ -672,9 +677,10 @@ fn collect_structs(
         }
         _ => {}
     });
-    for name in opaque {
-        bodies.remove(&name);
+    for name in &opaque {
+        bodies.remove(name);
     }
+    opaque
 }
 
 /// Makes `exports` read these typedefs and structs on this thread, for the project `root` it is
