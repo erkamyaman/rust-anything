@@ -1146,6 +1146,47 @@ fn enable_checks_the_recording_before_it_edits_a_source_file() {
 }
 
 #[test]
+fn enable_prints_a_loosened_comparison_once_and_keeps_it_in_json() {
+    if common::python().is_none() {
+        return;
+    }
+    let (root, crate_dir) = recorded_unit("enable-loosened-output");
+    std::fs::write(
+        crate_dir.join("known-diffs.jsonl"),
+        "{\"fn\":\"dedupe\",\"args\":[[\"ab\",\"ac\"],1],\"actual\":{\"ok\":[]},\"reason\":\"demo\"}\n",
+    )
+    .unwrap();
+    let line = "comparison loosened: 1 known difference in known-diffs.jsonl";
+
+    let out = enable_cli(&crate_dir, &["--force"]);
+    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(stdout.matches(line).count(), 1, "{stdout}");
+
+    let out = enable_cli(&crate_dir, &["--force", "--json"]);
+    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let json: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert!(
+        json["notes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|note| note == line),
+        "{stdout}"
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn enable_refuses_a_stale_an_edited_and_a_cheating_port() {
     if common::python().is_none() {
         return;

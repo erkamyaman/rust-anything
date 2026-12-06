@@ -2121,12 +2121,12 @@ fn run() -> Result<ExitCode> {
             if json {
                 say!("{}", serde_json::to_string_pretty(&on)?);
             } else {
-                say!(
-                    "{}",
-                    rust_anything::recording::Loosening::read(&crate_dir).line()
-                );
+                let comparison = rust_anything::recording::Loosening::read(&crate_dir).line();
+                say!("{comparison}");
                 for note in &on.notes {
-                    say!("note: {note}");
+                    if note != &comparison {
+                        say!("note: {note}");
+                    }
                 }
                 if on.files.is_empty() {
                     // As `disable` says for a unit that was not on: nothing was written.
