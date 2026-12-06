@@ -1740,6 +1740,45 @@ mod tests {
     }
 
     #[test]
+    fn an_opaque_struct_drops_earlier_files_and_a_later_definition_restores_it() {
+        let int_x: Fields = vec![("int".into(), "x".into())];
+        // The walk is not sorted: write the files, read the order they are walked in, then give
+        // the first walked file the definition, the second the opaque one and the third a
+        // redefinition.
+        let texts = [
+            "struct S { int x; };\n",
+            "struct S { int *p; };\n",
+            "struct S { int x; };\n",
+        ];
+        let root = std::env::temp_dir().join(format!("ra-opaque-par-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        for name in ["a.h", "b.h", "c.h"] {
+            std::fs::write(root.join(name), "").unwrap();
+        }
+        let walked: Vec<PathBuf> = crate::walk::builder(&root)
+            .require_git(false)
+            .build()
+            .flatten()
+            .map(ignore::DirEntry::into_path)
+            .filter(|p| p.extension().is_some_and(|e| e == "h"))
+            .collect();
+        assert_eq!(walked.len(), 3);
+        for (path, text) in walked.iter().zip(texts) {
+            std::fs::write(path, text).unwrap();
+        }
+        // Definition, then opaque: gone.
+        std::fs::remove_file(&walked[2]).unwrap();
+        let (_, structs) = project_types(&root);
+        assert!(!structs.contains_key("struct S"), "{structs:?}");
+        // Definition, opaque, then a redefinition: the last one stands.
+        std::fs::write(&walked[2], texts[2]).unwrap();
+        let (_, structs) = project_types(&root);
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(structs.get("struct S"), Some(&int_x));
+    }
+
+    #[test]
     fn counts_the_implementations_ported_functions_call() {
         let root = std::env::temp_dir().join(format!("ra-called-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
