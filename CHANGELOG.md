@@ -5,7 +5,7 @@
 - `spec check` names a failing stdout or stderr by where it first differs ("at stdout, line 2
   (lines missing), ..."), on the failing line and in `Next:`. Before, it showed the first line of
   the diff, which could be a line the app printed right, so the reader could not tell what was
-  wrong (#1718 by @luciertanner).
+  wrong (#1718, #1821 by @luciertanner).
 - `bridge` on Ruby gives `bool` to a parameter or return typed the YARD way as `[true, false]` or
   `[TrueClass, FalseClass]`, as it does for `[Boolean]`, and `record` calls it with `true` and
   `false` only. Before, the parts mapped to `boolean | boolean`, the port took a
