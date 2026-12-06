@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `analyze` and `obligations` are faster on large C repositories, with the same output. The
+  typedefs and structs of the project were read by parsing every `.c` and `.h` file one after the
+  other before the scan; they are now parsed on up to 8 threads and applied in the same order.
+  Median of 3 runs on redis: `obligations` 5.4 s to 3.5 s, `analyze --whole-app` 3.3 s to 1.6 s
+  (#PR by @kolinabir).
+
 ## 5.2.0 (2026-12-06)
 
 - `app replay` and `app drift` on a folder that was never recorded name it and the command a
