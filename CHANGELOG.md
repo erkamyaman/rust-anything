@@ -5,7 +5,7 @@
 - `app wire` and `app lift` in a folder where `app front-door` has not run say "no front door in
   hello/rust/app: run `rust-anything app front-door hello` first", and `--json` gives `code: failed`.
   Before, the line ended in "No such file or directory (os error 2)", `--json` gave `not_found`,
-  and the hint left out the folder, so it scaffolded the wrong one (#1721 by @luciertanner).
+  and the hint left out the folder, so it scaffolded the wrong one (#1721, #1826 by @luciertanner).
 - `bridge` on Ruby gives `bool` to a parameter or return typed the YARD way as `[true, false]` or
   `[TrueClass, FalseClass]`, as it does for `[Boolean]`, and `record` calls it with `true` and
   `false` only. Before, the parts mapped to `boolean | boolean`, the port took a
