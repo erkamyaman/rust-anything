@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `bridge` and `analyze` on Swift keep a function that reads `TimeZone.current`,
+  `Locale.current` or `Calendar.current` (or their `autoupdatingCurrent` forms) in Swift, as
+  Java's `TimeZone.getDefault(` and `Locale.getDefault(` are. Before, such a function was bridged
+  and its recording held this machine's UTC offset, locale or first weekday (#1746 by @jakalijey).
 - Python bridge: float defaults written without a leading zero (`.5`, `-.5`) now become
   `0.5` and `-0.5` in PyO3 signatures, so the generated crate compiles (#1622).
 - `enable` on a Java or Kotlin crate says to run `rust-anything shadow` and call the generated
