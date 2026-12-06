@@ -138,6 +138,30 @@ fn version_json_lists_the_schema_of_every_output() {
 }
 
 #[test]
+fn spec_approve_json_uses_its_advertised_schema() {
+    let root = common::Scratch::new(std::env::temp_dir().join(format!(
+        "rust-anything-json-spec-approve-{}",
+        std::process::id()
+    )));
+    let app = root.join("greet");
+    let new = run(&["new"], Some(&app));
+    assert!(new.status.success(), "{new:?}");
+
+    let out = run(&["spec", "approve", "--json"], Some(&app));
+    assert!(out.status.success(), "{out:?}");
+    let approval = json(&out);
+    let version = json(&run(&["--version", "--json"], None));
+    assert_eq!(approval["schema"], "rust-anything/spec-approve@1");
+    assert_eq!(approval["schema"], version["schemas"]["spec-approve"]);
+
+    let saved: Value =
+        serde_json::from_slice(&std::fs::read(app.join(rust_anything::spec::APPROVED)).unwrap())
+            .unwrap();
+    assert_eq!(saved["schema"], "rust-anything/spec-approved@1");
+    assert_eq!(saved["schema"], version["schemas"]["spec-approved"]);
+}
+
+#[test]
 fn map_says_which_units_are_on_and_which_port_version_it_saw() {
     let (repo, crate_dir) = bridged("map");
     let before = map(&repo);
