@@ -434,6 +434,16 @@ fn first_line(text: &str) -> &str {
     text.lines().find(|l| !l.trim().is_empty()).unwrap_or("")
 }
 
+/// Why a problem fails: where the output first differs when it says, else the first line of the
+/// detail (a line diff starts with whatever comes first, which can be a line that matches). An
+/// `at` that names only a kind, such as a skipped case, says less than its detail.
+fn reason(p: &crate::app::Problem) -> String {
+    match &p.at {
+        Some(at) if at.line.is_some() || at.path.is_some() || at.context.is_some() => at.describe(),
+        _ => first_line(&p.detail).to_string(),
+    }
+}
+
 fn tail(text: &str, n: usize) -> String {
     let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
     lines[lines.len().saturating_sub(n)..].join("\n")
@@ -535,16 +545,31 @@ pub fn check(dir: &Path, case: Option<&str>) -> Result<CheckOutcome> {
         Some("fix the build (see `build`)".to_string())
     } else if !removed.is_empty() && names.is_empty() {
         // `spec approve` refuses a folder with no cases, so it is not advice here (issue #1490).
-        Some(format!(
-            "approved cases were removed: {}. Put them back, or write new cases in {CASES}, then ask \
-             the user to approve them",
-            removed.join(", ")
-        ))
+        Some(if removed.len() == 1 {
+            format!(
+                "the approved case `{}` was removed. Put it back, or write new cases in {CASES}, then ask \
+                 the user to approve them",
+                removed[0]
+            )
+        } else {
+            format!(
+                "approved cases were removed: {}. Put them back, or write new cases in {CASES}, then ask \
+                 the user to approve them",
+                removed.join(", ")
+            )
+        })
     } else if !removed.is_empty() {
-        Some(format!(
-            "approved cases were removed: {}. Put them back, or ask the user to approve the spec without them (`{approve_cmd}`)",
-            removed.join(", ")
-        ))
+        Some(if removed.len() == 1 {
+            format!(
+                "the approved case `{}` was removed. Put it back, or ask the user to approve the spec without it (`{approve_cmd}`)",
+                removed[0]
+            )
+        } else {
+            format!(
+                "approved cases were removed: {}. Put them back, or ask the user to approve the spec without them (`{approve_cmd}`)",
+                removed.join(", ")
+            )
+        })
     } else if !changed.is_empty() {
         Some(if changed.len() == 1 {
             format!(
@@ -576,7 +601,7 @@ pub fn check(dir: &Path, case: Option<&str>) -> Result<CheckOutcome> {
             let why = f
                 .problems
                 .first()
-                .map(|p| format!(" ({}: {})", p.field, first_line(&p.detail)))
+                .map(|p| format!(" ({}: {})", p.field, reason(p)))
                 .unwrap_or_default();
             Some(format!(
                 "make `{}` pass{why}; {}",
@@ -595,10 +620,17 @@ pub fn check(dir: &Path, case: Option<&str>) -> Result<CheckOutcome> {
                 .unwrap_or_else(|| format!("{}: {}", c.name, first_line(&c.detail))),
         )
     } else if !drafts.is_empty() {
-        Some(format!(
-            "{} not approved: show the user and ask them to run `{approve_cmd}`, or delete the ones they reject",
-            drafts.join(", ")
-        ))
+        Some(if drafts.len() == 1 {
+            format!(
+                "`{}` is not approved: show the user and ask them to run `{approve_cmd}`, or delete it if they reject it",
+                drafts[0]
+            )
+        } else {
+            format!(
+                "{} not approved: show the user and ask them to run `{approve_cmd}`, or delete the ones they reject",
+                drafts.join(", ")
+            )
+        })
     } else if case.is_some() {
         Some(format!(
             "run `rust-anything spec check {}` without --case for the verdict",
@@ -663,7 +695,7 @@ pub fn text(outcome: &CheckOutcome) -> String {
         let why: Vec<String> = f
             .problems
             .iter()
-            .map(|p| format!("{}: {}", p.field, first_line(&p.detail)))
+            .map(|p| format!("{}: {}", p.field, reason(p)))
             .collect();
         out.push_str(&format!("  failing {}: {}\n", f.case, why.join("; ")));
     }
@@ -694,7 +726,16 @@ pub fn text(outcome: &CheckOutcome) -> String {
 pub fn approve_text(outcome: &ApproveOutcome) -> String {
     let mut out = String::new();
     for s in &outcome.approved {
-        out.push_str(&format!("Approved {}: {}\n", s.name, s.args.join(" ")));
+        let args = if s.args.is_empty() {
+            "(no arguments)".to_string()
+        } else {
+            s.args
+                .iter()
+                .map(|a| app::shell_quote(a))
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        out.push_str(&format!("Approved {}: {args}\n", s.name));
         if let Some(stdout) = &s.stdout {
             for line in stdout.lines().take(3) {
                 out.push_str(&format!("    {line}\n"));
@@ -720,6 +761,31 @@ pub fn approve_text(outcome: &ApproveOutcome) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_problem_is_named_by_its_location_only_when_it_has_one() {
+        let skipped = crate::app::Problem::new(
+            "recording",
+            "the case says `status = \"skipped\"`, so it was not run: remove the case or its `skipped` status
+",
+        )
+        .at(crate::mismatch::At::new("skipped"));
+        assert_eq!(
+            reason(&skipped),
+            "the case says `status = \"skipped\"`, so it was not run: remove the case or its `skipped` status"
+        );
+        let missing = crate::app::Problem::new(
+            "stdout",
+            "  Hello, world!
+- Bye
+",
+        )
+        .at(crate::mismatch::At {
+            line: Some(2),
+            ..crate::mismatch::At::new("lines missing")
+        });
+        assert_eq!(reason(&missing), "at stdout (lines missing), line 2");
+    }
 
     #[test]
     fn a_changed_case_that_passes_counts_as_passing() {
@@ -774,5 +840,39 @@ mod tests {
             "the input changed, so the approval is new: {:?}",
             again.unchanged
         );
+    }
+
+    fn approve_line(args: &[&str]) -> String {
+        approve_text(&ApproveOutcome {
+            file: PathBuf::from("spec.json"),
+            approved: vec![Shown {
+                name: "case".into(),
+                args: args.iter().map(|a| a.to_string()).collect(),
+                stdout: None,
+            }],
+            unchanged: vec![],
+            forgotten: vec![],
+        })
+        .lines()
+        .next()
+        .unwrap()
+        .to_string()
+    }
+
+    #[test]
+    fn approve_text_tells_one_argument_with_a_space_from_two() {
+        assert_eq!(approve_line(&["a b"]), "Approved case: 'a b'");
+        assert_eq!(approve_line(&["a", "b"]), "Approved case: a b");
+    }
+
+    #[test]
+    fn approve_text_shows_an_empty_argument() {
+        assert_eq!(approve_line(&[""]), "Approved case: ''");
+        assert_eq!(approve_line(&["a", "", "b"]), "Approved case: a '' b");
+    }
+
+    #[test]
+    fn approve_text_says_when_there_are_no_arguments() {
+        assert_eq!(approve_line(&[]), "Approved case: (no arguments)");
     }
 }
