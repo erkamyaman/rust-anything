@@ -77,6 +77,10 @@ const MUTATORS: &[&str] = &[
     "write",
 ];
 
+/// Java's and Kotlin's stack trace printer. With no argument it writes to standard error; given a
+/// writer it prints where that writer says.
+const STACK_TRACE: &str = ".printStackTrace(";
+
 /// Print calls: output the recording does not capture.
 fn prints(lang: Lang) -> &'static [&'static str] {
     match lang {
@@ -129,8 +133,14 @@ fn prints(lang: Lang) -> &'static [&'static str] {
             "slog.Debug(",
             "slog.Log(",
         ],
-        Lang::Java => &["System.out.", "System.err."],
-        Lang::Kotlin => &["println(", "print(", "System.out.", "System.err."],
+        Lang::Java => &["System.out.", "System.err.", STACK_TRACE],
+        Lang::Kotlin => &[
+            "println(",
+            "print(",
+            "System.out.",
+            "System.err.",
+            STACK_TRACE,
+        ],
         Lang::Ruby => &[
             "puts ", "puts(", "print ", "print(", "$stdout", "$stderr", "STDOUT", "STDERR",
             "warn ", "warn(", "pp ", "pp(",
@@ -553,6 +563,28 @@ fn shared_state(lang: Lang) -> &'static [&'static str] {
     }
 }
 
+/// Where the block comment opening at `from` ends, or `None` when it is never closed. Kotlin and
+/// Swift nest block comments (`/* a /* b */ c */`).
+fn block_comment_end(lang: Lang, b: &[u8], from: usize) -> Option<usize> {
+    let nests = matches!(lang, Lang::Kotlin | Lang::Swift);
+    let mut level = 1;
+    let mut k = from + 2;
+    while level > 0 {
+        match b.get(k..k + 2)? {
+            b"*/" => {
+                level -= 1;
+                k += 2;
+            }
+            b"/*" if nests => {
+                level += 1;
+                k += 2;
+            }
+            _ => k += 1,
+        }
+    }
+    Some(k)
+}
+
 /// `code` with comments and the insides of string literals blanked, so a docstring that says
 /// `print(x)` is not a print. Offsets and line breaks stay.
 pub fn blank(lang: Lang, code: &str) -> String {
@@ -584,7 +616,14 @@ pub fn blank(lang: Lang, code: &str) -> String {
             blank_range(&mut out, i, end);
             i = end;
         } else if slash && rest.starts_with(b"/*") {
-            let end = code[i + 2..].find("*/").map_or(b.len(), |p| i + 2 + p + 2);
+            // Swift nests comments too, but its `#"..."#` strings are not read as strings, and a
+            // `/*` inside one would take the code after it for a comment.
+            let nests_as = if lang == Lang::Swift {
+                Lang::Java
+            } else {
+                lang
+            };
+            let end = block_comment_end(nests_as, b, i).unwrap_or(b.len());
             blank_range(&mut out, i, end);
             i = end;
         } else if lang == Lang::Ts
@@ -775,23 +814,7 @@ fn interpolation_end(lang: Lang, quote: u8, b: &[u8], open: usize, at: usize) ->
     while k < b.len() {
         if slash_comments && b[k] == b'/' && b.get(k + 1) == Some(&b'*') {
             // To the end of the comment; an unterminated one never closes the interpolation.
-            // Kotlin and Swift nest block comments (`/* a /* b */ c */`).
-            let nests = matches!(lang, Lang::Kotlin | Lang::Swift);
-            let mut level = 1;
-            k += 2;
-            while level > 0 {
-                match b.get(k..k + 2)? {
-                    b"*/" => {
-                        level -= 1;
-                        k += 2;
-                    }
-                    b"/*" if nests => {
-                        level += 1;
-                        k += 2;
-                    }
-                    _ => k += 1,
-                }
-            }
+            k = block_comment_end(lang, b, k)?;
             continue;
         }
         if slash_comments && b[k] == b'/' && b.get(k + 1) == Some(&b'/') {
@@ -1611,7 +1634,12 @@ fn unobserved_print(lang: Lang, hay: &str, observed: bool) -> Option<&'static st
         .copied()
         .find(|p| {
             let mut calls = find_all(lang, hay, p);
-            if observed && stdout_printers(lang).contains(p) {
+            if *p == STACK_TRACE {
+                calls.any(|at| {
+                    call_args(&hay[at + STACK_TRACE.len() - 1..])
+                        .is_some_and(|args| args.trim_start().starts_with(')'))
+                })
+            } else if observed && stdout_printers(lang).contains(p) {
                 calls.any(|at| writes_elsewhere(lang, call_text(hay, at)))
             } else {
                 calls.next().is_some()
@@ -2108,6 +2136,58 @@ mod tests {
             )
             .is_some()
         );
+        // `printStackTrace()` writes to standard error, as `System.err.println` does (#1755);
+        // given a writer it prints where that writer says.
+        for (lang, code) in [
+            (
+                Lang::Java,
+                "int f(){ try { g(); } catch (Exception e) { e.printStackTrace(); } return 2; }",
+            ),
+            (
+                Lang::Kotlin,
+                "fun f(): Int { try { g() } catch (e: Exception) { e.printStackTrace() }; return 2 }",
+            ),
+            (
+                Lang::Kotlin,
+                "fun f(e: Exception?): Int { e?.printStackTrace(); return 2 }",
+            ),
+            (
+                Lang::Java,
+                "int f(Exception e){ e.printStackTrace( ); return 2; }",
+            ),
+            (
+                Lang::Java,
+                "int f(Exception e){ e.printStackTrace (\n); return 2; }",
+            ),
+        ] {
+            let why = reason(lang, &[], code).unwrap_or_default();
+            assert!(why.contains("prints (`.printStackTrace`)"), "{code}: {why}");
+        }
+        for (lang, code) in [
+            (
+                Lang::Java,
+                "int f(Exception e, PrintWriter w){ e.printStackTrace(w); return 2; }",
+            ),
+            (
+                Lang::Kotlin,
+                "fun f(e: Exception, w: PrintWriter): Int { e.printStackTrace( w ); return 2 }",
+            ),
+        ] {
+            assert_eq!(reason(lang, &[], code), None, "{code}");
+        }
+        // Kotlin nests block comments, so the call is still commented out; Java does not, so there
+        // it is live code.
+        let nested = "/* a /* b */ e.printStackTrace(); */";
+        let code = format!("fun f(e: Exception): Int {{ {nested} return 2 }}");
+        assert_eq!(reason(Lang::Kotlin, &[], &code), None, "{code}");
+        // Swift's `#"..."#` strings are not read as such, so its comments are not nested here: that
+        // would take the print after this literal for a comment.
+        let code = r##"func f() -> Int { let _ = #""/*", "/*", "*/""#; print(1); return 2 }"##;
+        assert!(reason(Lang::Swift, &[], code).is_some(), "{code}");
+        let code = format!("int f(Exception e){{ {nested} return 2; }}");
+        assert!(reason(Lang::Java, &[], &code).is_some(), "{code}");
+        let code = "fun f(e: Exception): Int { /* a /* b */ c */ e.printStackTrace(); return 2 }";
+        assert!(reason(Lang::Kotlin, &[], code).is_some(), "{code}");
         assert!(reason(Lang::Go, &[], "func F() int { fmt.Println(1); return 2 }").is_some());
         for code in [
             "func F() int { print(1); return 2 }",
