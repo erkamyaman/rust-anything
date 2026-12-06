@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `spec check` and the MCP `spec_check` tool report the path when `spec/SPEC.md`
+  cannot be read, including invalid UTF-8. The CLI exits with status 2.
 - The MCP tools `analyze`, `obligations` and `obligations_check` answer with their summary view
   when the complete result's compact JSON is over 32,768 bytes, with `delivery` facts: the sizes,
   what each list left out (`omitted`, every listed item carrying `at`, its JSON pointer), the
