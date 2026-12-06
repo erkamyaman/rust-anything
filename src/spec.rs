@@ -354,7 +354,12 @@ pub struct CheckOutcome {
 pub fn open_questions(dir: &Path) -> Vec<String> {
     let text = std::fs::read_to_string(dir.join(SPEC)).unwrap_or_default();
     text.lines()
-        .filter_map(|l| l.trim_start().strip_prefix("- [ ]"))
+        .filter_map(|l| {
+            let trimmed = l.trim_start();
+            ["- [ ]", "* [ ]", "+ [ ]"]
+                .into_iter()
+                .find_map(|prefix| trimmed.strip_prefix(prefix))
+        })
         .map(|q| q.trim().to_string())
         .filter(|q| !q.is_empty())
         .collect()
