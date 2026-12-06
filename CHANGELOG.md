@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `app replay` writes each failing case's arguments in `replay-report.md` as one code span that a
+  backtick in an argument cannot close, as `app drift` does in `drift-report.md`, and both reports
+  say "Arguments: none" for a case with no arguments. Before, `replay-report.md` ended the span at
+  the backtick, and both reports printed an empty "``" (#1609, #1824 by @luciertanner).
 - `bridge` on Ruby gives `bool` to a parameter or return typed the YARD way as `[true, false]` or
   `[TrueClass, FalseClass]`, as it does for `[Boolean]`, and `record` calls it with `true` and
   `false` only. Before, the parts mapped to `boolean | boolean`, the port took a
