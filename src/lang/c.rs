@@ -1683,6 +1683,63 @@ mod tests {
     }
 
     #[test]
+    fn project_types_parsed_in_parallel_match_one_file_at_a_time() {
+        let root = std::env::temp_dir().join(format!("ra-types-par-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        // The same names defined in many files, a struct made opaque by a later file, and a
+        // typedef chain: what wins depends on the order the files are folded in.
+        for i in 0..40 {
+            let ty = ["int", "long", "unsigned char"][i % 3];
+            let opaque = if i % 7 == 0 {
+                "struct s0 { int *p; };\n"
+            } else {
+                ""
+            };
+            let text = format!(
+                "typedef {ty} Dup;\ntypedef Dup Chain{i};\nstruct s{i} {{ Dup a; int b; }};\n\
+                 struct s0 {{ Dup x; }};\ntypedef struct s{i} Alias{};\n{opaque}",
+                i % 5
+            );
+            std::fs::write(root.join(format!("f{i}.h")), text).unwrap();
+        }
+        let (mut raw, mut bodies, mut aliases) = (HashMap::new(), HashMap::new(), HashMap::new());
+        for entry in crate::walk::builder(&root)
+            .require_git(false)
+            .build()
+            .flatten()
+        {
+            if entry.path().extension().is_some_and(|e| e == "h") {
+                let source = std::fs::read_to_string(entry.path()).unwrap();
+                let tree = syntax::parse(&language(), &source).unwrap();
+                collect_typedefs_in(tree.root_node(), &source, &mut raw);
+                collect_structs(tree.root_node(), &source, &mut bodies, &mut aliases);
+            }
+        }
+        let (types, structs) = project_types(&root);
+        std::fs::remove_dir_all(&root).unwrap();
+        // The folded `raw` resolves through chains; compare the entries that need no resolving.
+        assert_eq!(
+            types.get("Dup"),
+            raw.get("Dup").filter(|t| scalar(t).is_some())
+        );
+        assert!(types.len() >= 2);
+        for (name, fields) in &bodies {
+            if let Some(got) = structs.get(name) {
+                assert_eq!(got.len(), fields.len(), "{name}");
+            }
+        }
+        assert_eq!(
+            structs.contains_key("struct s0"),
+            bodies.contains_key("struct s0")
+        );
+        assert_eq!(
+            structs.contains_key("Alias0"),
+            aliases.contains_key("Alias0")
+        );
+    }
+
+    #[test]
     fn counts_the_implementations_ported_functions_call() {
         let root = std::env::temp_dir().join(format!("ra-called-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
