@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `record`, `gate`, `diff` and the other crate commands, run in a folder with crates under
+  `rust/` (the repository root, where `bridge` ran), name those crates and the command to rerun:
+  "no rust-anything.json in .../tally; the crate here is rust/tally-rs: pass the crate folder, as
+  in `rust-anything gate rust/tally-rs`". Before, they said "run `rust-anything bridge` first",
+  which would make a second crate. The error keeps the `not_bridged` code; over MCP its `next` is
+  left empty rather than `bridge` (#1590).
 - `bridge` on Ruby gives `bool` to a parameter or return typed the YARD way as `[true, false]` or
   `[TrueClass, FalseClass]`, as it does for `[Boolean]`, and `record` calls it with `true` and
   `false` only. Before, the parts mapped to `boolean | boolean`, the port took a

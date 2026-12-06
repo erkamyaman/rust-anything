@@ -593,6 +593,19 @@ const FAILURES: &[FailureKind] = &[
         next: None,
         next_for_repo: None,
     },
+    // A folder with crates under `rust/` (the repository root): `Manifest::missing` names them
+    // and the command to rerun, so `next` is not `bridge`, which would make a second crate
+    // (issue #1590). Ahead of the rules that match free text, since the crate names it lists
+    // could contain their words ("no recorded cases", "still running after").
+    FailureKind {
+        code: "not_bridged",
+        retryable: false,
+        matches: |t| {
+            t.starts_with("no rust-anything.json in ") && t.contains(crate::bridge::PASS_THE_CRATE)
+        },
+        next: None,
+        next_for_repo: None,
+    },
     // Before the other substantive rules: a refusal of `app_lift` also lists other blockers
     // (replay, gate) whose text could look like another entry; this one is recognised by the very
     // sentences `lift` writes for the registry, not by a copy. It comes after `invalid_arguments`,
@@ -3571,6 +3584,25 @@ mod tests {
         );
         assert_eq!(empty["code"], "not_bridged", "{empty}");
         assert_eq!(empty["retryable"], false, "{empty}");
+
+        // With a crate under `rust/` (issue #1590) it is still `not_bridged`, but `next` is not
+        // `bridge`, which would make a second crate: the message names the crate to pass.
+        let tally = dir.join("rust").join("tally-rs");
+        std::fs::create_dir_all(&tally).unwrap();
+        std::fs::write(tally.join(bridge::MANIFEST), "{}").unwrap();
+        let root = call("report", &dir);
+        let message = root["message"].as_str().unwrap();
+        assert!(message.contains(bridge::PASS_THE_CRATE), "{root}");
+        assert!(message.contains("tally-rs"), "{root}");
+        assert_eq!(root["code"], "not_bridged", "{root}");
+        assert!(root["next"].is_null(), "{root}");
+        // A crate name that reads like another rule's text does not change the decision.
+        let odd = dir.join("rust").join("no recorded cases");
+        std::fs::create_dir_all(&odd).unwrap();
+        std::fs::write(odd.join(bridge::MANIFEST), "{}").unwrap();
+        let odd_root = call("report", &dir);
+        assert_eq!(odd_root["code"], "not_bridged", "{odd_root}");
+        assert!(odd_root["next"].is_null(), "{odd_root}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

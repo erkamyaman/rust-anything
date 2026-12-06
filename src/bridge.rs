@@ -20,6 +20,31 @@ use crate::ts::exports::{
 
 pub const MANIFEST: &str = "rust-anything.json";
 pub const SCHEMA: &str = "rust-anything/bridge@1";
+/// Ends the "no manifest" error that names the crates under `rust/`; the CLI's `--json` error code
+/// and the MCP classifier look for it to call that error `not_bridged` too.
+pub const PASS_THE_CRATE: &str = "pass the crate folder, as in";
+
+/// The crate folders under `<dir>/rust` (each with a manifest), sorted and shown relative to the
+/// current folder when they are inside it.
+fn crates_under_rust(dir: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(dir.join("rust")) else {
+        return Vec::new();
+    };
+    let here = std::env::current_dir().ok();
+    let mut crates: Vec<PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.join(MANIFEST).is_file())
+        .map(
+            |p| match here.as_deref().and_then(|h| p.strip_prefix(h).ok()) {
+                Some(rel) => rel.to_path_buf(),
+                None => p,
+            },
+        )
+        .collect();
+    crates.sort();
+    crates
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -769,11 +794,34 @@ impl Manifest {
 
     fn missing(crate_dir: &Path) -> anyhow::Error {
         let dir = crate_dir.display();
-        if crate_dir.is_dir() {
-            anyhow::anyhow!("no {MANIFEST} in {dir} (run `rust-anything bridge` first)")
-        } else {
-            anyhow::anyhow!("no folder {dir} (run `rust-anything bridge` first)")
+        if !crate_dir.is_dir() {
+            return anyhow::anyhow!("no folder {dir} (run `rust-anything bridge` first)");
         }
+        // Run in the repository root, where `bridge` ran, the crate is one folder down: name it
+        // rather than advise a second `bridge` (issue #1590).
+        let crates = crates_under_rust(crate_dir);
+        let Some(first) = crates.first() else {
+            return anyhow::anyhow!("no {MANIFEST} in {dir} (run `rust-anything bridge` first)");
+        };
+        const SHOWN: usize = 3;
+        let mut list = crates
+            .iter()
+            .take(SHOWN)
+            .map(crate::app::cli_path)
+            .collect::<Vec<_>>()
+            .join(", ");
+        if crates.len() > SHOWN {
+            list.push_str(&format!(" and {} more", crates.len() - SHOWN));
+        }
+        let crates_here = if crates.len() == 1 {
+            "the crate here is"
+        } else {
+            "the crates here are"
+        };
+        anyhow::anyhow!(
+            "no {MANIFEST} in {dir}; {crates_here} {list}: {PASS_THE_CRATE} `rust-anything gate {}`",
+            crate::app::cli_path(first)
+        )
     }
 
     /// The manifest written in `text`, as found in `crate_dir`: `load` without the reading, for a
@@ -2957,6 +3005,51 @@ mod tests {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_folder_with_a_crate_under_rust_names_it_instead_of_advising_bridge() {
+        // Issue #1590: run in the repository root, the crate commands said "run `rust-anything
+        // bridge` first" with the crate already under `rust/`.
+        let root = std::env::temp_dir().join(format!("ra-crates-here-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("rust")).unwrap();
+        let message = || format!("{:#}", Manifest::load(&root).unwrap_err());
+        assert_eq!(
+            message(),
+            format!(
+                "no {MANIFEST} in {} (run `rust-anything bridge` first)",
+                root.display()
+            ),
+            "with no crate under rust/, the advice stays"
+        );
+
+        let add = |name: &str| {
+            let dir = root.join("rust").join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join(MANIFEST), "{}").unwrap();
+            crate::app::cli_path(dir)
+        };
+        let tally = add("tally-rs");
+        std::fs::create_dir_all(root.join("rust/app-without-manifest")).unwrap();
+        assert_eq!(
+            message(),
+            format!(
+                "no {MANIFEST} in {}; the crate here is {tally}: {PASS_THE_CRATE} `rust-anything gate {tally}`",
+                root.display()
+            )
+        );
+
+        let others: Vec<String> = ["a-rs", "b-rs", "c-rs", "d-rs"].map(add).into();
+        let shown = format!("{}, {}, {}", others[0], others[1], others[2]);
+        assert_eq!(
+            message(),
+            format!(
+                "no {MANIFEST} in {}; the crates here are {shown} and 2 more: {PASS_THE_CRATE} `rust-anything gate {}`",
+                root.display(),
+                others[0]
+            )
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
     fn manifest_json(extra: &str) -> String {
         format!(
             r#"{{"schema":"{SCHEMA}","root":".","unit":"u","kind":"napi","crate_name":"u-rs","exports":[]{extra}}}"#
