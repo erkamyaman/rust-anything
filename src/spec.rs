@@ -454,6 +454,8 @@ pub fn check(dir: &Path, case: Option<&str>) -> Result<CheckOutcome> {
     let target = dir.join("target");
     let mut checks = Vec::new();
     let mut failures = Vec::new();
+    // Set when cargo itself could not start (not on PATH): the build line and `next` say so.
+    let mut build_fix = None;
     let built = match crate::front_door::cargo_build(&dir, Some(&target)) {
         Ok(_) if names.is_empty() => true,
         Ok(exe) => {
@@ -468,11 +470,12 @@ pub fn check(dir: &Path, case: Option<&str>) -> Result<CheckOutcome> {
             true
         }
         Err(e) => {
+            build_fix = crate::gate::spawn_fix(&e);
             checks.push(Check {
                 name: "build",
                 passed: false,
                 detail: tail(&format!("{e:#}"), 15),
-                fix: None,
+                fix: build_fix.clone(),
             });
             false
         }
@@ -532,7 +535,7 @@ pub fn check(dir: &Path, case: Option<&str>) -> Result<CheckOutcome> {
         .collect();
     let approve_cmd = format!("rust-anything spec approve {}", app::shell_quote(&shown));
     let next = if !built {
-        Some("fix the build (see `build`)".to_string())
+        Some(build_fix.unwrap_or_else(|| "fix the build (see `build`)".to_string()))
     } else if !removed.is_empty() && names.is_empty() {
         // `spec approve` refuses a folder with no cases, so it is not advice here (issue #1490).
         Some(format!(
