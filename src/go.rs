@@ -735,6 +735,7 @@ pub fn slower_advice(pick: &Pick, speedup: f64) -> String {
         || "its caller".to_string(),
         |(n, at)| format!("`{n}` ({at})"),
     );
+    let name = pick.caller.as_ref().map_or("<name>", |(n, _)| n.as_str());
     let lost = times(speedup);
     match &pick.batch {
         Some(spec) => {
@@ -751,7 +752,7 @@ pub fn slower_advice(pick: &Pick, speedup: f64) -> String {
         None => format!(
             "Every case matches, but the port is {lost} than the original as {caller} calls it: \
              each call into Rust costs more than its work. It stays off. Port {caller} with it \
-             (`rust-anything go --function <name>`), or keep it in the original."
+             (run the same `rust-anything go` with `--function {name}`), or keep it in the original."
         ),
     }
 }
@@ -1465,8 +1466,18 @@ mod tests {
         let r = report(vec![hot("dedupe", 85.0, true, &["names"], None)]);
         let plain = slower_advice(&pick(&r, None).unwrap(), 0.5);
         assert!(
-            plain.contains("2.0x slower") && plain.contains("--function"),
+            plain.contains("2.0x slower")
+                && plain.contains("`rust-anything go` with `--function main`")
+                && !plain.contains("<name>"),
             "{plain}"
+        );
+        // Without a known caller the placeholder stays, and the workload is still not dropped.
+        let mut lone = pick(&r, None).unwrap();
+        lone.caller = None;
+        let lone = slower_advice(&lone, 0.5);
+        assert!(
+            lone.contains("`rust-anything go` with `--function <name>`"),
+            "{lone}"
         );
         assert_eq!(times(31.42), "31.4x faster");
         // Near parity, on both sides: `1.0x` would read as "no change".
