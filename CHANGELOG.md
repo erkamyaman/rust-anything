@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `spec check` reads a SPEC.md question written `* [ ]` or `+ [ ]` as open, as it reads `- [ ]`:
+  Markdown writes an unchecked task item with any of the three. Before, an app with a question
+  written `* [ ]` was reported done and `spec check` exited 0 (#1764 by @jakalijey).
 - `bridge` on Ruby gives `bool` to a parameter or return typed the YARD way as `[true, false]` or
   `[TrueClass, FalseClass]`, as it does for `[Boolean]`, and `record` calls it with `true` and
   `false` only. Before, the parts mapped to `boolean | boolean`, the port took a
