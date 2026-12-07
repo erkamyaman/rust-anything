@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `doctor` checks that `rust-anything`, the command an agent's MCP config launches, is on PATH,
+  and says to `cargo install rust-anything` when it is not; the install docs say to
+  put that line in a cloud environment's setup script (#TBD by @kolinabir).
 - `map` shows the last gate outcome for every port in its Markdown report and marks
   results from an earlier port version (#1893 by @jakezwang).
 - `spec check` and the MCP `spec_check` tool report the path when `spec/SPEC.md`

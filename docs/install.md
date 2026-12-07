@@ -31,6 +31,9 @@ There is no apt repository yet, so `apt upgrade` does not update it; install the
 cargo install --path .
 ```
 
+An agent's MCP config starts `rust-anything mcp`, so the binary has to be on PATH; in a cloud environment
+whose image lacks it, put this line in the setup script. `rust-anything doctor` says when it is not.
+
 `record`, `diff` and `bench` run the original in its own runtime: Node 22.6+ for TS (it runs `.ts`
 sources directly, adding `--experimental-strip-types` on 22.6 to 22.17), Python 3.9+ for Python
 and C (ctypes), Go 1.22+, Ruby 3+, JDK 17+ (`javac` and `java`), `kotlinc` for Kotlin, PHP 8+
