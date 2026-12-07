@@ -26,6 +26,9 @@ pub struct FunctionStats {
     pub threw: usize,
     /// One map per parameter position, in order.
     pub params: Vec<Kinds>,
+    /// Keyword arguments by name (Python and Ruby; Python keyword-only parameters are recorded here).
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub kwargs: BTreeMap<String, Kinds>,
     pub results: Kinds,
 }
 
@@ -111,14 +114,22 @@ fn kind(v: &Value) -> String {
     }
 }
 
-/// Counts one call: its arguments by position, whether it threw, and the kind of what it returned.
-fn count(s: &mut FunctionStats, args: Option<&Vec<Value>>, outcome: &Value) {
+/// Counts one call: its arguments by position and by keyword, whether it threw, and the kind of
+/// what it returned.
+fn count(s: &mut FunctionStats, args: Option<&Vec<Value>>, kwargs: &Value, outcome: &Value) {
     s.cases += 1;
     for (n, arg) in args.into_iter().flatten().enumerate() {
         if s.params.len() <= n {
             s.params.resize_with(n + 1, Kinds::new);
         }
         *s.params[n].entry(kind(arg)).or_default() += 1;
+    }
+    for (name, v) in kwargs.as_object().into_iter().flatten() {
+        *s.kwargs
+            .entry(name.clone())
+            .or_default()
+            .entry(kind(v))
+            .or_default() += 1;
     }
     if outcome.get("error").is_some() || outcome.get("panic").is_some() {
         s.threw += 1;
@@ -133,20 +144,24 @@ fn count(s: &mut FunctionStats, args: Option<&Vec<Value>>, outcome: &Value) {
 /// and the steps after the constructor. A last line that does not parse is a recording in
 /// progress and is skipped.
 pub fn stats(text: &str) -> Result<Vec<FunctionStats>> {
-    Ok(scan(text)?.0)
+    Ok(scan(text.as_bytes())?.0)
 }
 
-/// [`stats`], the number of recorded lines, and whether a torn last line was skipped.
-fn scan(text: &str) -> Result<(Vec<FunctionStats>, usize, bool)> {
+/// [`stats`], the number of recorded lines, and whether a torn last line was skipped. It reads
+/// bytes: a write cut inside a multibyte character leaves a last line that is not UTF-8 either.
+fn scan(bytes: &[u8]) -> Result<(Vec<FunctionStats>, usize, bool)> {
     let (mut recorded, mut torn) = (0, false);
     let mut by_name: BTreeMap<String, FunctionStats> = BTreeMap::new();
-    let lines: Vec<(usize, &str)> = text
-        .lines()
+    let lines: Vec<(usize, &[u8])> = bytes
+        .split(|&b| b == b'\n')
         .enumerate()
-        .filter(|(_, l)| !l.trim().is_empty())
+        .filter(|(_, l)| !l.trim_ascii().is_empty())
         .collect();
     for (at, &(i, line)) in lines.iter().enumerate() {
-        let case = match parse_deep(line) {
+        let parsed = std::str::from_utf8(line)
+            .map_err(anyhow::Error::from)
+            .and_then(|l| parse_deep(l).map_err(anyhow::Error::from));
+        let case = match parsed {
             Ok(case) => case,
             Err(_) if at + 1 == lines.len() => {
                 torn = true;
@@ -158,14 +173,14 @@ fn scan(text: &str) -> Result<(Vec<FunctionStats>, usize, bool)> {
         if let Some(name) = case["fn"].as_str() {
             let s = by_name.entry(name.to_string()).or_default();
             s.name = name.to_string();
-            count(s, case["args"].as_array(), &case);
+            count(s, case["args"].as_array(), &case["kwargs"], &case);
         } else if let Some(class) = case["class"].as_str() {
             let steps = case["results"].as_array();
             let step = |n: usize| steps.and_then(|r| r.get(n)).unwrap_or(&Value::Null);
             let s = by_name.entry(class.to_string()).or_default();
             s.name = class.to_string();
             let ctor = step(0);
-            count(s, case["ctor"].as_array(), ctor);
+            count(s, case["ctor"].as_array(), &Value::Null, ctor);
             // The constructor's `{ok: true}` is no result worth a kind.
             s.results.clear();
             for (n, call) in case["calls"].as_array().into_iter().flatten().enumerate() {
@@ -177,7 +192,7 @@ fn scan(text: &str) -> Result<(Vec<FunctionStats>, usize, bool)> {
                 let name = format!("{class}.{method}");
                 let m = by_name.entry(name.clone()).or_default();
                 m.name = name;
-                count(m, call["args"].as_array(), outcome);
+                count(m, call["args"].as_array(), &call["kwargs"], outcome);
             }
         }
     }
@@ -198,9 +213,8 @@ pub fn read(crate_dir: &Path) -> Result<Stats> {
             crate_dir.display()
         );
     }
-    let text =
-        std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
-    let (functions, cases, torn) = scan(&text)?;
+    let bytes = std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
+    let (functions, cases, torn) = scan(&bytes)?;
     Ok(Stats {
         file: path.display().to_string(),
         cases,
@@ -241,6 +255,9 @@ pub fn text(s: &Stats) -> String {
         );
         for (n, p) in f.params.iter().enumerate() {
             let _ = writeln!(out, "  arg {n}: {}", kinds_text(p));
+        }
+        for (name, k) in &f.kwargs {
+            let _ = writeln!(out, "  kwarg {name}: {}", kinds_text(k));
         }
         if !f.results.is_empty() {
             let _ = writeln!(out, "  result: {}", kinds_text(&f.results));
@@ -330,11 +347,63 @@ mod tests {
     }
 
     #[test]
+    fn keyword_arguments_are_counted_by_name() {
+        let all = stats(concat!(
+            r#"{"fn":"scale","args":[3],"kwargs":{"by":10},"ok":30}"#,
+            "\n",
+            r#"{"fn":"scale","args":[4],"kwargs":{"by":"x"},"error":"e"}"#,
+            "\n",
+            r#"{"fn":"plain","args":[1],"ok":1}"#,
+            "\n",
+        ))
+        .unwrap();
+        let f = find(&all, "scale");
+        assert_eq!(f.params[0].get("number"), Some(&2));
+        assert_eq!(
+            f.kwargs["by"],
+            Kinds::from([("number".into(), 1), ("string".into(), 1)])
+        );
+        assert!(find(&all, "plain").kwargs.is_empty());
+        let s = Stats {
+            file: "c".into(),
+            cases: 3,
+            torn: false,
+            functions: all,
+        };
+        assert!(
+            text(&s).contains("  kwarg by: number 1, string 1\n"),
+            "{}",
+            text(&s)
+        );
+    }
+
+    #[test]
+    fn a_tail_torn_inside_a_multibyte_character_is_skipped() {
+        let mut bytes =
+            b"{\"fn\":\"f\",\"args\":[\"a\"],\"ok\":1}\n{\"fn\":\"f\",\"args\":[\"".to_vec();
+        bytes.extend_from_slice(&"é".as_bytes()[..1]);
+        let (all, lines, torn) = scan(&bytes).unwrap();
+        assert_eq!((lines, torn, all[0].cases), (1, true, 1));
+        // `read` gets there too, instead of failing on the whole file.
+        let dir = std::env::temp_dir().join(format!("ra-cases-torn-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(CASES), &bytes).unwrap();
+        let read_back = read(&dir);
+        std::fs::remove_dir_all(&dir).unwrap();
+        let s = read_back.unwrap();
+        assert_eq!((s.cases, s.torn), (1, true));
+        // The same bytes anywhere but the last line are an error that names the line.
+        bytes.extend_from_slice(b"\n{\"fn\":\"f\",\"args\":[],\"ok\":1}\n");
+        let err = format!("{:#}", scan(&bytes).unwrap_err());
+        assert!(err.contains("line 2"), "{err}");
+    }
+
+    #[test]
     fn the_header_counts_recorded_lines_not_method_calls() {
-        let (all, lines, torn) = scan(LINES).unwrap();
+        let (all, lines, torn) = scan(LINES.as_bytes()).unwrap();
         assert_eq!((lines, torn), (4, false));
         assert!(all.iter().map(|f| f.cases).sum::<usize>() > lines);
-        let (_, lines, torn) = scan(&format!("{LINES}{{\"fn\"")).unwrap();
+        let (_, lines, torn) = scan(format!("{LINES}{{\"fn\"").as_bytes()).unwrap();
         assert_eq!((lines, torn), (4, true));
         let s = Stats {
             file: "c".into(),
