@@ -650,7 +650,7 @@ fn python_exception_messages_keep_lone_surrogates_distinct_from_literal_text() {
     );
     port_with(
         &dir,
-        "unimplemented!(\"port \`advertised\` from toy.py\")",
+        "unimplemented!(\"port `advertised` from toy.py\")",
         &body,
     );
     record(&dir, &inputs, &["--messages"]);
