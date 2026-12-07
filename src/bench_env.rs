@@ -1,6 +1,9 @@
 //! What `bench` names about the machine it ran on, so a number taken under load or on the wrong
 //! Node is not read as the port's.
 
+use crate::doctor::Version;
+use std::path::Path;
+
 /// The one-minute load average, or `None` where the platform gives none (Windows).
 pub fn load_average() -> Option<f64> {
     if let Some(text) = std::fs::read_to_string("/proc/loadavg")
@@ -27,21 +30,21 @@ fn parse_load(text: &str) -> Option<f64> {
 pub fn load_warning(load: f64, cores: usize) -> Option<String> {
     (cores > 0 && load >= cores as f64).then(|| {
         format!(
-            "Load average {load:.2} on {cores} cores: other work was running, so these timings are noisy. Run again when the machine is idle before trusting them."
+            "Warning: other work was running (load {load:.2} on {cores} cores), so these timings are noisy. Run again when the machine is idle before trusting them."
         )
     })
 }
 
-use crate::doctor::Version;
-use std::path::Path;
-
 /// The Node range the project asks for and where it says so: `engines.node` in `package.json`,
-/// else `.nvmrc`, looked for in the folder the original lives in.
-pub fn wanted_node(root: &Path) -> Option<(&'static str, String)> {
-    let engines = std::fs::read_to_string(root.join("package.json"))
-        .ok()
-        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
-        .and_then(|v| v["engines"]["node"].as_str().map(str::to_string));
+/// else `.nvmrc` in the repository root. `package.json` is the nearest one above the unit, as
+/// for the package version.
+pub fn wanted_node(root: &Path, unit: &str) -> Option<(&'static str, String)> {
+    let start = root.join(unit.trim_end_matches('/'));
+    let engines = start.parent().and_then(|start| {
+        crate::package::package_json_field(root, start, |v| {
+            v["engines"]["node"].as_str().map(str::to_string)
+        })
+    });
     if let Some(range) = engines {
         return Some(("engines.node", range));
     }
@@ -103,6 +106,7 @@ fn comparator(v: Version, token: &str) -> Option<bool> {
         ">" => v >= next(&p),
         "<" => v < tuple(&p),
         "<=" => v < next(&p),
+        "^" if p.is_empty() => true,
         "^" => {
             // Up to the next change of the left-most non-zero part given.
             let at = p
@@ -161,7 +165,7 @@ pub fn in_range(v: Version, range: &str) -> Option<bool> {
 pub fn node_warning(running: Version, source: &str, range: &str) -> Option<String> {
     (in_range(running, range) == Some(false)).then(|| {
         format!(
-            "Node {running} is outside {source} \"{range}\": the original's time is not what the project sees. Run `bench` under a Node that fits."
+            "Warning: Node {running} is outside {source} \"{range}\", so the original's time is not what the project sees. Run `bench` under a Node that fits."
         )
     })
 }
@@ -182,7 +186,11 @@ pub fn lines(
         lines.extend(wanted.and_then(|(source, range)| node_warning(version, source, range)));
     }
     if let Some(load) = load {
-        lines.push(format!("Load average {load:.2} on {cores} cores."));
+        lines.push(if cores == 0 {
+            format!("Load average {load:.2}.")
+        } else {
+            format!("Load average {load:.2} on {cores} cores.")
+        });
         lines.extend(load_warning(load, cores));
     }
     lines
@@ -210,6 +218,7 @@ mod tests {
     #[test]
     fn names_the_load_even_when_it_is_fine() {
         assert_eq!(lines(Some(0.5), 8, None), ["Load average 0.50 on 8 cores."]);
+        assert_eq!(lines(Some(0.5), 0, None), ["Load average 0.50."]);
         assert_eq!(lines(Some(9.0), 8, None).len(), 2);
         assert!(lines(None, 8, None).is_empty());
     }
@@ -237,6 +246,7 @@ mod tests {
         assert_eq!(in_range(v(22, 0, 1), ">22.0.0"), Some(true));
         assert_eq!(in_range(v(22, 0, 0), ">22.0.0"), Some(false));
         assert_eq!(in_range(v(1, 0, 0), "*"), Some(true));
+        assert_eq!(in_range(v(1, 0, 0), "^*"), Some(true));
         assert_eq!(in_range(v(22, 0, 0), "lts/*"), None);
         assert_eq!(in_range(v(22, 0, 0), ""), None);
     }
@@ -264,14 +274,31 @@ mod tests {
     }
 
     #[test]
-    fn reads_engines_before_nvmrc() {
+    fn reads_engines_from_the_nearest_package_json_before_nvmrc() {
         let dir = std::env::temp_dir().join(format!("ra-bench-env-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        assert_eq!(wanted_node(&dir), None);
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("packages/app/src")).unwrap();
+        assert_eq!(wanted_node(&dir, "packages/app/src/a.ts"), None);
         std::fs::write(dir.join(".nvmrc"), "v22.1.0\n").unwrap();
-        assert_eq!(wanted_node(&dir), Some((".nvmrc", "v22.1.0".into())));
+        assert_eq!(
+            wanted_node(&dir, "packages/app/src/a.ts"),
+            Some((".nvmrc", "v22.1.0".into()))
+        );
         std::fs::write(dir.join("package.json"), r#"{"engines":{"node":">=20"}}"#).unwrap();
-        assert_eq!(wanted_node(&dir), Some(("engines.node", ">=20".into())));
+        assert_eq!(
+            wanted_node(&dir, "packages/app/src/a.ts"),
+            Some(("engines.node", ">=20".into()))
+        );
+        // The package's own range wins over the repository's, and a BOM does not hide it.
+        std::fs::write(
+            dir.join("packages/app/package.json"),
+            "\u{feff}{\"engines\":{\"node\":\"^22\"}}",
+        )
+        .unwrap();
+        assert_eq!(
+            wanted_node(&dir, "packages/app/src/a.ts"),
+            Some(("engines.node", "^22".into()))
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

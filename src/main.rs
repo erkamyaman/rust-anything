@@ -2185,29 +2185,31 @@ fn run() -> Result<ExitCode> {
                         harness::speed_phrase(r.speedup)
                     );
                 }
-                let lang = bridge::Manifest::load(&crate_dir)
-                    .map(|m| m.language)
-                    .unwrap_or_default();
+                let manifest = bridge::Manifest::load(&crate_dir).ok();
+                let lang = manifest.as_ref().map(|m| m.language).unwrap_or_default();
                 let v = harness::verdict(&rows, lang, &crate_dir);
-                for line in bench_summary_lines(&rows, &v, &crate_dir) {
-                    say!("{line}");
-                }
+                let mut lines = bench_summary_lines(&rows, &v, &crate_dir);
                 let cores = std::thread::available_parallelism().map_or(0, std::num::NonZero::get);
                 // The original runs under `node` only for TS/JS.
-                let node = (lang == rust_anything::lang::Lang::Ts)
-                    .then(|| {
-                        let wanted = bridge::Manifest::load(&crate_dir)
-                            .ok()
-                            .and_then(|m| rust_anything::bench_env::wanted_node(&m.root));
+                let node = manifest
+                    .as_ref()
+                    .filter(|_| lang == rust_anything::lang::Lang::Ts)
+                    .and_then(|m| {
+                        let wanted = rust_anything::bench_env::wanted_node(&m.root, &m.unit);
                         rust_anything::bench_env::node_version().map(|v| (v, wanted))
-                    })
-                    .flatten();
-                for line in rust_anything::bench_env::lines(
-                    rust_anything::bench_env::load_average(),
-                    cores,
-                    node.as_ref()
-                        .map(|(v, w)| (*v, w.as_ref().map(|(s, r)| (*s, r.as_str())))),
-                ) {
+                    });
+                // Before the advice, which is read with this in mind.
+                let advice = lines.len() - 1;
+                lines.splice(
+                    advice..advice,
+                    rust_anything::bench_env::lines(
+                        rust_anything::bench_env::load_average(),
+                        cores,
+                        node.as_ref()
+                            .map(|(v, w)| (*v, w.as_ref().map(|(s, r)| (*s, r.as_str())))),
+                    ),
+                );
+                for line in lines {
                     say!("{line}");
                 }
             }
