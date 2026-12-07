@@ -57,7 +57,12 @@ helpers live in `src/js.rs`, and in `src/utf16.rs` when the unit works with stri
 - `record` resolves the unit's imports itself: tsconfig `paths` aliases (from the tsconfig nearest
   each exported file, following relative `extends`), workspace packages by name, and extensionless
   or `.js`-for-`.ts` relative imports, and it retries with `--experimental-transform-types` when
-  type stripping rejects syntax such as `enum`. So record from the `.ts` first, without a bundle.
-  Record from built output with `--module dist/x.mjs`, or pass `--node-arg=--import=tsx`, only when
-  Node still cannot load it, for example with aliases defined only in a tsconfig extended from a
-  package.
+  type stripping rejects syntax such as `enum`. The `paths` sets are merged for the unit. If two
+  tsconfigs define the same pattern, the first export's targets apply to every file. A workspace
+  package name resolves to `index` under the package's `src/`, or its folder when it has no `src/`,
+  not to its `exports` or `main`. Check the declared entry. When it differs, record from that file.
+  A relative `.js` import loads an existing sibling `.js` before the `.ts`, so make sure such build
+  output is current or removed before recording from the `.ts`. So record from the `.ts` first,
+  without a bundle. Record from built output with `--module dist/x.mjs`, or pass
+  `--node-arg=--import=tsx`, only when Node still cannot load it, for example with aliases defined
+  only in a tsconfig extended from a package.
