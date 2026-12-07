@@ -15,7 +15,7 @@
     },
     {
       "command": "refresh",
-      "help": "2b. Regenerate the bindings and the language wrapper from the signatures in `port.rs`\n\nUsage: rust-anything refresh [OPTIONS] [CRATE_DIR]\n\nArguments:\n  [CRATE_DIR]  Crate folder made by `bridge` [default: .]\n\nOptions:\n      --batch <BATCH>  Add a batch class: `function:param` runs `function` over many `param` values kept in Rust, on all cores. Items are strings, numbers or booleans; results are numbers, booleans, `String` or `Vec<u16>` (napi). Repeat for more\n  -h, --help           Print help\n"
+      "help": "2b. Regenerate the bindings and the language wrapper from the signatures in `port.rs`\n\nUsage: rust-anything refresh [OPTIONS] [CRATE_DIR]\n\nArguments:\n  [CRATE_DIR]  Crate folder made by `bridge` [default: .]\n\nOptions:\n      --batch <BATCH>  Add a batch class: `function:param` runs `function` over many `param` values kept in Rust, on all cores. Items are strings, numbers or booleans; results are numbers, booleans, `String` or `Vec<u16>` (napi). Repeat for more\n      --no-batch       Drop the crate's batches (as listed in `rust-anything.json`) and regenerate without them\n  -h, --help           Print help\n"
     },
     {
       "command": "record",
