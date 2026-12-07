@@ -1896,17 +1896,35 @@ pub fn add_batches(crate_dir: &Path, specs: &[String]) -> Result<Refreshed> {
 /// `add_batches`, naming the option as the caller spells it: `--batch` on the command line,
 /// `batch` for the MCP tool.
 pub fn add_batches_as(crate_dir: &Path, specs: &[String], flag: &str) -> Result<Refreshed> {
-    let path = crate_dir.join(MANIFEST);
-    let before = std::fs::read_to_string(&path).with_context(|| format!("{}", path.display()))?;
-    let mut manifest = Manifest::load(crate_dir)?;
+    let manifest = Manifest::load(crate_dir)?;
     if !specs.is_empty() {
         ensure_batch_support(manifest.language, manifest.kind, flag)?;
     }
-    for b in parse_batches(specs, flag)? {
-        if !manifest.batches.contains(&b) {
-            manifest.batches.push(b);
+    let batches = parse_batches(specs, flag)?;
+    edit_manifest_and_refresh(crate_dir, |manifest| {
+        for b in batches {
+            if !manifest.batches.contains(&b) {
+                manifest.batches.push(b);
+            }
         }
-    }
+    })
+}
+
+/// Drops every batch of a bridged crate, then regenerates its bindings (`refresh --no-batch`).
+pub fn drop_batches(crate_dir: &Path) -> Result<Refreshed> {
+    edit_manifest_and_refresh(crate_dir, |manifest| manifest.batches.clear())
+}
+
+/// Applies `edit` to the manifest, then regenerates the bindings; if they cannot be generated
+/// the crate is left as it was.
+fn edit_manifest_and_refresh(
+    crate_dir: &Path,
+    edit: impl FnOnce(&mut Manifest),
+) -> Result<Refreshed> {
+    let path = crate_dir.join(MANIFEST);
+    let before = std::fs::read_to_string(&path).with_context(|| format!("{}", path.display()))?;
+    let mut manifest = Manifest::load(crate_dir)?;
+    edit(&mut manifest);
     if let Some(written) = manifest.root_written.clone() {
         manifest.root = written;
     }

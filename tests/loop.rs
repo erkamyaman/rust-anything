@@ -458,6 +458,24 @@ fn refresh_says_how_to_drop_a_batch_it_refuses() {
 }
 
 #[test]
+fn refresh_no_batch_drops_the_batches_the_port_cannot_serve() {
+    let (_root, dir) = batch_crate_with_list_result("refresh-no-batch");
+    assert_eq!(Manifest::load(&dir).unwrap().batches.len(), 1);
+    let out = common::cli()
+        .args(["refresh", "--no-batch"])
+        .arg(&dir)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert!(Manifest::load(&dir).unwrap().batches.is_empty());
+    let lib = std::fs::read_to_string(dir.join("src/lib.rs")).unwrap();
+    assert!(!lib.contains("AddBatch"), "{lib}");
+    // The crate refreshes on its own from here on.
+    let out = common::cli().arg("refresh").arg(&dir).output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+}
+
+#[test]
 fn diff_rejects_an_empty_recording() {
     if !common::have("node") {
         return;

@@ -131,6 +131,9 @@ enum Cmd {
         /// booleans, `String` or `Vec<u16>` (napi). Repeat for more.
         #[arg(long)]
         batch: Vec<String>,
+        /// Drop the crate's batches (as listed in `rust-anything.json`) and regenerate without them.
+        #[arg(long, conflicts_with = "batch")]
+        no_batch: bool,
     },
     /// 3a. Record what the original's functions return on generated and given inputs.
     Record {
@@ -1810,8 +1813,14 @@ fn run() -> Result<ExitCode> {
                 );
             }
         }
-        Cmd::Refresh { crate_dir, batch } => {
-            let r = if batch.is_empty() {
+        Cmd::Refresh {
+            crate_dir,
+            batch,
+            no_batch,
+        } => {
+            let r = if no_batch {
+                bridge::drop_batches(&crate_dir)?
+            } else if batch.is_empty() {
                 bridge::refresh(&crate_dir)?
             } else {
                 bridge::add_batches(&crate_dir, &batch)?
