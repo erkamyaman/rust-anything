@@ -2819,7 +2819,7 @@ mod tests {
     #[test]
     fn a_pyo3_crate_gets_serde_json_for_surrogate_exception_messages() {
         let api = parse_port(
-            "/// Port of advertised.\\npub fn advertised(effort: String) -> Result<String, String> {\\n    Ok(effort)\\n}\\n",
+            "/// Port of advertised.\npub fn advertised(effort: String) -> Result<String, String> {\n    Ok(effort)\n}\n",
         );
         assert!(!api.needs_json());
         let names: Vec<&str> = required_deps(Kind::Pyo3, &api, false)
