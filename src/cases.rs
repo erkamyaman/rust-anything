@@ -209,8 +209,11 @@ pub fn text(s: &Stats) -> String {
         let share = f.threw * 100 / f.cases.max(1);
         let _ = writeln!(
             out,
-            "\n{}: {} cases, {} threw ({share}%)",
-            f.name, f.cases, f.threw
+            "\n{}: {} {}, {} threw ({share}%)",
+            f.name,
+            f.cases,
+            if f.cases == 1 { "case" } else { "cases" },
+            f.threw
         );
         for (n, p) in f.params.iter().enumerate() {
             let _ = writeln!(out, "  arg {n}: {}", kinds_text(p));
