@@ -259,6 +259,10 @@ pub fn run() -> Report {
         checks.push(adb.join().expect("the adb probe panicked"));
         checks.push(build_tools.join().expect("the build-tools probe panicked"));
         checks.push(mcp.join().expect("the MCP self-test panicked"));
+        checks.push(mcp_on_path(which(&format!(
+            "{NAME}{}",
+            std::env::consts::EXE_SUFFIX
+        ))));
         checks.extend(sandbox.join().expect("the sandbox probe panicked"));
         checks
     });
@@ -906,6 +910,32 @@ fn mcp_self_test(exe: &Path) -> Check {
     }
 }
 
+/// Whether `rust-anything`, the command the plugin's MCP config launches, is on PATH. Not required:
+/// the self-test above runs this very binary, which may sit outside PATH.
+fn mcp_on_path(found: Option<PathBuf>) -> Check {
+    let (status, detail) = match &found {
+        Some(path) => (
+            Status::Ok,
+            format!("{NAME} is on PATH at {}", path.display()),
+        ),
+        None => (
+            Status::Missing,
+            format!("{NAME} is not on PATH, so an agent's MCP config cannot start `{NAME} mcp`"),
+        ),
+    };
+    Check {
+        name: "mcp on PATH".into(),
+        status,
+        required: false,
+        detail,
+        fix: (status != Status::Ok).then(|| {
+            "cargo install rust-anything  (or `cargo install --path .` from a checkout; in a cloud \
+             environment, make that a setup-script line)"
+                .to_string()
+        }),
+    }
+}
+
 fn talk_to_mcp(exe: &Path, limit: Duration) -> Result<usize, String> {
     let mut child = Command::new(exe)
         .arg("mcp")
@@ -1521,6 +1551,17 @@ mod tests {
         let json = serde_json::to_value(&report).unwrap();
         assert_eq!(json["ok"], false);
         assert_eq!(json["checks"].as_array().unwrap().len(), 5);
+    }
+
+    #[test]
+    fn mcp_on_path_is_ok_when_found_and_says_how_to_install_when_not() {
+        let found = mcp_on_path(Some(PathBuf::from("/usr/bin/rust-anything")));
+        assert_eq!(found.status, Status::Ok);
+        assert!(found.fix.is_none() && !found.required);
+        let missing = mcp_on_path(None);
+        assert_eq!(missing.status, Status::Missing);
+        assert!(missing.detail.contains("not on PATH"));
+        assert!(missing.fix.unwrap().contains("cargo install"));
     }
 
     #[test]
