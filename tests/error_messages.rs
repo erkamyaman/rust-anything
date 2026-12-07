@@ -655,7 +655,7 @@ fn python_exception_messages_keep_lone_surrogates_distinct_from_literal_text() {
     );
     record(&dir, &inputs, &["--messages"]);
 
-    let recorded = std::fs::read_to_string(dir.join(bridge::CASES)).unwrap();
+    let recorded = std::fs::read_to_string(dir.join(harness::CASES)).unwrap();
     let lines: Vec<serde_json::Value> = recorded
         .lines()
         .map(serde_json::from_str)
