@@ -54,5 +54,10 @@ helpers live in `src/js.rs`, and in `src/utf16.rs` when the unit works with stri
 - `record <crate> --from-tests -- npx jest` (any runner) records the calls the suite makes.
   Exports that are not function declarations (`export const f = () => ...`) are listed as not
   captured.
-- TS that Node cannot run directly (extensionless imports, path aliases): record from built
-  output with `--module dist/x.mjs`, or pass `--node-arg=--import=tsx`.
+- `record` resolves the unit's imports itself: tsconfig `paths` aliases (from the tsconfig nearest
+  each exported file, following relative `extends`), workspace packages by name, and extensionless
+  or `.js`-for-`.ts` relative imports, and it retries with `--experimental-transform-types` when
+  type stripping rejects syntax such as `enum`. So record from the `.ts` first, without a bundle.
+  Record from built output with `--module dist/x.mjs`, or pass `--node-arg=--import=tsx`, only when
+  Node still cannot load it, for example with aliases defined only in a tsconfig extended from a
+  package.
