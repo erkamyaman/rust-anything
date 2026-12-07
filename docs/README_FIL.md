@@ -38,6 +38,49 @@ Libre at open source ang Rust Anything. Kung nakakatulong ito sa trabaho mo, mak
 
 <p align="center"><sub><b>Walang Rust Anything coin o token.</b> Hindi konektado sa proyektong ito ang sinumang nag-aalok o nagbebenta nito. Mag-ingat sa anumang kahina-hinalang gumagamit ng pangalang ito.</sub></p>
 
+<p align="center">
+  <a href="https://coderabbit.link/er-kam">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="assets/sponsors/company-dark.svg">
+      <img src="assets/sponsors/company-light.svg" width="800" alt="Company sponsor: CodeRabbit">
+    </picture>
+  </a>
+</p>
+
+<p align="center">
+  <a href="https://contextmode.ai">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="assets/sponsors/partner-dark.svg">
+      <img src="assets/sponsors/partner-light.svg" width="800" alt="Partner: Context Mode">
+    </picture>
+  </a>
+</p>
+
+<p align="center">
+  <a href="https://www.atakdomain.com/">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="assets/sponsors/domain-dark.svg">
+      <img src="assets/sponsors/domain-light.svg" width="800" alt="Domain sponsor: Atak Domain">
+    </picture>
+  </a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/sponsors/erkamyaman">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="assets/sponsors/sponsors-dark.svg">
+      <img src="assets/sponsors/sponsors-light.svg" width="800" alt="Sponsors: Santosh Yadav, Hakan Soytürk, Ali Yilmaz, Ashley Hunter, Fatih Uzuntaş, bugrcvi, starwish.ing, omerrgoren">
+    </picture>
+  </a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/sponsors/erkamyaman"><img src="https://img.shields.io/badge/Become_a_sponsor-%E2%9D%A4-db61a2?style=for-the-badge&logo=githubsponsors&logoColor=white" alt="Become a sponsor"></a>
+  <a href="https://buymeacoffee.com/erkamyaman"><img src="https://img.shields.io/badge/Buy_me_a_coffee-%E2%98%95-FFDD00?style=for-the-badge&logo=buymeacoffee&logoColor=black" alt="Buy me a coffee"></a>
+</p>
+
+<p align="center">Sponsorship bilang kumpanya, o iba pa? <a href="mailto:hello@rustanything.ai">hello@rustanything.ai</a></p>
+
 ## Mabilis na Pagsisimula
 
 Ilagay ito sa coding agent mo:
