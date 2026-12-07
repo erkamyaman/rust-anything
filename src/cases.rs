@@ -18,7 +18,7 @@ pub type Kinds = BTreeMap<String, usize>;
 
 #[derive(Debug, Default, Clone, Serialize, PartialEq)]
 pub struct FunctionStats {
-    /// A function, or a class (its constructor arguments are the parameters).
+    /// A function, a class (its constructor arguments are the parameters) or a method, `Class.method`.
     pub name: String,
     pub cases: usize,
     /// Cases that ended in an error or a panic, a class scenario counting once.
@@ -35,7 +35,46 @@ pub struct Stats {
     pub functions: Vec<FunctionStats>,
 }
 
-/// The kind of one recorded value. A marker is an object with one `$` key.
+/// The markers the encoders write (`$object` is not one: it wraps a plain object that looks like
+/// a marker). Shortcut: a list kept by hand, so a marker added to an encoder reads as `object`
+/// here until it is added.
+const MARKERS: [&str; 33] = [
+    "$undefined",
+    "$utf16",
+    "$num",
+    "$bigint",
+    "$date",
+    "$bytes",
+    "$buffer",
+    "$map",
+    "$set",
+    "$typed",
+    "$tuple",
+    "$int",
+    "$dict",
+    "$path",
+    "$codepoints",
+    "$cycle",
+    "$sym",
+    "$hash",
+    "$repr",
+    "$sha256",
+    "$float",
+    "$uuid",
+    "$timedelta",
+    "$time",
+    "$range",
+    "$numpy",
+    "$fraction",
+    "$decimal",
+    "$datetime",
+    "$complex",
+    "$class",
+    "$fn",
+    "$ref_cycle",
+];
+
+/// The kind of one recorded value: a marker is an object with one key from [`MARKERS`].
 fn kind(v: &Value) -> String {
     match v {
         Value::Null => "null".into(),
@@ -43,7 +82,7 @@ fn kind(v: &Value) -> String {
         Value::Number(_) => "number".into(),
         Value::String(_) => "string".into(),
         Value::Object(o) => match o.keys().next() {
-            Some(k) if o.len() == 1 && k.starts_with('$') => k.clone(),
+            Some(k) if o.len() == 1 && MARKERS.contains(&k.as_str()) => k.clone(),
             _ => "object".into(),
         },
         Value::Array(items) => {
@@ -65,41 +104,76 @@ fn kind(v: &Value) -> String {
     }
 }
 
-/// Statistics over the lines of a `cases.jsonl`, by function or class name.
+/// Counts one call: its arguments by position, whether it threw, and the kind of what it returned.
+fn count(s: &mut FunctionStats, args: Option<&Vec<Value>>, outcome: &Value) {
+    s.cases += 1;
+    for (n, arg) in args.into_iter().flatten().enumerate() {
+        if s.params.len() <= n {
+            s.params.resize_with(n + 1, Kinds::new);
+        }
+        *s.params[n].entry(kind(arg)).or_default() += 1;
+    }
+    if outcome.get("error").is_some() || outcome.get("panic").is_some() {
+        s.threw += 1;
+    }
+    if let Some(ok) = outcome.get("ok") {
+        *s.results.entry(kind(ok)).or_default() += 1;
+    }
+}
+
+/// Statistics over the lines of a `cases.jsonl`, by function. A class is one entry for its
+/// constructor (`results[0]`), and each method is its own entry, `Class.method`, from `calls`
+/// and the steps after the constructor. A last line that does not parse is a recording in
+/// progress and is skipped.
 pub fn stats(text: &str) -> Result<Vec<FunctionStats>> {
     let mut by_name: BTreeMap<String, FunctionStats> = BTreeMap::new();
-    for (i, line) in text
+    let lines: Vec<(usize, &str)> = text
         .lines()
         .enumerate()
         .filter(|(_, l)| !l.trim().is_empty())
-    {
-        let case = parse_deep(line).with_context(|| format!("{CASES} line {}", i + 1))?;
-        let Some(name) = case["fn"].as_str().or_else(|| case["class"].as_str()) else {
-            continue;
+        .collect();
+    for (at, &(i, line)) in lines.iter().enumerate() {
+        let case = match parse_deep(line) {
+            Ok(case) => case,
+            Err(_) if at + 1 == lines.len() => break,
+            Err(e) => return Err(e).with_context(|| format!("{CASES} line {}", i + 1)),
         };
-        let s = by_name.entry(name.to_string()).or_default();
-        s.name = name.to_string();
-        s.cases += 1;
-        let args = case["args"].as_array().or_else(|| case["ctor"].as_array());
-        for (n, arg) in args.into_iter().flatten().enumerate() {
-            if s.params.len() <= n {
-                s.params.resize_with(n + 1, Kinds::new);
+        if let Some(name) = case["fn"].as_str() {
+            let s = by_name.entry(name.to_string()).or_default();
+            s.name = name.to_string();
+            count(s, case["args"].as_array(), &case);
+        } else if let Some(class) = case["class"].as_str() {
+            let steps = case["results"].as_array();
+            let step = |n: usize| steps.and_then(|r| r.get(n)).unwrap_or(&Value::Null);
+            let s = by_name.entry(class.to_string()).or_default();
+            s.name = class.to_string();
+            let ctor = step(0);
+            count(s, case["ctor"].as_array(), &ctor.clone());
+            // The constructor's `{ok: true}` is no result worth a kind.
+            s.results.clear();
+            for (n, call) in case["calls"].as_array().into_iter().flatten().enumerate() {
+                let (Some(method), Some(outcome)) =
+                    (call["method"].as_str(), steps.and_then(|r| r.get(n + 1)))
+                else {
+                    continue;
+                };
+                let name = format!("{class}.{method}");
+                let m = by_name.entry(name.clone()).or_default();
+                m.name = name;
+                count(m, call["args"].as_array(), outcome);
             }
-            *s.params[n].entry(kind(arg)).or_default() += 1;
-        }
-        let steps = case["results"].as_array();
-        let outcomes: Vec<&Value> = steps.map_or_else(|| vec![&case], |r| r.iter().collect());
-        if outcomes.iter().any(|o| o.get("error").is_some()) || case.get("panic").is_some() {
-            s.threw += 1;
-        }
-        for ok in outcomes.iter().filter_map(|o| o.get("ok")) {
-            *s.results.entry(kind(ok)).or_default() += 1;
         }
     }
     Ok(by_name.into_values().collect())
 }
 
 pub fn read(crate_dir: &Path) -> Result<Stats> {
+    if !crate_dir.is_dir() {
+        bail!(
+            "no folder {} (run `rust-anything bridge` first)",
+            crate_dir.display()
+        );
+    }
     let path = crate_dir.join(CASES);
     if !path.exists() {
         bail!(
@@ -150,6 +224,7 @@ pub fn text(s: &Stats) -> String {
 mod tests {
     use super::*;
 
+    // The shape `runScenario` records: `results[0]` is the constructor, then one step per call.
     const LINES: &str = concat!(
         r#"{"fn":"f","args":["a",1,[1,"x"]],"ok":-1}"#,
         "\n",
@@ -157,15 +232,19 @@ mod tests {
         "\n",
         r#"{"fn":"f","args":["b",{"$bigint":"1"},{"k":1}],"ok":{"$date":"x"}}"#,
         "\n",
-        r#"{"class":"C","ctor":[true],"calls":[],"results":[{"ok":1},{"error":"e"}]}"#,
+        r#"{"class":"C","ctor":[true],"calls":[{"method":"inc","args":[2]},{"method":"inc","args":["x"]}],"results":[{"ok":true},{"ok":3},{"error":"e"}]}"#,
         "\n",
     );
+
+    fn find<'a>(all: &'a [FunctionStats], name: &str) -> &'a FunctionStats {
+        all.iter().find(|f| f.name == name).unwrap()
+    }
 
     #[test]
     fn counts_throws_and_kinds_per_parameter() {
         let all = stats(LINES).unwrap();
-        let f = &all[1];
-        assert_eq!((f.name.as_str(), f.cases, f.threw), ("f", 3, 1));
+        let f = find(&all, "f");
+        assert_eq!((f.cases, f.threw), (3, 1));
         assert_eq!(
             f.params[0],
             Kinds::from([("string".into(), 2), ("$utf16".into(), 1)])
@@ -186,11 +265,36 @@ mod tests {
     }
 
     #[test]
-    fn a_class_scenario_counts_once_when_any_step_threw() {
-        let c = &stats(LINES).unwrap()[0];
-        assert_eq!((c.name.as_str(), c.cases, c.threw), ("C", 1, 1));
+    fn a_class_gets_its_constructor_and_one_entry_per_method() {
+        let all = stats(LINES).unwrap();
+        let c = find(&all, "C");
+        assert_eq!((c.cases, c.threw), (1, 0));
         assert_eq!(c.params[0].get("bool"), Some(&1));
-        assert_eq!(c.results.get("number"), Some(&1));
+        assert!(c.results.is_empty(), "the constructor's ok is no result");
+        let inc = find(&all, "C.inc");
+        assert_eq!((inc.cases, inc.threw), (2, 1));
+        assert_eq!(
+            inc.params[0],
+            Kinds::from([("number".into(), 1), ("string".into(), 1)])
+        );
+        assert_eq!(inc.results, Kinds::from([("number".into(), 1)]));
+    }
+
+    #[test]
+    fn only_real_markers_are_markers() {
+        assert_eq!(
+            kind(&serde_json::json!({"$object": {"$utf16": 1}})),
+            "object"
+        );
+        assert_eq!(kind(&serde_json::json!({"$ref": "#/a"})), "object");
+        assert_eq!(kind(&serde_json::json!({"$utf16": [1]})), "$utf16");
+    }
+
+    #[test]
+    fn a_torn_last_line_is_skipped_but_an_earlier_one_is_an_error() {
+        let torn = "{\"fn\":\"f\",\"args\":[],\"ok\":1}\n{\"fn\":\"f\",\"ar";
+        assert_eq!(stats(torn).unwrap()[0].cases, 1);
+        assert!(stats("{\"fn\":\"f\",\"ar\n{\"fn\":\"f\"}\n").is_err());
     }
 
     #[test]
@@ -205,5 +309,6 @@ mod tests {
             "{}",
             text(&s)
         );
+        assert!(text(&s).contains("C: 1 case, 0 threw (0%)"), "{}", text(&s));
     }
 }
