@@ -949,20 +949,23 @@ fn mcp_on_path(found: Option<PathBuf>, platform: Platform) -> Check {
         required: false,
         detail,
         fix: (status != Status::Ok).then(|| {
-            let install = match platform {
-                // npm's Windows shim is a `.cmd`, which a plain spawn of `rust-anything` does not run.
-                Platform::Windows => {
-                    "scoop install erkamyaman/rust-anything  (or cargo install rust-anything; npm's \
-                     `.cmd` shim does not start from the plugin's MCP config)"
-                }
-                _ => {
+            let (install, dirs) = match platform {
+                // npm's Windows shim is a .cmd; a bare spawn of rust-anything does not run it.
+                Platform::Windows => (
+                    "scoop bucket add erkamyaman https://github.com/erkamyaman/scoop-bucket, then \
+                     scoop install erkamyaman/rust-anything  (or cargo install rust-anything; npm's \
+                     `.cmd` shim does not start from the plugin's MCP config)",
+                    "cargo's bin",
+                ),
+                _ => (
                     "npm install -g rust-anything  (or cargo install rust-anything; in a cloud \
-                     environment, put it in the setup script)"
-                }
+                     environment, put it in the setup script)",
+                    "cargo's bin, npm's global bin",
+                ),
             };
             format!(
-                "{install}. If it is installed, put its directory (cargo's bin, npm's global bin) on \
-                 the PATH the plugin runs with"
+                "{install}. If it is installed, put its directory ({dirs}) on the PATH the plugin \
+                 runs with"
             )
         }),
     }
