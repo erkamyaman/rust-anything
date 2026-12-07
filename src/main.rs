@@ -2193,9 +2193,21 @@ fn run() -> Result<ExitCode> {
                     say!("{line}");
                 }
                 let cores = std::thread::available_parallelism().map_or(0, std::num::NonZero::get);
-                for line in
-                    rust_anything::bench_env::lines(rust_anything::bench_env::load_average(), cores)
-                {
+                // The original runs under `node` only for TS/JS.
+                let node = (lang == rust_anything::lang::Lang::Ts)
+                    .then(|| {
+                        let wanted = bridge::Manifest::load(&crate_dir)
+                            .ok()
+                            .and_then(|m| rust_anything::bench_env::wanted_node(&m.root));
+                        rust_anything::bench_env::node_version().map(|v| (v, wanted))
+                    })
+                    .flatten();
+                for line in rust_anything::bench_env::lines(
+                    rust_anything::bench_env::load_average(),
+                    cores,
+                    node.as_ref()
+                        .map(|(v, w)| (*v, w.as_ref().map(|(s, r)| (*s, r.as_str())))),
+                ) {
                     say!("{line}");
                 }
             }

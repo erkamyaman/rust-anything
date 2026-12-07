@@ -32,14 +32,159 @@ pub fn load_warning(load: f64, cores: usize) -> Option<String> {
     })
 }
 
-/// The lines `bench` prints about where it ran: the load average named always (when the platform
-/// has one), and a warning when it is high.
-pub fn lines(load: Option<f64>, cores: usize) -> Vec<String> {
-    let Some(load) = load else {
-        return Vec::new();
-    };
-    let mut lines = vec![format!("Load average {load:.2} on {cores} cores.")];
-    lines.extend(load_warning(load, cores));
+use crate::doctor::Version;
+use std::path::Path;
+
+/// The Node range the project asks for and where it says so: `engines.node` in `package.json`,
+/// else `.nvmrc`, looked for in the folder the original lives in.
+pub fn wanted_node(root: &Path) -> Option<(&'static str, String)> {
+    let engines = std::fs::read_to_string(root.join("package.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        .and_then(|v| v["engines"]["node"].as_str().map(str::to_string));
+    if let Some(range) = engines {
+        return Some(("engines.node", range));
+    }
+    let nvmrc = std::fs::read_to_string(root.join(".nvmrc")).ok()?;
+    let line = nvmrc.lines().next()?.trim();
+    (!line.is_empty()).then(|| (".nvmrc", line.to_string()))
+}
+
+/// The version of the `node` that `bench` runs the original with.
+pub fn node_version() -> Option<Version> {
+    crate::doctor::parse_version(&crate::doctor::probe("node", &["--version"])?)
+}
+
+/// A partial version such as `22`, `22.1` or `22.x`: the parts given, stopping at the first `x`.
+fn partial(text: &str) -> Option<Vec<u32>> {
+    let text = text.trim_start_matches(['v', '=']);
+    let mut parts = Vec::new();
+    for p in text.split('.').take(3) {
+        if matches!(p, "x" | "X" | "*" | "") {
+            break;
+        }
+        // `1.2.3-beta` keeps its numbers; a build or pre-release tail is not compared.
+        let digits: String = p.chars().take_while(char::is_ascii_digit).collect();
+        parts.push(digits.parse().ok()?);
+    }
+    (!text.is_empty()
+        && text
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_digit() || c == 'x' || c == 'X' || c == '*'))
+    .then_some(parts)
+}
+
+fn tuple(parts: &[u32]) -> Version {
+    let at = |i: usize| parts.get(i).copied().unwrap_or(0);
+    Version(at(0), at(1), at(2))
+}
+
+/// The first version past everything `parts` covers: `22` -> 23.0.0, `22.1` -> 22.2.0.
+fn next(parts: &[u32]) -> Version {
+    match parts {
+        [] => Version(u32::MAX, 0, 0),
+        [a] => Version(a + 1, 0, 0),
+        [a, b] => Version(*a, b + 1, 0),
+        [a, b, c, ..] => Version(*a, *b, c + 1),
+    }
+}
+
+/// Whether `v` meets one comparator: `>=22`, `^20.1`, `~18.2.0`, `22.x`, `20`. `None` for one this
+/// does not read.
+fn comparator(v: Version, token: &str) -> Option<bool> {
+    let (op, rest) = ["^", "~", ">=", "<=", ">", "<", "="]
+        .iter()
+        .find_map(|op| token.strip_prefix(op).map(|r| (*op, r)))
+        .unwrap_or(("", token));
+    let p = partial(rest)?;
+    Some(match op {
+        ">=" => v >= tuple(&p),
+        ">" => v >= next(&p),
+        "<" => v < tuple(&p),
+        "<=" => v < next(&p),
+        "^" => {
+            // Up to the next change of the left-most non-zero part given.
+            let at = p
+                .iter()
+                .position(|&n| n != 0)
+                .unwrap_or(p.len().saturating_sub(1));
+            let upper = match at {
+                0 => Version(p.first().map_or(0, |a| a + 1), 0, 0),
+                1 => Version(p[0], p[1] + 1, 0),
+                _ => Version(p[0], p[1], p[2] + 1),
+            };
+            v >= tuple(&p) && v < if p.len() == 1 { next(&p) } else { upper }
+        }
+        "~" => {
+            v >= tuple(&p)
+                && v < if p.len() >= 2 {
+                    Version(p[0], p[1] + 1, 0)
+                } else {
+                    next(&p)
+                }
+        }
+        _ => v >= tuple(&p) && v < next(&p),
+    })
+}
+
+/// Whether `v` is inside an npm-style range (`>=22`, `^20 || ^22`, `>=18 <23`), or `None` when the
+/// range holds something this does not read (`lts/*`, a hyphen range): no verdict, no warning.
+pub fn in_range(v: Version, range: &str) -> Option<bool> {
+    let range = range.trim();
+    let mut any = false;
+    for alt in range.split("||") {
+        // `>= 18` is one comparator written with a space.
+        let mut tokens: Vec<String> = Vec::new();
+        for t in alt.split_whitespace() {
+            match tokens.last_mut() {
+                Some(last) if ["^", "~", ">=", "<=", ">", "<", "="].contains(&last.as_str()) => {
+                    *last = format!("{last}{t}");
+                }
+                _ => tokens.push(t.to_string()),
+            }
+        }
+        if tokens.is_empty() {
+            return None;
+        }
+        let mut all = true;
+        for t in &tokens {
+            all &= comparator(v, t)?;
+        }
+        any |= all;
+    }
+    Some(any)
+}
+
+/// A warning when the `node` that ran is outside the range the project asks for: the original's
+/// time, and the crossing's cost with it, are those of a Node the project does not run on.
+pub fn node_warning(running: Version, source: &str, range: &str) -> Option<String> {
+    (in_range(running, range) == Some(false)).then(|| {
+        format!(
+            "Node {running} is outside {source} \"{range}\": the original's time is not what the project sees. Run `bench` under a Node that fits."
+        )
+    })
+}
+
+/// The lines `bench` prints about where it ran: the load average and the Node version named
+/// always (when known), each with a warning when it is off.
+pub fn lines(
+    load: Option<f64>,
+    cores: usize,
+    node: Option<(Version, Option<(&str, &str)>)>,
+) -> Vec<String> {
+    let mut lines = Vec::new();
+    if let Some((version, wanted)) = node {
+        lines.push(match wanted {
+            Some((source, range)) => format!("Node {version} ({source} \"{range}\")."),
+            None => format!("Node {version} (the project names no version)."),
+        });
+        lines.extend(wanted.and_then(|(source, range)| node_warning(version, source, range)));
+    }
+    if let Some(load) = load {
+        lines.push(format!("Load average {load:.2} on {cores} cores."));
+        lines.extend(load_warning(load, cores));
+    }
     lines
 }
 
@@ -64,8 +209,69 @@ mod tests {
 
     #[test]
     fn names_the_load_even_when_it_is_fine() {
-        assert_eq!(lines(Some(0.5), 8), ["Load average 0.50 on 8 cores."]);
-        assert_eq!(lines(Some(9.0), 8).len(), 2);
-        assert!(lines(None, 8).is_empty());
+        assert_eq!(lines(Some(0.5), 8, None), ["Load average 0.50 on 8 cores."]);
+        assert_eq!(lines(Some(9.0), 8, None).len(), 2);
+        assert!(lines(None, 8, None).is_empty());
+    }
+
+    fn v(major: u32, minor: u32, patch: u32) -> Version {
+        Version(major, minor, patch)
+    }
+
+    #[test]
+    fn reads_the_ranges_package_json_writes() {
+        assert_eq!(in_range(v(24, 1, 0), ">=22"), Some(true));
+        assert_eq!(in_range(v(20, 11, 0), ">=22"), Some(false));
+        assert_eq!(in_range(v(22, 3, 0), ">= 18 < 23"), Some(true));
+        assert_eq!(in_range(v(23, 0, 0), ">=18 <23"), Some(false));
+        assert_eq!(in_range(v(20, 5, 0), "^18 || ^20"), Some(true));
+        assert_eq!(in_range(v(21, 0, 0), "^18 || ^20"), Some(false));
+        assert_eq!(in_range(v(18, 19, 1), "^18.17.0"), Some(true));
+        assert_eq!(in_range(v(18, 16, 0), "^18.17.0"), Some(false));
+        assert_eq!(in_range(v(0, 2, 9), "^0.2.3"), Some(true));
+        assert_eq!(in_range(v(0, 3, 0), "^0.2.3"), Some(false));
+        assert_eq!(in_range(v(18, 2, 9), "~18.2"), Some(true));
+        assert_eq!(in_range(v(18, 3, 0), "~18.2"), Some(false));
+        assert_eq!(in_range(v(22, 9, 0), "22"), Some(true));
+        assert_eq!(in_range(v(20, 9, 0), "22.x"), Some(false));
+        assert_eq!(in_range(v(22, 0, 1), ">22.0.0"), Some(true));
+        assert_eq!(in_range(v(22, 0, 0), ">22.0.0"), Some(false));
+        assert_eq!(in_range(v(1, 0, 0), "*"), Some(true));
+        assert_eq!(in_range(v(22, 0, 0), "lts/*"), None);
+        assert_eq!(in_range(v(22, 0, 0), ""), None);
+    }
+
+    #[test]
+    fn warns_for_a_node_outside_the_project_range_only() {
+        let w = node_warning(v(20, 11, 0), "engines.node", ">=22").unwrap();
+        assert!(
+            w.contains("Node 20.11.0") && w.contains("engines.node \">=22\""),
+            "{w}"
+        );
+        assert_eq!(node_warning(v(24, 0, 0), "engines.node", ">=22"), None);
+        assert_eq!(node_warning(v(20, 0, 0), ".nvmrc", "lts/*"), None);
+    }
+
+    #[test]
+    fn names_the_node_with_and_without_a_range() {
+        let out = lines(None, 4, Some((v(24, 1, 0), Some((".nvmrc", "v22")))));
+        assert_eq!(out.len(), 2);
+        assert!(out[0].contains("Node 24.1.0 (.nvmrc \"v22\")") && out[1].contains("outside"));
+        assert_eq!(
+            lines(None, 4, Some((v(24, 1, 0), None))),
+            ["Node 24.1.0 (the project names no version)."]
+        );
+    }
+
+    #[test]
+    fn reads_engines_before_nvmrc() {
+        let dir = std::env::temp_dir().join(format!("ra-bench-env-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(wanted_node(&dir), None);
+        std::fs::write(dir.join(".nvmrc"), "v22.1.0\n").unwrap();
+        assert_eq!(wanted_node(&dir), Some((".nvmrc", "v22.1.0".into())));
+        std::fs::write(dir.join("package.json"), r#"{"engines":{"node":">=20"}}"#).unwrap();
+        assert_eq!(wanted_node(&dir), Some(("engines.node", ">=20".into())));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
