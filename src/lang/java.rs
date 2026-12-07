@@ -966,6 +966,39 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_wildcard_import_resolves_to_the_first_file_of_the_folder_by_path() {
+        let ws = Workspace {
+            packages: vec![Package {
+                name: "app".into(),
+                dir: String::new(),
+                src_root: "src".into(),
+                deps: Vec::new(),
+                dev_deps: Vec::new(),
+                namespaces: Vec::new(),
+            }],
+            files: Vec::new(),
+        };
+        let paths = [
+            "src/a/b/Zed.java",
+            "src/a/b/Alpha.java",
+            "src/a/b/c/Deep.java",
+            "src/a/Top.java",
+        ];
+        let index: HashMap<&str, usize> = paths.iter().enumerate().map(|(i, p)| (*p, i)).collect();
+        let dirs = DirIndex::new(&index);
+        let file = |spec: &str| match resolve(spec, &index, &ws, &dirs) {
+            super::super::Resolution::File(i) => Some(paths[i]),
+            _ => None,
+        };
+        assert_eq!(file("a.b.*"), Some("src/a/b/Alpha.java"));
+        assert_eq!(file("a.b.Zed"), Some("src/a/b/Zed.java"));
+        // `import a.b.Zed.helper` names a member, not a file or a folder.
+        assert_eq!(file("a.b.Zed.helper"), None);
+        assert_eq!(file("a.*"), Some("src/a/Top.java"));
+        assert_eq!(file("x.y.*"), None);
+    }
+
+    #[test]
     fn a_c_style_array_parameter_keeps_its_dimensions() {
         // `int values[]` is `int[] values`: tree-sitter keeps the brackets in a `dimensions` child,
         // which used to be dropped, so the parameter came out as a plain `int`.
