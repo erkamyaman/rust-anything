@@ -5951,3 +5951,47 @@ fn a_batch_index_that_returns_code_units_is_checked_on_every_recorded_result() {
     );
     std::fs::remove_dir_all(&root).unwrap();
 }
+
+/// A Java batch class is a file of its own whose natives the library loses with its batches.
+#[test]
+fn refresh_no_batch_removes_the_java_batch_class_and_only_that() {
+    let root = common::Scratch::new(std::env::temp_dir().join(format!(
+        "rust-anything-no-batch-java-{}",
+        std::process::id()
+    )));
+    let unit = "com/example/Textkit.java";
+    std::fs::create_dir_all(root.join("com/example")).unwrap();
+    std::fs::write(
+        root.join(unit),
+        "package com.example;\n\npublic class Textkit {\n    public static String spaced(String text) {\n        return text;\n    }\n}\n",
+    )
+    .unwrap();
+    let dir = root.join("rust/textkit-rs");
+    bridge::bridge(&bridge::Options {
+        root: &root,
+        unit,
+        kind: None,
+        out: Some(dir.clone()),
+        name: None,
+        force: false,
+        keep: Vec::new(),
+        lang: None,
+        batch: vec!["spaced:text".into()],
+        as_json: Vec::new(),
+        allocator: Default::default(),
+    })
+    .unwrap();
+    let batch = dir.join("java/com/example/SpacedBatch.java");
+    let own = dir.join("java/com/example/Own.java");
+    assert!(batch.exists());
+    std::fs::write(&own, "package com.example;\nclass Own {}\n").unwrap();
+    // The port no longer serves the batch, as in the case `--no-batch` is for.
+    let port = dir.join("src/port.rs");
+    let source = std::fs::read_to_string(&port).unwrap();
+    std::fs::write(&port, source.replace("-> String", "-> Vec<String>")).unwrap();
+
+    bridge::drop_batches(&dir).unwrap();
+    assert!(!batch.exists(), "the batch class is left behind");
+    assert!(own.exists(), "a file the batches did not write is removed");
+    assert!(dir.join("java/com/example/Textkit.java").exists());
+}
