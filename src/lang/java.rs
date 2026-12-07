@@ -340,7 +340,31 @@ pub fn scan(source: &str) -> FileFacts {
     facts
 }
 
-pub fn resolve(spec: &str, index: &HashMap<&str, usize>, ws: &Workspace) -> super::Resolution {
+/// The first file (by path) of every folder, worked out once for a run: without it every
+/// `import a.b.*` and every import that names no file scans every path of the workspace.
+pub struct DirIndex<'a>(HashMap<&'a str, (&'a str, usize)>);
+
+impl<'a> DirIndex<'a> {
+    pub fn new(index: &HashMap<&'a str, usize>) -> Self {
+        let mut first: HashMap<&str, (&str, usize)> = HashMap::new();
+        for (&f, &i) in index {
+            if let Some((d, _)) = f.rsplit_once('/') {
+                let slot = first.entry(d).or_insert((f, i));
+                if f < slot.0 {
+                    *slot = (f, i);
+                }
+            }
+        }
+        Self(first)
+    }
+}
+
+pub fn resolve(
+    spec: &str,
+    index: &HashMap<&str, usize>,
+    ws: &Workspace,
+    dirs: &DirIndex,
+) -> super::Resolution {
     let first = spec.split('.').next().unwrap_or("");
     if matches!(first, "java" | "javax" | "jdk" | "sun") || spec.starts_with("com.sun.") {
         return super::Resolution::Stdlib;
@@ -353,12 +377,8 @@ pub fn resolve(spec: &str, index: &HashMap<&str, usize>, ws: &Workspace) -> supe
             return super::Resolution::File(*i);
         }
         let dir = join(&p.src_root, &path);
-        if let Some((_, i)) = index
-            .iter()
-            .filter(|(f, _)| f.rsplit_once('/').is_some_and(|(d, _)| d == dir))
-            .min_by_key(|(f, _)| **f)
-        {
-            return super::Resolution::File(*i);
+        if let Some(&(_, i)) = dirs.0.get(dir.as_str()) {
+            return super::Resolution::File(i);
         }
     }
     // The table's Java rows are keyed by import prefix (`com.google.common` for Guava), so the
