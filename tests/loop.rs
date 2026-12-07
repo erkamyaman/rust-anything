@@ -494,9 +494,15 @@ fn refresh_no_batch_drops_the_batches_the_port_cannot_serve() {
         .output()
         .unwrap();
     assert!(out.status.success(), "{out:?}");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("the global allocator (mimalloc) went with the batches\n"),
+        "{stdout}"
+    );
     assert!(Manifest::load(&dir).unwrap().batches.is_empty());
     let lib = std::fs::read_to_string(dir.join("src/lib.rs")).unwrap();
     assert!(!lib.contains("AddBatch"), "{lib}");
+    assert!(!lib.contains("global_allocator"), "{lib}");
     // The crate refreshes on its own from here on.
     let out = common::cli().arg("refresh").arg(&dir).output().unwrap();
     assert!(out.status.success(), "{out:?}");

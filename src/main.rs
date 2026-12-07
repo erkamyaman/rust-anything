@@ -131,7 +131,8 @@ enum Cmd {
         /// booleans, `String` or `Vec<u16>` (napi). Repeat for more.
         #[arg(long)]
         batch: Vec<String>,
-        /// Drop the crate's batches (as listed in `rust-anything.json`) and regenerate without them.
+        /// Drop the crate's batches (as listed in `rust-anything.json`) and regenerate without
+        /// them. The global allocator that batches install goes with them.
         #[arg(long, conflicts_with = "batch")]
         no_batch: bool,
     },
@@ -1819,6 +1820,9 @@ fn run() -> Result<ExitCode> {
             no_batch,
         } => {
             let r = if no_batch {
+                if let Some(allocator) = bridge::batch_allocator(&crate_dir)? {
+                    say!("the global allocator ({allocator}) went with the batches");
+                }
                 bridge::drop_batches(&crate_dir)?
             } else if batch.is_empty() {
                 bridge::refresh(&crate_dir)?

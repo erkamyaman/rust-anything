@@ -1910,6 +1910,16 @@ pub fn add_batches_as(crate_dir: &Path, specs: &[String], flag: &str) -> Result<
     })
 }
 
+/// The global allocator a crate's `lib.rs` sets because it has batches, by name.
+pub fn batch_allocator(crate_dir: &Path) -> Result<Option<&'static str>> {
+    Ok(
+        global_allocator(&Manifest::load(crate_dir)?).map(|a| match a {
+            Allocator::Mimalloc => "mimalloc",
+            Allocator::RustyAlloc => "rusty_alloc",
+        }),
+    )
+}
+
 /// Drops every batch of a bridged crate, then regenerates its bindings (`refresh --no-batch`).
 pub fn drop_batches(crate_dir: &Path) -> Result<Refreshed> {
     edit_manifest_and_refresh(crate_dir, |manifest| manifest.batches.clear())
