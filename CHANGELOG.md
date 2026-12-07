@@ -2,8 +2,8 @@
 
 ## Unreleased
 
-- `doctor` checks that `rust-anything`, the command an agent's MCP config launches, is on PATH,
-  and says to `cargo install rust-anything` when it is not; the install docs say to
+- `doctor` checks that `rust-anything`, which the plugin's MCP config (`plugin/.mcp.json`) starts
+  from PATH, is on PATH, and says to `npm install -g rust-anything` when it is not; the install docs say to
   put that line in a cloud environment's setup script (#TBD by @kolinabir).
 - `map` shows the last gate outcome for every port in its Markdown report and marks
   results from an earlier port version (#1893 by @jakezwang).

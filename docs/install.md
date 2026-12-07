@@ -31,8 +31,9 @@ There is no apt repository yet, so `apt upgrade` does not update it; install the
 cargo install --path .
 ```
 
-An agent's MCP config starts `rust-anything mcp`, so the binary has to be on PATH; in a cloud environment
-whose image lacks it, put this line in the setup script. `rust-anything doctor` says when it is not.
+The plugin's MCP config (`plugin/.mcp.json`) starts `rust-anything mcp` from PATH, so install it with
+`npm install -g rust-anything` (a prebuilt binary) or `cargo install rust-anything`; in a cloud environment
+whose image lacks it, put that line in the setup script. `rust-anything doctor` says when it is not on PATH.
 
 `record`, `diff` and `bench` run the original in its own runtime: Node 22.6+ for TS (it runs `.ts`
 sources directly, adding `--experimental-strip-types` on 22.6 to 22.17), Python 3.9+ for Python
