@@ -536,6 +536,25 @@ impl Builder {
     }
 }
 
+/// The first `first` mismatches, then more until each difference group has `per_group` kept.
+pub fn examples(mismatches: &[Value], first: usize, per_group: usize) -> Vec<Value> {
+    let mut kept: std::collections::HashMap<String, usize> = Default::default();
+    let mut out = Vec::new();
+    for (i, m) in mismatches.iter().enumerate() {
+        let at = serde_json::from_value::<At>(m["at"].clone())
+            .unwrap_or_else(|_| locate_value(&m["expected"], &m["actual"]));
+        let path = at.path.as_deref().map(without_indices);
+        let n = kept
+            .entry(group_id(m["fn"].as_str(), &at, path.as_deref()))
+            .or_default();
+        if i < first || *n < per_group {
+            *n += 1;
+            out.push(m.clone());
+        }
+    }
+    out
+}
+
 /// The distinct differences among a unit's mismatches, most cases first.
 pub fn group_mismatches(mismatches: &[Value]) -> Vec<Group> {
     let mut b = Builder { groups: Vec::new() };

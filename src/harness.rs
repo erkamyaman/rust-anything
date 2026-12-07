@@ -156,7 +156,7 @@ pub struct DiffOutcome {
 }
 
 /// Stamps a diff of the crate's own port with `port`, the version taken before it ran, and saves
-/// it as `.rust-anything/last-diff.json`, with the first mismatches only, as `diff` prints it.
+/// it as `.rust-anything/last-diff.json`, with the first mismatches and a few of every group.
 fn keep_last(crate_dir: &Path, outcome: &mut DiffOutcome, port: String) {
     let stamp = crate::state::Stamp::of(port, "diff");
     outcome.schema = Some(stamp.schema);
@@ -164,7 +164,7 @@ fn keep_last(crate_dir: &Path, outcome: &mut DiffOutcome, port: String) {
     outcome.port = Some(stamp.port);
     if let Ok(mut saved) = serde_json::to_value(&*outcome) {
         if let Some(m) = saved["mismatches"].as_array_mut() {
-            m.truncate(SHOWN_MISMATCHES);
+            *m = crate::mismatch::examples(m, SHOWN_MISMATCHES, EXAMPLES_PER_GROUP);
         }
         if let Some(batches) = saved.get_mut("batches").and_then(Value::as_array_mut) {
             for b in batches {
@@ -1845,6 +1845,8 @@ pub(crate) fn pass_error_text(cmd: &mut Command, m: &Manifest) {
 
 /// The first mismatches a diff reports.
 const SHOWN_MISMATCHES: usize = 20;
+/// Mismatches `last-diff.json` keeps of each difference group, so a big group is inspectable.
+const EXAMPLES_PER_GROUP: usize = 3;
 
 pub fn diff(opts: &DiffOptions) -> Result<DiffOutcome> {
     let _lock = crate::fuzz::RecordingLock::take_recovered(&std::path::absolute(opts.crate_dir)?)?;
