@@ -68,6 +68,9 @@ fn partial(text: &str) -> Option<Vec<u32>> {
         }
         // `1.2.3-beta` keeps its numbers; a build or pre-release tail is not compared.
         let digits: String = p.chars().take_while(char::is_ascii_digit).collect();
+        if !matches!(p[digits.len()..].chars().next(), None | Some('-' | '+')) {
+            return None;
+        }
         parts.push(digits.parse().ok()?);
     }
     (!text.is_empty()
@@ -83,14 +86,15 @@ fn tuple(parts: &[u32]) -> Version {
     Version(at(0), at(1), at(2))
 }
 
-/// The first version past everything `parts` covers: `22` -> 23.0.0, `22.1` -> 22.2.0.
-fn next(parts: &[u32]) -> Version {
-    match parts {
+/// The first version past everything `parts` covers: `22` -> 23.0.0, `22.1` -> 22.2.0. `None`
+/// when that does not fit a `u32` (`4294967295`): no verdict.
+fn next(parts: &[u32]) -> Option<Version> {
+    Some(match parts {
         [] => Version(u32::MAX, 0, 0),
-        [a] => Version(a + 1, 0, 0),
-        [a, b] => Version(*a, b + 1, 0),
-        [a, b, c, ..] => Version(*a, *b, c + 1),
-    }
+        [a] => Version(a.checked_add(1)?, 0, 0),
+        [a, b] => Version(*a, b.checked_add(1)?, 0),
+        [a, b, c, ..] => Version(*a, *b, c.checked_add(1)?),
+    })
 }
 
 /// Whether `v` meets one comparator: `>=22`, `^20.1`, `~18.2.0`, `22.x`, `20`. `None` for one this
@@ -103,9 +107,9 @@ fn comparator(v: Version, token: &str) -> Option<bool> {
     let p = partial(rest)?;
     Some(match op {
         ">=" => v >= tuple(&p),
-        ">" => v >= next(&p),
+        ">" => v >= next(&p)?,
         "<" => v < tuple(&p),
-        "<=" => v < next(&p),
+        "<=" => v < next(&p)?,
         "^" if p.is_empty() => true,
         "^" => {
             // Up to the next change of the left-most non-zero part given.
@@ -114,21 +118,21 @@ fn comparator(v: Version, token: &str) -> Option<bool> {
                 .position(|&n| n != 0)
                 .unwrap_or(p.len().saturating_sub(1));
             let upper = match at {
-                0 => Version(p.first().map_or(0, |a| a + 1), 0, 0),
-                1 => Version(p[0], p[1] + 1, 0),
-                _ => Version(p[0], p[1], p[2] + 1),
+                0 => Version(p.first().map_or(Some(0), |a| a.checked_add(1))?, 0, 0),
+                1 => Version(p[0], p[1].checked_add(1)?, 0),
+                _ => Version(p[0], p[1], p[2].checked_add(1)?),
             };
-            v >= tuple(&p) && v < if p.len() == 1 { next(&p) } else { upper }
+            v >= tuple(&p) && v < if p.len() == 1 { next(&p)? } else { upper }
         }
         "~" => {
             v >= tuple(&p)
                 && v < if p.len() >= 2 {
-                    Version(p[0], p[1] + 1, 0)
+                    Version(p[0], p[1].checked_add(1)?, 0)
                 } else {
-                    next(&p)
+                    next(&p)?
                 }
         }
-        _ => v >= tuple(&p) && v < next(&p),
+        _ => v >= tuple(&p) && v < next(&p)?,
     })
 }
 
@@ -249,6 +253,29 @@ mod tests {
         assert_eq!(in_range(v(1, 0, 0), "^*"), Some(true));
         assert_eq!(in_range(v(22, 0, 0), "lts/*"), None);
         assert_eq!(in_range(v(22, 0, 0), ""), None);
+        // A pre-release or build tail is not compared; anything else after the digits is unread.
+        assert_eq!(in_range(v(22, 0, 0), "22.1.0-beta.1"), Some(false));
+        assert_eq!(in_range(v(20, 0, 0), "22/not-a-range"), None);
+        assert_eq!(in_range(v(20, 0, 0), ">=22abc"), None);
+    }
+
+    #[test]
+    fn gives_no_verdict_for_a_bound_past_u32() {
+        let max = u32::MAX;
+        for range in [
+            format!("<={max}"),
+            format!(">{max}"),
+            format!("^{max}"),
+            format!("^0.{max}"),
+            format!("^0.0.{max}"),
+            format!("~{max}.{max}"),
+            format!("{max}.x"),
+            max.to_string(),
+        ] {
+            assert_eq!(in_range(v(max, max, max), &range), None, "{range}");
+        }
+        assert_eq!(in_range(v(20, 0, 0), "<=22"), Some(true));
+        assert_eq!(in_range(v(23, 0, 0), "^22"), Some(false));
     }
 
     #[test]
