@@ -2814,8 +2814,6 @@ mod tests {
         );
     }
 
-
-
     #[test]
     fn a_pyo3_crate_gets_serde_json_for_surrogate_exception_messages() {
         let api = parse_port(
