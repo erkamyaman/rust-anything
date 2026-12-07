@@ -3,7 +3,7 @@
 ## Unreleased
 
 - `map` shows the last gate outcome for every port in its Markdown report and marks
-  results from an earlier port version.
+  results from an earlier port version (#1893 by @jakezwang).
 - `spec check` and the MCP `spec_check` tool report the path when `spec/SPEC.md`
   cannot be read, including invalid UTF-8. The CLI exits with status 2 (#1875 by @tridev-tej).
 - `analyze` names source of another language that ignore rules exclude, such as an ignored
