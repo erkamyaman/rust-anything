@@ -17,6 +17,7 @@ pub mod batch_check;
 pub mod bridge;
 pub mod cache;
 pub mod card;
+pub mod cases;
 pub mod codegen;
 pub mod codegen_batch;
 pub mod codegen_batch_native;
