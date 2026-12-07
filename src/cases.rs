@@ -21,7 +21,8 @@ pub struct FunctionStats {
     /// A function, a class (its constructor arguments are the parameters) or a method, `Class.method`.
     pub name: String,
     pub cases: usize,
-    /// Cases that ended in an error or a panic, a class scenario counting once.
+    /// Calls that ended in an error or a panic. For a class entry that is a constructor that
+    /// threw; a method that threw counts under `Class.method`.
     pub threw: usize,
     /// One map per parameter position, in order.
     pub params: Vec<Kinds>,
@@ -31,14 +32,18 @@ pub struct FunctionStats {
 #[derive(Debug, Serialize)]
 pub struct Stats {
     pub file: String,
+    /// Recorded lines (a class scenario is one, however many calls it makes).
     pub cases: usize,
+    /// The last line did not parse, as when a recording is in progress, and was skipped.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub torn: bool,
     pub functions: Vec<FunctionStats>,
 }
 
 /// The markers the encoders write (`$object` is not one: it wraps a plain object that looks like
 /// a marker). Shortcut: a list kept by hand, so a marker added to an encoder reads as `object`
 /// here until it is added.
-const MARKERS: [&str; 30] = [
+const MARKERS: [&str; 35] = [
     "$undefined",
     "$utf16",
     "$num",
@@ -49,6 +54,11 @@ const MARKERS: [&str; 30] = [
     "$map",
     "$set",
     "$typed",
+    "$function",
+    "$symbol",
+    "$regexp",
+    "$error",
+    "$resource",
     "$tuple",
     "$int",
     "$dict",
@@ -123,6 +133,12 @@ fn count(s: &mut FunctionStats, args: Option<&Vec<Value>>, outcome: &Value) {
 /// and the steps after the constructor. A last line that does not parse is a recording in
 /// progress and is skipped.
 pub fn stats(text: &str) -> Result<Vec<FunctionStats>> {
+    Ok(scan(text)?.0)
+}
+
+/// [`stats`], the number of recorded lines, and whether a torn last line was skipped.
+fn scan(text: &str) -> Result<(Vec<FunctionStats>, usize, bool)> {
+    let (mut recorded, mut torn) = (0, false);
     let mut by_name: BTreeMap<String, FunctionStats> = BTreeMap::new();
     let lines: Vec<(usize, &str)> = text
         .lines()
@@ -132,9 +148,13 @@ pub fn stats(text: &str) -> Result<Vec<FunctionStats>> {
     for (at, &(i, line)) in lines.iter().enumerate() {
         let case = match parse_deep(line) {
             Ok(case) => case,
-            Err(_) if at + 1 == lines.len() => break,
+            Err(_) if at + 1 == lines.len() => {
+                torn = true;
+                break;
+            }
             Err(e) => return Err(e).with_context(|| format!("{CASES} line {}", i + 1)),
         };
+        recorded += 1;
         if let Some(name) = case["fn"].as_str() {
             let s = by_name.entry(name.to_string()).or_default();
             s.name = name.to_string();
@@ -161,7 +181,7 @@ pub fn stats(text: &str) -> Result<Vec<FunctionStats>> {
             }
         }
     }
-    Ok(by_name.into_values().collect())
+    Ok((by_name.into_values().collect(), recorded, torn))
 }
 
 pub fn read(crate_dir: &Path) -> Result<Stats> {
@@ -180,10 +200,11 @@ pub fn read(crate_dir: &Path) -> Result<Stats> {
     }
     let text =
         std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
-    let functions = stats(&text)?;
+    let (functions, cases, torn) = scan(&text)?;
     Ok(Stats {
         file: path.display().to_string(),
-        cases: functions.iter().map(|f| f.cases).sum(),
+        cases,
+        torn,
         functions,
     })
 }
@@ -205,6 +226,9 @@ pub fn text(s: &Stats) -> String {
         s.cases,
         if s.cases == 1 { "case" } else { "cases" }
     );
+    if s.torn {
+        out.push_str("skipped a torn last line\n");
+    }
     for f in &s.functions {
         let share = f.threw * 100 / f.cases.max(1);
         let _ = writeln!(
@@ -292,6 +316,9 @@ mod tests {
             "object"
         );
         assert_eq!(kind(&serde_json::json!({"$ref": "#/a"})), "object");
+        for m in ["$function", "$symbol", "$regexp", "$error", "$resource"] {
+            assert_eq!(kind(&serde_json::json!({ m: "x" })), m);
+        }
         assert_eq!(kind(&serde_json::json!({"$utf16": [1]})), "$utf16");
     }
 
@@ -303,10 +330,27 @@ mod tests {
     }
 
     #[test]
+    fn the_header_counts_recorded_lines_not_method_calls() {
+        let (all, lines, torn) = scan(LINES).unwrap();
+        assert_eq!((lines, torn), (4, false));
+        assert!(all.iter().map(|f| f.cases).sum::<usize>() > lines);
+        let (_, lines, torn) = scan(&format!("{LINES}{{\"fn\"")).unwrap();
+        assert_eq!((lines, torn), (4, true));
+        let s = Stats {
+            file: "c".into(),
+            cases: lines,
+            torn,
+            functions: all,
+        };
+        assert!(text(&s).starts_with("c: 4 cases\nskipped a torn last line\n"));
+    }
+
+    #[test]
     fn text_shows_the_share_that_threw() {
         let s = Stats {
             file: "cases.jsonl".into(),
             cases: 3,
+            torn: false,
             functions: stats(LINES).unwrap(),
         };
         assert!(

@@ -663,7 +663,8 @@ enum Cmd {
     },
     /// What a recording holds, per function: cases, the share that threw, the kinds of value
     /// each parameter took (string, number, bool, null, array, object, or a marker such as
-    /// `$utf16`, `$bigint`, `$date`) and the kinds of result. Read-only.
+    /// `$utf16`, `$bigint`, `$date`) and the kinds of result; a class's methods get their own
+    /// `Class.method` entries. Read-only.
     Cases {
         /// Crate folder made by `bridge`.
         #[arg(default_value = ".", value_parser = absolute)]
