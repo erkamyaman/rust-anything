@@ -1,0 +1,36 @@
+name: Terser Rust fixture replay
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [contrib/terser-fixture-replay-ci]
+    paths:
+      - "demo/real-world/terser-rs/core/**"
+      - ".github/workflows/terser-rs-ci.yml"
+  pull_request:
+    branches: [ccr-e5214539-b0zk3v]
+    paths:
+      - "demo/real-world/terser-rs/core/**"
+      - ".github/workflows/terser-rs-ci.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: terser-rs-ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  fixture-replay:
+    name: Release fixture replay
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            demo/real-world/terser-rs/core -> demo/real-world/terser-rs/core/target
+      - name: Replay Terser fixtures
+        working-directory: demo/real-world/terser-rs/core
+        run: cargo test --release --locked
