@@ -5995,3 +5995,48 @@ fn refresh_no_batch_removes_the_java_batch_class_and_only_that() {
     assert!(own.exists(), "a file the batches did not write is removed");
     assert!(dir.join("java/com/example/Textkit.java").exists());
 }
+
+/// The manifest is a file anyone can edit: a function named like a path must not take a file
+/// outside the crate's `java/` folder with it.
+#[test]
+fn refresh_no_batch_does_not_remove_a_file_outside_the_java_folder() {
+    let root = common::Scratch::new(std::env::temp_dir().join(format!(
+        "rust-anything-no-batch-escape-{}",
+        std::process::id()
+    )));
+    let unit = "com/example/Textkit.java";
+    std::fs::create_dir_all(root.join("com/example")).unwrap();
+    std::fs::write(
+        root.join(unit),
+        "package com.example;\n\npublic class Textkit {\n    public static String spaced(String text) {\n        return text;\n    }\n}\n",
+    )
+    .unwrap();
+    let dir = root.join("rust/textkit-rs");
+    bridge::bridge(&bridge::Options {
+        root: &root,
+        unit,
+        kind: None,
+        out: Some(dir.clone()),
+        name: None,
+        force: false,
+        keep: Vec::new(),
+        lang: None,
+        batch: vec!["spaced:text".into()],
+        as_json: Vec::new(),
+        allocator: Default::default(),
+    })
+    .unwrap();
+    // From java/com/example, five folders up is the root that holds `rust/`.
+    let victim = root.join("VictimBatch.java");
+    std::fs::write(&victim, "keep me").unwrap();
+    let manifest = dir.join(bridge::MANIFEST);
+    let text = std::fs::read_to_string(&manifest).unwrap();
+    std::fs::write(
+        &manifest,
+        text.replace("\"spaced\"", "\"../../../../../Victim\""),
+    )
+    .unwrap();
+
+    let _ = bridge::drop_batches(&dir);
+    assert_eq!(std::fs::read_to_string(&victim).unwrap(), "keep me");
+}
