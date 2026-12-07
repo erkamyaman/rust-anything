@@ -1930,13 +1930,21 @@ pub fn drop_batches(crate_dir: &Path) -> Result<Refreshed> {
         Vec::new()
     };
     let mut refreshed = edit_manifest_and_refresh(crate_dir, |manifest| manifest.batches.clear())?;
-    for path in stale {
-        match std::fs::remove_file(crate_dir.join(&path)) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                return Err(e).with_context(|| format!("removing {path}"));
-            }
-            _ => {}
-        }
+    // Every file is tried: the batches are gone from the manifest now, so a second run would not
+    // find the ones that failed.
+    let failed: Vec<String> = stale
+        .into_iter()
+        .filter(|path| {
+            std::fs::remove_file(crate_dir.join(path))
+                .is_err_and(|e| e.kind() != std::io::ErrorKind::NotFound)
+        })
+        .collect();
+    if !failed.is_empty() {
+        bail!(
+            "the batches were dropped, but removing {} failed (delete {} by hand)",
+            failed.join(", "),
+            if failed.len() == 1 { "it" } else { "them" }
+        );
     }
     refreshed.dropped_allocator = allocator;
     Ok(refreshed)

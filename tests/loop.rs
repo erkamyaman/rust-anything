@@ -6037,6 +6037,6 @@ fn refresh_no_batch_does_not_remove_a_file_outside_the_java_folder() {
     )
     .unwrap();
 
-    let _ = bridge::drop_batches(&dir);
+    bridge::drop_batches(&dir).unwrap();
     assert_eq!(std::fs::read_to_string(&victim).unwrap(), "keep me");
 }
