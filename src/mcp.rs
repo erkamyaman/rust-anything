@@ -915,6 +915,11 @@ const TOOL_META: &[ToolMeta] = &[
         [false, false, true, true],
     ),
     meta("map", "Map the port", [true, false, true, false]),
+    meta(
+        "cases",
+        "Summarize the recording",
+        [true, false, true, false],
+    ),
     meta("rules", "Port rules", [false, false, true, false]),
     meta("log", "Read the audit log", [true, false, true, false]),
     meta("package", "Lay out packages", [false, false, true, false]),
@@ -1184,6 +1189,11 @@ fn tool_schemas() -> Value {
             "inputSchema": { "type": "object", "properties": {
                 "repo": { "type": "string", "description": "Repository root, or a crate folder made by `bridge`." }
             }, "required": ["repo"] },
+        },
+        {
+            "name": "cases",
+            "description": "What a recording holds, per function or class: cases, how many threw, the kinds of value each parameter took (string, number, bool, null, array, object, or a marker such as `$utf16`, `$bigint`, `$date`) and the kinds of result. Read-only; use it instead of scripting over cases.jsonl.",
+            "inputSchema": { "type": "object", "properties": { "crate": crate_dir }, "required": ["crate"] },
         },
         {
             "name": "rules",
@@ -1985,6 +1995,7 @@ fn call(name: &str, args: &Value) -> Result<Value> {
                 strings("crates")?.into_iter().map(Into::into).collect();
             serde_json::to_value(crate::port_map::map(&path("repo")?, &crates)?)?
         }
+        "cases" => serde_json::to_value(crate::cases::read(&path("crate")?)?)?,
         "rules" => serde_json::to_value(crate::rules::add(&path("root")?, &strings("add")?)?)?,
         "log" => serde_json::to_value(crate::audit::read(&path("repo")?)?)?,
         "package" => {
@@ -3124,6 +3135,7 @@ mod tests {
                 "shadow",
                 "map",
                 "log",
+                "cases",
                 "rules",
                 "package",
                 "gate",

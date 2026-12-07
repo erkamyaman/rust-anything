@@ -661,6 +661,17 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// What a recording holds, per function: cases, the share that threw, the kinds of value
+    /// each parameter took (string, number, bool, null, array, object, or a marker such as
+    /// `$utf16`, `$bigint`, `$date`) and the kinds of result. Read-only.
+    Cases {
+        /// Crate folder made by `bridge`.
+        #[arg(default_value = ".", value_parser = absolute)]
+        crate_dir: PathBuf,
+        /// Print the machine-readable report as JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// List what the original offers, read from its source: exports, commands, flags, routes,
     /// environment variables and the places where it fails on purpose. A family that could not
     /// be listed in full says so, and only exports are ever called complete: commands, flags,
@@ -2628,6 +2639,14 @@ fn run() -> Result<ExitCode> {
                 say!("{}", serde_json::to_string_pretty(&log)?);
             } else {
                 say_raw!("{}", rust_anything::audit::text(&log));
+            }
+        }
+        Cmd::Cases { crate_dir, json } => {
+            let stats = rust_anything::cases::read(&crate_dir)?;
+            if json {
+                say!("{}", serde_json::to_string_pretty(&stats)?);
+            } else {
+                say_raw!("{}", rust_anything::cases::text(&stats));
             }
         }
         Cmd::Obligations {
