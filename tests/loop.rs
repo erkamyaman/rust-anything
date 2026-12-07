@@ -452,9 +452,36 @@ fn refresh_says_how_to_drop_a_batch_it_refuses() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(!out.status.success(), "{out:?}");
     assert!(
-        stderr.contains("`add` returns `Vec<i64>`; run `rust-anything refresh <crate> --no-batch` to drop the batches"),
+        stderr.contains(
+            "`add` returns `Vec<i64>`; drop the batch: leave out `--batch`, or, if the crate \
+             already has it, run `rust-anything refresh <crate> --no-batch`"
+        ),
         "{stderr}"
     );
+}
+
+#[test]
+fn bridge_refusing_a_batch_does_not_send_the_user_to_a_crate_that_does_not_exist() {
+    let root = common::Scratch::new(
+        std::env::temp_dir().join(format!("rust-anything-bridge-hint-{}", std::process::id())),
+    );
+    std::fs::write(
+        root.join("calc.py"),
+        "def tags(a: int) -> list[int]:\n    return [a]\n",
+    )
+    .unwrap();
+    let out = common::cli()
+        .arg("bridge")
+        .arg(&*root)
+        .args(["calc.py", "--batch", "tags:a"])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{out:?}");
+    assert!(stderr.contains("batch results must be"), "{stderr}");
+    assert!(stderr.contains("leave out `--batch`"), "{stderr}");
+    assert!(stderr.contains("if the crate already has it"), "{stderr}");
+    assert!(!root.join("rust").exists(), "nothing is written");
 }
 
 #[test]
