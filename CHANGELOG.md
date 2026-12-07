@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The MCP `new` tool with `dir` `.` or `./` names the app after the folder the server runs in, as
+  `rust-anything new .` does. Before, it refused an empty folder with "`` is not a crate name" and
+  wrote nothing.
 - `map` shows the last gate outcome for every port in its Markdown report and marks
   results from an earlier port version (#1893 by @jakezwang).
 - `spec check` and the MCP `spec_check` tool report the path when `spec/SPEC.md`
