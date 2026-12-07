@@ -5084,8 +5084,10 @@ name = \"x\"
         let dir = crate::app::temp_dir("diff-examples").unwrap();
         let case =
             |f: &str, n: i64| serde_json::json!({"fn": f, "args": [n], "expected": 1, "actual": 2});
-        let mut outcome = super::DiffOutcome::default();
-        outcome.mismatches = (0..30).map(|n| case("big", n)).collect();
+        let mut outcome = super::DiffOutcome {
+            mismatches: (0..30).map(|n| case("big", n)).collect(),
+            ..Default::default()
+        };
         outcome.mismatches.extend((0..5).map(|n| case("small", n)));
         crate::mismatch::annotate(&mut outcome);
         outcome.groups = crate::mismatch::group_mismatches(&outcome.mismatches);
