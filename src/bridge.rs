@@ -1931,7 +1931,12 @@ pub fn drop_batches(crate_dir: &Path) -> Result<Refreshed> {
     };
     let mut refreshed = edit_manifest_and_refresh(crate_dir, |manifest| manifest.batches.clear())?;
     for path in stale {
-        let _ = std::fs::remove_file(crate_dir.join(path));
+        match std::fs::remove_file(crate_dir.join(&path)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                return Err(e).with_context(|| format!("removing {path}"));
+            }
+            _ => {}
+        }
     }
     refreshed.dropped_allocator = allocator;
     Ok(refreshed)
