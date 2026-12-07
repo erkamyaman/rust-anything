@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `bench` names the load average and, for TS/JS, the Node version it ran under, below its table,
+  and warns when the load is at least the core count (the timings include other work) or when
+  `node` is outside `engines.node` in the original's `package.json` (else `.nvmrc`), since the
+  original's time then is not what the project sees. A range it cannot read, such as `lts/*`, gets
+  no warning. Part of #1883.
+
 - `map` shows the last gate outcome for every port in its Markdown report and marks
   results from an earlier port version (#1893 by @jakezwang).
 - `spec check` and the MCP `spec_check` tool report the path when `spec/SPEC.md`
