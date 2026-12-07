@@ -363,7 +363,76 @@ fn local(f: &PortFn, want: &str) -> String {
 /// Anything else, or a name that is not an `Exception` subclass, is a `ValueError` with the whole
 /// message. Panics become `PanicException`.
 const PY_ERROR: &str = r#"
+fn encoded_error(message: &str) -> Option<PyErr> {
+    let value: serde_json::Value = serde_json::from_str(message).ok()?;
+    let error = value.get("$error")?;
+    let kind = error.get("type")?.as_str()?;
+    let encoded = error.get("message")?;
+    Python::attach(|py| {
+        use pyo3::types::{PyList, PyString, PyType};
+
+        const ORIGINAL_PACKAGES: &[&str] = &ORIGINAL_PACKAGES_LIST;
+        let (marker, inner) = encoded.as_object()?.iter().next()?;
+        let points = match marker.as_str() {
+            "$utf16" => inner.as_array()?.iter().map(|unit| {
+                let unit = unit.as_u64()?;
+                (unit <= u16::MAX as u64).then_some(unit as u32)
+            }).collect::<Option<Vec<_>>>()?,
+            "$codepoints" => inner.as_array()?.iter().map(|point| {
+                let point = point.as_u64()?;
+                (point <= 0x10FFFF).then_some(point as u32)
+            }).collect::<Option<Vec<_>>>()?,
+            _ => return None,
+        };
+        let builtins = py.import("builtins").ok()?;
+        let chr = builtins.getattr("chr").ok()?;
+        let chars = PyList::empty(py);
+        for point in points {
+            chars.append(chr.call1((point,)).ok()?).ok()?;
+        }
+        let text = PyString::new(py, "").call_method1("join", (chars,)).ok()?;
+        let (module, name) = kind.rsplit_once('.').unwrap_or(("builtins", kind));
+        let target = if module == "builtins" {
+            builtins.into_any()
+        } else {
+            let loaded = py.import("sys").ok()?.getattr("modules").ok()?;
+            let top = module.split('.').next().unwrap_or(module);
+            match loaded.get_item(module) {
+                Ok(module) => module,
+                Err(_) if ORIGINAL_PACKAGES.contains(&top) => py.import(module).ok()?.into_any(),
+                Err(_) => return None,
+            }
+        };
+        let class = target.getattr(name).ok()?.cast_into::<PyType>().ok()?;
+        if !class.is_subclass_of::<pyo3::exceptions::PyException>().ok()? {
+            return None;
+        }
+        let value = if kind == "KeyError" {
+            let key = py.import("ast").ok()?.call_method1("literal_eval", (&text,)).ok()?;
+            class.call1((key,)).ok()?
+        } else {
+            match class.call1((&text,)) {
+                Ok(value) if value.is_instance(&class).ok()? => value,
+                _ => {
+                    let value = class.call_method1("__new__", (&class, &text)).ok()?;
+                    if !value.is_instance(&class).ok()? {
+                        return None;
+                    }
+                    py.import("builtins").ok()?.getattr("BaseException").ok()?
+                        .getattr("args").ok()?
+                        .call_method1("__set__", (&value, (&text,))).ok()?;
+                    value
+                }
+            }
+        };
+        Some(PyErr::from_value(value))
+    })
+}
+
 fn error(message: String) -> PyErr {
+    if let Some(error) = encoded_error(&message) {
+        return error;
+    }
     use pyo3::exceptions as e;
     const ORIGINAL_PACKAGES: &[&str] = &ORIGINAL_PACKAGES_LIST;
     /// The subclass that prints the message, made once per original class and kept, so every raise
