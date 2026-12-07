@@ -1989,7 +1989,6 @@ pub fn diff_android(
 
 fn diff_after(opts: &DiffOptions, exact: DiffOutcome, port: String) -> Result<DiffOutcome> {
     let mut outcome = located(settle(opts, exact)?);
-    outcome.mismatches.truncate(SHOWN_MISMATCHES);
     anyhow::ensure!(
         outcome.total > 0,
         "no recorded cases to compare; run `rust-anything record` first"
@@ -1998,6 +1997,8 @@ fn diff_after(opts: &DiffOptions, exact: DiffOutcome, port: String) -> Result<Di
         outcome.trend = crate::recording::track(opts.crate_dir, outcome.passed, outcome.total);
         keep_last(opts.crate_dir, &mut outcome, port);
     }
+    // After `keep_last`, which picks its examples from all of them.
+    outcome.mismatches.truncate(SHOWN_MISMATCHES);
     Ok(outcome)
 }
 
@@ -5084,13 +5085,26 @@ name = \"x\"
         let dir = crate::app::temp_dir("diff-examples").unwrap();
         let case =
             |f: &str, n: i64| serde_json::json!({"fn": f, "args": [n], "expected": 1, "actual": 2});
+        let mut n = 0;
+        let mut batch = |f: &str, count: usize| -> Vec<serde_json::Value> {
+            (0..count)
+                .map(|_| {
+                    n += 1;
+                    case(f, n)
+                })
+                .collect()
+        };
+        let mut mismatches = batch("big", 5);
+        mismatches.extend(batch("mid", 2));
+        mismatches.extend(batch("big", 13));
+        mismatches.extend(batch("big", 10));
+        mismatches.extend(batch("mid", 6));
+        mismatches.extend(batch("small", 5));
         let mut outcome = super::DiffOutcome {
-            mismatches: (0..30).map(|n| case("big", n)).collect(),
+            mismatches,
             ..Default::default()
         };
-        outcome.mismatches.extend((0..5).map(|n| case("small", n)));
         crate::mismatch::annotate(&mut outcome);
-        outcome.groups = crate::mismatch::group_mismatches(&outcome.mismatches);
         super::keep_last(&dir, &mut outcome, "p".into());
         let saved: serde_json::Value = crate::state::load(&dir, crate::state::LAST_DIFF).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
@@ -5102,8 +5116,16 @@ name = \"x\"
                 .filter(|m| m["fn"] == f)
                 .count()
         };
-        assert_eq!(kept("big"), 20, "the first 20 stay");
+        assert_eq!(kept("big"), 18, "the first 20 stay, the rest of big goes");
+        assert_eq!(kept("mid"), 3, "the first 20 count toward a group's 3");
         assert_eq!(kept("small"), 3, "a group past them gets its examples");
+        let order: Vec<i64> = saved["mismatches"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["args"][0].as_i64().unwrap())
+            .collect();
+        assert!(order.windows(2).all(|w| w[0] < w[1]), "{order:?}");
     }
 
     #[cfg(unix)]

@@ -2,9 +2,9 @@
 
 ## Unreleased
 
-- `diff` saves up to 3 mismatches of every difference group in `.rust-anything/last-diff.json`,
-  after the first 20, so a group the first 20 do not reach (739 cases of one bug among 937) can be
-  read from the file. Before, it kept the first 20 mismatches only (#1883 by @kolinabir).
+- `diff` keeps the first 20 mismatches in `.rust-anything/last-diff.json` and enough more that
+  every difference group has up to 3, so a group the first 20 do not reach can be read from the
+  file. Before, it kept the first 20 mismatches only (#1883 by @kolinabir).
 - `map` shows the last gate outcome for every port in its Markdown report and marks
   results from an earlier port version (#1893 by @jakezwang).
 - `spec check` and the MCP `spec_check` tool report the path when `spec/SPEC.md`

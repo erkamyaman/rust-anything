@@ -500,14 +500,19 @@ fn group_id(function: Option<&str>, at: &At, path: Option<&str>) -> String {
     format!("{:016x}", fnv(key.as_bytes()))[..8].to_string()
 }
 
+/// A difference's group id and its path with indices dropped.
+fn group_key(function: Option<&str>, at: &At) -> (String, Option<String>) {
+    let path = at.path.as_deref().map(without_indices);
+    (group_id(function, at, path.as_deref()), path)
+}
+
 struct Builder {
     groups: Vec<(Group, BTreeSet<usize>)>,
 }
 
 impl Builder {
     fn add(&mut self, function: Option<&str>, at: &At, case: usize, example: impl Fn() -> Value) {
-        let path = at.path.as_deref().map(without_indices);
-        let id = group_id(function, at, path.as_deref());
+        let (id, path) = group_key(function, at);
         match self.groups.iter_mut().find(|(g, _)| g.id == id) {
             Some((g, cases)) => {
                 if cases.insert(case) {
@@ -543,10 +548,7 @@ pub fn examples(mismatches: &[Value], first: usize, per_group: usize) -> Vec<Val
     for (i, m) in mismatches.iter().enumerate() {
         let at = serde_json::from_value::<At>(m["at"].clone())
             .unwrap_or_else(|_| locate_value(&m["expected"], &m["actual"]));
-        let path = at.path.as_deref().map(without_indices);
-        let n = kept
-            .entry(group_id(m["fn"].as_str(), &at, path.as_deref()))
-            .or_default();
+        let n = kept.entry(group_key(m["fn"].as_str(), &at).0).or_default();
         if i < first || *n < per_group {
             *n += 1;
             out.push(m.clone());
