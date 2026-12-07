@@ -910,8 +910,8 @@ fn mcp_self_test(exe: &Path) -> Check {
     }
 }
 
-/// Whether `rust-anything`, the command the plugin's MCP config launches from PATH, is on PATH. Not required:
-/// the self-test above runs this very binary, which may sit outside PATH.
+/// Whether `rust-anything`, which the plugin's MCP config launches from PATH, is on PATH. Not
+/// required: the self-test above runs this very binary, which may sit outside PATH.
 fn mcp_on_path(found: Option<PathBuf>) -> Check {
     let (status, detail) = match &found {
         Some(path) => (

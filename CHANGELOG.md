@@ -2,9 +2,9 @@
 
 ## Unreleased
 
-- `doctor` checks that `rust-anything`, which the plugin's MCP config (`plugin/.mcp.json`) starts
-  from PATH, is on PATH, and says to `npm install -g rust-anything` when it is not; the install docs say to
-  put that line in a cloud environment's setup script (#TBD by @kolinabir).
+- `doctor` checks that `rust-anything` is on PATH, where the plugin's MCP config
+  (`plugin/.mcp.json`) starts it, and says to `npm install -g rust-anything` when it is not; the
+  install docs say to put that line in a cloud environment's setup script (#TBD by @kolinabir).
 - `map` shows the last gate outcome for every port in its Markdown report and marks
   results from an earlier port version (#1893 by @jakezwang).
 - `spec check` and the MCP `spec_check` tool report the path when `spec/SPEC.md`
