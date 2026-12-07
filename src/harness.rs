@@ -5077,6 +5077,31 @@ name = \"x\"
         assert_eq!(outcome.port.as_deref(), Some(checked.as_str()));
     }
 
+    #[test]
+    fn a_saved_diff_keeps_examples_of_every_difference_group() {
+        let dir = crate::app::temp_dir("diff-examples").unwrap();
+        let case =
+            |f: &str, n: i64| serde_json::json!({"fn": f, "args": [n], "expected": 1, "actual": 2});
+        let mut outcome = super::DiffOutcome::default();
+        outcome.mismatches = (0..30).map(|n| case("big", n)).collect();
+        outcome.mismatches.extend((0..5).map(|n| case("small", n)));
+        crate::mismatch::annotate(&mut outcome);
+        outcome.groups = crate::mismatch::group_mismatches(&outcome.mismatches);
+        super::keep_last(&dir, &mut outcome, "p".into());
+        let saved: serde_json::Value = crate::state::load(&dir, crate::state::LAST_DIFF).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        let kept = |f: &str| {
+            saved["mismatches"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|m| m["fn"] == f)
+                .count()
+        };
+        assert_eq!(kept("big"), 20, "the first 20 stay");
+        assert_eq!(kept("small"), 3, "a group past them gets its examples");
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_recording_that_cannot_be_removed_is_emptied() {
