@@ -3036,7 +3036,8 @@ mod tests {
         call("refresh", &json!({ "crate": dir })).unwrap();
         assert_eq!(bridge::Manifest::load(&dir).unwrap().batches.len(), 1);
 
-        call("refresh", &json!({ "crate": dir, "batch": [] })).unwrap();
+        let dropped = call("refresh", &json!({ "crate": dir, "batch": [] })).unwrap();
+        assert_eq!(dropped["dropped_allocator"], "mimalloc", "{dropped}");
         assert!(bridge::Manifest::load(&dir).unwrap().batches.is_empty());
         let lib = std::fs::read_to_string(dir.join("src/lib.rs")).unwrap();
         assert!(!lib.contains("AddBatch"), "{lib}");

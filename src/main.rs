@@ -1820,9 +1820,6 @@ fn run() -> Result<ExitCode> {
             no_batch,
         } => {
             let r = if no_batch {
-                if let Some(allocator) = bridge::batch_allocator(&crate_dir)? {
-                    say!("the global allocator ({allocator}) went with the batches");
-                }
                 bridge::drop_batches(&crate_dir)?
             } else if batch.is_empty() {
                 bridge::refresh(&crate_dir)?
@@ -1834,6 +1831,9 @@ fn run() -> Result<ExitCode> {
                 r.files.join(", "),
                 r.functions.join(", ")
             );
+            if let Some(allocator) = r.dropped_allocator {
+                say!("the global allocator ({allocator}) went with the batches");
+            }
             if !r.not_exports.is_empty() {
                 let unit = bridge::Manifest::load(&crate_dir)?.unit;
                 for name in &r.not_exports {

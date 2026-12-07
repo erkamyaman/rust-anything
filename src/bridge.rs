@@ -1910,19 +1910,15 @@ pub fn add_batches_as(crate_dir: &Path, specs: &[String], flag: &str) -> Result<
     })
 }
 
-/// The global allocator a crate's `lib.rs` sets because it has batches, by name.
-pub fn batch_allocator(crate_dir: &Path) -> Result<Option<&'static str>> {
-    Ok(
-        global_allocator(&Manifest::load(crate_dir)?).map(|a| match a {
-            Allocator::Mimalloc => "mimalloc",
-            Allocator::RustyAlloc => "rusty_alloc",
-        }),
-    )
-}
-
 /// Drops every batch of a bridged crate, then regenerates its bindings (`refresh --no-batch`).
 pub fn drop_batches(crate_dir: &Path) -> Result<Refreshed> {
-    edit_manifest_and_refresh(crate_dir, |manifest| manifest.batches.clear())
+    let allocator = global_allocator(&Manifest::load(crate_dir)?).map(|a| match a {
+        Allocator::Mimalloc => "mimalloc",
+        Allocator::RustyAlloc => "rusty_alloc",
+    });
+    let mut refreshed = edit_manifest_and_refresh(crate_dir, |manifest| manifest.batches.clear())?;
+    refreshed.dropped_allocator = allocator;
+    Ok(refreshed)
 }
 
 /// Applies `edit` to the manifest, then regenerates the bindings; if they cannot be generated
@@ -2174,6 +2170,9 @@ pub struct Refreshed {
     /// Bound functions that match no export of the original, by Rust name: a `pub` helper in
     /// `port.rs` that is now part of the bridged API.
     pub not_exports: Vec<String>,
+    /// The global allocator that went with the batches (`refresh --no-batch`), when the crate set one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dropped_allocator: Option<&'static str>,
 }
 
 /// Regenerates the binding layer (`lib.rs`, `index.cjs`, `js.rs`) from the signatures in
@@ -2196,6 +2195,7 @@ pub fn refresh(crate_dir: &Path) -> Result<Refreshed> {
             functions: manifest.exports.iter().map(|f| f.name.clone()).collect(),
             files: files.into_iter().map(|(p, _)| p).collect(),
             not_exports: Vec::new(),
+            dropped_allocator: None,
         });
     }
     if manifest.kind == Kind::Ffi {
@@ -2220,6 +2220,7 @@ pub fn refresh(crate_dir: &Path) -> Result<Refreshed> {
             functions: api.functions.iter().map(|f| f.js_name.clone()).collect(),
             files: files.into_iter().map(|(p, _)| p).collect(),
             not_exports: not_exports(&manifest, &api),
+            dropped_allocator: None,
         });
     }
     let port =
@@ -2269,6 +2270,7 @@ pub fn refresh(crate_dir: &Path) -> Result<Refreshed> {
             .collect(),
         files: files.into_iter().map(|(p, _)| p).collect(),
         not_exports: not_exports(&manifest, &fns),
+        dropped_allocator: None,
     })
 }
 

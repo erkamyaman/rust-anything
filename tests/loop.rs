@@ -509,6 +509,24 @@ fn refresh_no_batch_drops_the_batches_the_port_cannot_serve() {
 }
 
 #[test]
+fn refresh_no_batch_that_fails_says_nothing_about_the_allocator_and_changes_nothing() {
+    let (_root, dir) = batch_crate_with_list_result("refresh-no-batch-fails");
+    let port = dir.join("src/port.rs");
+    std::fs::write(&port, "").unwrap();
+    let manifest = dir.join("rust-anything.json");
+    let before = std::fs::read_to_string(&manifest).unwrap();
+    let out = common::cli()
+        .args(["refresh", "--no-batch"])
+        .arg(&dir)
+        .output()
+        .unwrap();
+    assert!(!out.status.success(), "{out:?}");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(!stdout.contains("allocator"), "{stdout}");
+    assert_eq!(std::fs::read_to_string(&manifest).unwrap(), before);
+}
+
+#[test]
 fn diff_rejects_an_empty_recording() {
     if !common::have("node") {
         return;
