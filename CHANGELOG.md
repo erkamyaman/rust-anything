@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `analyze`, `obligations` and `map` on a Java repository are 2.9 to 8x faster, with the same
+  output: an import that names no file no longer scans every path of the workspace for its
+  folder's first file; a table built once answers it. Guava (median of 3, busy macOS machine):
+  `analyze --json` 19.4 s to 6.7 s, `obligations --json` 32.2 s to 6.4 s, `map --json` 40.7 s to
+  4.9 s, byte-identical output (#TBD by @kolinabir).
 - `map` shows the last gate outcome for every port in its Markdown report and marks
   results from an earlier port version (#1893 by @jakezwang).
 - `spec check` and the MCP `spec_check` tool report the path when `spec/SPEC.md`
