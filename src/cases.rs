@@ -199,7 +199,12 @@ fn kinds_text(k: &Kinds) -> String {
 }
 
 pub fn text(s: &Stats) -> String {
-    let mut out = format!("{}: {} cases\n", s.file, s.cases);
+    let mut out = format!(
+        "{}: {} {}\n",
+        s.file,
+        s.cases,
+        if s.cases == 1 { "case" } else { "cases" }
+    );
     for f in &s.functions {
         let share = f.threw * 100 / f.cases.max(1);
         let _ = writeln!(
