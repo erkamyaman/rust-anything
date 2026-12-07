@@ -607,7 +607,6 @@ fn the_csharp_driver_compares_messages_when_asked() {
     assert_eq!(counts, ((2, 0), (1, 1)));
 }
 
-
 #[test]
 fn python_exception_messages_keep_lone_surrogates_distinct_from_literal_text() {
     if common::python().is_none() {
