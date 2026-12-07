@@ -55,7 +55,20 @@ pub fn wanted_node(root: &Path, unit: &str) -> Option<(&'static str, String)> {
 
 /// The version of the `node` that `bench` runs the original with.
 pub fn node_version() -> Option<Version> {
-    crate::doctor::parse_version(&crate::doctor::probe("node", &["--version"])?)
+    node_version_of("node")
+}
+
+/// Asked from the scratch folder `harness::run` starts the timings in, so a shim that picks the
+/// Node by working directory (Volta, asdf) answers for the Node that ran them.
+fn node_version_of(program: &str) -> Option<Version> {
+    let mut cmd = std::process::Command::new(program);
+    cmd.arg("--version");
+    let _scratch = crate::harness::scratch_cwd(&mut cmd).ok()?;
+    let out = crate::process::output(&mut cmd, crate::process::QUICK).ok()?;
+    if !out.success() {
+        return None;
+    }
+    crate::doctor::parse_version(&out.stdout_text())
 }
 
 /// A partial version such as `22`, `22.1` or `22.x`: the parts given, stopping at the first `x`.
@@ -276,6 +289,25 @@ mod tests {
         }
         assert_eq!(in_range(v(20, 0, 0), "<=22"), Some(true));
         assert_eq!(in_range(v(23, 0, 0), "^22"), Some(false));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn asks_the_node_from_the_scratch_folder_the_timings_run_in() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("ra-bench-node-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let shim = dir.join("node");
+        // Like Volta: the answer depends on the working directory (here, on a file in it).
+        std::fs::write(
+            &shim,
+            "#!/bin/sh\nif [ -f Cargo.toml ]; then echo v9.9.9; else echo v22.1.0; fi\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(node_version_of(shim.to_str().unwrap()), Some(v(22, 1, 0)));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
