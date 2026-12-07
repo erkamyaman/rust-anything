@@ -910,7 +910,7 @@ fn mcp_self_test(exe: &Path) -> Check {
     }
 }
 
-/// Whether `rust-anything`, the command the plugin's MCP config launches, is on PATH. Not required:
+/// Whether `rust-anything`, the command the plugin's MCP config launches from PATH, is on PATH. Not required:
 /// the self-test above runs this very binary, which may sit outside PATH.
 fn mcp_on_path(found: Option<PathBuf>) -> Check {
     let (status, detail) = match &found {
@@ -920,7 +920,9 @@ fn mcp_on_path(found: Option<PathBuf>) -> Check {
         ),
         None => (
             Status::Missing,
-            format!("{NAME} is not on PATH, so an agent's MCP config cannot start `{NAME} mcp`"),
+            format!(
+                "{NAME} is not on PATH, so the plugin's MCP config (`plugin/.mcp.json`) cannot start `{NAME} mcp`"
+            ),
         ),
     };
     Check {
@@ -929,8 +931,8 @@ fn mcp_on_path(found: Option<PathBuf>) -> Check {
         required: false,
         detail,
         fix: (status != Status::Ok).then(|| {
-            "cargo install rust-anything  (or `cargo install --path .` from a checkout; in a cloud \
-             environment, make that a setup-script line)"
+            "npm install -g rust-anything  (or cargo install rust-anything; in a cloud environment, \
+             put it in the setup script)"
                 .to_string()
         }),
     }
@@ -1561,7 +1563,12 @@ mod tests {
         let missing = mcp_on_path(None);
         assert_eq!(missing.status, Status::Missing);
         assert!(missing.detail.contains("not on PATH"));
-        assert!(missing.fix.unwrap().contains("cargo install"));
+        assert!(
+            missing
+                .fix
+                .unwrap()
+                .contains("npm install -g rust-anything")
+        );
     }
 
     #[test]
