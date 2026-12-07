@@ -399,7 +399,7 @@ fn encoded_error(message: &str) -> Option<PyErr> {
             let top = module.split('.').next().unwrap_or(module);
             match loaded.get_item(module) {
                 Ok(module) => module,
-                Err(_) if ORIGINAL_PACKAGES.contains(&top) => py.import(&module).ok()?.into_any(),
+                Err(_) if ORIGINAL_PACKAGES.contains(&top) => py.import(module.clone()).ok()?.into_any(),
                 Err(_) => return None,
             }
         };
