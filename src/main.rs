@@ -631,7 +631,7 @@ enum Cmd {
         json: bool,
     },
     /// Map the port: every unit of the original, the crate that ports it, its cases and last
-    /// diff, its last switch from the audit log, the whole app's glue, and which recordings the
+    /// diff and gate, its last switch from the audit log, the whole app's glue, and which recordings the
     /// original changed past since they were made. Commit the map (`--write`) to see upstream changes in it.
     Map {
         /// Repository root, or a crate folder made by `bridge`.

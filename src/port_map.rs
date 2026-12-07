@@ -523,13 +523,27 @@ fn render(out: &mut String, map: &PortMap, repo: &Path, written: bool) -> std::f
     } else {
         writeln!(
             out,
-            "| Unit | Crate | In Rust | Kept in the original | Cases | Last diff | Original | Last change |"
+            "| Unit | Crate | In Rust | Kept in the original | Cases | Last diff | Last gate | Original | Last change |"
         )?;
-        writeln!(out, "| --- | --- | --- | --- | ---: | ---: | --- | --- |")?;
+        writeln!(
+            out,
+            "| --- | --- | --- | --- | ---: | ---: | --- | --- | --- |"
+        )?;
         for p in &map.ports {
+            let last_gate = p.last_gate.as_ref().map_or_else(
+                || "not run".into(),
+                |gate| {
+                    let outcome = if gate.passed { "passed" } else { "failed" };
+                    if gate.port == p.port {
+                        outcome.into()
+                    } else {
+                        format!("{outcome} (previous port)")
+                    }
+                },
+            );
             writeln!(
                 out,
-                "| `{}` | `{}` | {} | {} | {} | {} | {} | {} |",
+                "| `{}` | `{}` | {} | {} | {} | {} | {last_gate} | {} | {} |",
                 p.unit,
                 p.crate_dir,
                 list(&p.in_rust),
