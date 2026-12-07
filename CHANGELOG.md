@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `cases <crate>` and the MCP `cases` tool summarize a recording per function: cases, how many
+  threw, the kinds of value each parameter took (string, number, bool, null, array with its item
+  kinds, object, or a marker such as `$utf16`, `$bigint`, `$date`) and the kinds of result, with
+  `--json` (#1883 by @kolinabir).
 - `map` shows the last gate outcome for every port in its Markdown report and marks
   results from an earlier port version (#1893 by @jakezwang).
 - `spec check` and the MCP `spec_check` tool report the path when `spec/SPEC.md`

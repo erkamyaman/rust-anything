@@ -289,6 +289,18 @@ Read-only.
 | --- | --- | --- | --- |
 | `repo` | string | yes | Repository root, or a crate folder made by `bridge`. |
 
+## Summarize the recording
+
+Tool `cases` · CLI `rust-anything cases`
+
+What a recording holds, per function or class: cases, how many threw, the kinds of value each parameter took (string, number, bool, null, array, object, or a marker such as `$utf16`, `$bigint`, `$date`) and the kinds of result. Read-only; use it instead of scripting over cases.jsonl.
+
+Read-only.
+
+| Parameter | Type | Required | Description |
+| --- | --- | --- | --- |
+| `crate` | string | yes | Folder of the generated crate (holds rust-anything.json). |
+
 ## Port rules
 
 Tool `rules` · CLI `rust-anything rules`
