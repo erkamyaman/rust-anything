@@ -425,6 +425,38 @@ fn python_batches_that_name_a_missing_parameter_are_refused() {
     std::fs::remove_dir_all(&root).unwrap();
 }
 
+/// A crate with a Python batch over `add:a` whose `add` then returns a list, which a batch cannot
+/// hold: `refresh` refuses it.
+fn batch_crate_with_list_result(name: &str) -> (common::Scratch, PathBuf) {
+    let (root, dir) = bridged_file(
+        name,
+        "calc.py",
+        "def add(a: int, b: int) -> int:\n    return a + b\n",
+    );
+    bridge::add_batches(&dir, &["add:a".into()]).unwrap();
+    let port = dir.join("src/port.rs");
+    let source = std::fs::read_to_string(&port).unwrap();
+    assert!(source.contains("Result<i64, String>"), "{source}");
+    std::fs::write(
+        &port,
+        source.replace("-> Result<i64, String>", "-> Result<Vec<i64>, String>"),
+    )
+    .unwrap();
+    (root, dir)
+}
+
+#[test]
+fn refresh_says_how_to_drop_a_batch_it_refuses() {
+    let (_root, dir) = batch_crate_with_list_result("batch-refusal-hint");
+    let out = common::cli().arg("refresh").arg(&dir).output().unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{out:?}");
+    assert!(
+        stderr.contains("`add` returns `Vec<i64>`; run `rust-anything refresh <crate> --no-batch` to drop the batches"),
+        "{stderr}"
+    );
+}
+
 #[test]
 fn diff_rejects_an_empty_recording() {
     if !common::have("node") {

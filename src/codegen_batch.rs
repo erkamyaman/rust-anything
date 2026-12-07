@@ -185,7 +185,8 @@ pub(crate) fn spec_with<'a>(
     }
     if !RESULTS.contains(&f.ret.trim()) && !value(f.ret.trim()) {
         return Err(format!(
-            "batch results must be numbers, booleans or strings (`String` or `Vec<u16>`); `{}` returns `{}`",
+            "batch results must be numbers, booleans or strings (`String` or `Vec<u16>`); `{}` returns `{}`; \
+             run `rust-anything refresh <crate> --no-batch` to drop the batches",
             b.function, f.ret
         ));
     }
