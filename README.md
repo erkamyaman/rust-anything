@@ -173,6 +173,7 @@ Rust is not automatically faster. A small function called across a bridge one ca
 | `rust-anything result <id>` | Read part of a result too large to give whole (`--detail summary` or `auto` keeps it), by JSON pointer, `--match` and pages |
 | `rust-anything rules <repo> --add "<rule>"` | Behavior you corrected, kept by every later port |
 | `rust-anything map <repo>` | Every unit, its crate, cases and last diff |
+| `rust-anything cases <crate>` | Per function: cases, share that threw, value kinds per parameter and result |
 | `rust-anything log <repo>` | Every switch on or off, wire, lift and gate result, from `rust/audit.jsonl` |
 | `rust-anything setup` / `doctor` / `mcp` | Install for agents, check runtimes, MCP server |
 

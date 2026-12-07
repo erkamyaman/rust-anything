@@ -38,7 +38,7 @@ pub struct Stats {
 /// The markers the encoders write (`$object` is not one: it wraps a plain object that looks like
 /// a marker). Shortcut: a list kept by hand, so a marker added to an encoder reads as `object`
 /// here until it is added.
-const MARKERS: [&str; 33] = [
+const MARKERS: [&str; 30] = [
     "$undefined",
     "$utf16",
     "$num",
@@ -69,9 +69,6 @@ const MARKERS: [&str; 33] = [
     "$decimal",
     "$datetime",
     "$complex",
-    "$class",
-    "$fn",
-    "$ref_cycle",
 ];
 
 /// The kind of one recorded value: a marker is an object with one key from [`MARKERS`].
@@ -148,7 +145,7 @@ pub fn stats(text: &str) -> Result<Vec<FunctionStats>> {
             let s = by_name.entry(class.to_string()).or_default();
             s.name = class.to_string();
             let ctor = step(0);
-            count(s, case["ctor"].as_array(), &ctor.clone());
+            count(s, case["ctor"].as_array(), ctor);
             // The constructor's `{ok: true}` is no result worth a kind.
             s.results.clear();
             for (n, call) in case["calls"].as_array().into_iter().flatten().enumerate() {
