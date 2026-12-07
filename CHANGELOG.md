@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- `analyze` names source of another language that ignore rules exclude, such as an ignored
+  `tool.py` in a folder analyzed as TypeScript: "no TypeScript/JavaScript source file was
+  analyzed, and 1 file of Python under . is excluded by ignore rules (...)". Before, it said the
+  folder had no source of a supported language, and `obligations attest`, `waive`, `--check` and
+  `--write`, the MCP `obligations_check` and `map --write` refused it; now they decide or write as
+  for any folder with source. Ignored source is what a language's own discovery finds once ignore
+  rules are off, still skipping dependencies and build output, so an ignored `venv/`, C# `obj/` or
+  Go `_tools/` holds none. This also applies to the analyzed language. C's discovery skips
+  `CMakeFiles/`, whose compiler probe `CMakeCCompilerId.c` counted as C source. A folder with
+  ignored source of another language no longer gets the warning for a compiled app as well
+  (#1758, #1874 by @Plastic-time).
+- `obligations` on a Python repository is 11 to 20% faster, with the same ledger: each file is
+  parsed once and the facts, the surface and the imports read from that tree, instead of four
+  times, and the tree walks no longer allocate a list per node. django 6.1.4 and sympy 1.14.0 give
+  byte-identical `obligations --json` and `--evidence` output (#1878 by @kolinabir).
 - `analyze` no longer runs files in languages other than TypeScript through the TypeScript type
   scanner, and on a Python project it reads each unit's exports on up to 8 threads. The output is
   byte-identical. Median of 5 runs: on django `analyze` went from 1.27 s to 0.85 s, on sympy from
