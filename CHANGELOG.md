@@ -4,7 +4,9 @@
 
 - `doctor` checks that `rust-anything` is on PATH, where the plugin's MCP config
   (`plugin/.mcp.json`) starts it, and says to `npm install -g rust-anything` when it is not; the
-  install docs say to put that line in a cloud environment's setup script (#1901 by @kolinabir).
+  install docs say to put that line in a cloud environment's setup script. On Windows it points to
+  Scoop or Cargo, since the plugin cannot start npm's `.cmd` shim, and a file on PATH that is not
+  executable does not count (#1901 by @kolinabir).
 - `map` shows the last gate outcome for every port in its Markdown report and marks
   results from an earlier port version (#1893 by @jakezwang).
 - `spec check` and the MCP `spec_check` tool report the path when `spec/SPEC.md`
