@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `spec check` and the MCP `spec_check` tool report the path when `spec/SPEC.md`
+  cannot be read, including invalid UTF-8. The CLI exits with status 2 (#1875 by @tridev-tej).
 - `analyze` names source of another language that ignore rules exclude, such as an ignored
   `tool.py` in a folder analyzed as TypeScript: "no TypeScript/JavaScript source file was
   analyzed, and 1 file of Python under . is excluded by ignore rules (...)". Before, it said the
@@ -140,6 +142,12 @@
   emoji from `new RegExp(s)`) with U+FFFD in its place, and `record` and `diff` keep what a function
   prints the same way, as Node prints it. Before, the text was written as `"\ud83d"` and every
   reader of `cases.jsonl` failed with "unexpected end of hex escape".
+- `app wire` and `app lift` in a folder with nothing recorded name its cases folder and the command
+  a first recording needs, as `app replay` and `app drift` do: "no recorded cases in
+  /work/hello/rust/app-cases: run `rust-anything app record hello -- <command>` first". Before,
+  `app lift` said "run `app record` first", with no folder, and `app wire` said to run
+  `app front-door`, which then sent you back to `app record`. A folder that reads as a library
+  still names `app front-door`, which builds a library's front door without a recording.
 
 ## 5.2.0 (2026-12-06)
 
