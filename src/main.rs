@@ -2192,6 +2192,12 @@ fn run() -> Result<ExitCode> {
                 for line in bench_summary_lines(&rows, &v, &crate_dir) {
                     say!("{line}");
                 }
+                let cores = std::thread::available_parallelism().map_or(0, std::num::NonZero::get);
+                for line in
+                    rust_anything::bench_env::lines(rust_anything::bench_env::load_average(), cores)
+                {
+                    say!("{line}");
+                }
             }
         }
         Cmd::Profile {
