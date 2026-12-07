@@ -2009,17 +2009,79 @@ fn with_rayon(m: &Manifest, cargo: String) -> Result<String> {
     if deps.get("rayon").is_none() {
         deps["rayon"] = toml_edit::value("1");
     }
-    let allocator = match global_allocator(m) {
-        Some(Allocator::Mimalloc) => Some(("mimalloc", "0.1")),
-        Some(Allocator::RustyAlloc) => Some(("rusty_alloc-api", "2.6")),
-        None => None,
-    };
-    if let Some((name, version)) = allocator
-        && deps.get(name).is_none()
-    {
-        deps[name] = toml_edit::value(version);
+    match global_allocator(m) {
+        Some(Allocator::Mimalloc) => with_mimalloc(&mut doc),
+        Some(Allocator::RustyAlloc) if deps.get("rusty_alloc-api").is_none() => {
+            deps["rusty_alloc-api"] = toml_edit::value("2.6");
+        }
+        _ => {}
     }
     Ok(doc.to_string())
+}
+
+/// The mimalloc feature a library loaded at run time needs. mimalloc's C code takes the
+/// initial-exec TLS model by default, which needs static TLS, and glibc keeps only a small reserve
+/// of it for the libraries `dlopen` loads: Node addons, Python and Ruby extensions, JNI and
+/// P/Invoke libraries. A process that loads several bridged crates with batches runs out of it: the
+/// second napi module failed with "cannot allocate memory in static TLS block". With this feature
+/// the crate needs none.
+pub const MIMALLOC_DLOPEN_FEATURE: &str = "local_dynamic_tls";
+
+/// The targets that build mimalloc v2 (its `v2` feature) instead of v3, the crate's default since
+/// 0.1.49. On Apple systems mimalloc v3 keeps a thread's heap in two fixed slots of the thread's
+/// data (108 and 109), the same slots in every library, so a second crate with batches found the
+/// first one's heap there: on macOS, a Node process with two such napi modules printed nothing,
+/// not even an error. v2 keeps the heap in a thread local of each library. mimalloc moved v3 to
+/// pthread keys on macOS in 3.4.4; the crate bundled 3.3.2 when this was written.
+pub const MIMALLOC_V2_TARGET: &str = r#"cfg(target_vendor = "apple")"#;
+
+/// The first mimalloc crate that offers its `v2` feature (0.1.48 and older build v2 alone).
+const MIMALLOC_V2_VERSION: &str = "0.1.49";
+
+/// Gives a crate mimalloc with [`MIMALLOC_DLOPEN_FEATURE`], and with `v2` on
+/// [`MIMALLOC_V2_TARGET`]. `refresh` reads the Cargo.toml of a crate bridged before, which says
+/// `mimalloc = "0.1"`: each entry keeps its version and features and gains the one it lacks.
+fn with_mimalloc(doc: &mut toml_edit::DocumentMut) {
+    mimalloc_with_feature(&mut doc["dependencies"], "0.1", MIMALLOC_DLOPEN_FEATURE);
+    // Implicit, so that no empty `[target]` or `[target.'cfg(...)']` header is written.
+    let implicit = || {
+        let mut table = toml_edit::Table::new();
+        table.set_implicit(true);
+        toml_edit::Item::Table(table)
+    };
+    let deps = doc["target"].or_insert(implicit())[MIMALLOC_V2_TARGET]
+        .or_insert(implicit())["dependencies"]
+        .or_insert(toml_edit::table());
+    mimalloc_with_feature(deps, MIMALLOC_V2_VERSION, "v2");
+}
+
+/// Adds `mimalloc = { version, features = [feature] }` to `deps`, or the feature to the mimalloc
+/// that is there.
+fn mimalloc_with_feature(deps: &mut toml_edit::Item, version: &str, feature: &str) {
+    let version = match deps.get("mimalloc") {
+        None => Some(version.to_owned()),
+        Some(dep) => dep.as_str().map(str::to_owned),
+    };
+    if let Some(version) = version {
+        let mut table = toml_edit::InlineTable::new();
+        table.insert("version", version.into());
+        deps["mimalloc"] = toml_edit::value(table);
+    }
+    let Some(dep) = deps
+        .get_mut("mimalloc")
+        .and_then(toml_edit::Item::as_table_like_mut)
+    else {
+        return;
+    };
+    let mut features = dep
+        .get("features")
+        .and_then(toml_edit::Item::as_array)
+        .cloned()
+        .unwrap_or_default();
+    if !features.iter().any(|f| f.as_str() == Some(feature)) {
+        features.push(feature);
+        dep.insert("features", toml_edit::value(features));
+    }
 }
 
 /// The language-side loader: `index.cjs` for JS, the wrapper package for Python.

@@ -21,6 +21,39 @@
   parsed once and the facts, the surface and the imports read from that tree, instead of four
   times, and the tree walks no longer allocate a list per node. django 6.1.4 and sympy 1.14.0 give
   byte-identical `obligations --json` and `--evidence` output (#1878 by @kolinabir).
+- `record` saves the time zone the original ran in (`time_zone` in `recorded-from.json`): `TZ` as
+  the environment held it (unset, empty or a value), `UTC` for a crate whose clock is pinned, and,
+  where `TZ` is unset, the zone `/etc/localtime` sets. `diff`, `gate`, `enable` and `report` say,
+  without failing, when they replay a recording in another zone, naming both and the `TZ` to
+  compare like with like (`TZ=UTC` and a machine set to `Etc/UTC` are one zone), and when a
+  recording does not say (one made before this, or on an Android device). `gate` also says when a
+  TS/JS unit reads local time, since every recorded case then ran in one zone and a port that
+  ignores the zone matches them all.
+- Crates with batches build mimalloc with its `local_dynamic_tls` feature, and `refresh` adds it to
+  a crate bridged before. mimalloc's C code took the initial-exec TLS model, so each napi or PyO3
+  module needed static TLS, of which glibc sets aside little for libraries loaded at run time: a
+  second such module in one process failed to load ("cannot allocate memory in static TLS block"),
+  and the block `enable` writes ran the original in its place without a word. In the Maskito port,
+  timed against the build without the feature in one process, the batch and single-call rows took
+  0.99x to 1.16x the time, 1.045x at the median. On Apple systems they build mimalloc v2 (its `v2`
+  feature, from the mimalloc crate 0.1.49), and `refresh` adds that too: v3 keeps a thread's heap in
+  two thread slots that every copy in the process shares, and on macOS a Node process that loaded
+  two such modules printed nothing, not even an error.
+- The binary wire of JS crates carries a `Date` as its time value, both ways, and the port sees the
+  marker the JSON path gives it (`{"$date": "2024-01-01T00:00:00.000Z"}`, or `"Invalid"`); a `Date`
+  whose `getTime` or `toISOString` was replaced still goes as JSON text. Before, every `Date` went as
+  JSON text through `enc` and `revive`. In the Maskito port, built both ways and timed in one
+  process, a call that moves one `Date` takes 0.55 to 0.83 µs less, and `parseDate` with `min` and
+  `max`, which moves three, 3.32 to 3.41 µs instead of 5.29 to 5.53 µs. Go, Java and Kotlin crates
+  keep the wire as it was.
+- Maskito case study: the port follows the local time zone as V8 does, with ICU's zone data and
+  rules and the host's zone found as ICU finds it, where it read local time as UTC and matched
+  Maskito only with `TZ=UTC`. Checked against Node 24.22.3 on Linux x86_64: V8's offsets and local
+  times for the 639 zone IDs ICU knows and 13 other `TZ` values, 1,193,600 probes with 0
+  differences, 13 setups of `/etc/localtime`, Maskito recorded and replayed in 28 `TZ` settings with
+  inputs at each change of offset (617,128 of 617,157 cases the same; the 29 others are V8's offset
+  cache in Noronha's week of summer time of 2000, not copied), and the dates Maskito makes when its
+  module loads kept in that zone after `process.env.TZ` changes (56,480 calls).
 - `analyze` no longer runs files in languages other than TypeScript through the TypeScript type
   scanner, and on a Python project it reads each unit's exports on up to 8 threads. The output is
   byte-identical. Median of 5 runs: on django `analyze` went from 1.27 s to 0.85 s, on sympy from
@@ -144,6 +177,12 @@
   emoji from `new RegExp(s)`) with U+FFFD in its place, and `record` and `diff` keep what a function
   prints the same way, as Node prints it. Before, the text was written as `"\ud83d"` and every
   reader of `cases.jsonl` failed with "unexpected end of hex escape".
+- `app wire` and `app lift` in a folder with nothing recorded name its cases folder and the command
+  a first recording needs, as `app replay` and `app drift` do: "no recorded cases in
+  /work/hello/rust/app-cases: run `rust-anything app record hello -- <command>` first". Before,
+  `app lift` said "run `app record` first", with no folder, and `app wire` said to run
+  `app front-door`, which then sent you back to `app record`. A folder that reads as a library
+  still names `app front-door`, which builds a library's front door without a recording.
 
 ## 5.2.0 (2026-12-06)
 

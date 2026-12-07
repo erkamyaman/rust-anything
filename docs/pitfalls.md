@@ -149,6 +149,24 @@ behaviour and was changed with it. The batch's other `String` parameters (of `ru
 still went through napi until review: a check on one argument of a call covers every argument of
 that type.
 
+**Two crates with batches did not load into one process.** `bridge` gives a crate with batches
+mimalloc, whose C code took the initial-exec TLS model, so the library needed static TLS, and glibc
+keeps a small reserve of it for libraries loaded at run time. A second build of the Maskito crate
+in the same Node process failed with "cannot allocate memory in static TLS block"; the block
+`enable` writes falls back to the original on a load error, so an app with two such units would
+have run one of them in JS while `enable`, which loads each module alone, said "On". mimalloc now
+gets its `local_dynamic_tls` feature (`bridge::MIMALLOC_DLOPEN_FEATURE`), and `refresh` adds it to
+a crate bridged before. After changing what a generated crate links, load two of them into one
+process (`napi_batch_crates_load_side_by_side`, `pyo3_batch_crates_import_side_by_side`).
+That fix was checked on Linux, and the napi test's first macOS run failed for another reason: Node
+printed nothing, not even an error. mimalloc v3, the crate's default since 0.1.49, keeps a thread's
+heap in two fixed Apple thread slots (108 and 109), the same ones in every library, so the second
+copy found the first one's heap (mimalloc 3.4.4 moved to pthread keys; the crate bundles 3.3.2).
+Apple targets now build mimalloc v2 (`bridge::MIMALLOC_V2_TARGET`), which keeps the heap in a
+thread local of each library. Neither test read the exit status, so a crash after the output would
+have passed: a test that loads a library reads the exit status, and runs on every system CI has,
+since each loader fails its own way.
+
 ## Checking the checks
 
 **`gate` kept passing after the recording it checks was deleted.** `cases_tampered` read
@@ -378,6 +396,24 @@ others; plant a port that differs only in state after a call and see `diff` fail
 **A state fingerprint sorted object keys.** `fuzz::norm` sorts keys so that two runtimes' objects compare equal,
 and used for states it merged a Python LRU's `{a, b}` and `{b, a}` dicts, whose order decides what is evicted.
 States compare numbers by value and keep key order (`explore::exact`).
+
+**A recording made in UTC could not see the time zone.** Maskito reads dates in local time and its
+port read them as UTC; the 16,256 cases, recorded with `TZ=UTC`, matched, as they would have for
+any port that ignores the zone. Record and replay code that reads local time in more than one zone
+(one with summer time and an offset that is not whole hours, one where midnight falls in a gap)
+before calling it the same, with inputs at the zone's changes of offset (the Maskito crate's
+`scripts/zone-edges.mjs` writes them). Nothing in the tool knew the zone: `recorded-from.json` did
+not save it, and `diff` replayed in whatever zone the shell had, so a recording made in UTC and
+replayed in Berlin failed a right port with no word of why. `record` now saves `time_zone`, `verify`
+notes a run in another zone (DECISIONS R8), and `gate` notes a TS/JS unit that reads local time.
+A note is all the tool can give: one recording holds one zone.
+
+**A value the original makes when its module loads was made at the first call.** Maskito makes its
+default min and max dates and its `Intl.DateTimeFormat` in the zone its module loads in, and keeps
+them when `process.env.TZ` changes; the port took the zone at its first call, so after a change of
+zone 32,026 of 56,480 calls differed (`scripts/zone-switch.mjs`). The port takes it when its
+library loads (napi's `module_init`). Make module-level values when the library loads, and check
+them by changing the environment after loading.
 
 ## Numbers and claims
 
@@ -831,6 +867,13 @@ PowerShell. A path ending in a backtick uses PowerShell's single-quoted form.
 **Two sessions edited one checkout.** When another agent is working in the repository, work in
 a separate worktree and bring the change over when its files do not overlap.
 
+**Worktrees that shared a target folder ran each other's binaries.** Three worktrees built
+rust-anything into one `CARGO_TARGET_DIR` at once; the same package and version give the same file
+names, so a build in one replaced `debug/rust-anything` and the test binaries while another's
+`cargo test` was running them, and a test failed on an assertion its worktree did not contain.
+Run the pass that counts when no other cargo runs, `touch` the sources first, and check afterwards
+that nothing in the target folder is newer than your build.
+
 **The Ruby tests failed on a clean macOS shell.** `/usr/bin/ruby` is Ruby 2.6, which rb-sys's
 stable API does not support (`Stable API is needed but could not find a candidate`). A test that
 builds a Ruby extension checks for Ruby 3 with `common::have_ruby_3()`, not `common::have("ruby")`,
@@ -855,13 +898,20 @@ with one merge expected `app lift` on an empty folder to name `app front-door`; 
 it made that lift name `app record` (the front door refuses until something is recorded), with a
 unit test of its own. Neither branch contained the other, so each was green alone, and no CI run on
 main finished its `check` job to show the clash. After merging two branches, run the full suite on
-the merge; when two tests pin one message, keep the one whose change states the reason.
+the merge; when two tests pin one message, keep the one whose change states the reason. `app wire`
+sent people to the same refusal; `wire` and `lift` now both ask `front_door::refuse_unrecorded`.
 
 **A test stopped a front door with `Child::kill` and its original stayed.** The HTTP front door
 runs the original in a process group of its own and stops it when it ends; SIGKILL gives it no
 chance to, so every full `cargo test` left three `node server.js` listening. A test that starts a
 front door itself stops it with SIGTERM, keeps SIGKILL for one that does not end, and checks with
 `ps` that nothing still runs out of its folder.
+
+**A test expected the temp folder as `temp_dir()` spells it.** Commands name a repository by its
+canonical path (`walk::resolve_root`), and macOS's `/var/folders/...` is a link to
+`/private/var/folders/...`, so a hint built from `std::env::temp_dir()` failed on macOS while Linux
+CI passed (#1826's test before it merged, then `tests/obligations_fallbacks.rs`). Build an expected
+path with `rust_anything::walk::Canonical::canonical`.
 
 ## Verdicts that could be weakened
 
