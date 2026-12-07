@@ -1305,14 +1305,33 @@ pub fn java_files(m: &Manifest, api: &PortApi) -> Result<Vec<(String, String)>, 
             native_ret = if strings { "char" } else { g.result.java },
             lens = if strings { ", int[] lens" } else { "" },
         );
-        let dir = if g.package.is_empty() {
-            "java".to_string()
-        } else {
-            format!("java/{}", g.package.replace('.', "/"))
-        };
-        files.push((format!("{dir}/{class}.java"), src));
+        files.push((java_path(&g.package, class), src));
     }
     Ok(files)
+}
+
+/// Where a batch class is written, beside the original class.
+fn java_path(package: &str, class: &str) -> String {
+    if package.is_empty() {
+        format!("java/{class}.java")
+    } else {
+        format!("java/{}/{class}.java", package.replace('.', "/"))
+    }
+}
+
+/// The files `java_files` writes for the manifest's batches, named from the manifest alone: a
+/// crate whose port no longer serves its batches (the reason to drop them) still says which
+/// files they left.
+pub fn java_paths(m: &Manifest) -> Vec<String> {
+    m.batches
+        .iter()
+        .filter_map(|b| {
+            let (class, _) = crate::lang::java::receiver(export(m, b).ok()?);
+            let package = class.rsplit_once('.').map_or("", |(p, _)| p);
+            let class = format!("{}Batch", crate::codegen_batch::pascal(&b.function));
+            Some(java_path(package, &class))
+        })
+        .collect()
 }
 
 #[cfg(test)]

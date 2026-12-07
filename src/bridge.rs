@@ -1912,11 +1912,27 @@ pub fn add_batches_as(crate_dir: &Path, specs: &[String], flag: &str) -> Result<
 
 /// Drops every batch of a bridged crate, then regenerates its bindings (`refresh --no-batch`).
 pub fn drop_batches(crate_dir: &Path) -> Result<Refreshed> {
-    let allocator = global_allocator(&Manifest::load(crate_dir)?).map(|a| match a {
+    let manifest = Manifest::load(crate_dir)?;
+    let allocator = global_allocator(&manifest).map(|a| match a {
         Allocator::Mimalloc => "mimalloc",
         Allocator::RustyAlloc => "rusty_alloc",
     });
+    // A Java batch class is a file of its own, which the regenerated library no longer backs
+    // (`UnsatisfiedLinkError`); the other languages keep theirs inside the wrapper file that
+    // `refresh` rewrites. Only the files the batches wrote are removed.
+    let stale = if manifest.kind == Kind::Ffi
+        && matches!(
+            manifest.language,
+            crate::lang::Lang::Java | crate::lang::Lang::Kotlin
+        ) {
+        crate::codegen_batch_native::java_paths(&manifest)
+    } else {
+        Vec::new()
+    };
     let mut refreshed = edit_manifest_and_refresh(crate_dir, |manifest| manifest.batches.clear())?;
+    for path in stale {
+        let _ = std::fs::remove_file(crate_dir.join(path));
+    }
     refreshed.dropped_allocator = allocator;
     Ok(refreshed)
 }

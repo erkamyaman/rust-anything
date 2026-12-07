@@ -5,7 +5,8 @@
 - `refresh --no-batch` drops a crate's batches and regenerates its bindings without them, where a
   refused batch needed a hand edit of `rust-anything.json`. The refusal "batch results must be
   numbers, booleans or strings" now says how to drop the batch. The MCP `refresh` tool drops them
-  with `batch: []`. Dropping says that the global allocator batches install goes too (#1896 by @kolinabir).
+  with `batch: []`. Dropping says that the global allocator batches install goes too, and
+  removes the Java and Kotlin batch classes the batches wrote (#1896 by @kolinabir).
 - `map` shows the last gate outcome for every port in its Markdown report and marks
   results from an earlier port version (#1893 by @jakezwang).
 - `spec check` and the MCP `spec_check` tool report the path when `spec/SPEC.md`
