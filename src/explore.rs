@@ -213,6 +213,8 @@ pub struct Graph {
     pub runs: usize,
     pub unrecorded: usize,
     #[serde(skip)]
+    pub language: Lang,
+    #[serde(skip)]
     pub module: Option<String>,
     #[serde(skip)]
     pub compare: Compare,
@@ -658,6 +660,7 @@ pub fn explore(class: &str, domain: Domain, bounds: Bounds, run: &mut Runner) ->
         stopped_by: Vec::new(),
         runs: 0,
         unrecorded: 0,
+        language: Lang::Ts,
         module: None,
         compare: Compare::default(),
         plan: std::sync::OnceLock::new(),
@@ -1116,14 +1119,19 @@ impl Graph {
 
     pub fn call_text(&self, call: usize) -> String {
         let c = &self.domain.calls[call];
-        format!("{}({})", c.method, args_text(&c.args))
+        format!("{}({})", c.method, args_text(&c.args, self.language))
     }
 
     pub fn path_text(&self, state: &State) -> String {
+        let prefix = if self.language == Lang::Python {
+            ""
+        } else {
+            "new "
+        };
         let mut text = format!(
-            "new {}({})",
+            "{prefix}{}({})",
             self.class,
-            args_text(&self.domain.ctors[state.ctor])
+            args_text(&self.domain.ctors[state.ctor], self.language)
         );
         for &c in &state.path {
             text.push('.');
@@ -1235,7 +1243,7 @@ impl Graph {
             self.domain
                 .ctors
                 .iter()
-                .map(|c| format!("({})", args_text(c)))
+                .map(|c| format!("({})", args_text(c, self.language)))
                 .collect::<Vec<_>>()
                 .join(" ")
         );
@@ -1410,11 +1418,17 @@ fn shorten(text: &str) -> String {
     format!("{cut}...")
 }
 
-fn args_text(args: &[Value]) -> String {
-    args.iter().map(arg_text).collect::<Vec<_>>().join(", ")
+fn args_text(args: &[Value], lang: Lang) -> String {
+    args.iter()
+        .map(|v| arg_text(v, lang))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
-fn arg_text(v: &Value) -> String {
+fn arg_text(v: &Value, lang: Lang) -> String {
+    if lang == Lang::Python {
+        return python_arg_text(v);
+    }
     if v.get("$undefined").is_some() && v.as_object().is_some_and(|o| o.len() == 1) {
         return "undefined".to_string();
     }
@@ -1424,6 +1438,180 @@ fn arg_text(v: &Value) -> String {
         return n.to_string();
     }
     v.to_string()
+}
+
+fn python_arg_text(v: &Value) -> String {
+    match v {
+        Value::Null => "None".to_string(),
+        Value::Bool(true) => "True".to_string(),
+        Value::Bool(false) => "False".to_string(),
+        Value::Number(_) | Value::String(_) => v.to_string(),
+        Value::Array(items) => format!(
+            "[{}]",
+            items
+                .iter()
+                .map(python_arg_text)
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        Value::Object(obj) => {
+            if let Some(special) = python_marker_text(obj) {
+                return special;
+            }
+            format!(
+                "{{{}}}",
+                obj.iter()
+                    .map(|(k, val)| format!(
+                        "{}: {}",
+                        Value::String(k.clone()),
+                        python_arg_text(val)
+                    ))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        }
+    }
+}
+
+fn python_marker_text(obj: &serde_json::Map<String, Value>) -> Option<String> {
+    if obj.len() != 1 {
+        return None;
+    }
+    if obj.contains_key("$undefined") {
+        return Some("None".to_string());
+    }
+    if let Some(n) = obj.get("$num").and_then(Value::as_str) {
+        return Some(match n {
+            "NaN" => "float(\"nan\")".to_string(),
+            "Infinity" => "float(\"inf\")".to_string(),
+            "-Infinity" => "float(\"-inf\")".to_string(),
+            "-0" => "-0.0".to_string(),
+            other => other.to_string(),
+        });
+    }
+    if let Some(n) = obj.get("$int").and_then(Value::as_str) {
+        let digits = n.strip_prefix('-').unwrap_or(n);
+        let canonical = digits == "0"
+            || (digits.starts_with(|c: char| ('1'..='9').contains(&c))
+                && digits.bytes().all(|b| b.is_ascii_digit()));
+        return Some(if canonical {
+            n.to_string()
+        } else {
+            format!("int({})", Value::String(n.to_string()))
+        });
+    }
+    if let Some(n) = obj.get("$float").and_then(Value::as_str) {
+        let literal = n.parse::<f64>().is_ok_and(f64::is_finite)
+            && (n.contains('.') || n.contains(['e', 'E']));
+        return Some(if literal {
+            n.to_string()
+        } else {
+            format!("float({})", Value::String(n.to_string()))
+        });
+    }
+    if let Some(items) = obj.get("$set").and_then(Value::as_array) {
+        if items.is_empty() {
+            return Some("set()".to_string());
+        }
+        return Some(format!(
+            "{{{}}}",
+            items
+                .iter()
+                .map(python_arg_text)
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
+    if let Some(items) = obj.get("$tuple").and_then(Value::as_array) {
+        let inner = items
+            .iter()
+            .map(python_arg_text)
+            .collect::<Vec<_>>()
+            .join(", ");
+        return Some(if items.len() == 1 {
+            format!("({inner},)")
+        } else {
+            format!("({inner})")
+        });
+    }
+    if let Some(bytes) = obj.get("$bytes").and_then(Value::as_array) {
+        return Some(format!(
+            "bytes([{}])",
+            bytes
+                .iter()
+                .map(python_arg_text)
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
+    if let Some(pairs) = obj.get("$dict").and_then(Value::as_array) {
+        let entries = pairs
+            .iter()
+            .filter_map(|p| p.as_array())
+            .filter_map(|pair| match pair.as_slice() {
+                [k, val] => Some(format!("{}: {}", python_arg_text(k), python_arg_text(val))),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        return Some(format!("{{{entries}}}"));
+    }
+    if let Some(path) = obj.get("$path") {
+        match path {
+            Value::String(s) => return Some(format!("Path({})", Value::String(s.clone()))),
+            Value::Object(inner) if inner.len() == 1 && inner.contains_key("$bytes") => {
+                if let Some(bytes) = python_marker_text(inner) {
+                    return Some(format!("Path(os.fsdecode({bytes}))"));
+                }
+            }
+            _ => {}
+        }
+    }
+    if let Some(items) = obj.get("$codepoints").and_then(Value::as_array)
+        && let Some(cps) = items
+            .iter()
+            .map(|v| {
+                v.as_u64()
+                    .and_then(|n| u32::try_from(n).ok())
+                    .filter(|&n| n <= 0x10_FFFF)
+            })
+            .collect::<Option<Vec<u32>>>()
+    {
+        if let Some(s) = cps
+            .iter()
+            .copied()
+            .map(char::from_u32)
+            .collect::<Option<String>>()
+        {
+            return Some(Value::String(s).to_string());
+        }
+        let nums = cps
+            .iter()
+            .map(u32::to_string)
+            .collect::<Vec<_>>()
+            .join(", ");
+        return Some(format!("\"\".join(chr(c) for c in [{nums}])"));
+    }
+    if let Some(items) = obj.get("$utf16").and_then(Value::as_array)
+        && let Some(units) = items
+            .iter()
+            .map(|v| v.as_u64().and_then(|n| u16::try_from(n).ok()))
+            .collect::<Option<Vec<u16>>>()
+    {
+        if let Ok(s) = String::from_utf16(&units) {
+            return Some(Value::String(s).to_string());
+        }
+        let raw = units
+            .iter()
+            .flat_map(|u| u.to_le_bytes())
+            .map(|b| b.to_string())
+            .collect::<Vec<_>>()
+            .join(", ");
+        return Some(format!(
+            "bytes([{raw}]).decode(\"utf-16-le\", \"surrogatepass\")"
+        ));
+    }
+    None
 }
 
 fn given_inputs(opts: &RecordOptions, manifest: &Manifest) -> Result<Vec<Value>> {
@@ -1553,6 +1741,7 @@ fn explore_classes(
         };
         let mut graph = explore(&class.name, domain, bounds, &mut run)
             .with_context(|| format!("exploring the states of {}", class.name))?;
+        graph.language = manifest.language;
         graph.module = Some(module.clone());
         graph.compare = Compare::of(manifest);
         graphs.push(graph);
@@ -2627,5 +2816,85 @@ mod tests {
         assert!(found[0].is_none() && found[1].is_some(), "{found:?}");
         let found = read_back(&cases, text, false);
         assert!(found[0].is_some() && found[1].is_none(), "{found:?}");
+    }
+
+    #[test]
+    fn python_graphs_format_calls_and_arguments_in_python_syntax() {
+        let mut graph = explore_lru(
+            &[2],
+            &["a"],
+            Bounds {
+                states: 2,
+                depth: 0,
+            },
+        );
+        graph.language = Lang::Python;
+        let mut toggle = Graph {
+            class: "Toggle".into(),
+            bounds: Bounds::default(),
+            domain: Domain {
+                ctors: vec![vec![json!(false)]],
+                calls: vec![
+                    Call {
+                        method: "name".into(),
+                        args: vec![json!({ "$undefined": true })],
+                    },
+                    Call {
+                        method: "mix".into(),
+                        args: vec![
+                            Value::Null,
+                            json!([true, false, { "k": null }]),
+                            json!({ "$num": "NaN" }),
+                        ],
+                    },
+                ],
+                ignore: Vec::new(),
+            },
+            states: vec![State {
+                id: 0,
+                ctor: 0,
+                path: vec![0, 1],
+                fields: None,
+                answers: Vec::new(),
+                failed: None,
+                recorded: Vec::new(),
+            }],
+            transitions: Vec::new(),
+            deepest: 2,
+            stopped_by: Vec::new(),
+            runs: 0,
+            unrecorded: 0,
+            language: Lang::Python,
+            module: None,
+            compare: Compare::default(),
+            plan: std::sync::OnceLock::new(),
+        };
+        assert_eq!(
+            toggle.path_text(&toggle.states[0]),
+            "Toggle(False).name(None).mix(None, [True, False, {\"k\": None}], float(\"nan\"))"
+        );
+        assert_eq!(
+            args_text(
+                &[
+                    json!({ "$num": "-0" }),
+                    json!({ "$int": "18446744073709551616" }),
+                    json!({ "$int": "001" }),
+                    json!({ "$float": "1.0" }),
+                    json!({ "$float": "1" }),
+                    json!({ "$float": "nan" }),
+                    json!({ "$path": "/tmp/a" }),
+                    json!({ "$codepoints": [97, 98] }),
+                    json!({ "$utf16": [97, 55296] }),
+                ],
+                Lang::Python
+            ),
+            "-0.0, 18446744073709551616, int(\"001\"), 1.0, float(\"1\"), float(\"nan\"), Path(\"/tmp/a\"), \"ab\", bytes([97, 0, 0, 216]).decode(\"utf-16-le\", \"surrogatepass\")"
+        );
+        toggle.language = Lang::Ts;
+        assert_eq!(
+            toggle.path_text(&toggle.states[0]),
+            "new Toggle(false).name(undefined).mix(null, [true,false,{\"k\":null}], NaN)"
+        );
+        assert_eq!(graph.path_text(&graph.states[0]), "Lru(2)");
     }
 }
