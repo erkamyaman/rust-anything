@@ -866,19 +866,15 @@ fn first_constant<'a>(node: Node, source: &'a str) -> Option<&'a str> {
     children.into_iter().find_map(|c| first_constant(c, source))
 }
 
-/// The dialect type of a literal default (`"-"`, `0`, `1.5`, `true`, `[]`).
+/// The dialect type of a literal default (`"-"`, `0`, `1_000`, `0xff`, `1.5`, `true`, `[]`).
 fn literal_type(value: &str) -> Option<&'static str> {
     let v = value.trim();
     if v.starts_with('"') || v.starts_with('\'') {
         Some("string")
     } else if v == "true" || v == "false" {
         Some("boolean")
-    } else if v.parse::<i64>().is_ok() {
-        Some("int")
-    } else if v.parse::<f64>().is_ok() {
-        Some("number")
     } else {
-        None
+        super::numeric_literal_type(v)
     }
 }
 
@@ -1612,6 +1608,31 @@ group :test {
         let fns = exports("lib/fmt.rb", src);
         assert_eq!(fns[0].params[0].ts_type, "unknown");
         assert_eq!(fns[1].params[0].ts_type, "number");
+    }
+
+    #[test]
+    fn a_literal_default_names_its_dialect_type() {
+        assert_eq!(literal_type("\"-\""), Some("string"));
+        assert_eq!(literal_type("'0'"), Some("string"));
+        assert_eq!(literal_type("true"), Some("boolean"));
+        assert_eq!(literal_type("false"), Some("boolean"));
+        assert_eq!(literal_type("0"), Some("int"));
+        assert_eq!(literal_type("-3"), Some("int"));
+        assert_eq!(literal_type("1_000"), Some("int"));
+        assert_eq!(literal_type("-1_000"), Some("int"));
+        assert_eq!(literal_type("0xff"), Some("int"));
+        assert_eq!(literal_type("0xFF_00"), Some("int"));
+        assert_eq!(literal_type("-0b11"), Some("int"));
+        assert_eq!(literal_type("0o17"), Some("int"));
+        assert_eq!(literal_type("1.5"), Some("number"));
+        assert_eq!(literal_type("1_000.5"), Some("number"));
+        assert_eq!(literal_type("-1_000.5"), Some("number"));
+        assert_eq!(literal_type("SEP"), None);
+        assert_eq!(literal_type("_100"), None);
+        assert_eq!(literal_type("100_"), None);
+        assert_eq!(literal_type("0x_ff"), None);
+        assert_eq!(literal_type("1__0"), None);
+        assert_eq!(literal_type("inf"), None);
     }
 
     #[test]

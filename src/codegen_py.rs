@@ -58,17 +58,18 @@ pub fn rust_literal(default: &str) -> Option<String> {
         "None" => return None,
         _ => {}
     }
-    let digits = d.replace('_', "");
-    if digits.parse::<i64>().is_ok() {
-        return Some(digits);
+    if let Some(n) = crate::lang::parse_int_literal(d) {
+        return Some(n.to_string());
     }
+    let digits = d.replace('_', "");
     if (digits.contains('.') || digits.contains('e')) && digits.parse::<f64>().is_ok() {
+        let digits = digits.strip_prefix('+').unwrap_or(&digits);
         return Some(if digits.starts_with('.') {
             format!("0{digits}")
         } else if let Some(fraction) = digits.strip_prefix("-.") {
             format!("-0.{fraction}")
         } else if digits.contains('.') {
-            digits
+            digits.to_string()
         } else {
             format!("{digits}_f64")
         });
@@ -2155,6 +2156,11 @@ mod tests {
         assert_eq!(rust_literal("'-'").as_deref(), Some("String::from(\"-\")"));
         assert_eq!(rust_literal("8").as_deref(), Some("8"));
         assert_eq!(rust_literal("1_000").as_deref(), Some("1000"));
+        assert_eq!(rust_literal("+1_000").as_deref(), Some("1000"));
+        assert_eq!(rust_literal("0xff").as_deref(), Some("255"));
+        assert_eq!(rust_literal("-0b11").as_deref(), Some("-3"));
+        assert_eq!(rust_literal("0o17").as_deref(), Some("15"));
+        assert_eq!(rust_literal("0x_ff"), None);
         assert_eq!(rust_literal("0.5").as_deref(), Some("0.5"));
         assert_eq!(rust_literal(".5").as_deref(), Some("0.5"));
         assert_eq!(rust_literal("-.5").as_deref(), Some("-0.5"));

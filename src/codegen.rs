@@ -2956,4 +2956,20 @@ assert(Buffer.isBuffer(round(Buffer.from('hi'))) && round(Buffer.from('hi')).toS
             assert!(raw.contains("crate::js::to_json(&out)"), "{raw}");
         }
     }
+
+    #[test]
+    fn ruby_and_php_radix_defaults_keep_plain_i64_port_type() {
+        let param = Param {
+            name: "mask".into(),
+            ts_type: "int".into(),
+            optional: true,
+            default: Some("0xff".into()),
+            ..Default::default()
+        };
+        for lang in [crate::lang::Lang::Ruby, crate::lang::Lang::Php] {
+            let mut m = manifest(Kind::Napi, Vec::new(), Vec::new());
+            m.language = lang;
+            assert_eq!(port_param_type(&m, &param).rust(), "i64", "{lang:?}");
+        }
+    }
 }
