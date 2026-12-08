@@ -608,7 +608,7 @@ fn clock_and_random(lang: Lang) -> &'static [&'static str] {
 fn shared_state(lang: Lang) -> &'static [&'static str] {
     match lang {
         Lang::Python => &["global "],
-        Lang::Php => &["global ", "static $"],
+        Lang::Php => &["global ", "static $", "$GLOBALS"],
         Lang::Ruby => &["@"],
         Lang::Powershell => &["$script:", "$global:"],
         _ => &[],
@@ -935,6 +935,8 @@ const WHOLE_MEMBERS: &[&str] = &[
     "$home",
     "$pwd",
     "$pshome",
+    // PHP superglobal `$GLOBALS` is not `$GLOBALS_CACHE` (#1928).
+    "$GLOBALS",
     // `process.pid` is not `process.pidfd` (#1565).
     "process.pid",
     "process.ppid",
@@ -3221,6 +3223,30 @@ function f(): string {
             "def counter():\n    global n\n    n += 1\n    return n",
         );
         assert!(state.is_some_and(|w| w.contains("state")));
+        assert!(
+            reason(
+                Lang::Php,
+                &["x"],
+                "function scaled($x) { return $x * $GLOBALS['rate']; }"
+            )
+            .is_some_and(|w| w.contains("state") && w.contains("$GLOBALS"))
+        );
+        assert!(
+            reason(
+                Lang::Php,
+                &[],
+                "function bump() { return $GLOBALS['n']++; }"
+            )
+            .is_some_and(|w| w.contains("state") && w.contains("$GLOBALS"))
+        );
+        assert_eq!(
+            reason(
+                Lang::Php,
+                &["x"],
+                "function f($x) { return $GLOBALS_X['rate'] * $x; }"
+            ),
+            None
+        );
         assert!(reason(Lang::Ruby, &[], "def self.bump\n  @count += 1\nend").is_some());
         // Comments and strings mention the words without reading anything.
         assert_eq!(
