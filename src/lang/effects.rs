@@ -930,6 +930,17 @@ const NOW_WITHOUT_ARGUMENTS: &[&str] = &[
 const WHOLE_MEMBERS: &[&str] = &[
     "FileHandle.standardOutput",
     "FileHandle.standardError",
+    // Ruby standard streams and RNG module: `STDOUT_PATH` or `SecureRandomHelper` is another name.
+    "STDOUT",
+    "STDERR",
+    "$stdout",
+    "$stderr",
+    "SecureRandom",
+    // Swift's `ProcessInfo` is not `ProcessInfoHelper`.
+    "ProcessInfo",
+    // PHP superglobals are not `$_ENV_CACHE` or `$_SERVER_URL`.
+    "$_ENV",
+    "$_SERVER",
     // PowerShell automatic variables match whole names (#1576, #1745).
     "$pid",
     "$home",
@@ -4181,6 +4192,59 @@ function f(): string {
                 "def f(d):\n    dd = dict(d)\n    del dd['k']\n    return dd"
             ),
             None
+        );
+    }
+
+    #[test]
+    fn whole_member_names_do_not_match_longer_identifiers() {
+        for (lang, name, code) in [
+            (Lang::Ruby, "STDOUT", "def self.label\n  STDOUT_PATH\nend"),
+            (Lang::Ruby, "STDERR", "def self.label\n  STDERR_LOG\nend"),
+            (Lang::Ruby, "$stdout", "def self.label\n  $stdout_orig\nend"),
+            (Lang::Ruby, "$stderr", "def self.label\n  $stderr_buf\nend"),
+            (
+                Lang::Ruby,
+                "SecureRandom",
+                "def self.token(x)\n  SecureRandomHelper.encode(x)\nend",
+            ),
+            (
+                Lang::Swift,
+                "ProcessInfo",
+                "func name() -> String { return ProcessInfoHelper.label() }",
+            ),
+            (
+                Lang::Php,
+                "$_ENV",
+                "<?php\nfunction get_val() { return $_ENV_CACHE['k']; }",
+            ),
+            (
+                Lang::Php,
+                "$_SERVER",
+                "<?php\nfunction get_val() { return $_SERVER_URL; }",
+            ),
+        ] {
+            let args: &[&str] = if code.contains("(x)") { &["x"] } else { &[] };
+            assert_eq!(reason(lang, args, code), None, "{lang:?} {name}: {code}");
+        }
+        // Genuine whole-member accesses still count.
+        assert!(reason(Lang::Ruby, &[], "def self.f\n  STDOUT.puts 1\nend").is_some());
+        assert!(reason(Lang::Ruby, &[], "def self.f\n  $stderr.puts 1\nend").is_some());
+        assert!(reason(Lang::Ruby, &[], "def self.f\n  SecureRandom.hex\nend").is_some());
+        assert!(
+            reason(
+                Lang::Swift,
+                &[],
+                "func f() -> String { return ProcessInfo.processInfo.hostName }"
+            )
+            .is_some()
+        );
+        assert!(
+            reason(
+                Lang::Php,
+                &[],
+                "<?php\nfunction f() { return $_ENV['HOME']; }"
+            )
+            .is_some()
         );
     }
 }
