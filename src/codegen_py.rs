@@ -294,7 +294,7 @@ fn body(f: &PortFn, target: &str, constructor: bool) -> String {
         body,
         "    {}",
         if !constructor && wire(&f.ret) == Wire::Json && !direct(&f.ret) {
-            "serde_json::to_value(&out).map_err(|e| e.to_string())"
+            "serde_json::to_value(&out).map(crate::pyconv::escaped).map_err(|e| e.to_string())"
         } else {
             "Ok(out)"
         }
@@ -572,7 +572,7 @@ fn to_py_expr(ty: &str, x: &str, token: &str) -> String {
         format!("crate::pyconv::ToPy::into_py({x}, {token}).map_err(|e| e.to_string())")
     } else {
         format!(
-            "serde_json::to_value(&{x}).map_err(|e| e.to_string()).and_then(|v| crate::pyconv::into_py({token}, v).map_err(|e| e.to_string()))"
+            "serde_json::to_value(&{x}).map_err(|e| e.to_string()).and_then(|v| crate::pyconv::into_py({token}, crate::pyconv::escaped(v)).map_err(|e| e.to_string()))"
         )
     }
 }
@@ -1138,6 +1138,18 @@ import sys as _sys
 # non-string keys: those travel as markers (see `js.rs`) and come back as Python values.
 _BIG = 2 ** 53
 
+# A dict that reads like a marker crosses under `{"$object": ...}` (see `MARKERS` in the driver).
+_MARKERS = frozenset((
+    "$bytes", "$codepoints", "$complex", "$cycle", "$date", "$datetime", "$decimal", "$dict",
+    "$float", "$fraction", "$int", "$num", "$numpy", "$object", "$path", "$range", "$repr", "$set",
+    "$time", "$timedelta", "$tuple", "$undefined", "$utf16", "$uuid",
+))
+_MARKER_PAIRS = (frozenset(("$object", "attrs")), frozenset(("$repr", "text")))
+
+
+def _marker_shaped(keys):
+    return (len(keys) == 1 and keys[0] in _MARKERS) or frozenset(keys) in _MARKER_PAIRS
+
 
 def _enc(v):
     if v is None or isinstance(v, (bool, str)):
@@ -1162,7 +1174,8 @@ def _enc(v):
         return {"$bytes": list(bytes(v))}
     if isinstance(v, dict):
         if all(isinstance(k, str) for k in v):
-            return {k: _enc(x) for k, x in v.items()}
+            plain = {k: _enc(x) for k, x in v.items()}
+            return {"$object": plain} if _marker_shaped(list(v)) else plain
         return {"$dict": [[_enc(k), _enc(x)] for k, x in v.items()]}
     return {"$repr": repr(v)}
 
@@ -1188,6 +1201,8 @@ def _dec(v):
             return bytes(inner)
         if key == "$dict":
             return {_dec(k): _dec(x) for k, x in inner}
+        if key == "$object" and isinstance(inner, dict):
+            return {k: _dec(x) for k, x in inner.items()}
     return {k: _dec(x) for k, x in v.items()}
 
 
@@ -1324,6 +1339,60 @@ fn float(x: f64) -> Value {
 /// `{key: inner}`, without the copy `json!` makes of a value put in it.
 fn marked(key: &str, inner: Value) -> Value {
     Value::Object(Map::from_iter([(key.to_string(), inner)]))
+}
+
+/// The keys the recorder writes as markers, as `MARKERS` in its driver. A dict that reads like a
+/// marker crosses under `{"$object": ...}`, so `{"$set": {...}}` stays a dict and a port can tell a
+/// dict `{"$tuple": [1, 2]}` from the tuple `(1, 2)`.
+const MARKERS: &[&str] = &[
+    "$bytes", "$codepoints", "$complex", "$cycle", "$date", "$datetime", "$decimal", "$dict",
+    "$float", "$fraction", "$int", "$num", "$numpy", "$object", "$path", "$range", "$repr", "$set",
+    "$time", "$timedelta", "$tuple", "$undefined", "$utf16", "$uuid",
+];
+
+/// Whether a string-keyed dict reads like a marker: one marker key, or the two-key shape the
+/// recorder writes for an object (`$object` and `attrs`) or a repr (`$repr` and `text`).
+fn marker_shaped(o: &Map<String, Value>) -> bool {
+    match o.len() {
+        1 => o.keys().all(|k| MARKERS.contains(&k.as_str())),
+        2 => {
+            (o.contains_key("$object") && o.contains_key("attrs"))
+                || (o.contains_key("$repr") && o.contains_key("text"))
+        }
+        _ => false,
+    }
+}
+
+/// A typed result as `to_py` reads it: a map that reads like a marker goes under `$object`. A
+/// port type of its own reads and writes plain dicts, with no markers (see `unescaped`).
+pub fn escaped(v: Value) -> Value {
+    match v {
+        Value::Array(items) => Value::Array(items.into_iter().map(escaped).collect()),
+        Value::Object(o) => {
+            let shaped = marker_shaped(&o);
+            let o: Map<String, Value> = o.into_iter().map(|(k, x)| (k, escaped(x))).collect();
+            if shaped { marked("$object", Value::Object(o)) } else { Value::Object(o) }
+        }
+        other => other,
+    }
+}
+
+/// The value a typed parameter is read from: `$object` escapes unwrapped, as before `from_py`
+/// made them.
+fn unescaped(v: Value) -> Value {
+    match v {
+        Value::Array(items) => Value::Array(items.into_iter().map(unescaped).collect()),
+        Value::Object(mut o) => {
+            if o.len() == 1 && matches!(o.get("$object"), Some(Value::Object(_))) {
+                let Some(Value::Object(inner)) = o.remove("$object") else {
+                    unreachable!("checked above")
+                };
+                o = inner;
+            }
+            Value::Object(o.into_iter().map(|(k, x)| (k, unescaped(x))).collect())
+        }
+        other => other,
+    }
 }
 
 fn items(obj: &Bound<'_, PyAny>) -> Result<Vec<Value>, String> {
@@ -1475,7 +1544,8 @@ pub fn from_py(obj: &Bound<'_, PyAny>) -> Result<Value, String> {
             entries.push((key, value));
         }
         return Ok(if entries.iter().all(|(k, _)| k.is_ok()) {
-            Value::Object(entries.into_iter().filter_map(|(k, v)| Some((k.ok()?, v))).collect::<Map<_, _>>())
+            let map = entries.into_iter().filter_map(|(k, v)| Some((k.ok()?, v))).collect::<Map<_, _>>();
+            if marker_shaped(&map) { marked("$object", Value::Object(map)) } else { Value::Object(map) }
         } else {
             let pairs: Vec<Value> = entries
                 .into_iter()
@@ -1572,7 +1642,7 @@ fn path_to_py(py: Python<'_>, path: &std::path::Path) -> PyResult<Py<PyAny>> {
 
 /// A structured argument, converted to the port's parameter type.
 pub fn arg<T: serde::de::DeserializeOwned>(obj: &Bound<'_, PyAny>) -> Result<T, String> {
-    let value = from_py(obj)?;
+    let value = unescaped(from_py(obj)?);
     let lone = holds_utf16(&value);
     serde_json::from_value(value).map_err(|e| {
         if lone && e.to_string().starts_with("invalid type: map, expected a string") {
@@ -1908,6 +1978,13 @@ fn entry(py: Python<'_>, key: &str, inner: &Value) -> PyResult<Py<PyAny>> {
             }
             dict.into_any().unbind()
         }
+        "$object" if inner.is_object() => {
+            let dict = PyDict::new(py);
+            for (k, x) in inner.as_object().into_iter().flatten() {
+                dict.set_item(k, to_py(py, x)?)?;
+            }
+            dict.into_any().unbind()
+        }
         "$utf16" => match inner.as_array() {
             Some(units) if units.iter().all(|u| u.as_u64().is_some_and(|u| u <= 0xFFFF)) => {
                 let mut raw = Vec::with_capacity(units.len() * 2);
@@ -1960,6 +2037,13 @@ pub fn into_py(py: Python<'_>, v: Value) -> PyResult<Py<PyAny>> {
             let (key, inner) = o.into_iter().next().expect("one entry");
             match (key.as_str(), inner) {
                 ("$tuple", Value::Array(items)) => PyTuple::new(py, items.into_iter().map(Owned))?.into_any().unbind(),
+                ("$object", Value::Object(inner)) => {
+                    let dict = PyDict::new(py);
+                    for (k, x) in inner {
+                        dict.set_item(k, into_py(py, x)?)?;
+                    }
+                    dict.into_any().unbind()
+                }
                 (marker, inner) if marker.starts_with('$') => entry(py, marker, &inner)?,
                 (_, inner) => {
                     let dict = PyDict::new(py);
@@ -2131,6 +2215,38 @@ mod tests {
     use crate::codegen::{Modules, PortApi, PortClass, PortFn};
     use crate::lang::Lang;
     use crate::ts::exports::{ExportedClass, ExportedFn, Param};
+
+    /// The `"$name"` literals of `text` between `start` and the first `end` after it.
+    fn marker_names(text: &str, start: &str, end: &str) -> std::collections::BTreeSet<String> {
+        let from = text.find(start).unwrap_or_else(|| panic!("no {start:?}")) + start.len();
+        let block = &text[from..from + text[from..].find(end).unwrap()];
+        block
+            .split('"')
+            .skip(1)
+            .step_by(2)
+            .filter(|word| word.starts_with('$'))
+            .map(str::to_string)
+            .collect()
+    }
+
+    #[test]
+    fn every_python_codec_escapes_the_markers_the_recorder_writes() {
+        let driver = crate::harness_py::DRIVER_PY;
+        let markers = marker_names(driver, "MARKERS = frozenset((", "))");
+        // Every key `enc` writes for a value that is not a plain dict, and `$undefined`, which
+        // recordings of other languages hold, reads as a marker.
+        let mut written = marker_names(driver, "\ndef enc(", "\ndef dec(");
+        written.insert("$undefined".to_string());
+        assert_eq!(markers, written);
+        assert_eq!(
+            markers,
+            marker_names(CODEC_PY, "_MARKERS = frozenset((", "))")
+        );
+        assert_eq!(
+            markers,
+            marker_names(PYCONV_RS, "const MARKERS: &[&str] = &[", "];")
+        );
+    }
 
     #[test]
     fn the_module_is_behind_the_feature_so_a_front_door_can_leave_it_out() {

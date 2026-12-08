@@ -289,6 +289,20 @@ import time
 
 BIG = 2 ** 53
 
+# The keys `enc` writes as markers, and the two-key shapes it writes for objects. A dict that reads
+# like one of them is written under `{"$object": ...}`, so `dec` and the bridge do not take it for
+# the value the marker stands for (a MongoDB `{"$set": {...}}` update is not a set).
+MARKERS = frozenset((
+    "$bytes", "$codepoints", "$complex", "$cycle", "$date", "$datetime", "$decimal", "$dict",
+    "$float", "$fraction", "$int", "$num", "$numpy", "$object", "$path", "$range", "$repr", "$set",
+    "$time", "$timedelta", "$tuple", "$undefined", "$utf16", "$uuid",
+))
+MARKER_PAIRS = (frozenset(("$object", "attrs")), frozenset(("$repr", "text")))
+
+
+def marker_shaped(keys):
+    return (len(keys) == 1 and keys[0] in MARKERS) or frozenset(keys) in MARKER_PAIRS
+
 
 def enc(v, stack=()):
     if v is None or isinstance(v, bool):
@@ -332,7 +346,8 @@ def enc(v, stack=()):
     if isinstance(v, dict):
         keys = [enc(k, stack) for k in v]
         if all(isinstance(k, str) for k in keys):
-            return {k: enc(x, stack) for k, x in zip(keys, v.values())}
+            plain = {k: enc(x, stack) for k, x in zip(keys, v.values())}
+            return {"$object": plain} if marker_shaped(keys) else plain
         return {"$dict": [[k, enc(x, stack)] for k, x in zip(keys, v.values())]}
     by_value = standard_value(v, stack)
     if by_value is not None:
@@ -417,6 +432,8 @@ def dec(v):
             return pathlib.Path(inner)
         if key == "$dict":
             return {dec(k): dec(x) for k, x in inner}
+        if key == "$object" and isinstance(inner, dict):
+            return {k: dec(x) for k, x in inner.items()}
         if key == "$utf16" and isinstance(inner, list) and all(isinstance(u, int) and not isinstance(u, bool) and 0 <= u <= 0xFFFF for u in inner):
             return b"".join(u.to_bytes(2, "little") for u in inner).decode("utf-16-le", "surrogatepass")
         if key == "$codepoints" and isinstance(inner, list) and all(isinstance(c, int) and not isinstance(c, bool) and 0 <= c <= 0x10FFFF for c in inner):

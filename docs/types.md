@@ -96,6 +96,13 @@ repeats a string. Only a plain parameter name as an operand or call argument cou
 `abs(f(x))` do not. `*args`, `**kwargs`, generators and decorators other than `@cache` and
 `@lru_cache` are refused.
 
+A `serde_json::Value` holds what JSON cannot as one-key markers, the ones recordings use:
+`{"$tuple": [1, 2]}` is the tuple `(1, 2)`, `{"$set": [...]}` a set, `{"$bytes": [...]}` bytes. A
+dict that reads like a marker, such as the MongoDB update `{"$set": {"name": "x"}}`, crosses under
+`$object` both ways: the port gets and returns `{"$object": {"$set": {"name": "x"}}}`, and Python
+sees the dict. A type of the port's own (a struct, a `BTreeMap`) holds plain dicts, with no markers:
+it reads and returns `{"$set": {...}}` as written.
+
 ## Go
 
 | Source type | Port type | Notes |
