@@ -370,11 +370,21 @@ fn normalized_name(name: &str) -> String {
 // ---- scanning --------------------------------------------------------------------------------
 
 /// The names `from module import *` binds that `scan` reads the environment or the machine by.
-const READ_BY_NAME: [(&str, &str); 4] = [
+const READ_BY_NAME: &[(&str, &str)] = &[
     ("os", "environ"),
+    ("os", "getpid"),
+    ("os", "getlogin"),
+    ("os", "getuid"),
+    ("os", "getgid"),
+    ("os", "cpu_count"),
     ("os.path", "expanduser"),
+    ("os.path", "abspath"),
     ("pathlib", "Path"),
     ("socket", "gethostname"),
+    ("getpass", "getuser"),
+    ("tempfile", "gettempdir"),
+    ("multiprocessing", "cpu_count"),
+    ("platform", "node"),
 ];
 
 /// Local names of imported modules and functions, to the dotted name they have in their module:
@@ -409,7 +419,7 @@ fn import_aliases(root: Node, source: &str) -> HashMap<String, String> {
                 .iter()
                 .any(|c| c.kind() == "wildcard_import")
             {
-                for (from, name) in READ_BY_NAME {
+                for &(from, name) in READ_BY_NAME {
                     if module == from {
                         out.insert(name.to_string(), format!("{from}.{name}"));
                     }
@@ -579,9 +589,11 @@ pub fn scan_in(source: &str, tree: Option<&tree_sitter::Tree>) -> FileFacts {
                 | "datetime.datetime.utcnow"
                 | "datetime.datetime.today"
                 | "datetime.date.today"
-                | "uuid.uuid4"
                 | "os.urandom" => add(&mut facts, Risk::ClockAndRandom, node),
-                _ if callee.starts_with("random.") || callee.starts_with("secrets.") => {
+                _ if callee.starts_with("random.")
+                    || callee.starts_with("secrets.")
+                    || callee.starts_with("uuid.uuid") =>
+                {
                     add(&mut facts, Risk::ClockAndRandom, node);
                 }
                 "set" | "frozenset" if !only_tested(node) => {
@@ -618,10 +630,23 @@ pub fn scan_in(source: &str, tree: Option<&tree_sitter::Tree>) -> FileFacts {
                     }
                 }
                 // `os.environ` itself is read below, however it is used.
-                "os.getenv" | "os.getcwd" | "getenv" | "os.path.expanduser"
-                | "pathlib.Path.home" | "pathlib.Path.cwd" | "socket.gethostname" => {
-                    add(&mut facts, Risk::SharedState, node)
-                }
+                "os.getenv"
+                | "os.getcwd"
+                | "getenv"
+                | "os.path.expanduser"
+                | "os.path.abspath"
+                | "os.getpid"
+                | "os.getlogin"
+                | "os.getuid"
+                | "os.getgid"
+                | "os.cpu_count"
+                | "getpass.getuser"
+                | "tempfile.gettempdir"
+                | "multiprocessing.cpu_count"
+                | "platform.node"
+                | "pathlib.Path.home"
+                | "pathlib.Path.cwd"
+                | "socket.gethostname" => add(&mut facts, Risk::SharedState, node),
                 _ if callee.ends_with(".find")
                     || callee.ends_with(".index")
                     || callee.ends_with(".rfind") =>
@@ -2893,6 +2918,50 @@ mod tests {
             (
                 "import socket as s\ndef f():\n    return s.gethostname()\n",
                 Risk::SharedState,
+            ),
+            (
+                "import os\ndef f():\n    return os.getpid()\n",
+                Risk::SharedState,
+            ),
+            (
+                "from getpass import getuser\ndef f():\n    return getuser()\n",
+                Risk::SharedState,
+            ),
+            (
+                "import tempfile\ndef f():\n    return tempfile.gettempdir()\n",
+                Risk::SharedState,
+            ),
+            (
+                "import os\ndef f():\n    return os.getlogin()\n",
+                Risk::SharedState,
+            ),
+            (
+                "import os\ndef f():\n    return os.getuid()\n",
+                Risk::SharedState,
+            ),
+            (
+                "import os\ndef f():\n    return os.getgid()\n",
+                Risk::SharedState,
+            ),
+            (
+                "import os\ndef f():\n    return os.cpu_count()\n",
+                Risk::SharedState,
+            ),
+            (
+                "import multiprocessing\ndef f():\n    return multiprocessing.cpu_count()\n",
+                Risk::SharedState,
+            ),
+            (
+                "import platform\ndef f():\n    return platform.node()\n",
+                Risk::SharedState,
+            ),
+            (
+                "import os\ndef f(p):\n    return os.path.abspath(p)\n",
+                Risk::SharedState,
+            ),
+            (
+                "import uuid\ndef f():\n    return uuid.uuid1()\n",
+                Risk::ClockAndRandom,
             ),
         ];
         for (code, risk) in cases {
