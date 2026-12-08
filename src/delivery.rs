@@ -569,6 +569,12 @@ pub fn select(sel: &Select, budget: &Budget) -> Result<Value> {
     select_in(&results_dir()?, sel, budget)
 }
 
+#[derive(serde::Serialize)]
+struct ListedItem<'a> {
+    at: &'a str,
+    value: &'a Value,
+}
+
 fn select_in(dir: &Path, sel: &Select, budget: &Budget) -> Result<Value> {
     let id = sel.id.trim();
     if id.len() != 64
@@ -644,8 +650,11 @@ fn select_in(dir: &Path, sel: &Select, budget: &Budget) -> Result<Value> {
                     break;
                 }
                 let at = format!("{pointer}/{i}");
-                let size =
-                    serde_json::to_string(item).map_or(usize::MAX, |t| t.len()) + at.len() + 16;
+                let entry = ListedItem {
+                    at: &at,
+                    value: item,
+                };
+                let size = serde_json::to_string(&entry)?.len() + 1;
                 let over = room.is_some_and(|room| used + size > room);
                 if over && !listed.is_empty() {
                     break;
@@ -654,7 +663,7 @@ fn select_in(dir: &Path, sel: &Select, budget: &Budget) -> Result<Value> {
                     // One item alone is over the budget: its outline, to select a part of it.
                     listed.push(json!({ "at": at, "outline": outline(item, &at) }));
                 } else {
-                    listed.push(json!({ "at": at, "value": item }));
+                    listed.push(serde_json::to_value(entry)?);
                 }
                 used += size;
             }
