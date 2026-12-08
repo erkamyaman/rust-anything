@@ -645,6 +645,7 @@ fn select_in(dir: &Path, sel: &Select, budget: &Budget) -> Result<Value> {
             let cap = sel.limit.unwrap_or(usize::MAX);
             let mut used = 0;
             let mut listed = Vec::new();
+            let mut first_over = None;
             for (i, item) in chosen {
                 if listed.len() >= cap {
                     break;
@@ -654,20 +655,19 @@ fn select_in(dir: &Path, sel: &Select, budget: &Budget) -> Result<Value> {
                     at: &at,
                     value: item,
                 };
-                let size = serde_json::to_string(&entry)?.len() + 1;
-                let over = room.is_some_and(|room| used + size > room);
-                if over && !listed.is_empty() {
+                let size = serde_json::to_string(&entry)?.len();
+                let over = budget
+                    .bytes
+                    .filter(|_| room.is_some_and(|room| used + size + 1 > room));
+                if let Some(bytes) = over {
+                    first_over = listed.is_empty().then_some((at, item, size, bytes));
                     break;
                 }
-                if over {
-                    // One item alone is over the budget: its outline, to select a part of it.
-                    listed.push(json!({ "at": at, "outline": outline(item, &at) }));
-                } else {
-                    listed.push(serde_json::to_value(entry)?);
-                }
-                used += size;
+                listed.push(serde_json::to_value(entry)?);
+                used += size + 1;
             }
-            let next = sel.offset + listed.len();
+            let count = listed.len() + usize::from(first_over.is_some());
+            let next = sel.offset + count;
             if !sel.matches.is_empty() {
                 answer["match"] = Value::Object(
                     sel.matches
@@ -678,12 +678,19 @@ fn select_in(dir: &Path, sel: &Select, budget: &Budget) -> Result<Value> {
             }
             answer["total"] = json!(total);
             answer["offset"] = json!(sel.offset);
-            answer["listed"] = json!(listed.len());
+            answer["listed"] = json!(count);
             answer["next_offset"] = if next < total {
                 json!(next)
             } else {
                 Value::Null
             };
+            if let Some((at, item, size, bytes)) = first_over {
+                let entry = ListedItem {
+                    at: &at,
+                    value: item,
+                };
+                listed.push(first_item_with_budget(&answer, entry, size, bytes)?);
+            }
             answer["items"] = json!(listed);
         }
         _ if !sel.matches.is_empty() || sel.offset > 0 || sel.limit.is_some() => {
@@ -714,6 +721,29 @@ fn select_in(dir: &Path, sel: &Select, budget: &Budget) -> Result<Value> {
         _ => answer["value"] = part.clone(),
     }
     Ok(answer)
+}
+
+/// The first entry of a page that alone is over the room: the entry itself when it fits the
+/// total budget together with the actual envelope metadata, otherwise its outline, but only
+/// when the outline serializes smaller than the entry.
+fn first_item_with_budget(
+    metadata: &Value,
+    item: ListedItem<'_>,
+    size: usize,
+    budget: usize,
+) -> Result<Value> {
+    let mut envelope = metadata.clone();
+    envelope["items"] = json!([]);
+    let envelope = serde_json::to_string(&envelope)?.len();
+    if envelope.saturating_add(size) <= budget {
+        return Ok(serde_json::to_value(item)?);
+    }
+    // One item alone is over the budget: its outline, to select a part of it.
+    let outlined = json!({ "at": item.at, "outline": outline(item.value, item.at) });
+    if serde_json::to_string(&outlined)?.len() < size {
+        return Ok(outlined);
+    }
+    Ok(serde_json::to_value(item)?)
 }
 
 /// The keys of an object, or the length of a list, with the size of each part.

@@ -275,6 +275,58 @@ fn result_pages_a_long_numeric_list_within_the_default_budget() {
 }
 
 #[test]
+fn result_uses_actual_budget_before_outlining_the_first_list_item() {
+    use sha2::{Digest, Sha256};
+
+    let home = std::env::temp_dir().join(format!("ra-delivery-row-budget-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    let cache = if cfg!(target_os = "macos") {
+        home.join("Library").join("Caches")
+    } else {
+        home.join("cache")
+    };
+    let results = cache.join("rust-anything").join("results");
+    std::fs::create_dir_all(&results).unwrap();
+
+    let first = Value::Object((0..100).map(|i| (format!("k{i}"), json!(0))).collect());
+    let second = json!({"k": 1});
+    let large = json!({"a": "a".repeat(4096), "b": "b".repeat(4096)});
+    let bytes = serde_json::to_vec(&json!({"values": [&first, &second, &large]})).unwrap();
+    let id: String = Sha256::digest(&bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    std::fs::write(results.join(format!("{id}.json")), bytes).unwrap();
+
+    let page = |budget: usize, offset: &str| {
+        json_of(
+            cli(&home)
+                .env("RUST_ANYTHING_RESULT_BUDGET_BYTES", budget.to_string())
+                .args(["result", &id, "--pointer", "/values", "--offset", offset]),
+        )
+    };
+    let head = page(1840, "0");
+    assert!(compact(&head) <= 1840, "{} bytes", compact(&head));
+    assert_eq!(head["items"][0]["value"], first);
+    assert_eq!(head["next_offset"], 1);
+
+    let next = page(1840, "1");
+    assert_eq!(next["items"][0]["value"], second);
+    assert_eq!(next["next_offset"], 2);
+
+    let floor = page(500, "0");
+    assert_eq!(floor["items"][0]["value"], first);
+    assert_eq!(floor["next_offset"], 1);
+
+    let outlined = page(1840, "2");
+    assert!(compact(&outlined) <= 1840);
+    assert_eq!(outlined["items"][0]["outline"][0]["at"], "/values/2/a");
+    assert!(outlined["next_offset"].is_null());
+
+    std::fs::remove_dir_all(&home).unwrap();
+}
+
+#[test]
 fn a_result_that_is_gone_names_the_way_back() {
     let home = std::env::temp_dir().join(format!("ra-delivery-gone-{}", std::process::id()));
     let answers = mcp(
