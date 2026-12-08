@@ -522,6 +522,7 @@ pub fn using_directives(source: &str) -> Vec<String> {
 fn namespace_dir(namespace: &str, project: &str) -> String {
     let rest = namespace
         .strip_prefix(project)
+        .filter(|r| r.is_empty() || r.starts_with('.'))
         .map_or(namespace, |r| r.trim_start_matches('.'));
     rest.replace('.', "/")
 }
@@ -545,7 +546,9 @@ pub fn resolve(spec: &str, index: &HashMap<&str, usize>, ws: &Workspace) -> supe
                 .iter()
                 .filter(|(f, _)| {
                     let folder = f.rsplit_once('/').map_or("", |(d, _)| d);
-                    (p.dir.is_empty() || folder.starts_with(&format!("{}/", p.dir)))
+                    (p.dir.is_empty()
+                        || folder == p.dir
+                        || folder.starts_with(&format!("{}/", p.dir)))
                         && (folder == dir || folder.ends_with(&format!("/{dir}")))
                 })
                 .min_by_key(|(f, _)| **f);
@@ -1414,5 +1417,40 @@ mod tests {
             </ItemGroup></Project>"#;
         assert!(is_test_project(test_proj));
         assert!(package_references(test_proj).is_empty());
+    }
+
+    #[test]
+    fn resolve_respects_project_prefix_boundaries_and_project_root_files() {
+        let pkg = |name: &str, dir: &str| Package {
+            name: name.into(),
+            dir: dir.into(),
+            src_root: dir.into(),
+            deps: Vec::new(),
+            dev_deps: Vec::new(),
+            namespaces: Vec::new(),
+        };
+        let ws = Workspace {
+            packages: vec![
+                pkg("Acme", "src/Acme"),
+                pkg("AcmeTools", "src/AcmeTools"),
+                pkg("WidgetKit", "src/App/Core"),
+            ],
+            files: Vec::new(),
+        };
+        let index = HashMap::from([
+            ("src/Acme/Tools/Wrong.cs", 0usize),
+            ("src/AcmeTools/Service.cs", 1usize),
+            ("src/App/Core/Service.cs", 2usize),
+        ]);
+        // `Acme` must not strip the prefix from `AcmeTools` without a `.` boundary.
+        assert!(matches!(
+            resolve("AcmeTools", &index, &ws),
+            crate::lang::Resolution::File(1)
+        ));
+        // A source file sitting directly in `p.dir` (`folder == p.dir`) must resolve.
+        assert!(matches!(
+            resolve("App.Core", &index, &ws),
+            crate::lang::Resolution::File(2)
+        ));
     }
 }
