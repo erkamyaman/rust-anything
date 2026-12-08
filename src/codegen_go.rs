@@ -1794,8 +1794,8 @@ func hasOption(options, want string) bool {
 
 // quotedScalar is what the `,string` option makes of a field: the value as JSON text, inside a
 // string. encoding/json applies it by the field's declared type (a bool, number or string, or a
-// pointer to one), so a scalar held in an `any` field is left as it is. NaN, infinities and a string
-// already carried as {"$bytes": ...} stay.
+// pointer to one), so a scalar held in an `any` field is left as it is. NaN, infinities, -0 and
+// a string already carried as {"$bytes": ...} stay.
 func quotedScalar(declared reflect.Type, v reflect.Value, encoded any) any {
 	for declared.Kind() == reflect.Pointer {
 		declared = declared.Elem()
@@ -1818,7 +1818,8 @@ func quotedScalar(declared reflect.Type, v reflect.Value, encoded any) any {
 		v = v.Elem()
 	}
 	if (v.Kind() == reflect.Float32 || v.Kind() == reflect.Float64) &&
-		(math.IsNaN(v.Float()) || math.IsInf(v.Float(), 0)) {
+		(math.IsNaN(v.Float()) || math.IsInf(v.Float(), 0) ||
+			(v.Float() == 0 && math.Signbit(v.Float()))) {
 		return encoded
 	}
 	text, err := json.Marshal(encoded)
@@ -2974,12 +2975,13 @@ type Mixed struct {
 	Name string            `json:"name,string"`
 	Any  any               `json:"any,string"`
 	Ptr  *int              `json:"ptr,string"`
+	NegZ float64           `json:"neg_zero,string"`
 	Bad  string
 }
 
 func Mix(n int) Mixed {
 	seven := 7
-	return Mixed{Tags: []string{}, Meta: map[string]string{}, N: 42, On: true, Name: "ab", Any: 42, Ptr: &seven, Bad: "x\xff"}
+	return Mixed{Tags: []string{}, Meta: map[string]string{}, N: 42, On: true, Name: "ab", Any: 42, Ptr: &seven, NegZ: math.Copysign(0, -1), Bad: "x\xff"}
 }
 
 func Total(xs []float64) float64 {
@@ -3087,6 +3089,7 @@ func Sum32(xs []float32) float64 {
                 // pointer to one.
                 "any": 42,
                 "ptr": "7",
+                "neg_zero": {"$num": "-0"},
                 "Bad": {"$bytes": [120, 255]},
             }),
             "{lines:?}"
