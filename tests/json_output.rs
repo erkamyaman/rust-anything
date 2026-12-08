@@ -324,3 +324,38 @@ fn clean_json_says_why_it_removed_nothing() {
     assert!(forced.get("next").is_none(), "removed, so nothing is next");
     assert!(!shared.join("file").exists(), "the file is gone");
 }
+
+#[test]
+fn result_failures_emit_error_json_on_stdout() {
+    let usage = run(&["result"], None);
+    assert_eq!(usage.status.code(), Some(2));
+    let v = json(&usage);
+    assert_eq!(v["schema"], "rust-anything/error@1");
+    assert_eq!(v["error"]["code"], "usage");
+
+    let scratch = common::Scratch::new(
+        std::env::temp_dir().join(format!("rust-anything-json-result-{}", std::process::id())),
+    );
+    let mut cmd = common::cli();
+    cmd.args(["result", &"c".repeat(64)])
+        .env("HOME", &scratch.0)
+        .env("XDG_CACHE_HOME", &scratch.0)
+        .env("LOCALAPPDATA", &scratch.0)
+        .env("USERPROFILE", &scratch.0);
+    let missing = cmd.output().unwrap();
+    assert_eq!(missing.status.code(), Some(2));
+    let v = json(&missing);
+    assert_eq!(v["schema"], "rust-anything/error@1");
+    assert_eq!(v["error"]["code"], "result_not_kept", "{v}");
+    assert!(
+        v["error"]["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("no kept result"),
+        "{v}"
+    );
+
+    let help = run(&["result", "--help"], None);
+    assert!(help.status.success());
+    assert!(String::from_utf8_lossy(&help.stdout).contains("delivery.result_id"));
+}
