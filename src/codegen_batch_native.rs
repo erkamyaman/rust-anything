@@ -97,7 +97,7 @@ pub fn ruby_rs(m: &Manifest, api: &PortApi) -> Result<(String, String), String> 
         for (n, t) in fixed.iter().filter(|(_, t)| is_value(t)) {
             let _ = writeln!(
                 convert,
-                "        let {n}: {t} = rbconv::arg({n}).map_err(|m| error({ruby}, m))?;"
+                "        let {n}: {t} = rbconv::arg({n}).map_err(|m| crate::error({ruby}, m))?;"
             );
         }
         let sep = if params.is_empty() { "" } else { ", " };
@@ -106,7 +106,7 @@ pub fn ruby_rs(m: &Manifest, api: &PortApi) -> Result<(String, String), String> 
                 "items: magnus::RArray".to_string(),
                 "        let items = (0..items.len())\n            \
                  .map(|i| rbconv::from_rb(items.entry(isize::try_from(i).unwrap_or(isize::MAX)).map_err(|e| e.to_string())?))\n            \
-                 .collect::<Result<Vec<_>, _>>()\n            .map_err(|m| error(ruby, m))?;\n"
+                 .collect::<Result<Vec<_>, _>>()\n            .map_err(|m| crate::error(ruby, m))?;\n"
                     .to_string(),
             )
         } else {
@@ -131,9 +131,9 @@ pub fn ruby_rs(m: &Manifest, api: &PortApi) -> Result<(String, String), String> 
              pub struct {class} {{\n    inner: {index},\n}}\n\n\
              impl {class} {{\n    \
              fn new(ruby: &Ruby, {items_param}) -> Result<Self, Error> {{\n{items_convert}        \
-             guard(ruby, || Ok(Self {{ inner: {index}::new(items) }}))\n    }}\n\n    \
+             crate::guard(ruby, || Ok(Self {{ inner: {index}::new(items) }}))\n    }}\n\n    \
              fn run({ruby}: &Ruby, {this}: &Self{sep}{params}) -> Result<{run_ret}, Error> {{\n{convert}        \
-             guard({ruby}, || {this}.inner.run({names})){run_tail}\n    }}\n",
+             crate::guard({ruby}, || {this}.inner.run({names})){run_tail}\n    }}\n",
             js = s.f.js_name,
             param = b.param,
             camel = crate::codegen_ruby::camel(&m.lib_name()),
@@ -158,7 +158,7 @@ pub fn ruby_rs(m: &Manifest, api: &PortApi) -> Result<(String, String), String> 
             let _ = write!(
                 code,
                 "\n    fn rank({ruby}: &Ruby, {this}: &Self{sep}{params}, {min}: f64) -> Result<Vec<u32>, Error> {{\n{convert}        \
-                 let out = guard({ruby}, || {this}.inner.run({names}))?;\n        {rank}\n        Ok(order)\n    }}\n",
+                 let out = crate::guard({ruby}, || {this}.inner.run({names}))?;\n        {rank}\n        Ok(order)\n    }}\n",
                 params = params.join(", "),
                 names = names.join(", "),
                 ruby = ruby,
@@ -360,7 +360,7 @@ fn go_fixed_params(
             rust.push(format!("{n}_ptr: *const u8, {n}_len: usize"));
             let _ = writeln!(
                 convert,
-                "    // SAFETY: Go passes the string's bytes and length.\n    let {n} = unsafe {{ go_str({n}_ptr, {n}_len) }};"
+                "    // SAFETY: Go passes the string's bytes and length.\n    let {n} = unsafe {{ crate::go_str({n}_ptr, {n}_len) }};"
             );
         } else {
             c.push(format!("{} {n}", t.c));
@@ -598,7 +598,7 @@ pub fn go_rs(m: &Manifest, api: &PortApi) -> Result<String, String> {
             )
         } else {
             format!(
-                "            // SAFETY: Go passes a slice of `{}` values.\n            unsafe {{ batch_out({}, {}, &values) }};",
+                "            // SAFETY: Go passes a slice of `{}` values.\n            unsafe {{ crate::batch_out({}, {}, &values) }};",
                 l.cap, l.out, l.cap
             )
         };
@@ -619,10 +619,10 @@ pub fn go_rs(m: &Manifest, api: &PortApi) -> Result<String, String> {
              // SAFETY: exported unmangled under a name only rust-anything defines.\n#[unsafe(no_mangle)]\n\
              // SAFETY: callers uphold the contract under `# Safety`.\n\
              pub unsafe extern \"C\" fn rust_anything_b_{name}_run({h}: *const {index}{pre}, {outs}, {err}: *mut *mut c_char) -> i32 {{\n    \
-             if {h}.is_null() {{\n        // SAFETY: Go passes a valid `{err}`.\n        return unsafe {{ fail({err}, \"{class} is closed\".into()) }};\n    }}\n{convert}    \
+             if {h}.is_null() {{\n        // SAFETY: Go passes a valid `{err}`.\n        return unsafe {{ crate::fail({err}, \"{class} is closed\".into()) }};\n    }}\n{convert}    \
              // SAFETY: Go keeps the batch alive during the call.\n    let {handle} = unsafe {{ &*{h} }};\n    \
-             match run(|| {handle}.run({args})) {{\n        Ok(values) => {{\n{write}\n            0\n        }}\n        \
-             // SAFETY: Go passes a valid `{err}`.\n        Err(message) => unsafe {{ fail({err}, message) }},\n    }}\n}}\n",
+             match crate::run(|| {handle}.run({args})) {{\n        Ok(values) => {{\n{write}\n            0\n        }}\n        \
+             // SAFETY: Go passes a valid `{err}`.\n        Err(message) => unsafe {{ crate::fail({err}, message) }},\n    }}\n}}\n",
             class = s.class,
             args = names.join(", "),
             h = l.h,
@@ -639,12 +639,12 @@ pub fn go_rs(m: &Manifest, api: &PortApi) -> Result<String, String> {
                  // SAFETY: exported unmangled under a name only rust-anything defines.\n#[unsafe(no_mangle)]\n\
                  // SAFETY: callers uphold the contract under `# Safety`.\n\
                  pub unsafe extern \"C\" fn rust_anything_b_{name}_rank({h}: *const {index}{pre}, {min}: f64, {order_out}: *mut u32, {cap}: usize, {n}: *mut usize, {err}: *mut *mut c_char) -> i32 {{\n    \
-                 if {h}.is_null() {{\n        // SAFETY: Go passes a valid `{err}`.\n        return unsafe {{ fail({err}, \"{class} is closed\".into()) }};\n    }}\n{convert}    \
+                 if {h}.is_null() {{\n        // SAFETY: Go passes a valid `{err}`.\n        return unsafe {{ crate::fail({err}, \"{class} is closed\".into()) }};\n    }}\n{convert}    \
                  // SAFETY: Go keeps the batch alive during the call.\n    let {handle} = unsafe {{ &*{h} }};\n    \
-                 match run(|| {handle}.run({args})) {{\n        Ok(out) => {{\n            {rank}\n            \
+                 match crate::run(|| {handle}.run({args})) {{\n        Ok(out) => {{\n            {rank}\n            \
                  // SAFETY: Go passes `{order_out}` of `{cap}` values and a valid `{n}`.\n            unsafe {{\n                \
-                 batch_out({order_out}, {cap}, &order);\n                *{n} = order.len().min({cap});\n            }}\n            0\n        }}\n        \
-                 // SAFETY: Go passes a valid `{err}`.\n        Err(message) => unsafe {{ fail({err}, message) }},\n    }}\n}}\n",
+                 crate::batch_out({order_out}, {cap}, &order);\n                *{n} = order.len().min({cap});\n            }}\n            0\n        }}\n        \
+                 // SAFETY: Go passes a valid `{err}`.\n        Err(message) => unsafe {{ crate::fail({err}, message) }},\n    }}\n}}\n",
                 class = s.class,
                 args = names.join(", "),
                 h = l.h,
@@ -839,7 +839,7 @@ fn java_ty(java: &str) -> Option<JavaTy> {
             array: "jni::objects::JIntArray<'local>",
             port: "i64",
             region: "int",
-            to_jni: Some("batch_jint"),
+            to_jni: Some("crate::batch_jint"),
             from_jni: Some("i64::from"),
         },
         "long" => JavaTy {
@@ -867,7 +867,7 @@ fn java_ty(java: &str) -> Option<JavaTy> {
             port: "bool",
             region: "boolean",
             to_jni: Some("jni::sys::jboolean::from"),
-            from_jni: Some("batch_bool"),
+            from_jni: Some("crate::batch_bool"),
         },
         "String" => JavaTy {
             java: "String",
@@ -1105,7 +1105,7 @@ pub fn java_rs(m: &Manifest, api: &PortApi) -> Result<String, String> {
             if t.port == "String" {
                 let _ = writeln!(
                     convert,
-                    "    let Some({n}) = string_arg(&mut {env}, &{n}) else {{\n        return std::ptr::null_mut();\n    }};",
+                    "    let Some({n}) = crate::string_arg(&mut {env}, &{n}) else {{\n        return std::ptr::null_mut();\n    }};",
                     env = l.env
                 );
             } else {
@@ -1118,7 +1118,7 @@ pub fn java_rs(m: &Manifest, api: &PortApi) -> Result<String, String> {
         let (array_ty, write) = if g.result.port == "String" {
             (
                 "jni::sys::jcharArray".to_string(),
-                format!("batch_utf16(&mut {}, values, &{})", l.env, l.lens),
+                format!("crate::batch_utf16(&mut {}, values, &{})", l.env, l.lens),
             )
         } else {
             (
@@ -1150,11 +1150,11 @@ pub fn java_rs(m: &Manifest, api: &PortApi) -> Result<String, String> {
              let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(unsafe {{ Box::from_raw(handle as *mut {index}) }})));\n    }}\n}}\n\n\
              /// `{name}` over every item; errors go to `slot`.\n// SAFETY: the JNI symbol of `{package}.{class}.nRun`; nothing else defines it.\n#[unsafe(no_mangle)]\n\
              pub extern \"system\" fn {run}<'local>(mut {env}: jni::JNIEnv<'local>, {this}: jni::objects::JClass<'local>, {handle}: jni::sys::jlong{params}{lens_param}, {slot}: jni::objects::JObjectArray<'local>) -> {array_ty} {{\n    \
-             if {handle} == 0 {{\n        report(&mut {env}, &{slot}, \"IllegalStateException: {class} is closed\");\n        return std::ptr::null_mut();\n    }}\n\
+             if {handle} == 0 {{\n        crate::report(&mut {env}, &{slot}, \"IllegalStateException: {class} is closed\");\n        return std::ptr::null_mut();\n    }}\n\
              {convert}    // SAFETY: Java passes a live handle (it checks for 0 and holds the read lock across the call).\n    \
-             let {batch}: &{index} = unsafe {{ batch_ref({handle}) }};\n    \
-             match run(|| {batch}.run({args})) {{\n        Ok(values) => {write},\n        \
-             Err(message) => {{\n            report(&mut {env}, &{slot}, &message);\n            std::ptr::null_mut()\n        }}\n    }}\n}}\n",
+             let {batch}: &{index} = unsafe {{ crate::batch_ref({handle}) }};\n    \
+             match crate::run(|| {batch}.run({args})) {{\n        Ok(values) => {write},\n        \
+             Err(message) => {{\n            crate::report(&mut {env}, &{slot}, &message);\n            std::ptr::null_mut()\n        }}\n    }}\n}}\n",
             class = s.class,
             package = g.package,
             name = g.e.name,
@@ -1184,11 +1184,11 @@ pub fn java_rs(m: &Manifest, api: &PortApi) -> Result<String, String> {
                 "\n/// Indexes of the items whose result is at least `min`, best first.\n\
                  // SAFETY: the JNI symbol of `{package}.{class}.nRank`; nothing else defines it.\n#[unsafe(no_mangle)]\n\
                  pub extern \"system\" fn {rank_sym}<'local>(mut {env}: jni::JNIEnv<'local>, {this}: jni::objects::JClass<'local>, {handle}: jni::sys::jlong{params}, {min}: jni::sys::jdouble, {slot}: jni::objects::JObjectArray<'local>) -> jni::sys::jintArray {{\n    \
-                 if {handle} == 0 {{\n        report(&mut {env}, &{slot}, \"IllegalStateException: {class} is closed\");\n        return std::ptr::null_mut();\n    }}\n\
+                 if {handle} == 0 {{\n        crate::report(&mut {env}, &{slot}, \"IllegalStateException: {class} is closed\");\n        return std::ptr::null_mut();\n    }}\n\
                  {convert}    // SAFETY: Java passes a live handle (it checks for 0 and holds the read lock across the call).\n    \
-                 let {batch}: &{index} = unsafe {{ batch_ref({handle}) }};\n    \
-                 match run(|| {batch}.run({args})) {{\n        Ok(out) => {{\n            {rank}\n            batch_int_array(&mut {env}, &order)\n        }}\n        \
-                 Err(message) => {{\n            report(&mut {env}, &{slot}, &message);\n            std::ptr::null_mut()\n        }}\n    }}\n}}\n",
+                 let {batch}: &{index} = unsafe {{ crate::batch_ref({handle}) }};\n    \
+                 match crate::run(|| {batch}.run({args})) {{\n        Ok(out) => {{\n            {rank}\n            crate::batch_int_array(&mut {env}, &order)\n        }}\n        \
+                 Err(message) => {{\n            crate::report(&mut {env}, &{slot}, &message);\n            std::ptr::null_mut()\n        }}\n    }}\n}}\n",
                 class = s.class,
                 package = g.package,
                 rank_sym = sym("nRank"),
@@ -1441,7 +1441,7 @@ mod tests {
         );
         assert!(
             rs.lines()
-                .any(|l| l == "    match run(|| index_.run(index)) {"),
+                .any(|l| l == "    match crate::run(|| index_.run(index)) {"),
             "{rs}"
         );
 
@@ -1474,10 +1474,14 @@ mod tests {
             )
         };
         let rs = generated(&java("index"), |m, api| java_rs(m, api).unwrap());
-        assert!(rs.lines().any(|l| l == "    let index_: &SpacedDefaultIndex = unsafe { batch_ref(handle) };"), "{rs}");
+        assert!(
+            rs.lines().any(|l| l
+                == "    let index_: &SpacedDefaultIndex = unsafe { crate::batch_ref(handle) };"),
+            "{rs}"
+        );
         assert!(
             rs.lines()
-                .any(|l| l == "    match run(|| index_.run(index)) {"),
+                .any(|l| l == "    match crate::run(|| index_.run(index)) {"),
             "{rs}"
         );
         let rs = generated(&java("slot"), |m, api| java_rs(m, api).unwrap());
@@ -1556,5 +1560,88 @@ mod tests {
         assert!(rs.contains(", min: i64, min_: f64,"), "{rs}");
         assert_eq!(rs.matches(">= min_)").count(), 1, "{rs}");
         assert_eq!(rs.matches(">= min)").count(), 0, "{rs}");
+    }
+
+    #[test]
+    fn native_batch_rust_shims_qualify_helpers_on_param_collisions() {
+        let ruby = manifest(
+            crate::lang::Lang::Ruby,
+            "lib/textkit.rb",
+            "module Textkit\n  def self.score(text, opts = [], error = 1, guard = 2)\n    0.0\n  end\nend\n",
+            "score:text",
+        );
+        let port_ruby = "\
+/// Port of `score`.
+pub fn score(text: String, opts: serde_json::Value, error: i64, guard: i64) -> f64 {
+    let _ = opts;
+    text.len() as f64 + (error + guard) as f64
+}
+";
+        let api_ruby = crate::codegen::parse_port(port_ruby);
+        let rb = ruby_rs(&ruby, &api_ruby).unwrap().0;
+        assert!(rb.contains("crate::error(ruby, m)"), "{rb}");
+        assert!(rb.contains("crate::guard(ruby, ||"), "{rb}");
+        assert!(!rb.contains("|m| error("), "{rb}");
+        assert!(!rb.contains(" guard(ruby, ||"), "{rb}");
+
+        let go = manifest(
+            crate::lang::Lang::Go,
+            "names.go",
+            "package names\n\nfunc Score(text string, tag string, run int, fail int, goStr int, batchOut int) float64 {\n\treturn 0\n}\n",
+            "Score:text",
+        );
+        let go_rs_src = generated(&go, |m, api| go_rs(m, api).unwrap());
+        assert!(
+            go_rs_src.contains("crate::go_str(tag_ptr, tag_len)"),
+            "{go_rs_src}"
+        );
+        assert!(go_rs_src.contains("crate::fail(err,"), "{go_rs_src}");
+        assert!(go_rs_src.contains("match crate::run(||"), "{go_rs_src}");
+        assert!(go_rs_src.contains("crate::batch_out("), "{go_rs_src}");
+
+        let java = manifest(
+            crate::lang::Lang::Java,
+            "com/example/Textkit.java",
+            "package com.example;\n\npublic final class Textkit {\n    public static int score(String text, String label, boolean flag, int run, int report, int stringArg, int batchRef, int batchBool, int batchJint, int batchIntArray) {\n        return 0;\n    }\n}\n",
+            "score:text",
+        );
+        let java_rs_src = generated(&java, |m, api| java_rs(m, api).unwrap());
+        assert!(
+            java_rs_src.contains("crate::string_arg(&mut env, &label)"),
+            "{java_rs_src}"
+        );
+        assert!(
+            java_rs_src.contains("crate::batch_bool(flag)"),
+            "{java_rs_src}"
+        );
+        assert!(
+            java_rs_src.contains(".map(crate::batch_jint)"),
+            "{java_rs_src}"
+        );
+        assert!(
+            java_rs_src.contains("crate::report(&mut env, &slot,"),
+            "{java_rs_src}"
+        );
+        assert!(
+            java_rs_src.contains("crate::batch_ref(handle)"),
+            "{java_rs_src}"
+        );
+        assert!(java_rs_src.contains("match crate::run(||"), "{java_rs_src}");
+        assert!(
+            java_rs_src.contains("crate::batch_int_array(&mut env, &order)"),
+            "{java_rs_src}"
+        );
+
+        let java_str = manifest(
+            crate::lang::Lang::Java,
+            "com/example/Textkit.java",
+            "package com.example;\n\npublic final class Textkit {\n    public static String join(String text, int batchUtf16) {\n        return text;\n    }\n}\n",
+            "join:text",
+        );
+        let java_str_rs = generated(&java_str, |m, api| java_rs(m, api).unwrap());
+        assert!(
+            java_str_rs.contains("crate::batch_utf16(&mut env, values, &lens)"),
+            "{java_str_rs}"
+        );
     }
 }
