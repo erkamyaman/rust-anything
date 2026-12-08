@@ -273,7 +273,7 @@ fn a_ts_class_port_that_keeps_the_wrong_state_fails_diff() {
         notes,
         vec![format!(
             "state exploration: {}",
-            explore::summary_line(summary)
+            explore::summary_line(summary, explore::Flags::Record)
         )]
     );
 }

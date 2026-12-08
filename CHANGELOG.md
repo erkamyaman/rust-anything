@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `explore` and the MCP `explore` tool name their own flags when a bound stops exploration:
+  "stopped at 3 states (`--states`)". Before, they named `record`'s `--explore-states` and
+  `--explore-depth`, which `explore` refuses (#1930 by @ifaizk5).
 - `map` shows the last gate outcome for every port in its Markdown report and marks
   results from an earlier port version (#1893 by @jakezwang).
 - `spec check` and the MCP `spec_check` tool report the path when `spec/SPEC.md`

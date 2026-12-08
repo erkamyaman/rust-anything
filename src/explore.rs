@@ -200,6 +200,26 @@ pub enum Bound {
     Runs,
 }
 
+/// The command a summary line is shown by, which decides the flags it names for a bound:
+/// `explore` takes `--states` and `--depth`, `record` and `fuzz` take `--explore-states` and
+/// `--explore-depth`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Flags {
+    Explore,
+    Record,
+}
+
+impl Flags {
+    fn for_bound(self, bound: Bound) -> &'static str {
+        match (self, bound) {
+            (Flags::Explore, Bound::States) => "--states",
+            (Flags::Explore, _) => "--depth",
+            (Flags::Record, Bound::States) => "--explore-states",
+            (Flags::Record, _) => "--explore-depth",
+        }
+    }
+}
+
 #[derive(Debug, Serialize)]
 pub struct Graph {
     pub class: String,
@@ -1219,7 +1239,7 @@ impl Graph {
     pub fn report(&self) -> String {
         let mut out = String::new();
         let summary = self.summary();
-        let _ = writeln!(out, "{}", summary_line(&summary));
+        let _ = writeln!(out, "{}", summary_line(&summary, Flags::Explore));
         let _ = writeln!(
             out,
             "  calls tried from every state: {} ({}); constructors: {}",
@@ -1280,7 +1300,7 @@ impl Graph {
     }
 }
 
-pub fn summary_line(s: &Summary) -> String {
+pub fn summary_line(s: &Summary, flags: Flags) -> String {
     let mut text = format!(
         "{}: {} state{}, {} transition{}, reached by up to {} call{}; {} scenario{} take{} ",
         s.class,
@@ -1318,12 +1338,14 @@ pub fn summary_line(s: &Summary) -> String {
             "; {}",
             match bound {
                 Bound::States => format!(
-                    "stopped at {} states (`--explore-states`): more states exist",
-                    s.bounds.states
+                    "stopped at {} states (`{}`): more states exist",
+                    s.bounds.states,
+                    flags.for_bound(*bound)
                 ),
                 Bound::Depth => format!(
-                    "stopped at {} calls (`--explore-depth`): deeper states were not looked for",
-                    s.bounds.depth
+                    "stopped at {} calls (`{}`): deeper states were not looked for",
+                    s.bounds.depth,
+                    flags.for_bound(*bound)
                 ),
                 Bound::Runs => format!("stopped after {MAX_RUNS} runs of the original"),
             }
@@ -1712,7 +1734,10 @@ pub fn gate_notes(crate_dir: &Path, manifest: &Manifest) -> Vec<String> {
     let mut notes = Vec::new();
     for class in classes {
         match explored.iter().find(|s| s.class == class.name) {
-            Some(s) => notes.push(format!("state exploration: {}", summary_line(s))),
+            Some(s) => notes.push(format!(
+                "state exploration: {}",
+                summary_line(s, Flags::Record)
+            )),
             None => notes.push(format!(
                 "state exploration: {} was recorded without it (before it existed, or with \
                  `--explore-states 0`): its methods were checked on random call sequences only; \
@@ -1996,9 +2021,9 @@ mod tests {
         assert_eq!(summary.checked, summary.transitions);
         assert!(!summary.capped);
         assert!(
-            summary_line(&summary).contains("and check the state each one reaches"),
+            summary_line(&summary, Flags::Record).contains("and check the state each one reaches"),
             "{}",
-            summary_line(&summary)
+            summary_line(&summary, Flags::Record)
         );
     }
 
@@ -2064,7 +2089,7 @@ mod tests {
         let mut summary = graph.summary();
         summary.checked = some.checked;
         summary.capped = true;
-        let line = summary_line(&summary);
+        let line = summary_line(&summary, Flags::Record);
         assert!(
             line.contains(&format!("check the state {} of them reach", some.checked)),
             "{line}"
@@ -2080,7 +2105,7 @@ mod tests {
         summary.scenarios = base.runs.len();
         summary.checked = 0;
         summary.untaken = base.untaken;
-        let line = summary_line(&summary);
+        let line = summary_line(&summary, Flags::Record);
         assert!(
             line.contains("take 10 of them")
                 && line.contains(&format!("recording the other {} would pass", base.untaken))
@@ -2113,7 +2138,7 @@ mod tests {
         let some = lines[1..].join("\n");
         let summary = recorded_summaries(std::slice::from_ref(&graph), &some).remove(0);
         assert_eq!(summary.missing, 1);
-        let line = summary_line(&summary);
+        let line = summary_line(&summary, Flags::Record);
         assert!(
             line.contains("1 of the scenarios is not in the recording"),
             "{line}"
@@ -2187,7 +2212,7 @@ mod tests {
         );
         let summary = graph.summary();
         assert_eq!((summary.checked, summary.alike), (0, 6));
-        let line = summary_line(&summary);
+        let line = summary_line(&summary, Flags::Record);
         assert!(
             !line.contains("check the state")
                 && line.contains("; 6 pairs of states no call tells apart;"),
@@ -2393,7 +2418,22 @@ mod tests {
         );
         assert_eq!(graph.deepest, 1);
         assert_eq!(graph.stopped_by, vec![Bound::Depth]);
-        assert!(summary_line(&graph.summary()).contains("`--explore-depth`"));
+        assert!(summary_line(&graph.summary(), Flags::Record).contains("`--explore-depth`"));
+    }
+
+    #[test]
+    fn explore_names_its_own_flags_for_a_bound() {
+        let bounds = [
+            (4, 10, "`--states`", "--explore-states"),
+            (1000, 1, "`--depth`", "--explore-depth"),
+        ];
+        for (states, depth, own, records) in bounds {
+            let report = explore_lru(&[2], &["a", "b", "c"], Bounds { states, depth }).report();
+            assert!(
+                report.contains(own) && !report.contains(records),
+                "{report}"
+            );
+        }
     }
 
     #[test]

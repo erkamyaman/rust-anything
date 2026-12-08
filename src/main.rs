@@ -1720,7 +1720,10 @@ fn run() -> Result<ExitCode> {
             for explored in &outcome.explored {
                 say!(
                     "Explored the states of {}",
-                    rust_anything::explore::summary_line(explored)
+                    rust_anything::explore::summary_line(
+                        explored,
+                        rust_anything::explore::Flags::Record
+                    )
                 );
             }
             if let Some(why) = &outcome.explore_skipped {
