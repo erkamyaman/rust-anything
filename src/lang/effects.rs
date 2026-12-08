@@ -429,6 +429,12 @@ fn clock_and_random(lang: Lang) -> &'static [&'static str] {
             "System.currentTimeMillis(",
             "System.nanoTime(",
             ".now(",
+            "Clock.systemUTC(",
+            "Clock.systemDefaultZone(",
+            "Clock.system(",
+            "java.time.Clock.systemUTC(",
+            "java.time.Clock.systemDefaultZone(",
+            "java.time.Clock.system(",
             // `java.util.Date` with no argument is the current time: `new Date()` in Java,
             // `Date()` in Kotlin, and the full name. Only the full name is listed after a dot, so
             // a method named `Date` on an object (`Stamp.Date()`) does not match.
@@ -4182,5 +4188,47 @@ function f(): string {
             ),
             None
         );
+    }
+
+    #[test]
+    fn java_and_kotlin_clock_system_reads_flag_analyze_and_bridge() {
+        for (lang, code) in [
+            (Lang::Java, "Clock.systemUTC()"),
+            (Lang::Java, "Clock.systemDefaultZone()"),
+            (Lang::Java, "Clock.system(zone)"),
+            (Lang::Java, "java.time.Clock.systemUTC()"),
+            (Lang::Kotlin, "Clock.systemUTC()"),
+            (Lang::Kotlin, "Clock.systemDefaultZone()"),
+            (Lang::Kotlin, "Clock.system(zone)"),
+            (Lang::Kotlin, "java.time.Clock.systemDefaultZone()"),
+        ] {
+            let fn_src = match lang {
+                Lang::Java => format!("public static Object f() {{ return {code}; }}"),
+                Lang::Kotlin => format!("fun f() = {code}"),
+                _ => unreachable!(),
+            };
+            let mut facts = crate::ts::scan::FileFacts::default();
+            scan_risks(lang, &fn_src, &mut facts);
+            assert!(
+                facts
+                    .risks
+                    .contains_key(&crate::risks::Risk::ClockAndRandom),
+                "{lang:?} {code}: {:?}",
+                facts.risks
+            );
+            let why = reason(lang, &[], &fn_src);
+            assert!(
+                why.as_deref()
+                    .is_some_and(|w| w.contains("clock or randomness")),
+                "{lang:?} {code}: {why:?}"
+            );
+        }
+        let mut clean = crate::ts::scan::FileFacts::default();
+        scan_risks(
+            Lang::Java,
+            "MyClock.systemUTC(); helper.Clock.systemDefaultZone();",
+            &mut clean,
+        );
+        assert!(clean.risks.is_empty(), "{:?}", clean.risks);
     }
 }
