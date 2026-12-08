@@ -118,7 +118,7 @@ fn read_package(root: &Path, dir: &str) -> Package {
     let mut name = None;
     let mut deps = Vec::new();
     if let Ok(text) = std::fs::read_to_string(root.join(join("pyproject.toml")))
-        && let Ok(doc) = text.parse::<toml_edit::DocumentMut>()
+        && let Ok(doc) = super::without_bom(&text).parse::<toml_edit::DocumentMut>()
     {
         name = doc
             .get("project")
@@ -230,7 +230,7 @@ fn setup_cfg_requirements(text: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut in_options = false;
     let mut in_install_requires = false;
-    for raw in text.lines() {
+    for raw in super::without_bom(text).lines() {
         let trimmed = raw.trim();
         if trimmed.is_empty() || trimmed.starts_with(['#', ';']) {
             continue;
@@ -270,7 +270,7 @@ fn setup_cfg_requirements(text: &str) -> Vec<String> {
 
 /// String literals inside `install_requires=[...]` of a `setup(...)` call in `setup.py`.
 fn setup_py_requirements(raw: &str) -> Vec<String> {
-    let source = raw.strip_prefix('\u{feff}').unwrap_or(raw);
+    let source = super::without_bom(raw);
     let Some(tree) = syntax::parse(&language(), source) else {
         return Vec::new();
     };
@@ -334,7 +334,7 @@ fn requirements_from(
         return;
     };
     let dir = key.parent().unwrap_or(Path::new(""));
-    for line in text.lines() {
+    for line in super::without_bom(&text).lines() {
         let line = line.trim();
         if let Some(rest) = line
             .strip_prefix("--requirement")
@@ -2297,6 +2297,30 @@ mod tests {
             Resolution::External(name) => assert_eq!(name, "yaml"),
             _ => panic!("yaml: not external"),
         }
+    }
+
+    #[test]
+    fn reads_python_manifests_with_utf8_bom() {
+        let root = std::env::temp_dir().join(format!("ra-py-bom-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(
+            root.join("pyproject.toml"),
+            "\u{feff}[project]\nname = \"demo-pkg\"\ndependencies = [\"httpx>=0.27\"]\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("requirements.txt"), "\u{feff}requests>=2.31\n").unwrap();
+        std::fs::write(
+            root.join("setup.cfg"),
+            "\u{feff}[options]\ninstall_requires =\n    click>=8.0\n",
+        )
+        .unwrap();
+        let ws = discover(&root).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(ws.packages[0].name, "demo-pkg");
+        assert!(ws.packages[0].deps.contains(&"httpx".to_string()));
+        assert!(ws.packages[0].deps.contains(&"requests".to_string()));
+        assert!(ws.packages[0].deps.contains(&"click".to_string()));
     }
 
     /// The scans `has_folder` and `module_elsewhere` replaced, as they were.
