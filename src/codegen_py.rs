@@ -348,10 +348,16 @@ fn py_out(f: &PortFn, token: &str) -> String {
 /// the two in step; a list of reserved names would not. The name of an argument is PyO3's, from
 /// `signature`, so only the binding's own locals move (review of #1795).
 fn local(f: &PortFn, want: &str) -> String {
+    let mut taken: Vec<String> = f.params.iter().map(|(n, _)| n.clone()).collect();
+    fresh_local(&mut taken, want)
+}
+
+fn fresh_local(taken: &mut Vec<String>, want: &str) -> String {
     let mut name = want.to_string();
-    while f.params.iter().any(|(n, _)| n == &name) {
+    while taken.iter().any(|n| n == &name) {
         name.push('_');
     }
+    taken.push(name.clone());
     name
 }
 
@@ -596,20 +602,38 @@ fn effects_binding(m: &Manifest, f: &PortFn) -> String {
         .iter()
         .map(|(n, t)| format!("{n}: {}", binding_type(t)))
         .collect();
-    let token = local(&view, "py");
-    let inner = format!("{}_inner", f.rust_name.trim_start_matches("r#"));
+    let mut taken: Vec<String> = view.params.iter().map(|(n, _)| n.clone()).collect();
+    let token = fresh_local(&mut taken, "py");
+    let stdout_var = if f.prints() {
+        fresh_local(&mut taken, "stdout")
+    } else {
+        String::new()
+    };
+    let out_arm = fresh_local(&mut taken, "out");
+    let err_arm = fresh_local(&mut taken, "e");
+    let ret_var = fresh_local(&mut taken, "ret");
+    let failure_var = fresh_local(&mut taken, "failure");
+    let after_var = fresh_local(&mut taken, "after");
+    let exception_var = fresh_local(&mut taken, "exception");
+    let items_var = fresh_local(&mut taken, "items");
+    let inner = local(
+        &view,
+        &format!("{}_inner", f.rust_name.trim_start_matches("r#")),
+    );
     let mut body = String::new();
     for (n, t, mutable) in &visible {
         body.push_str(&convert(n, t, *mutable));
     }
     if f.prints() {
-        body.push_str("    let mut stdout = String::new();\n");
+        let _ = writeln!(body, "    let mut {stdout_var} = String::new();");
     }
     let args: Vec<String> = f
         .params
         .iter()
         .map(|(n, t)| {
-            if t.trim_start().starts_with("&mut ") {
+            if PortFn::is_stdout_sink(n, t) {
+                format!("&mut {stdout_var}")
+            } else if t.trim_start().starts_with("&mut ") {
                 format!("&mut {n}")
             } else {
                 n.clone()
@@ -625,12 +649,12 @@ fn effects_binding(m: &Manifest, f: &PortFn) -> String {
     let ret = f.ret.trim();
     let _ = writeln!(
         body,
-        "    let (ret, failure): (Py<PyAny>, Option<String>) = match {call} {{\n        Ok({}) => ({}, None),\n        Err(e) => ({token}.None(), Some(e)),\n    }};",
-        if ret == "()" { "_" } else { "out" },
+        "    let ({ret_var}, {failure_var}): (Py<PyAny>, Option<String>) = match {call} {{\n        Ok({}) => ({}, None),\n        Err({err_arm}) => ({token}.None(), Some({err_arm})),\n    }};",
+        if ret == "()" { "_" } else { out_arm.as_str() },
         if ret == "()" {
             format!("{token}.None()")
         } else {
-            format!("{}?", to_py_expr(ret, "out", &token))
+            format!("{}?", to_py_expr(ret, &out_arm, &token))
         }
     );
     let after: Vec<String> = visible
@@ -640,15 +664,19 @@ fn effects_binding(m: &Manifest, f: &PortFn) -> String {
         .collect();
     let _ = writeln!(
         body,
-        "    let after: Vec<Py<PyAny>> = vec![{}];",
+        "    let {after_var}: Vec<Py<PyAny>> = vec![{}];",
         after.join(", ")
     );
-    let printed = if f.prints() { "&stdout" } else { "\"\"" };
+    let printed = if f.prints() {
+        format!("&{stdout_var}")
+    } else {
+        "\"\"".to_string()
+    };
     body.push_str(&format!(
-        "    let exception: Py<PyAny> = match failure {{\n        Some(e) => crate::error(e).into_value({token}).into_any(),\n        None => {token}.None(),\n    }};\n    \
-         let items = [\n        ret,\n        pyo3::types::PyList::new({token}, after).map_err(|e| e.to_string())?.into_any().unbind(),\n        \
-         pyo3::types::PyString::new({token}, {printed}).into_any().unbind(),\n        exception,\n    ];\n    \
-         pyo3::types::PyTuple::new({token}, items).map(|t| t.into_any().unbind()).map_err(|e| e.to_string())\n"
+        "    let {exception_var}: Py<PyAny> = match {failure_var} {{\n        Some({err_arm}) => crate::error({err_arm}).into_value({token}).into_any(),\n        None => {token}.None(),\n    }};\n    \
+         let {items_var} = [\n        {ret_var},\n        pyo3::types::PyList::new({token}, {after_var}).map_err(|e| e.to_string())?.into_any().unbind(),\n        \
+         pyo3::types::PyString::new({token}, {printed}).into_any().unbind(),\n        {exception_var},\n    ];\n    \
+         pyo3::types::PyTuple::new({token}, {items_var}).map(|t| t.into_any().unbind()).map_err(|e| e.to_string())\n"
     ));
     let names: Vec<&str> = view.params.iter().map(|(n, _)| n.as_str()).collect();
     format!(
@@ -768,7 +796,7 @@ pub fn lib_rs(m: &Manifest, api: &PortApi, modules: &Modules) -> Result<String, 
             .map(|(n, t)| format!("{n}: {}", binding_type(t)))
             .collect();
         let base_name = f.rust_name.trim_start_matches("r#");
-        let inner = format!("{}_inner", base_name);
+        let inner = local(f, &format!("{base_name}_inner"));
         let wrapper = format!("{}_py", base_name);
         let args: Vec<&str> = f.params.iter().map(|(n, _)| n.as_str()).collect();
         let _ = writeln!(
@@ -3074,5 +3102,110 @@ print('ok')
             "{}",
             String::from_utf8_lossy(&ran.stderr)
         );
+    }
+
+    #[test]
+    fn effects_and_wrapper_bindings_avoid_parameter_collisions() {
+        let port_src = "\
+/// Port of `mutate`.
+pub fn mutate(
+    ret: &mut i64,
+    failure: &mut Vec<i64>,
+    after: &mut i64,
+    exception: &mut i64,
+    items: &mut i64,
+    mutate_inner: i64,
+    stdout: &mut String,
+) -> Result<i64, String> {
+    *ret += mutate_inner;
+    failure.push(*after);
+    *after += 1;
+    *exception += 2;
+    *items += 3;
+    stdout.push_str(\"ok\");
+    Ok(99)
+}
+
+/// Port of `helperCollide`.
+pub fn helper_collide(helper_collide_inner: i64) -> i64 {
+    helper_collide_inner
+}
+
+/// Port of `normalEffect`.
+pub fn normal_effect(x: &mut i64, stdout: &mut String) -> i64 {
+    *x += 1;
+    stdout.push_str(\"hi\");
+    *x
+}
+";
+        let api = crate::codegen::parse_port(port_src);
+        let manifest = verdict_manifest();
+        let modules = Modules {
+            utf16: false,
+            js: false,
+        };
+        let lib = lib_rs(&manifest, &api, &modules).unwrap();
+
+        let mutate_block = lib
+            .split("fn mutate_inner_(")
+            .nth(1)
+            .and_then(|s| s.split("/// `helperCollide`.").next())
+            .expect("mutate block in lib");
+
+        // Locals in `effects_binding` must not shadow caller parameters (`ret`, `failure`, `after`, `exception`, `items`).
+        assert!(
+            !mutate_block.contains("let (ret, failure):"),
+            "{mutate_block}"
+        );
+        assert!(!mutate_block.contains("let after: Vec<"), "{mutate_block}");
+        assert!(
+            !mutate_block.contains("let exception: Py<PyAny>"),
+            "{mutate_block}"
+        );
+        assert!(!mutate_block.contains("let items = ["), "{mutate_block}");
+
+        // Parameter `ret` must still be serialized from `&ret`, not the shadowed return `Py<PyAny>`.
+        assert!(
+            mutate_block.contains("let (ret_, failure_): (Py<PyAny>, Option<String>)"),
+            "{mutate_block}"
+        );
+        assert!(
+            mutate_block.contains("crate::pyconv::ToPy::into_py(ret, py)"),
+            "{mutate_block}"
+        );
+        assert!(
+            mutate_block.contains("let after_: Vec<Py<PyAny>> = vec!["),
+            "{mutate_block}"
+        );
+        assert!(
+            mutate_block.contains("mutate_inner_(py, "),
+            "{mutate_block}"
+        );
+
+        // Plain wrapper avoids colliding `{base_name}_inner` with a parameter of that name.
+        assert!(
+            lib.contains("fn helper_collide_inner_(helper_collide_inner: i64)"),
+            "{lib}"
+        );
+        assert!(
+            lib.contains("helper_collide_inner_(helper_collide_inner)"),
+            "{lib}"
+        );
+
+        // Negative control: non-colliding effects function keeps ordinary local names.
+        let normal_block = lib
+            .split("fn normal_effect_inner(")
+            .nth(1)
+            .expect("normal_effect block in lib");
+        assert!(
+            normal_block.contains("let (ret, failure):"),
+            "{normal_block}"
+        );
+        assert!(normal_block.contains("let after: Vec<"), "{normal_block}");
+        assert!(
+            normal_block.contains("let exception: Py<PyAny>"),
+            "{normal_block}"
+        );
+        assert!(normal_block.contains("let items = ["), "{normal_block}");
     }
 }
