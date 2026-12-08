@@ -433,7 +433,12 @@ fn summary(uncovered: usize, total: usize, repo: Option<&Path>, lang: Option<Lan
 /// `--lang` spelled as the CLI accepts it when the caller chose `lang`.
 fn none_listed(repo: Option<&Path>, lang: Option<Lang>) -> String {
     let target = repo.map_or_else(String::new, |repo| {
-        format!(" {}", crate::app::cli_path(repo))
+        let rendered = if repo.to_string_lossy().starts_with('-') {
+            crate::app::cli_path(Path::new("./").join(repo))
+        } else {
+            crate::app::cli_path(repo)
+        };
+        format!(" {}", rendered)
     });
     let lang = lang
         .and_then(|lang| clap::ValueEnum::to_possible_value(&lang))

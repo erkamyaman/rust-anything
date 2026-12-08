@@ -2858,6 +2858,35 @@ fn obligations_evidence_with_a_language_points_to_the_ledger_of_that_language() 
     assert!(text.ends_with(&hint(" --lang python")), "{text}");
 }
 
+#[test]
+fn obligations_evidence_hint_accepts_a_dashed_relative_repo() {
+    let cwd = scratch("evidence-dashed-relative-repo");
+    let repo = cwd.join("-mixed dir");
+    put(&repo, "tool.py", "print(\"example\")\n");
+    put(&repo, "package.json", r#"{"bin":{"mixed":"cli.js"}}"#);
+    put(&repo, "cli.js", "console.log(\"example\");\n");
+    let run = |args: &[&str]| {
+        Command::new(CLI)
+            .current_dir(&cwd)
+            .arg("obligations")
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let evidence = run(&["--evidence", "--lang", "python", "--", "-mixed dir"]);
+    assert!(evidence.status.success(), "{evidence:?}");
+    let hint = format!(
+        "rust-anything obligations {} --lang python",
+        app::cli_path("./-mixed dir")
+    );
+    let printed = stdout(&evidence);
+    assert!(printed.contains(&hint), "{printed}");
+    let copied = run(&["./-mixed dir", "--lang", "python"]);
+    let explicit = run(&["--lang", "python", "--", "-mixed dir"]);
+    assert!(copied.status.success() && explicit.status.success());
+    assert_eq!(stdout(&copied), stdout(&explicit));
+}
+
 // The recorded exit code, the absent subcommands and the scope of same-named options.
 
 /// A CLI case written as is, for the headers that `cli_case` cannot write.
