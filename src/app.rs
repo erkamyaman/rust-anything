@@ -1032,7 +1032,11 @@ pub(crate) fn shell_quote(word: &str) -> String {
 /// Format a path for a suggested command. Keep a cmd-compatible spelling for simple Windows
 /// paths with backticks or typographic quotes when the hint previously printed them bare.
 pub fn cli_path(path: impl AsRef<Path>) -> String {
-    format_cli_word(&path.as_ref().to_string_lossy(), HintWord::BarePath)
+    let word = path.as_ref().to_string_lossy();
+    if word.starts_with('-') {
+        return format_cli_word(&format!("./{word}"), HintWord::BarePath);
+    }
+    format_cli_word(&word, HintWord::BarePath)
 }
 
 pub(crate) fn quoted_cli_path(path: &Path) -> String {
@@ -5389,6 +5393,10 @@ mod tests {
         let cli_word = |word, windows| super::cli_word(word, windows, HintWord::BarePath);
         // Linux and macOS: `shell_quote`.
         assert_eq!(cli_word("rust/slug-rs", false), "rust/slug-rs");
+        assert_eq!(super::cli_path("-my-api"), "./-my-api");
+        if !cfg!(windows) {
+            assert_eq!(super::cli_path("-my api"), "'./-my api'");
+        }
         assert_eq!(
             cli_word("/home/me/my project/rust/slug-rs", false),
             "'/home/me/my project/rust/slug-rs'"
