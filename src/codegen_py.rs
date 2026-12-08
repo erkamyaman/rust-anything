@@ -247,7 +247,7 @@ fn py_str_module(api: &PortApi) -> Option<String> {
 
 /// Whether `FromPy`/`ToPy` in `pyconv.rs` cover a type: then it converts directly, without
 /// building a `serde_json::Value` first.
-fn direct(ty: &str) -> bool {
+pub(crate) fn direct(ty: &str) -> bool {
     const KNOWN: &[&str] = &[
         "Vec",
         "Option",
@@ -294,7 +294,7 @@ fn body(f: &PortFn, target: &str, constructor: bool) -> String {
         body,
         "    {}",
         if !constructor && wire(&f.ret) == Wire::Json && !direct(&f.ret) {
-            "serde_json::to_value(&out).map(crate::pyconv::escaped).map_err(|e| e.to_string())"
+            "serde_json::to_value(&out).map_err(|e| e.to_string())"
         } else {
             "Ok(out)"
         }
@@ -572,7 +572,7 @@ fn to_py_expr(ty: &str, x: &str, token: &str) -> String {
         format!("crate::pyconv::ToPy::into_py({x}, {token}).map_err(|e| e.to_string())")
     } else {
         format!(
-            "serde_json::to_value(&{x}).map_err(|e| e.to_string()).and_then(|v| crate::pyconv::into_py({token}, crate::pyconv::escaped(v)).map_err(|e| e.to_string()))"
+            "serde_json::to_value(&{x}).map_err(|e| e.to_string()).and_then(|v| crate::pyconv::into_py({token}, v).map_err(|e| e.to_string()))"
         )
     }
 }
@@ -1363,22 +1363,9 @@ fn marker_shaped(o: &Map<String, Value>) -> bool {
     }
 }
 
-/// A typed result as `to_py` reads it: a map that reads like a marker goes under `$object`. A
-/// port type of its own reads and writes plain dicts, with no markers (see `unescaped`).
-pub fn escaped(v: Value) -> Value {
-    match v {
-        Value::Array(items) => Value::Array(items.into_iter().map(escaped).collect()),
-        Value::Object(o) => {
-            let shaped = marker_shaped(&o);
-            let o: Map<String, Value> = o.into_iter().map(|(k, x)| (k, escaped(x))).collect();
-            if shaped { marked("$object", Value::Object(o)) } else { Value::Object(o) }
-        }
-        other => other,
-    }
-}
-
-/// The value a typed parameter is read from: `$object` escapes unwrapped, as before `from_py`
-/// made them.
+/// The value a typed parameter is read from: `$object` escapes unwrapped, so a type of the port's
+/// own gets what it got before `from_py` made them. Typed results are not escaped either: such a
+/// type holds plain JSON, as it did.
 fn unescaped(v: Value) -> Value {
     match v {
         Value::Array(items) => Value::Array(items.into_iter().map(unescaped).collect()),

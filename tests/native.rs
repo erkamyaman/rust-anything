@@ -910,7 +910,7 @@ fn pyo3_marker_shaped_dicts_stay_dicts() {
                 "def set_name(name: str) -> dict:\n    return {\"$set\": {\"name\": name}}\n\n\n\
                  def pair(a: int, b: int) -> dict:\n    return {\"$tuple\": [a, b]}\n\n\n\
                  def kind(doc: dict) -> str:\n    return type(doc).__name__\n\n\n\
-                 def wrap(doc: dict) -> dict:\n    return {\"$set\": doc}\n",
+                 def wrap(doc: dict) -> dict:\n    return doc\n",
             ),
         ],
     );
@@ -936,8 +936,7 @@ fn pyo3_marker_shaped_dicts_stay_dicts() {
          {\"fn\": \"pair\", \"args\": [1, 2]}\n\
          {\"fn\": \"kind\", \"args\": [{\"$object\": {\"$set\": {\"a\": 1}}}]}\n\
          {\"fn\": \"kind\", \"args\": [{\"$set\": [1]}]}\n\
-         {\"fn\": \"wrap\", \"args\": [{\"a\": 1}]}\n\
-         {\"fn\": \"wrap\", \"args\": [{\"$object\": {\"$set\": 2}}]}\n",
+         {\"fn\": \"wrap\", \"args\": [{\"x\": {\"$tuple\": [1, 2]}}]}\n",
     )
     .unwrap();
     harness::record(&RecordOptions {
@@ -956,7 +955,7 @@ fn pyo3_marker_shaped_dicts_stay_dicts() {
         r#"{"fn": "pair", "args": [1, 2], "ok": {"$object": {"$tuple": [1, 2]}}"#,
         r#"{"fn": "kind", "args": [{"$object": {"$set": {"a": 1}}}], "ok": "dict""#,
         r#"{"fn": "kind", "args": [{"$set": [1]}], "ok": "set""#,
-        r#"{"fn": "wrap", "args": [{"a": 1}], "ok": {"$object": {"$set": {"a": 1}}}"#,
+        r#"{"fn": "wrap", "args": [{"x": {"$tuple": [1, 2]}}], "ok": {"x": {"$tuple": [1, 2]}}"#,
     ] {
         assert!(cases.contains(line), "{line}\n{cases}");
     }
@@ -971,7 +970,7 @@ fn pyo3_marker_shaped_dicts_stay_dicts() {
             let close = open + port[open..].find("\n}").unwrap();
             port = format!("{}{{\n    {body}{}", &port[..open], &port[close..]);
         }
-        // A type of the port's own holds plain dicts: `wrap` takes and returns them as written.
+        // A type of the port's own is read and written as before: a tuple inside it stays a tuple.
         assert!(
             port.contains(
                 "pub fn wrap(doc: serde_json::Value) -> Result<serde_json::Value, String>"
@@ -980,7 +979,7 @@ fn pyo3_marker_shaped_dicts_stay_dicts() {
         );
         let port = port.replacen(
             "pub fn wrap(doc: serde_json::Value) -> Result<serde_json::Value, String>",
-            "pub fn wrap(doc: std::collections::BTreeMap<String, i64>) -> Result<std::collections::BTreeMap<String, std::collections::BTreeMap<String, i64>>, String>",
+            "pub fn wrap(doc: std::collections::BTreeMap<String, serde_json::Value>) -> Result<std::collections::BTreeMap<String, serde_json::Value>, String>",
             1,
         );
         std::fs::write(&port_path, port).unwrap();
@@ -997,7 +996,7 @@ fn pyo3_marker_shaped_dicts_stay_dicts() {
     };
     let kind = "Ok(match &doc { serde_json::Value::Object(o) if o.contains_key(\"$set\") => \"set\", _ => \"dict\" }.to_string())";
     let set_name = "Ok(serde_json::json!({\"$object\": {\"$set\": {\"name\": name}}}))";
-    let wrap = "Ok(std::collections::BTreeMap::from([(\"$set\".to_string(), doc)]))";
+    let wrap = "Ok(doc)";
     let outcome = with(&[
         ("set_name", set_name),
         (
@@ -1022,8 +1021,7 @@ fn pyo3_marker_shaped_dicts_stay_dicts() {
              assert m.pair(1, 2) == {'$tuple': [1, 2]}, m.pair(1, 2)\n\
              assert m.kind({'$set': {'a': 1}}) == 'dict'\n\
              assert m.kind({1}) == 'set'\n\
-             assert m.wrap({'a': 1}) == {'$set': {'a': 1}}, m.wrap({'a': 1})\n\
-             assert m.wrap({'$set': 2}) == {'$set': {'$set': 2}}, m.wrap({'$set': 2})\n",
+             assert m.wrap({'x': (1, 2)}) == {'x': (1, 2)}, m.wrap({'x': (1, 2)})\n",
         ])
         .output()
         .unwrap();

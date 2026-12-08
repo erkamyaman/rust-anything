@@ -100,8 +100,9 @@ A `serde_json::Value` holds what JSON cannot as one-key markers, the ones record
 `{"$tuple": [1, 2]}` is the tuple `(1, 2)`, `{"$set": [...]}` a set, `{"$bytes": [...]}` bytes. A
 dict that reads like a marker, such as the MongoDB update `{"$set": {"name": "x"}}`, crosses under
 `$object` both ways: the port gets and returns `{"$object": {"$set": {"name": "x"}}}`, and Python
-sees the dict. A type of the port's own (a struct, a `BTreeMap`) holds plain dicts, with no markers:
-it reads and returns `{"$set": {...}}` as written.
+sees the dict. A type of the port's own (a struct, a `BTreeMap`) is read and written as before: a
+parameter gets the dict without the escape, and a map it returns with a marker key, such as
+`{"$set": ...}`, still reaches Python as that marker.
 
 ## Go
 

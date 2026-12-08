@@ -8,9 +8,9 @@
   caller passed the dict, the bridge gave the app `set()` for a correct port's `{"$set": {...}}`, and
   a port whose bridged function returned the tuple `(1, 2)` matched a recorded dict. Such a dict is
   now written under `{"$object": ...}` in the recording and on the bridge, both ways; a port that
-  takes or returns `serde_json::Value` sees it so, and a type of the port's own (a struct, a
-  `BTreeMap`) holds the plain dict. Re-record Python units whose values hold such dicts, and escape
-  such a dict in a hand-written `--inputs` file.
+  takes or returns `serde_json::Value` sees it so; a type of the port's own (a struct, a
+  `BTreeMap`) is read and written as before. Re-record Python units whose values hold such dicts,
+  and escape such a dict in a hand-written `--inputs` file.
 - `map` shows the last gate outcome for every port in its Markdown report and marks
   results from an earlier port version (#1893 by @jakezwang).
 - `spec check` and the MCP `spec_check` tool report the path when `spec/SPEC.md`
