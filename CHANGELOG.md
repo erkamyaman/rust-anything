@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `record` names a class scenario it left out for running past the per-case limit by its class,
+  constructor arguments and calls, as `diff` names a class case that differs:
+  `Spin([[],[{"method":"run","args":[123456789]}]])`. The MCP `record` tool's `timed_out` gives it
+  as `{"fn": "Spin", "args": [ctor, calls]}`. Before, it printed `?(null)` and gave `null` for both.
 - `map` shows the last gate outcome for every port in its Markdown report and marks
   results from an earlier port version (#1893 by @jakezwang).
 - `spec check` and the MCP `spec_check` tool report the path when `spec/SPEC.md`

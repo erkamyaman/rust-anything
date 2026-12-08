@@ -976,7 +976,13 @@ fn summarize(
         decoded: Vec::new(),
         timed_out: timed_out
             .iter()
-            .map(|c| serde_json::json!({ "fn": c["fn"].clone(), "args": c["args"].clone() }))
+            .map(|c| match c["class"].as_str() {
+                Some(class) => serde_json::json!({
+                    "fn": class,
+                    "args": [c["ctor"].clone(), c["calls"].clone()],
+                }),
+                None => serde_json::json!({ "fn": c["fn"].clone(), "args": c["args"].clone() }),
+            })
             .collect(),
         coverage,
         pinned: None,
