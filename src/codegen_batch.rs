@@ -449,12 +449,12 @@ pub fn js_rs(m: &Manifest, api: &PortApi) -> Result<String, String> {
                 )
             } else if decode.is_empty() {
                 format!(
-                    "let out = run(|| self.inner.run({}))?;\n        {body}",
+                    "let out = crate::run(|| self.inner.run({}))?;\n        {body}",
                     names.join(", ")
                 )
             } else {
                 format!(
-                    "let out = run(|| {{\n            {decode}self.inner.run({})\n        }})?;\n        {body}",
+                    "let out = crate::run(|| {{\n            {decode}self.inner.run({})\n        }})?;\n        {body}",
                     names.join(", ")
                 )
             }
@@ -526,7 +526,7 @@ pub fn js_rs(m: &Manifest, api: &PortApi) -> Result<String, String> {
                      #[napi(js_name = \"runJoined\")]\n    \
                      pub fn run_joined(&self, {}) -> napi::Result<JoinedStrings> {{\n        {}\n    }}\n",
                     params.join(", "),
-                    call("Ok(joined(out))")
+                    call("Ok(crate::joined(out))")
                 )
             } else if parallel && ret == UNITS {
                 format!(
@@ -534,7 +534,7 @@ pub fn js_rs(m: &Manifest, api: &PortApi) -> Result<String, String> {
                      #[napi(js_name = \"runJoined\")]\n    \
                      pub fn run_joined(&self, {}) -> napi::Result<JoinedUnits> {{\n        {}\n    }}\n",
                     params.join(", "),
-                    call("Ok(joined_units(out))")
+                    call("Ok(crate::joined_units(out))")
                 )
             } else {
                 String::new()
@@ -892,6 +892,7 @@ pub fn py_rs(m: &Manifest, api: &PortApi) -> Result<(String, Vec<String>), Strin
         let fixed = fixed(&s);
         let params: Vec<String> = fixed.iter().map(|(n, t)| format!("{n}: {t}")).collect();
         let names: Vec<&str> = fixed.iter().map(|(n, _)| n.as_str()).collect();
+        let py = local("py", &names);
         let sep = if params.is_empty() { "" } else { ", " };
         let _ = write!(
             out,
@@ -899,8 +900,8 @@ pub fn py_rs(m: &Manifest, api: &PortApi) -> Result<(String, Vec<String>), Strin
              /// cores, without the GIL; `rank` returns the indexes of results >= `min`, best first.\n\
              #[pyclass(name = \"{class}\")]\npub struct {class} {{\n    inner: {index},\n}}\n\n#[pymethods]\nimpl {class} {{\n    \
              #[new]\n    fn new(items: Vec<{item}>) -> Self {{\n        Self {{ inner: {index}::new(items) }}\n    }}\n\n    \
-             /// The result for every item, in order.\n    fn run(&self, py: Python<'_>{sep}{params}) -> PyResult<Vec<{ret}>> {{\n        \
-             py.detach(|| self.inner.run({names})).map_err(error)\n    }}\n",
+             /// The result for every item, in order.\n    fn run(&self, {py}: Python<'_>{sep}{params}) -> PyResult<Vec<{ret}>> {{\n        \
+             {py}.detach(|| self.inner.run({names})).map_err(crate::error)\n    }}\n",
             js = s.f.js_name,
             param = b.param,
             class = s.class,
@@ -915,8 +916,8 @@ pub fn py_rs(m: &Manifest, api: &PortApi) -> Result<(String, Vec<String>), Strin
             let _ = write!(
                 out,
                 "\n    /// Indexes of the items whose result is at least `min`, highest result first.\n    \
-                 fn rank(&self, py: Python<'_>{sep}{params}, {min}: f64) -> PyResult<Vec<u32>> {{\n        \
-                 let out = py.detach(|| self.inner.run({names})).map_err(error)?;\n        {rank}\n        Ok(order)\n    }}\n",
+                 fn rank(&self, {py}: Python<'_>{sep}{params}, {min}: f64) -> PyResult<Vec<u32>> {{\n        \
+                 let out = {py}.detach(|| self.inner.run({names})).map_err(crate::error)?;\n        {rank}\n        Ok(order)\n    }}\n",
                 params = params.join(", "),
                 names = names.join(", "),
             );
@@ -1174,5 +1175,63 @@ mod tests {
         let mut out = "x.run(min)".to_string();
         use_custom_rank(&mut out, 0, &s, &["min"]);
         assert_eq!(out, "x.rank(min, min_)");
+    }
+
+    #[test]
+    fn js_and_py_batch_wrappers_avoid_runtime_and_token_param_collisions() {
+        let api = crate::codegen::parse_port(
+            "pub fn fmt_item(text: String, run: String, joined: String, py: i64, error: f64) -> String {\n    format!(\"{text}:{run}:{joined}:{py}:{error}\")\n}\n\
+             pub fn score(text: String, run: f64, py: i64, error: f64) -> f64 {\n    run + py as f64 + error + text.len() as f64\n}\n\
+             pub fn plain(text: String, factor: f64) -> f64 {\n    factor + text.len() as f64\n}\n",
+        );
+        let m = manifest(vec![
+            Batch::parse("fmtItem:text").unwrap(),
+            Batch::parse("score:text").unwrap(),
+            Batch::parse("plain:text").unwrap(),
+        ]);
+
+        let js = js_rs(&m, &api).unwrap();
+        assert!(
+            js.contains("let out = crate::run(|| self.inner.run(run, joined, py, error))?;\n"),
+            "Napi batch wrapper must call crate::run when a parameter is named `run`:\n{js}"
+        );
+        assert!(
+            js.contains("let out = crate::run(|| self.inner.run(factor))?;\n"),
+            "{js}"
+        );
+        assert!(js.contains("Ok(crate::joined(out))"), "{js}");
+        assert!(!js.contains("let out = run(||"), "{js}");
+
+        let py = py_rs(&m, &api).unwrap().0;
+        assert!(
+            py.contains(
+                "fn run(&self, py_: Python<'_>, run: String, joined: String, py: i64, error: f64)"
+            ),
+            "{py}"
+        );
+        assert!(
+            py.contains(
+                "py_.detach(|| self.inner.run(run, joined, py, error)).map_err(crate::error)"
+            ),
+            "{py}"
+        );
+        assert!(
+            py.contains("fn rank(&self, py_: Python<'_>, run: f64, py: i64, error: f64, min: f64)"),
+            "{py}"
+        );
+        assert!(
+            py.contains("py_.detach(|| self.inner.run(run, py, error)).map_err(crate::error)?"),
+            "{py}"
+        );
+        // Non-colliding batch keeps ordinary `py`.
+        assert!(
+            py.contains("fn run(&self, py: Python<'_>, factor: f64)"),
+            "{py}"
+        );
+        assert!(
+            py.contains("fn rank(&self, py: Python<'_>, factor: f64, min: f64)"),
+            "{py}"
+        );
+        assert!(!py.contains(".map_err(error)"), "{py}");
     }
 }
