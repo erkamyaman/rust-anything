@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `app replay` and the MCP `app_replay` tool refuse `--port` and `--timeout` for a library, as they
+  already refused `--build`: its cases replay through each unit's bindings, so neither applies.
+  Before, both were accepted and ignored, and the outcome was the one without them.
 - `map` shows the last gate outcome for every port in its Markdown report and marks
   results from an earlier port version (#1893 by @jakezwang).
 - `spec check` and the MCP `spec_check` tool report the path when `spec/SPEC.md`
