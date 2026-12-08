@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Python `record` keeps stdout with a lone surrogate as U+FFFD, as the JS recorder does, so the
+  call is not dropped and a port's Rust `String` can match it; literal text such as `\udfff`
+  remains distinct (#1906).
 - `map` shows the last gate outcome for every port in its Markdown report and marks
   results from an earlier port version (#1893 by @jakezwang).
 - `spec check` and the MCP `spec_check` tool report the path when `spec/SPEC.md`

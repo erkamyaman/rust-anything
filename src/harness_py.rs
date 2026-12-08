@@ -360,6 +360,11 @@ def enc_str(v):
     return v
 
 
+def well_formed_text(v):
+    # As JS's `toWellFormed`: join surrogate pairs and replace each lone surrogate with U+FFFD.
+    return v.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
+
+
 def standard_value(v, stack):
     """Values of the standard library and NumPy that have no `__dict__`, recorded by value: two
     different `Decimal`s, dates or arrays must not record as the same thing."""
@@ -686,7 +691,7 @@ def post_state(args, kwargs, before, buffer):
     now = argument_state(args, kwargs)
     # The encoding distinguishes True from 1 and retains dictionary insertion order.
     fx = {key: value for key, value in now.items() if canon(value, False) != canon(before[key], False)}
-    printed = buffer.getvalue() if buffer is not None else ""
+    printed = well_formed_text(buffer.getvalue()) if buffer is not None else ""
     if printed:
         fx["stdout"] = printed
     return fx, now
@@ -1094,7 +1099,7 @@ mod tests {
         let driver = dir.join("driver.py");
         std::fs::write(&driver, DRIVER_PY).unwrap();
         let script = r#"
-import sys, importlib.util, json, decimal, datetime, fractions, uuid
+import sys, importlib.util, json, decimal, datetime, fractions, io, types, uuid
 spec = importlib.util.spec_from_file_location("driver", sys.argv[1])
 m = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(m)
@@ -1131,6 +1136,33 @@ out["surrogate_pair_of_code_points_marker"] = m.enc(pair) == {"$codepoints": [0x
 out["surrogate_pair_of_code_points_decodes"] = m.dec(m.enc(pair)) == pair and m.dec(m.enc(astral)) == astral
 out["surrogate_codepoints_out_of_range_stays_dict"] = m.dec({"$codepoints": [0x110000]}) == {"$codepoints": [0x110000]}
 out["surrogate_dict_key"] = surr_dict == {"$dict": [[encoded, encoded]]} and m.dec(surr_dict) == {surr: surr}
+stdout, _ = m.post_state([], {}, {"args_after": [], "kwargs_after": {}}, io.StringIO(chr(0xDFFF)))
+out["surrogate_stdout_well_formed"] = stdout["stdout"] == "\ufffd"
+literal_stdout, _ = m.post_state([], {}, {"args_after": [], "kwargs_after": {}}, io.StringIO(r"\udfff"))
+out["literal_stdout_unchanged"] = literal_stdout["stdout"] == r"\udfff"
+stdout_cases = {
+    "high": (chr(0xD800), "\ufffd"),
+    "low": (chr(0xDFFF), "\ufffd"),
+    "raw_and_literal": (chr(0xDFFF) + r"\udfff", "\ufffd" + r"\udfff"),
+    "astral": ("\U0001f600", "\U0001f600"),
+    "print_newline": ("hello\n", "hello\n"),
+    "long": ("x" * 100000, "x" * 100000),
+    "marker_text": (r'{"$utf16":[1]}', r'{"$utf16":[1]}'),
+}
+out["stdout_adversarial_encodings"] = all(
+    m.post_state([], {}, {"args_after": [], "kwargs_after": {}}, io.StringIO(text))[0]["stdout"] == expected
+    for text, expected in stdout_cases.values()
+)
+pair_stream = io.StringIO()
+pair_stream.write(chr(0xD83D))
+pair_stream.write(chr(0xDE00))
+pair_stdout, _ = m.post_state([], {}, {"args_after": [], "kwargs_after": {}}, pair_stream)
+out["surrogate_pair_written_separately"] = pair_stdout["stdout"] == "\U0001f600"
+empty_stdout, _ = m.post_state([], {}, {"args_after": [], "kwargs_after": {}}, io.StringIO())
+out["empty_stdout_omitted"] = "stdout" not in empty_stdout
+module = types.SimpleNamespace(both=lambda: (sys.stdout.write(chr(0xDFFF)), chr(0xD800))[1])
+both = m.run_case(module, {"fn": "both", "args": []})
+out["stdout_and_return_surrogates"] = both["ok"] == {"$utf16": [0xD800]} and both["fx"]["stdout"] == "\ufffd"
 print(json.dumps(out))
 "#;
         let output = Command::new(python())

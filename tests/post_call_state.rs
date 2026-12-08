@@ -405,6 +405,53 @@ fn python_a_port_that_mutates_and_prints_like_the_original_passes() {
 }
 
 #[test]
+fn python_stdout_keeps_a_lone_surrogate_as_replacement_text() {
+    if common::python().is_none() {
+        return;
+    }
+    let source = PY_SOURCE.replace(
+        "def shout(s: str) -> str:\n    print(s)\n    return s.upper()",
+        "def shout(kind: str) -> None:\n    import sys\n    text = {'raw': chr(0xdfff), 'literal': r'\\udfff', 'empty': ''}[kind]\n    sys.stdout.write(text)",
+    );
+    let p = project("py-surrogate-stdout", "m.py", &source, None, Lang::Python);
+    let inputs = concat!(
+        r#"{"fn":"shout","args":["raw"]}"#,
+        "\n",
+        r#"{"fn":"shout","args":["literal"]}"#,
+        "\n",
+        r#"{"fn":"shout","args":["empty"]}"#,
+        "\n",
+    );
+    let cases = record(&p, inputs);
+    assert_eq!(cases.lines().count(), 3, "{cases}");
+    assert_eq!(case_of(&cases, "shout", 0)["stdout"], "\u{fffd}", "{cases}");
+    assert_eq!(case_of(&cases, "shout", 1)["stdout"], r"\udfff");
+    assert!(case_of(&cases, "shout", 2).get("stdout").is_none());
+
+    py_stand_in(
+        &p,
+        "import sys\ndef shout(kind):\n    text = {'raw': r'\\udfff', 'literal': r'\\udfff', 'empty': ''}[kind]\n    sys.stdout.write(text)\n",
+    );
+    let literal_for_raw = diff(&p);
+    assert_eq!(
+        (literal_for_raw.passed, literal_for_raw.failed),
+        (2, 1),
+        "{literal_for_raw:?}"
+    );
+
+    py_stand_in(
+        &p,
+        "import sys\ndef shout(kind):\n    text = {'raw': chr(0xfffd), 'literal': r'\\udfff', 'empty': ''}[kind]\n    sys.stdout.write(text)\n",
+    );
+    let well_formed = diff(&p);
+    assert_eq!(
+        (well_formed.passed, well_formed.failed),
+        (3, 0),
+        "{well_formed:?}"
+    );
+}
+
+#[test]
 fn python_diff_distinguishes_bool_from_equal_int_in_a_mutated_argument() {
     if common::python().is_none() {
         return;
