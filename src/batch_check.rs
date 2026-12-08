@@ -278,6 +278,55 @@ enum Escapes {
     Ts,
     /// The Python codec's: every one-key `$object` around an object, as `pyconv::arg` reads it.
     Python,
+    /// The Python codec's, for a type `pyconv` converts directly: a `HashMap` reads the dict's
+    /// entries one by one, so only the escape around a map goes, and a `Value` keeps its own.
+    PythonDirect,
+}
+
+/// `T` of a `HashMap<String, T>`, the map `pyconv` converts directly.
+fn hashmap_value(ty: &str) -> Option<&str> {
+    let ty = ty.trim();
+    let ty = ty.strip_prefix("std::").unwrap_or(ty);
+    let ty = ty.strip_prefix("collections::").unwrap_or(ty);
+    let rest = ty.strip_prefix("HashMap")?.trim_start();
+    let args = rest.strip_prefix('<')?.strip_suffix('>')?.trim();
+    args.strip_prefix("String")?
+        .trim_start()
+        .strip_prefix(',')
+        .map(str::trim)
+}
+
+/// `value` as `FromPy` for `ty` reads it: each `HashMap` level drops the escape around its dict.
+fn unwrap_python_direct(value: Value, ty: &str) -> Value {
+    if let Some(inner) = option_inner(ty) {
+        return if value.is_null() {
+            value
+        } else {
+            unwrap_python_direct(value, inner)
+        };
+    }
+    match (vec_inner(ty), hashmap_value(ty), value) {
+        (Some(inner), _, Value::Array(items)) => Value::Array(
+            items
+                .into_iter()
+                .map(|x| unwrap_python_direct(x, inner))
+                .collect(),
+        ),
+        (_, Some(inner), Value::Object(mut o)) => {
+            if o.len() == 1
+                && matches!(o.get("$object"), Some(Value::Object(_)))
+                && let Some(Value::Object(escaped)) = o.remove("$object")
+            {
+                o = escaped;
+            }
+            Value::Object(
+                o.into_iter()
+                    .map(|(k, v)| (k, unwrap_python_direct(v, inner)))
+                    .collect(),
+            )
+        }
+        (_, _, value) => value,
+    }
 }
 
 /// `value` without the Python codec's `$object` escapes, one level each, as `pyconv` reads it.
@@ -319,6 +368,7 @@ fn rust_expr_for(
         }
         // What `pyconv::arg` reads: a type `pyconv` does not convert directly.
         Lang::Python if !crate::codegen_py::direct(ty) => Escapes::Python,
+        Lang::Python => Escapes::PythonDirect,
         _ => Escapes::Keep,
     };
     rust_expr_with(v, ty, escapes, uses_serde)
@@ -414,6 +464,10 @@ fn rust_expr_with(
                     }
                     Escapes::Python => {
                         plain = unwrap_python_escapes(v.clone());
+                        &plain
+                    }
+                    Escapes::PythonDirect => {
+                        plain = unwrap_python_direct(v.clone(), ty);
                         &plain
                     }
                 };
@@ -4064,5 +4118,45 @@ fn main() {{\n\
         )
         .unwrap();
         assert!(expr.contains("$object"), "{expr}");
+    }
+
+    /// A `HashMap` parameter is read entry by entry (`FromPy`), so the batch check drops the escape
+    /// around each map and keeps the one a `serde_json::Value` entry holds.
+    #[test]
+    fn unwraps_python_escapes_of_direct_maps_only_at_map_levels() {
+        let mut uses_serde = false;
+        let (expr, _) = rust_expr_with(
+            &json!({"$object": {"$repr": 2}}),
+            "std::collections::HashMap<String, i64>",
+            Escapes::PythonDirect,
+            &mut uses_serde,
+        )
+        .unwrap();
+        assert_eq!(expr, format!("from_json({:?})", r#"{"$repr":2}"#));
+        let (expr, _) = rust_expr_with(
+            &json!({"$object": {"$set": {"$object": {"$tuple": 1}}}}),
+            "Option<HashMap<String, HashMap<String, i64>>>",
+            Escapes::PythonDirect,
+            &mut uses_serde,
+        )
+        .unwrap();
+        assert_eq!(
+            expr,
+            format!("Some(from_json({:?}))", r#"{"$set":{"$tuple":1}}"#)
+        );
+        let (expr, _) = rust_expr_with(
+            &json!({"a": {"$object": {"$repr": 2}}, "b": {"$tuple": [1, 2]}}),
+            "HashMap<String, serde_json::Value>",
+            Escapes::PythonDirect,
+            &mut uses_serde,
+        )
+        .unwrap();
+        assert_eq!(
+            expr,
+            format!(
+                "from_json({:?})",
+                r#"{"a":{"$object":{"$repr":2}},"b":{"$tuple":[1,2]}}"#
+            )
+        );
     }
 }
