@@ -660,6 +660,20 @@ pub fn blank(lang: Lang, code: &str) -> String {
             let end = code[i + 2..].find("#>").map_or(b.len(), |p| i + 2 + p + 2);
             blank_range(&mut out, i, end);
             i = end;
+        } else if lang == Lang::Ruby
+            && (i == 0 || b[i - 1] == b'\n')
+            && super::syntax::ruby_block_marker(&code[i..], "=begin")
+        {
+            let mut end = i;
+            for line in code[i..].split_inclusive('\n') {
+                let past_open = end > i;
+                end += line.len();
+                if past_open && super::syntax::ruby_block_marker(line, "=end") {
+                    break;
+                }
+            }
+            blank_range(&mut out, i, end);
+            i = end;
         } else if hash && c == b'#' && !(lang == Lang::Php && rest.starts_with(b"#[")) {
             let end = rest
                 .iter()
@@ -4181,6 +4195,56 @@ function f(): string {
                 "def f(d):\n    dd = dict(d)\n    del dd['k']\n    return dd"
             ),
             None
+        );
+    }
+
+    #[test]
+    fn ruby_begin_end_block_comments_are_blanked_preserving_line_numbers() {
+        let src = "\
+def self.pure(x)
+=begin
+  puts x
+  ENV['HOME']
+  Time.now
+  @cached = x
+  =end does not end when indented
+=endless stays inside comment
+=end
+  x + 1
+end
+
+def self.after
+=begin example
+  ENV['HOME']
+=end
+  ENV['REAL']
+end
+";
+        assert_eq!(
+            reason(
+                Lang::Ruby,
+                &["x"],
+                "def self.pure(x)\n=begin\n  puts x\n  ENV['HOME']\n  Time.now\n  @cached = x\n=end\n  x + 1\nend"
+            ),
+            None
+        );
+        let mut facts = crate::ts::scan::FileFacts::default();
+        scan_risks(Lang::Ruby, src, &mut facts);
+        assert_eq!(
+            facts
+                .risks
+                .get(&crate::risks::Risk::SharedState)
+                .map(Vec::as_slice),
+            Some(&[17][..]),
+            "{:?}",
+            facts.risks
+        );
+        assert!(
+            !facts
+                .risks
+                .contains_key(&crate::risks::Risk::ClockAndRandom),
+            "{:?}",
+            facts.risks
         );
     }
 }
