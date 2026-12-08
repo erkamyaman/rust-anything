@@ -609,7 +609,15 @@ impl<'a> Visit<'a> for Collector {
                     // What `bridge` keeps for reading the environment (`lang::effects`), so
                     // `analyze` does not call the unit ready over the same calls.
                     (Some("process"), "cwd")
-                    | (Some("os"), "homedir" | "hostname" | "tmpdir" | "userInfo") => {
+                    | (
+                        Some("os"),
+                        "homedir"
+                        | "hostname"
+                        | "tmpdir"
+                        | "userInfo"
+                        | "cpus"
+                        | "availableParallelism",
+                    ) => {
                         self.add(Risk::SharedState, it.span);
                     }
                     (Some("Math"), "round")
@@ -709,7 +717,9 @@ impl<'a> Visit<'a> for Collector {
     }
 
     fn visit_static_member_expression(&mut self, it: &StaticMemberExpression<'a>) {
-        if it.property.name == "env" && identifier(&it.object) == Some("process") {
+        if matches!(it.property.name.as_str(), "env" | "pid" | "ppid")
+            && identifier(&it.object) == Some("process")
+        {
             self.add(Risk::SharedState, it.span);
         }
         if matches!(it.property.name.as_str(), "indices" | "lastIndex") {
@@ -1170,5 +1180,29 @@ mod tests {
         assert_eq!(platform_of("left-pad"), None);
         assert_eq!(platform_of("vscode"), Some(Platform::Editor));
         assert_eq!(platform_of("svelte/store"), None);
+    }
+
+    #[test]
+    fn flags_process_ids_and_os_cpu_reads_like_effects() {
+        for code in [
+            "export const f = () => process.pid",
+            "export const f = () => process.ppid",
+            "export const f = () => os.cpus().length",
+            "export const f = () => os.availableParallelism()",
+        ] {
+            let facts = scan("t.ts", code);
+            assert!(
+                facts.risks.contains_key(&Risk::SharedState),
+                "{code}: {:?}",
+                facts.risks
+            );
+        }
+        for code in [
+            "export const f = (w: { pid: number; ppid: number }) => w.pid + w.ppid",
+            "export function f(sys) { return sys.cpus().length + sys.availableParallelism() }",
+        ] {
+            let facts = scan("t.ts", code);
+            assert!(facts.risks.is_empty(), "{code}: {:?}", facts.risks);
+        }
     }
 }
