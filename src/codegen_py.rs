@@ -58,11 +58,17 @@ pub fn rust_literal(default: &str) -> Option<String> {
         "None" => return None,
         _ => {}
     }
-    let digits = d.replace('_', "");
+    // Rust rejects unary `+` on literals (`+2`, `+.5`).
+    let digits = d.strip_prefix('+').unwrap_or(d).replace('_', "");
+    if digits.starts_with('+') {
+        return None;
+    }
     if digits.parse::<i64>().is_ok() {
         return Some(digits);
     }
-    if (digits.contains('.') || digits.contains('e')) && digits.parse::<f64>().is_ok() {
+    if (digits.contains('.') || digits.contains('e'))
+        && digits.parse::<f64>().is_ok_and(f64::is_finite)
+    {
         return Some(if digits.starts_with('.') {
             format!("0{digits}")
         } else if let Some(fraction) = digits.strip_prefix("-.") {
@@ -2158,6 +2164,11 @@ mod tests {
         assert_eq!(rust_literal("0.5").as_deref(), Some("0.5"));
         assert_eq!(rust_literal(".5").as_deref(), Some("0.5"));
         assert_eq!(rust_literal("-.5").as_deref(), Some("-0.5"));
+        assert_eq!(rust_literal("+2").as_deref(), Some("2"));
+        assert_eq!(rust_literal("+.25").as_deref(), Some("0.25"));
+        assert_eq!(rust_literal("++2"), None);
+        assert_eq!(rust_literal("++.25"), None);
+        assert_eq!(rust_literal("1e400"), None);
         assert_eq!(rust_literal("True").as_deref(), Some("true"));
         assert_eq!(rust_literal("None"), None);
         assert_eq!(rust_literal("[]"), None);
