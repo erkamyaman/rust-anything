@@ -311,8 +311,9 @@ fn tool_result(name: &str, mut value: Value) -> Value {
 }
 
 /// Whether a tool that gives a verdict said no: `Some(true)` for a failed gate, a diff with
-/// failing cases or an untrustworthy recording, a replay with failures, a refused lift, drift, a
-/// `go` that stopped short of switching on; `None` for a tool with no verdict.
+/// failing cases or an untrustworthy recording, failing fuzz, selftest, or spec_check results, a
+/// replay (or front-door/wire check) with failures, a refused lift, drift, or a `go` that stopped
+/// short of switching on; `None` for a tool with no verdict.
 fn verdict_failed(name: &str, value: &Value) -> Option<bool> {
     Some(match name {
         "gate" => value["passed"] == false,
@@ -329,6 +330,12 @@ fn verdict_failed(name: &str, value: &Value) -> Option<bool> {
                     .as_array()
                     .is_some_and(|p| !p.is_empty())
         }
+        "fuzz" => value["failed"].as_u64().is_some_and(|n| n > 0),
+        "selftest" => value["passed"] == false,
+        "spec_check" => value["done"] == false,
+        "app_front_door" | "app_wire" => value["replay"]["failures"]
+            .as_array()
+            .is_some_and(|f| !f.is_empty()),
         "app_replay" => value["failures"].as_array().is_some_and(|f| !f.is_empty()),
         "app_lift" => value["lifted"] == false,
         "app_drift" => value["drifted"] == true,
@@ -2417,18 +2424,41 @@ mod tests {
         );
         assert_eq!(batch_clean["isError"], false);
         for (tool, value) in [
+            ("fuzz", json!({ "failed": 1 })),
+            ("selftest", json!({ "passed": false })),
+            ("spec_check", json!({ "done": false })),
+            (
+                "app_front_door",
+                json!({ "replay": { "failures": [{ "case": "a" }] } }),
+            ),
+            (
+                "app_wire",
+                json!({ "replay": { "failures": [{ "case": "a" }] } }),
+            ),
             ("app_replay", json!({ "failures": [{ "case": "a" }] })),
             ("app_lift", json!({ "lifted": false })),
             ("app_drift", json!({ "drifted": true })),
             ("go", json!({ "stage": "gate_failed" })),
             ("go", json!({ "stage": "thin" })),
         ] {
-            assert_eq!(tool_result(tool, value)["isError"], true, "{tool}");
+            let res = tool_result(tool, value);
+            assert_eq!(res["isError"], true, "{tool}: {res}");
+            assert_eq!(res["structuredContent"]["verdict"], "fail", "{tool}: {res}");
+            assert_eq!(res["structuredContent"]["ok"], false, "{tool}: {res}");
         }
-        assert_eq!(
-            tool_result("go", json!({ "stage": "on" }))["isError"],
-            false
-        );
+        for (tool, value) in [
+            ("fuzz", json!({ "failed": 0 })),
+            ("selftest", json!({ "passed": true })),
+            ("spec_check", json!({ "done": true })),
+            ("app_front_door", json!({ "replay": null })),
+            ("app_wire", json!({ "replay": { "failures": [] } })),
+            ("go", json!({ "stage": "on" })),
+        ] {
+            let res = tool_result(tool, value);
+            assert_eq!(res["isError"], false, "{tool}: {res}");
+            assert_eq!(res["structuredContent"]["verdict"], "pass", "{tool}: {res}");
+            assert_eq!(res["structuredContent"]["ok"], true, "{tool}: {res}");
+        }
         // Nothing was checked while the port is still to be written: not a pass.
         let waiting = tool_result("go", json!({ "stage": "waiting_for_port" }));
         assert_eq!(waiting["isError"], false);
