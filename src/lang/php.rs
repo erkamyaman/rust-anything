@@ -203,6 +203,36 @@ fn pcre_body(literal: &str) -> Option<&str> {
     (end > 0).then(|| &s[open.len_utf8()..end])
 }
 
+fn argument_name_and_value<'t>(
+    arg: Node<'t>,
+    source: &'t str,
+) -> (Option<&'t str>, Option<Node<'t>>) {
+    let mut children = named_children(arg);
+    if let Some(name) = arg.child_by_field_name("name") {
+        let val = children.into_iter().find(|c| c.id() != name.id());
+        return (Some(text(name, source)), val);
+    }
+    if children.len() == 2 && children[0].kind() == "name" {
+        let val = children.pop();
+        return (Some(text(children[0], source)), val);
+    }
+    (None, children.into_iter().last())
+}
+
+fn preg_pattern<'t>(node: Node<'t>, source: &'t str) -> Option<Node<'t>> {
+    let args = named_children(node.child_by_field_name("arguments")?);
+    let parsed: Vec<(Option<&str>, Option<Node>)> = args
+        .into_iter()
+        .map(|arg| argument_name_and_value(arg, source))
+        .collect();
+    if let Some((_, val)) = parsed.iter().find(|(name, _)| *name == Some("pattern")) {
+        return *val;
+    }
+    parsed
+        .first()
+        .and_then(|(name, val)| name.is_none().then_some(*val).flatten())
+}
+
 /// The path a `require`/`include` names: `'x.php'` or `__DIR__ . '/x.php'`.
 fn include_target(arg: Node, source: &str) -> Option<String> {
     let literal = |n: Node| -> Option<String> {
@@ -322,13 +352,14 @@ pub fn scan(source: &str) -> FileFacts {
             match callee {
                 "eval" | "create_function" | "assert" => add(&mut facts, Risk::DynamicCode, node),
                 c if REFLECTION.contains(&c) => add(&mut facts, Risk::Reflection, node),
-                c if c.starts_with("preg_") => {
-                    let pattern = node
-                        .child_by_field_name("arguments")
-                        .and_then(|a| named_children(a).into_iter().next())
-                        .and_then(|a| a.named_child(0));
+                c if c.starts_with("preg_")
+                    && !matches!(c, "preg_last_error" | "preg_last_error_msg" | "preg_quote") =>
+                {
+                    let pattern = preg_pattern(node, source);
                     match pattern.filter(|p| matches!(p.kind(), "string" | "encapsed_string")) {
-                        Some(p) if text(p, source).contains('$') => {
+                        Some(p)
+                            if p.kind() == "encapsed_string" && text(p, source).contains('$') =>
+                        {
                             add(&mut facts, Risk::DynamicRegex, node)
                         }
                         Some(p) => {
@@ -2195,6 +2226,47 @@ use Other\Three;
         assert_eq!(
             mixed.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(),
             ["normalize", "Text::normalize"]
+        );
+    }
+
+    #[test]
+    fn preg_calls_with_named_pattern_or_no_pattern_classify_regex_risks() {
+        let plain = scan(
+            r#"<?php
+$ok1 = preg_match(pattern: '/^[a-z]+$/', subject: $s);
+$ok2 = preg_match(subject: $s, pattern: '/[a-z]+/');
+$err = preg_last_error();
+$msg = preg_last_error_msg();
+$esc = preg_quote($s, '/');
+"#,
+        );
+        assert!(
+            !plain.risks.contains_key(&Risk::DynamicRegex)
+                && !plain.risks.contains_key(&Risk::RegexSyntax),
+            "{:?}",
+            plain.risks
+        );
+
+        let named_risks = scan(
+            r#"<?php
+$fancy = preg_match(subject: $s, pattern: '/(?<=a)b/');
+$dyn = preg_match(pattern: "/$re/", subject: $s);
+"#,
+        );
+        assert_eq!(
+            named_risks.risks.get(&Risk::RegexSyntax).map(Vec::as_slice),
+            Some(&[2][..]),
+            "{:?}",
+            named_risks.risks
+        );
+        assert_eq!(
+            named_risks
+                .risks
+                .get(&Risk::DynamicRegex)
+                .map(Vec::as_slice),
+            Some(&[3][..]),
+            "{:?}",
+            named_risks.risks
         );
     }
 }
