@@ -1136,13 +1136,18 @@ fn namespace(
                 private = false;
                 module_function = false;
             }
-            "call" if text(item, source).starts_with("private_class_method") => {
-                hidden.push(text(item, source).to_string());
+            "call"
+                if text(item, source)
+                    .split(|c: char| c.is_whitespace() || matches!(c, '(' | '\\'))
+                    .next()
+                    == Some("private_class_method") =>
+            {
+                hidden.extend(symbols(text(item, source)));
             }
             "call"
                 if matches!(
                     text(item, source)
-                        .split(|c: char| c.is_whitespace() || c == '(')
+                        .split(|c: char| c.is_whitespace() || matches!(c, '(' | '\\'))
                         .next(),
                     Some("private" | "protected")
                 ) =>
@@ -1151,7 +1156,7 @@ fn namespace(
             }
             "call"
                 if text(item, source)
-                    .split(|c: char| c.is_whitespace() || c == '(')
+                    .split(|c: char| c.is_whitespace() || matches!(c, '(' | '\\'))
                     .next()
                     == Some("public") =>
             {
@@ -1204,7 +1209,7 @@ fn namespace(
             _ => {}
         }
     }
-    found.retain(|f| !hidden.iter().any(|h| h.contains(&format!(":{}", f.name))));
+    found.retain(|f| !hidden.contains(&f.name));
     found.retain(|f| !(extended.contains(&f.name) && private_names.contains(&f.name)));
     found.sort_by_key(|f| f.line);
     out.extend(found);
@@ -1221,7 +1226,7 @@ const OPERATORS: [&str; 28] = [
 /// suffix kept (`:save!` is `save!`) and operator names whole (`:+`, `:[]=`). Skips `Foo::Bar`
 /// and `key:`, and a hash rocket (`:a=>1`) ends at `a`.
 fn symbols(call: &str) -> Vec<String> {
-    let word = |c: char| c.is_alphanumeric() || c == '_';
+    let word = |c: char| c.is_alphanumeric() || c == '_' || !c.is_ascii();
     let chars: Vec<char> = call.chars().collect();
     let mut out = Vec::new();
     let mut i = 0;
@@ -1233,7 +1238,7 @@ fn symbols(call: &str) -> Vec<String> {
         }
         if !chars
             .get(i + 1)
-            .is_some_and(|&c| c.is_alphabetic() || c == '_')
+            .is_some_and(|&c| c.is_alphabetic() || c == '_' || !c.is_ascii())
         {
             let rest: String = chars[i + 1..].iter().take(3).collect();
             match OPERATORS.iter().find(|op| rest.starts_with(**op)) {
@@ -1512,6 +1517,20 @@ group :test {
         );
         assert_eq!(fns[1].params[0].ts_type, "string");
         assert_eq!(fns[1].returns, "string");
+    }
+
+    #[test]
+    fn private_class_method_symbol_that_extends_another_name_does_not_hide_it() {
+        let src = "module Clamp\n  def self.clamp(v) = v\n  def self.clamp_all(v) = v\n  \
+                   def self.continued(v) = v\n  def self.a\u{0301}(v) = v\n  \
+                   private_class_method :clamp_all\n  \
+                   private_class_method\\\n    :continued\n  \
+                   private_class_method :a\u{0301}\nend\n";
+        let names: Vec<String> = exports("lib/clamp.rb", src)
+            .into_iter()
+            .map(|f| f.name)
+            .collect();
+        assert_eq!(names, ["clamp"]);
     }
 
     #[test]
