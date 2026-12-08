@@ -729,8 +729,9 @@ pub fn resolve(
             format!("{p}.rb")
         }
     };
-    if let Some(rel) = spec.strip_prefix("./") {
+    if spec.starts_with("./") || spec.starts_with("../") {
         let dir = from.rsplit_once('/').map_or("", |(d, _)| d);
+        let rel = spec.trim_start_matches("./");
         if let Some(path) = normalize(&join(dir, &with_ext(rel)))
             && let Some(i) = index.get(path.as_str())
         {
@@ -1625,5 +1626,33 @@ group :test {
             facts.risks.get(&Risk::IntegerSemantics).map(Vec::as_slice),
             Some(&[4, 5, 6][..])
         );
+    }
+
+    #[test]
+    fn resolves_parent_relative_requires_without_treating_dots_as_gem() {
+        let ws = Workspace {
+            packages: vec![Package {
+                name: "app".into(),
+                dir: String::new(),
+                src_root: "lib".into(),
+                deps: Vec::new(),
+                dev_deps: Vec::new(),
+                namespaces: Vec::new(),
+            }],
+            files: Vec::new(),
+        };
+        let index = HashMap::from([("lib/helper.rb", 0usize), ("lib/sub/local.rb", 1usize)]);
+        assert!(matches!(
+            resolve("lib/sub/app.rb", "../helper", &index, &ws),
+            crate::lang::Resolution::File(0)
+        ));
+        assert!(matches!(
+            resolve("lib/sub/app.rb", "../../outside", &index, &ws),
+            crate::lang::Resolution::Unresolved
+        ));
+        assert!(matches!(
+            resolve("lib/sub/app.rb", "./local", &index, &ws),
+            crate::lang::Resolution::File(1)
+        ));
     }
 }
