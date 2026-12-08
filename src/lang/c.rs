@@ -1118,6 +1118,44 @@ fn printing_helpers<'s>(definitions: &[Node<'_>], source: &'s str) -> HashMap<&'
         .collect()
 }
 
+fn collect_function_definitions<'t>(node: Node<'t>, source: &str, out: &mut Vec<Node<'t>>) {
+    let alternative = node.child_by_field_name("alternative");
+    let skip_body = match node.kind() {
+        "preproc_if" | "preproc_elif" => node
+            .child_by_field_name("condition")
+            .is_some_and(|c| text(c, source).trim() == "0"),
+        _ => false,
+    };
+    let skip_alternative = match node.kind() {
+        "preproc_if" | "preproc_elif" => node
+            .child_by_field_name("condition")
+            .is_some_and(|c| text(c, source).trim() == "1"),
+        _ => false,
+    };
+    for child in named_children(node) {
+        if alternative.is_some_and(|alt| alt.id() == child.id()) {
+            if !skip_alternative {
+                collect_function_definitions(child, source, out);
+            }
+            continue;
+        }
+        if skip_body {
+            continue;
+        }
+        match child.kind() {
+            "function_definition" => out.push(child),
+            "preproc_if"
+            | "preproc_ifdef"
+            | "preproc_else"
+            | "preproc_elif"
+            | "preproc_elifdef"
+            | "linkage_specification"
+            | "declaration_list" => collect_function_definitions(child, source, out),
+            _ => {}
+        }
+    }
+}
+
 /// Non-`static` function definitions in `.c` files.
 pub fn exports(path: &str, source: &str) -> Vec<ExportedFn> {
     if !path.ends_with(".c") {
@@ -1126,10 +1164,8 @@ pub fn exports(path: &str, source: &str) -> Vec<ExportedFn> {
     let Some(tree) = syntax::parse(&language(), source) else {
         return Vec::new();
     };
-    let definitions: Vec<_> = named_children(tree.root_node())
-        .into_iter()
-        .filter(|node| node.kind() == "function_definition")
-        .collect();
+    let mut definitions = Vec::new();
+    collect_function_definitions(tree.root_node(), source, &mut definitions);
     let printing = printing_helpers(&definitions, source);
     let mut out = Vec::new();
     for node in definitions {
@@ -1275,6 +1311,20 @@ pub fn exports(path: &str, source: &str) -> Vec<ExportedFn> {
             ..Default::default()
         });
     }
+    let mut counts: HashMap<String, usize> = HashMap::new();
+    for f in &out {
+        *counts.entry(f.name.clone()).or_default() += 1;
+    }
+    let mut seen_conditional = HashSet::new();
+    out.retain_mut(|f| {
+        if counts.get(&f.name).copied().unwrap_or(0) > 1 {
+            f.blocker
+                .get_or_insert_with(|| "defined more than once across conditional branches".into());
+            seen_conditional.insert(f.name.clone())
+        } else {
+            true
+        }
+    });
     out
 }
 
@@ -1290,7 +1340,9 @@ pub fn called_implementations(root: &Path, unit: &str, ported: &[&str]) -> Vec<s
     };
     let mut callees = std::collections::HashSet::new();
     let mut headers = Vec::new();
-    for function in named_children(tree.root_node()) {
+    let mut definitions = Vec::new();
+    collect_function_definitions(tree.root_node(), &source, &mut definitions);
+    for function in definitions {
         let name = function
             .child_by_field_name("declarator")
             .map(|mut d| {
@@ -1304,7 +1356,7 @@ pub fn called_implementations(root: &Path, unit: &str, ported: &[&str]) -> Vec<s
                     .map_or("", |n| text(n, &source))
             })
             .unwrap_or("");
-        if function.kind() != "function_definition" || !ported.contains(&name) {
+        if !ported.contains(&name) {
             continue;
         }
         syntax::walk(function, |node| {
@@ -1373,11 +1425,12 @@ pub fn defines_main(source: &str) -> bool {
     let Some(tree) = syntax::parse(&language(), source) else {
         return false;
     };
-    named_children(tree.root_node()).into_iter().any(|n| {
-        n.kind() == "function_definition"
-            && n.child_by_field_name("declarator")
-                .and_then(|d| d.child_by_field_name("declarator"))
-                .is_some_and(|i| text(i, source) == "main")
+    let mut definitions = Vec::new();
+    collect_function_definitions(tree.root_node(), source, &mut definitions);
+    definitions.into_iter().any(|n| {
+        n.child_by_field_name("declarator")
+            .and_then(|d| d.child_by_field_name("declarator"))
+            .is_some_and(|i| text(i, source) == "main")
     })
 }
 
@@ -1825,5 +1878,70 @@ mod tests {
         );
         let specs: Vec<&str> = facts.imports.iter().map(|i| i.specifier.as_str()).collect();
         assert_eq!(specs, ["a.h", "<stdlib.h>"]);
+    }
+
+    #[test]
+    fn finds_exports_and_main_inside_preprocessor_and_extern_c_blocks() {
+        let src = "#ifndef GUARD_C\n\
+                   #define GUARD_C\n\
+                   #ifdef FEATURE\n\
+                   static void log_msg(void) { puts(\"hi\"); }\n\
+                   int feat(int x) { return x + 1; }\n\
+                   int notify(int x) { log_msg(); return x; }\n\
+                   #endif\n\
+                   extern \"C\" {\n\
+                   int in_extern_c(int x) { return x * 2; }\n\
+                   }\n\
+                   #if 0\n\
+                   int absent(int x) { return x + 1; }\n\
+                   int main(void) { return 0; }\n\
+                   #endif\n\
+                   #if 1\n\
+                   int picked(int x) { return x + 1; }\n\
+                   #else\n\
+                   int picked(int x) { return x + 2; }\n\
+                   #endif\n\
+                   #ifdef ALT\n\
+                   int branch_fn(int x) { return x + 1; }\n\
+                   #else\n\
+                   int branch_fn(int x) { return x + 2; }\n\
+                   #endif\n\
+                   #endif\n";
+        let fns = exports("guarded.c", src);
+        let summary: Vec<(&str, bool)> = fns
+            .iter()
+            .map(|f| (f.name.as_str(), f.blocker.is_none()))
+            .collect();
+        assert_eq!(
+            summary,
+            [
+                ("feat", true),
+                ("notify", false),
+                ("in_extern_c", true),
+                ("picked", true),
+                ("branch_fn", false),
+            ]
+        );
+        assert!(
+            fns[1]
+                .blocker
+                .as_deref()
+                .is_some_and(|b| b.contains("prints")),
+            "{:?}",
+            fns[1].blocker
+        );
+        assert!(
+            fns[4]
+                .blocker
+                .as_deref()
+                .is_some_and(|b| b.contains("conditional branches")),
+            "{:?}",
+            fns[4].blocker
+        );
+        assert!(!defines_main(src));
+        assert!(defines_main(
+            "#ifdef STANDALONE\nint main(void) { return 0; }\n#endif\n"
+        ));
+        assert!(defines_main("extern \"C\" int main(void) { return 0; }\n"));
     }
 }
