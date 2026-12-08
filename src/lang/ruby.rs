@@ -306,6 +306,7 @@ fn any_group(do_frames: &[bool], brace_frames: &[bool]) -> bool {
 /// `end`, not at the first one: otherwise every gem after a nested block is read as a runtime
 /// dependency. A group written with braces ends at its matching `}` instead.
 fn gem_names(text: &str) -> (Vec<String>, Vec<String>) {
+    let text = super::without_bom(text);
     static SPEC: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     let spec = SPEC.get_or_init(|| {
         regex::Regex::new(r#"\badd_(runtime_|development_)?dependency\s*\(?\s*['"]([^'"]+)['"]"#)
@@ -1625,5 +1626,12 @@ group :test {
             facts.risks.get(&Risk::IntegerSemantics).map(Vec::as_slice),
             Some(&[4, 5, 6][..])
         );
+    }
+
+    #[test]
+    fn gemfile_with_utf8_bom_keeps_first_group_as_dev_deps() {
+        let (deps, dev) = gem_names("\u{feff}group :test do\n  gem \"rspec\"\nend\ngem \"rack\"\n");
+        assert_eq!(deps, ["rack"]);
+        assert_eq!(dev, ["rspec"]);
     }
 }

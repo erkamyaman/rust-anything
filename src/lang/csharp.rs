@@ -178,9 +178,10 @@ pub fn discover(root: &Path) -> Result<Workspace> {
             .rsplit_once('/')
             .map_or(String::new(), |(d, _)| d.to_string());
         if let Some(stem) = name.strip_suffix(".csproj") {
-            let text = std::fs::read_to_string(entry.path()).unwrap_or_default();
-            let deps = package_references(&text);
-            let is_test = is_test_project(&text);
+            let raw = std::fs::read_to_string(entry.path()).unwrap_or_default();
+            let text = super::without_bom(&raw);
+            let deps = package_references(text);
+            let is_test = is_test_project(text);
             if is_test {
                 tests.push(dir.clone());
             }
@@ -190,7 +191,7 @@ pub fn discover(root: &Path) -> Result<Workspace> {
                 (deps, Vec::new())
             };
             packages.push(Package {
-                name: element(&text, "AssemblyName").unwrap_or_else(|| stem.to_string()),
+                name: element(text, "AssemblyName").unwrap_or_else(|| stem.to_string()),
                 src_root: dir.clone(),
                 dir,
                 deps,

@@ -35,6 +35,7 @@ pub(crate) const SKIP_DIRS: &[&str] = &[
 /// Comments do not count: a commented-out `<dependency>` or `implementation("a:b:1")` is not one
 /// the project declares.
 pub(crate) fn dependencies(text: &str) -> (Vec<String>, Vec<String>) {
+    let text = super::without_bom(text);
     let (mut deps, mut dev) = (Vec::new(), Vec::new());
     let pom = syntax::without_xml_comments(text);
     for block in pom.split("<dependency>").skip(1) {

@@ -71,8 +71,8 @@ pub fn discover(root: &Path) -> Result<Workspace> {
             .rsplit_once('/')
             .map_or(String::new(), |(d, _)| d.to_string());
         if matches!(name, "pom.xml" | "build.gradle" | "build.gradle.kts") {
-            let text = std::fs::read_to_string(entry.path()).unwrap_or_default();
-            let (deps, dev) = super::java::dependencies(&text);
+            let raw = std::fs::read_to_string(entry.path()).unwrap_or_default();
+            let (deps, dev) = super::java::dependencies(super::without_bom(&raw));
             packages.push(Package {
                 name: if dir.is_empty() {
                     root.file_name()

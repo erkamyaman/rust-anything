@@ -69,6 +69,7 @@ const UI_MODULES: &[&str] = &["SwiftUI", "UIKit", "AppKit", "WatchKit"];
 
 /// Package names from `.package(url: ...)` and `.package(name: ...)` in a `Package.swift`.
 pub fn package_dependencies(manifest: &str) -> Vec<String> {
+    let manifest = super::without_bom(manifest);
     let mut out = Vec::new();
     for (i, _) in manifest.match_indices(".package(") {
         let rest = &manifest[i + ".package(".len()..];
@@ -101,8 +102,8 @@ fn is_test(rel: &str, name: &str) -> bool {
 }
 
 fn imports_ui(path: &Path) -> bool {
-    std::fs::read_to_string(path).is_ok_and(|text| {
-        text.lines().any(|l| {
+    std::fs::read_to_string(path).is_ok_and(|raw| {
+        super::without_bom(&raw).lines().any(|l| {
             let l = l.trim();
             l.strip_prefix("import ")
                 .or_else(|| l.strip_prefix("@testable import "))
@@ -1209,5 +1210,29 @@ func greet(_ name: String, note: String = "hi \(defaultWidth)") -> String { note
             package_dependencies(manifest),
             ["swift-argument-parser", "swift-collections", "Local"]
         );
+    }
+
+    #[test]
+    fn discovers_ui_file_and_package_manifest_with_utf8_bom() {
+        let dir =
+            std::env::temp_dir().join(format!("rust-anything-swift-bom-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("Sources")).unwrap();
+        std::fs::write(
+            dir.join("Package.swift"),
+            "\u{feff}let package = Package(name: \"Demo\", dependencies: [.package(name: \"Local\", path: \"../Local\")])",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("Sources/Screen.swift"),
+            "\u{feff}import SwiftUI\nstruct Screen {}\n",
+        )
+        .unwrap();
+
+        let ws = discover(&dir).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert_eq!(ws.packages[0].deps, ["Local"]);
+        assert_eq!(ws.files[0].kind, FileKind::Ui);
     }
 }
