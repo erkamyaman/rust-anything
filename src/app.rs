@@ -1768,9 +1768,13 @@ fn find_examples(repo: &Path, names: &[String], run: &[String]) -> Vec<Case> {
 }
 
 /// The documented examples no recorded case runs, as the command line the docs show.
-pub(crate) fn unrecorded_examples(repo: &Path, config: &Config) -> Result<Vec<String>> {
+pub(crate) fn unrecorded_examples(
+    repo: &Path,
+    repo_arg: &Path,
+    config: &Config,
+) -> Result<Vec<String>> {
     if config.http.is_some() {
-        return crate::http::unrecorded_examples(repo);
+        return crate::http::unrecorded_examples(repo, repo_arg);
     }
     let recorded: BTreeSet<String> = load_specs(&cases_dir(repo))?
         .iter()

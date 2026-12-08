@@ -109,7 +109,7 @@ pub fn drift(opts: &DriftOptions) -> Result<DriftOutcome> {
         })?),
         None => None,
     };
-    let new = app::unrecorded_examples(&repo, &config)?;
+    let new = app::unrecorded_examples(&repo, opts.repo, &config)?;
 
     let original_failed = failed(&original);
     let port_failed = port.as_ref().map(failed).unwrap_or_default();
