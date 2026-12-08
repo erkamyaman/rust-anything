@@ -1343,8 +1343,9 @@ pub fn summary_line(s: &Summary, flags: Flags) -> String {
                     flags.for_bound(*bound)
                 ),
                 Bound::Depth => format!(
-                    "stopped at {} calls (`{}`): deeper states were not looked for",
+                    "stopped at {} call{} (`{}`): deeper states were not looked for",
                     s.bounds.depth,
+                    plural(s.bounds.depth),
                     flags.for_bound(*bound)
                 ),
                 Bound::Runs => format!("stopped after {MAX_RUNS} runs of the original"),
@@ -2424,8 +2425,8 @@ mod tests {
     #[test]
     fn explore_names_its_own_flags_for_a_bound() {
         let bounds = [
-            (4, 10, "`--states`", "--explore-states"),
-            (1000, 1, "`--depth`", "--explore-depth"),
+            (4, 10, "4 states (`--states`)", "--explore-states"),
+            (1000, 1, "1 call (`--depth`)", "--explore-depth"),
         ];
         for (states, depth, own, records) in bounds {
             let report = explore_lru(&[2], &["a", "b", "c"], Bounds { states, depth }).report();
