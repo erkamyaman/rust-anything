@@ -235,7 +235,10 @@ pub fn reads_raises(lang: Lang) -> bool {
 /// Every line, inside `range`, where the function fails on purpose, in source order. `code` is
 /// `outside_block_comments(lang, lines)`: it depends on the file alone, so a caller that asks about
 /// many functions of one file computes it once.
-fn raise_lines(lang: Lang, lines: &[&str], code: &[String], range: Range<usize>) -> Vec<usize> {
+fn raise_lines(lang: Lang, code: &[String], range: Range<usize>) -> Vec<usize> {
+    if range.is_empty() {
+        return Vec::new();
+    }
     let find_all = |re: &Regex| -> Vec<usize> {
         range
             .clone()
@@ -254,9 +257,9 @@ fn raise_lines(lang: Lang, lines: &[&str], code: &[String], range: Range<usize>)
         Lang::Go => {
             let open = range
                 .clone()
-                .find(|&i| lines[i].contains('{'))
+                .find(|&i| code[i].contains('{'))
                 .unwrap_or(range.start);
-            let signature: String = lines[range.start..=open.min(lines.len() - 1)].join(" ");
+            let signature: String = code[range.start..=open.min(code.len() - 1)].join(" ");
             let head = signature.split('{').next().unwrap_or_default();
             if !GO_RETURNS_ERROR.is_match(head.trim_end()) {
                 return Vec::new();
@@ -273,8 +276,8 @@ fn raise_lines(lang: Lang, lines: &[&str], code: &[String], range: Range<usize>)
 }
 
 /// The first line, inside `range`, where the function fails on purpose.
-fn raise_line(lang: Lang, lines: &[&str], code: &[String], range: Range<usize>) -> Option<usize> {
-    raise_lines(lang, lines, code, range).into_iter().next()
+fn raise_line(lang: Lang, code: &[String], range: Range<usize>) -> Option<usize> {
+    raise_lines(lang, code, range).into_iter().next()
 }
 
 /// A place where an export fails on purpose.
@@ -328,7 +331,10 @@ pub fn raise_sites(lang: Lang, root: &Path, exports: &[(String, String, u32)]) -
         let code = outside_block_comments(lang, &lines);
         for (name, _, line) in same_file {
             let start = resolve_export_start(&parsed, name, *line, shift);
-            for at in raise_lines(lang, &lines, &code, body(lang, &lines, start)) {
+            if start >= lines.len() {
+                continue;
+            }
+            for at in raise_lines(lang, &code, body(lang, &lines, start)) {
                 out.push(RaiseSite {
                     export: name.clone(),
                     file: file.clone(),
@@ -366,7 +372,7 @@ pub fn raises(lang: Lang, root: &Path, exports: &[(String, String, u32)]) -> Vec
             if start >= lines.len() {
                 continue;
             }
-            if let Some(at) = raise_line(lang, &lines, &code, body(lang, &lines, start)) {
+            if let Some(at) = raise_line(lang, &code, body(lang, &lines, start)) {
                 out.push(Raise {
                     export: name.clone(),
                     site: format!("{file}:{}", at + 1),
@@ -1018,6 +1024,37 @@ mod tests {
                 },
             ]
         );
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn go_signatures_ignore_comments_and_raise_sites_skips_past_eof() {
+        let dir = crate::app::temp_dir("error-paths-go-comments-bounds").unwrap();
+        let go_src = "package p\n\nfunc Parse(\n\ts string, // e.g. \"{k}\"\n) (int, /* err */ error) {\n\treturn 0, errors.New(\"bad\")\n}\n";
+        std::fs::write(dir.join("parse.go"), go_src).unwrap();
+        std::fs::write(dir.join("empty.go"), "").unwrap();
+
+        let exports = vec![("Parse".to_string(), "parse.go".to_string(), 3)];
+        assert_eq!(
+            raises(Lang::Go, &dir, &exports),
+            vec![Raise {
+                export: "Parse".to_string(),
+                site: "parse.go:6".to_string(),
+            }]
+        );
+        assert_eq!(
+            raise_sites(Lang::Go, &dir, &exports),
+            vec![RaiseSite {
+                export: "Parse".to_string(),
+                file: "parse.go".to_string(),
+                line: 6,
+                text: "return 0, errors.New(\"bad\")".to_string(),
+            }]
+        );
+
+        assert!(raise_sites(Lang::Go, &dir, &[("Gone".into(), "parse.go".into(), 99)]).is_empty());
+        assert!(raise_sites(Lang::Go, &dir, &[("Empty".into(), "empty.go".into(), 1)]).is_empty());
 
         std::fs::remove_dir_all(&dir).unwrap();
     }
