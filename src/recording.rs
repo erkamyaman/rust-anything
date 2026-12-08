@@ -152,7 +152,9 @@ fn digest_key(relative: &Path) -> String {
         match c {
             Component::CurDir => {}
             Component::ParentDir => {
-                if parts.pop().is_none() {
+                if parts.last().is_some_and(|p| p != "..") {
+                    parts.pop();
+                } else {
                     parts.push("..".into());
                 }
             }
@@ -2638,6 +2640,9 @@ mod verify_tests {
         assert_eq!(digest_key(Path::new("src/../util.ts")), "util.ts");
         assert_eq!(digest_key(Path::new("./a/./b.ts")), "a/b.ts");
         assert_eq!(digest_key(Path::new("../x.ts")), "../x.ts");
+        assert_eq!(digest_key(Path::new("../../x.ts")), "../../x.ts");
+        assert_eq!(digest_key(Path::new("../../../x.ts")), "../../../x.ts");
+        assert_eq!(digest_key(Path::new("a/../../../x.ts")), "../../x.ts");
         assert_eq!(
             digest_key(Path::new("/home/someone/x.ts")),
             "(outside the repository)/x.ts"
