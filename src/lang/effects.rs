@@ -331,6 +331,10 @@ fn environment(lang: Lang) -> &'static [&'static str] {
             "TimeZoneInfo.Local",
             "CultureInfo.CurrentCulture",
             "CultureInfo.CurrentUICulture",
+            // Machine host name, current process, and cwd-relative path resolution (#1925).
+            "Dns.GetHostName(",
+            "Process.GetCurrentProcess(",
+            "Path.GetFullPath(",
         ],
         Lang::Powershell => &[
             "$env:",
@@ -1153,6 +1157,7 @@ const SYSTEM_NAMESPACES: &[&str] = &[
     "System.IO.",
     "System.Diagnostics.",
     "System.Globalization.",
+    "System.Net.",
     "System.",
 ];
 
@@ -2676,6 +2681,30 @@ mod tests {
             (
                 Lang::Csharp,
                 "public static int F(int x) => Environment.ProcessorCount * x;",
+            ),
+            (
+                Lang::Csharp,
+                "public static string F(string x) => Dns.GetHostName() + x;",
+            ),
+            (
+                Lang::Csharp,
+                "public static string F(string x) => System.Net.Dns.GetHostName() + x;",
+            ),
+            (
+                Lang::Csharp,
+                "public static int F(int x) => Process.GetCurrentProcess().Id + x;",
+            ),
+            (
+                Lang::Csharp,
+                "public static int F(int x) => System.Diagnostics.Process.GetCurrentProcess().Id + x;",
+            ),
+            (
+                Lang::Csharp,
+                "public static string F(string x) => Path.GetFullPath(x);",
+            ),
+            (
+                Lang::Csharp,
+                "public static string F(string x) => System.IO.Path.GetFullPath(x);",
             ),
             (
                 Lang::Csharp,
