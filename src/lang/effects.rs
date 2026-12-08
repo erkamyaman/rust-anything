@@ -414,6 +414,10 @@ fn clock_and_random(lang: Lang) -> &'static [&'static str] {
             "date.today(",
             // `date.today(` does not match inside `datetime.today(`, as a match starts at a name.
             "datetime.today(",
+            "datetime.datetime.now(",
+            "datetime.datetime.utcnow(",
+            "datetime.datetime.today(",
+            "datetime.date.today(",
             // With no time given, these read the current time.
             "time.localtime(",
             "time.gmtime(",
@@ -4179,6 +4183,32 @@ function f(): string {
                 Lang::Python,
                 &["d"],
                 "def f(d):\n    dd = dict(d)\n    del dd['k']\n    return dd"
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn module_qualified_python_datetime_clock_calls_keep_function() {
+        for call in [
+            "datetime.datetime.now()",
+            "datetime.datetime.utcnow()",
+            "datetime.datetime.today()",
+            "datetime.date.today()",
+        ] {
+            let code = format!("import datetime\ndef f():\n    return {call}");
+            let why = reason(Lang::Python, &[], &code);
+            assert!(
+                why.as_deref()
+                    .is_some_and(|w| w.contains("clock or randomness")),
+                "{call}: {why:?}"
+            );
+        }
+        assert_eq!(
+            reason(
+                Lang::Python,
+                &[],
+                "def f(helper):\n    return helper.datetime.datetime.now() + helper.datetime.date.today()"
             ),
             None
         );
