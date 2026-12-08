@@ -1052,6 +1052,8 @@ fn find_all_in_prefix<'a>(
     // follows them: Environment.TickCount64 still reads the clock.
     let whole = WHOLE_MEMBERS.contains(&needle);
     let powershell_variable = lang == Lang::Powershell && whole && needle.starts_with('$');
+    let powershell_cmdlet =
+        lang == Lang::Powershell && ends_ident && !needle.starts_with('$') && needle.contains('-');
     hay[..prefix_len]
         .match_indices(search)
         .filter_map(move |(i, _)| {
@@ -1069,8 +1071,9 @@ fn find_all_in_prefix<'a>(
                         .next_back()
                         .is_some_and(|c| is_ident(c) || c == '.')
                 });
-            let continues = (before.is_some_and(|c| (is_ident(first) && is_ident(c)) || c == '.')
-                && !spread
+            let continues = (before.is_some_and(|c| {
+                (is_ident(first) && (is_ident(c) || (powershell_cmdlet && c == '-'))) || c == '.'
+            }) && !spread
                 && !kernel
                 || after_member_operator(lang, &hay[..i]))
                 && !after_system_namespace(&hay[..i], whole);
@@ -1079,10 +1082,13 @@ fn find_all_in_prefix<'a>(
             let ruby_suffix = rest.starts_with(is_ident)
                 || rest.starts_with('?')
                 || (rest.starts_with('!') && !rest.starts_with("!=") && !rest.starts_with("!~"));
-            // In PowerShell, another `$` starts a new variable rather than continuing the name.
-            let longer_name =
-                rest.starts_with(|c| is_ident(c) && !(powershell_variable && c == '$'));
-            let longer = ((method || now || whole) && longer_name)
+            // In PowerShell, another `$` starts a new variable rather than continuing the name,
+            // while an adjacent `-` continues a cmdlet name (so `Get-Date-Format` is not `Get-Date`).
+            let longer_name = rest.starts_with(|c| {
+                (is_ident(c) && !(powershell_variable && c == '$'))
+                    || (powershell_cmdlet && c == '-')
+            });
+            let longer = ((method || now || whole || powershell_cmdlet) && longer_name)
                 || ((ruby_member || with_arguments) && ruby_suffix);
             let fixed = (now && passes_arguments(lang, rest))
                 || (with_arguments && !ruby_call_with_arguments(&hay[..i], rest));
@@ -2475,6 +2481,14 @@ mod tests {
         assert!(observed(Lang::Php, &[], "function f() { vprintf('x', []); }").prints);
         assert!(!observed(Lang::Php, &[], "function f() { fwrite(STDOUT, 'x'); }").prints);
         assert!(reason(Lang::Powershell, &[], "function F { Write-Host 1; 2 }").is_some());
+        assert_eq!(
+            reason(
+                Lang::Powershell,
+                &[],
+                "function Write-HostFile { param($Path) $Path }"
+            ),
+            None
+        );
         assert!(
             reason(
                 Lang::Csharp,
@@ -2873,6 +2887,24 @@ mod tests {
             ),
             None
         );
+        // A longer cmdlet or function name is not `Get-Date`, `Get-Location`, `Get-Random`, or `New-Guid`.
+        for code in [
+            "function Get-DateFormat { 'yyyy' }",
+            "function Get-Date-Format { 'yyyy' }",
+            "function Format-Get-Date { 'yyyy' }",
+            "function F { param($X) Get-LocationLabel -City $X }",
+            "function Get-RandomSeedHelp { 'pass -SetSeed 42' }",
+            "function New-GuidFormatter { 'hex' }",
+        ] {
+            assert_eq!(reason(Lang::Powershell, &[], code), None, "{code}");
+        }
+        for code in [
+            "function F { Get-Date }",
+            "function F { Get-Date -Format o }",
+            "function F { (Get-Date).Year }",
+        ] {
+            assert!(reason(Lang::Powershell, &[], code).is_some(), "{code}");
+        }
         // A longer name is another member or variable (#1565).
         assert_eq!(
             reason(Lang::Ts, &[], "function f(x){ return process.pidfd + x }"),
