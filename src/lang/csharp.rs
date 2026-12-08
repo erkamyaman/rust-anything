@@ -250,6 +250,10 @@ fn regex_call(node: Node, source: &str) -> bool {
     let callee = node
         .child_by_field_name("function")
         .map_or("", |f| text(f, source));
+    let callee = callee.strip_prefix("global::").unwrap_or(callee);
+    let callee = callee
+        .strip_prefix("System.Text.RegularExpressions.")
+        .unwrap_or(callee);
     callee.starts_with("Regex.")
         && ["IsMatch", "Match", "Matches", "Replace", "Split"]
             .iter()
@@ -265,7 +269,14 @@ fn pattern_risk(pattern: Option<Node>, source: &str) -> Option<Risk> {
     regex_needs_fancy(&literal, "").then_some(Risk::RegexSyntax)
 }
 
+fn strip_collection_namespace(ty: &str) -> &str {
+    let ty = ty.trim();
+    let ty = ty.strip_prefix("global::").unwrap_or(ty);
+    ty.strip_prefix("System.Collections.Generic.").unwrap_or(ty)
+}
+
 fn unordered_collection_type(ty: &str) -> bool {
+    let ty = strip_collection_namespace(ty);
     matches!(ty, "HashSet" | "Dictionary")
         || ty.starts_with("HashSet<")
         || ty.starts_with("Dictionary<")
@@ -276,7 +287,12 @@ fn contains_node(outer: Node, inner: Node) -> bool {
 }
 
 fn type_arguments(ty: Node) -> Vec<Node> {
-    named_children(ty)
+    let target = if ty.kind() == "qualified_name" {
+        ty.child_by_field_name("name").unwrap_or(ty)
+    } else {
+        ty
+    };
+    named_children(target)
         .into_iter()
         .find(|child| child.kind() == "type_argument_list")
         .map(named_children)
@@ -285,7 +301,7 @@ fn type_arguments(ty: Node) -> Vec<Node> {
 
 fn collection_type_argument<'t>(ty: Node<'t>, index: usize, source: &str) -> Option<Node<'t>> {
     let args = type_arguments(ty);
-    let name = text(ty, source);
+    let name = strip_collection_namespace(text(ty, source));
     if name.starts_with("Dictionary<") {
         args.get(index).copied()
     } else if name.starts_with("HashSet<") {
@@ -449,20 +465,22 @@ pub fn scan(source: &str) -> FileFacts {
             let ty = node
                 .child_by_field_name("type")
                 .map_or("", |t| text(t, source));
-            match ty {
-                "Regex" => {
-                    let pattern = node
-                        .child_by_field_name("arguments")
-                        .and_then(|a| named_children(a).into_iter().next())
-                        .and_then(|a| named_children(a).into_iter().next());
-                    if let Some(risk) = pattern_risk(pattern, source) {
-                        add(&mut facts, risk, node);
-                    }
+            let plain = ty.trim();
+            let plain = plain.strip_prefix("global::").unwrap_or(plain);
+            if plain
+                .strip_prefix("System.Text.RegularExpressions.")
+                .unwrap_or(plain)
+                == "Regex"
+            {
+                let pattern = node
+                    .child_by_field_name("arguments")
+                    .and_then(|a| named_children(a).into_iter().next())
+                    .and_then(|a| named_children(a).into_iter().next());
+                if let Some(risk) = pattern_risk(pattern, source) {
+                    add(&mut facts, risk, node);
                 }
-                t if unordered_collection_type(t) => {
-                    add(&mut facts, Risk::UnorderedIteration, node)
-                }
-                _ => {}
+            } else if unordered_collection_type(ty) {
+                add(&mut facts, Risk::UnorderedIteration, node);
             }
         }
         "implicit_object_creation_expression" => {
@@ -1414,5 +1432,84 @@ mod tests {
             </ItemGroup></Project>"#;
         assert!(is_test_project(test_proj));
         assert!(package_references(test_proj).is_empty());
+    }
+
+    #[test]
+    fn flags_qualified_regex_and_hash_collections() {
+        let unordered = scan(
+            r#"
+class Demo {
+    void Run() {
+        var d = new System.Collections.Generic.Dictionary<string, int>();
+        var s = new System.Collections.Generic.HashSet<string>();
+        System.Collections.Generic.Dictionary<string, int> td = new();
+        var nested = new System.Collections.Generic.Dictionary<string, System.Collections.Generic.HashSet<int>> {
+            ["a"] = new()
+        };
+    }
+}
+"#,
+        );
+        assert_eq!(
+            unordered
+                .risks
+                .get(&Risk::UnorderedIteration)
+                .map(Vec::as_slice),
+            Some(&[4, 5, 6, 7, 8][..]),
+            "{:?}",
+            unordered.risks
+        );
+
+        let dynamic = scan(
+            r#"
+class Demo {
+    bool Check(string s, string p) {
+        var re = new System.Text.RegularExpressions.Regex(p);
+        return System.Text.RegularExpressions.Regex.IsMatch(s, p);
+    }
+}
+"#,
+        );
+        assert_eq!(
+            dynamic.risks.get(&Risk::DynamicRegex).map(Vec::as_slice),
+            Some(&[4, 5][..]),
+            "{:?}",
+            dynamic.risks
+        );
+
+        let fancy = scan(
+            r#"
+class Demo {
+    bool Check(string s) {
+        var re = new System.Text.RegularExpressions.Regex("(?<=a)b");
+        return System.Text.RegularExpressions.Regex.Replace(s, "(?!b)a", "") != "";
+    }
+}
+"#,
+        );
+        assert_eq!(
+            fancy.risks.get(&Risk::RegexSyntax).map(Vec::as_slice),
+            Some(&[4, 5][..]),
+            "{:?}",
+            fancy.risks
+        );
+
+        let custom = scan(
+            r#"
+class Demo {
+    void Check(string s, string p) {
+        var d = new MyApp.Dictionary<string, int>();
+        var r = new MyApp.Regex(p);
+        MyApp.Regex.IsMatch(s, p);
+    }
+}
+"#,
+        );
+        assert!(
+            !custom.risks.contains_key(&Risk::UnorderedIteration)
+                && !custom.risks.contains_key(&Risk::DynamicRegex),
+            "{:?}",
+            custom.risks
+        );
     }
 }
