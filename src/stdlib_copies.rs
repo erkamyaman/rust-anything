@@ -207,12 +207,9 @@ fn imported_original_call(
         let Some((module, local)) = key.split_once(':') else {
             continue;
         };
-        if !allowed
-            .iter()
-            .any(|(allowed_module, functions)| {
-                *allowed_module == module && functions.contains(&original.as_str())
-            })
-        {
+        if !allowed.iter().any(|(allowed_module, functions)| {
+            *allowed_module == module && functions.contains(&original.as_str())
+        }) {
             continue;
         }
 
