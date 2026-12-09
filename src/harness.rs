@@ -866,7 +866,7 @@ pub fn record_exploring(
         );
     }
     refuse_recorded_secrets(&out, previous, unicode_env())?;
-    crate::recording::stamp_recording(&out, &cases)?;
+    crate::recording::stamp_recording(&out, &cases, manifest.language)?;
     let explored = crate::explore::recorded_summaries(
         &graphs,
         &std::fs::read_to_string(&out).unwrap_or_default(),
@@ -1081,7 +1081,7 @@ pub fn record_android(opts: &RecordOptions, device: Option<&str>) -> Result<Reco
     } = generate_cases(opts, &manifest)?;
     let _ = std::fs::remove_file(opts.crate_dir.join(WORK_DIR).join(TIMED_OUT));
     let out = crate::android_device::record(opts.crate_dir, &manifest, &cases, device)?;
-    crate::recording::stamp_recording(&out, &cases)?;
+    crate::recording::stamp_recording(&out, &cases, manifest.language)?;
     if let Some(fingerprint) = &fingerprint {
         // The original ran in the device's zone, which this machine's says nothing about.
         crate::recording::save_recorded_from(
