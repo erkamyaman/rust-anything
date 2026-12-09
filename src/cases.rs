@@ -687,8 +687,12 @@ pub fn minimize(crate_dir: &Path, write: bool) -> Result<Minimized> {
         std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
     let kept = crate::recording::sources_kept(crate_dir);
     let known = crate::recording::known_diffs(crate_dir).unwrap_or_default();
-    let manifest = crate::bridge::Manifest::load(crate_dir)?;
-    let (dropped, cases) = plan(&text, kept, &known, manifest.language)?;
+    let language = if crate_dir.join(crate::bridge::MANIFEST).is_file() {
+        crate::bridge::Manifest::load(crate_dir)?.language
+    } else {
+        crate::lang::Lang::Ts
+    };
+    let (dropped, cases) = plan(&text, kept, &known, language)?;
     let written = write && !dropped.is_empty();
     if written {
         let gone: std::collections::HashSet<usize> = dropped.iter().map(|d| d.line).collect();
