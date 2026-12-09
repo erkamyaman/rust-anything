@@ -675,21 +675,17 @@ fn phpdoc(node: Node, source: &str) -> Vec<String> {
         .collect()
 }
 
-/// The dialect type of a literal default (`'-'`, `0`, `1.5`, `true`, `[]`).
+/// The dialect type of a literal default (`'-'`, `0`, `1_000`, `0xff`, `1.5`, `true`, `[]`).
 fn literal_type(value: &str) -> Option<&'static str> {
     let v = value.trim();
     if v.starts_with('"') || v.starts_with('\'') {
         Some("string")
     } else if v.eq_ignore_ascii_case("true") || v.eq_ignore_ascii_case("false") {
         Some("boolean")
-    } else if v.parse::<i64>().is_ok() {
-        Some("int")
-    } else if v.parse::<f64>().is_ok() {
-        Some("number")
     } else if v.starts_with('[') {
         Some("unknown[]")
     } else {
-        None
+        super::numeric_literal_type(v)
     }
 }
 
@@ -2144,11 +2140,24 @@ use Other\Three;
         assert_eq!(literal_type("false"), Some("boolean"));
         assert_eq!(literal_type("0"), Some("int"));
         assert_eq!(literal_type("-3"), Some("int"));
+        assert_eq!(literal_type("1_000"), Some("int"));
+        assert_eq!(literal_type("-1_000"), Some("int"));
+        assert_eq!(literal_type("0xff"), Some("int"));
+        assert_eq!(literal_type("0xFF_00"), Some("int"));
+        assert_eq!(literal_type("-0b11"), Some("int"));
+        assert_eq!(literal_type("0o17"), Some("int"));
         assert_eq!(literal_type("1.5"), Some("number"));
+        assert_eq!(literal_type("1_000.5"), Some("number"));
+        assert_eq!(literal_type("-1_000.5"), Some("number"));
         assert_eq!(literal_type("[]"), Some("unknown[]"));
-        // A class constant, a global constant or a bare name is not a literal default.
+        // A class constant, a global constant, a bare name or malformed underscores are not literals.
         assert_eq!(literal_type("self::X"), None);
         assert_eq!(literal_type("PHP_EOL"), None);
+        assert_eq!(literal_type("_100"), None);
+        assert_eq!(literal_type("100_"), None);
+        assert_eq!(literal_type("0x_ff"), None);
+        assert_eq!(literal_type("1__0"), None);
+        assert_eq!(literal_type("inf"), None);
     }
 
     #[test]
