@@ -133,10 +133,15 @@ fn prints(lang: Lang) -> &'static [&'static str] {
             "log.Fatal",
             "log.Panic",
             "slog.Info(",
+            "slog.InfoContext(",
             "slog.Warn(",
+            "slog.WarnContext(",
             "slog.Error(",
+            "slog.ErrorContext(",
             "slog.Debug(",
+            "slog.DebugContext(",
             "slog.Log(",
+            "slog.LogAttrs(",
         ],
         // `printStackTrace()` with no argument writes to standard error (#1755).
         Lang::Java => &["System.out.", "System.err.", ".printStackTrace()"],
@@ -247,10 +252,16 @@ fn environment(lang: Lang) -> &'static [&'static str] {
             "os.UserConfigDir(",
             "os.UserCacheDir(",
             "os.Executable(",
+            // The six identity calls of `os`, the whole set `go doc os` lists: `Getpid`,
+            // `Getppid`, `Getuid`, `Geteuid`, `Getgid` and `Getegid`. Each reads which process is
+            // running rather than what it was given, so the recording holds this machine's ids
+            // (on Windows it returns -1, which is no more the caller's).
             "os.Getpid(",
             "os.Getppid(",
             "os.Getuid(",
+            "os.Geteuid(",
             "os.Getgid(",
+            "os.Getegid(",
             "user.Current(",
             "user.LookupId(",
             "runtime.NumCPU(",
@@ -331,6 +342,10 @@ fn environment(lang: Lang) -> &'static [&'static str] {
             "TimeZoneInfo.Local",
             "CultureInfo.CurrentCulture",
             "CultureInfo.CurrentUICulture",
+            // Machine host name, current process, and cwd-relative path resolution (#1925).
+            "Dns.GetHostName(",
+            "Process.GetCurrentProcess(",
+            "Path.GetFullPath(",
         ],
         Lang::Powershell => &[
             "$env:",
@@ -343,6 +358,12 @@ fn environment(lang: Lang) -> &'static [&'static str] {
             "[system.io.path]::gettemppath(",
             "[io.path]::gettemppath(",
             "$pshome",
+            // Machine culture and time zone (#1926).
+            "get-culture",
+            "get-uiculture",
+            "get-timezone",
+            "$psculture",
+            "$psuiculture",
         ],
         Lang::Swift => &[
             "ProcessInfo",
@@ -372,7 +393,11 @@ fn environment(lang: Lang) -> &'static [&'static str] {
             "getlogin(",
             "getlogin_r(",
             "getpid(",
+            "getppid(",
             "getuid(",
+            "geteuid(",
+            "getgid(",
+            "getegid(",
             "uname(",
         ],
     }
@@ -414,6 +439,10 @@ fn clock_and_random(lang: Lang) -> &'static [&'static str] {
             "date.today(",
             // `date.today(` does not match inside `datetime.today(`, as a match starts at a name.
             "datetime.today(",
+            "datetime.datetime.now(",
+            "datetime.datetime.utcnow(",
+            "datetime.datetime.today(",
+            "datetime.date.today(",
             // With no time given, these read the current time.
             "time.localtime(",
             "time.gmtime(",
@@ -614,7 +643,7 @@ fn clock_and_random(lang: Lang) -> &'static [&'static str] {
 fn shared_state(lang: Lang) -> &'static [&'static str] {
     match lang {
         Lang::Python => &["global "],
-        Lang::Php => &["global ", "static $"],
+        Lang::Php => &["global ", "static $", "$GLOBALS"],
         Lang::Ruby => &["@"],
         Lang::Powershell => &["$script:", "$global:"],
         _ => &[],
@@ -936,11 +965,15 @@ const NOW_WITHOUT_ARGUMENTS: &[&str] = &[
 const WHOLE_MEMBERS: &[&str] = &[
     "FileHandle.standardOutput",
     "FileHandle.standardError",
-    // PowerShell automatic variables match whole names (#1576, #1745).
+    // PowerShell automatic variables match whole names (#1576, #1745, #1926).
     "$pid",
     "$home",
     "$pwd",
     "$pshome",
+    // PHP superglobal `$GLOBALS` is not `$GLOBALS_CACHE` (#1928).
+    "$GLOBALS",
+    "$psculture",
+    "$psuiculture",
     // `process.pid` is not `process.pidfd` (#1565).
     "process.pid",
     "process.ppid",
@@ -1058,6 +1091,8 @@ fn find_all_in_prefix<'a>(
     // follows them: Environment.TickCount64 still reads the clock.
     let whole = WHOLE_MEMBERS.contains(&needle);
     let powershell_variable = lang == Lang::Powershell && whole && needle.starts_with('$');
+    let powershell_cmdlet =
+        lang == Lang::Powershell && ends_ident && !needle.starts_with('$') && needle.contains('-');
     hay[..prefix_len]
         .match_indices(search)
         .filter_map(move |(i, _)| {
@@ -1075,8 +1110,9 @@ fn find_all_in_prefix<'a>(
                         .next_back()
                         .is_some_and(|c| is_ident(c) || c == '.')
                 });
-            let continues = (before.is_some_and(|c| (is_ident(first) && is_ident(c)) || c == '.')
-                && !spread
+            let continues = (before.is_some_and(|c| {
+                (is_ident(first) && (is_ident(c) || (powershell_cmdlet && c == '-'))) || c == '.'
+            }) && !spread
                 && !kernel
                 || after_member_operator(lang, &hay[..i]))
                 && !after_system_namespace(&hay[..i], whole);
@@ -1085,10 +1121,13 @@ fn find_all_in_prefix<'a>(
             let ruby_suffix = rest.starts_with(is_ident)
                 || rest.starts_with('?')
                 || (rest.starts_with('!') && !rest.starts_with("!=") && !rest.starts_with("!~"));
-            // In PowerShell, another `$` starts a new variable rather than continuing the name.
-            let longer_name =
-                rest.starts_with(|c| is_ident(c) && !(powershell_variable && c == '$'));
-            let longer = ((method || now || whole) && longer_name)
+            // In PowerShell, another `$` starts a new variable rather than continuing the name,
+            // while an adjacent `-` continues a cmdlet name (so `Get-Date-Format` is not `Get-Date`).
+            let longer_name = rest.starts_with(|c| {
+                (is_ident(c) && !(powershell_variable && c == '$'))
+                    || (powershell_cmdlet && c == '-')
+            });
+            let longer = ((method || now || whole || powershell_cmdlet) && longer_name)
                 || ((ruby_member || with_arguments) && ruby_suffix);
             let fixed = (now && passes_arguments(lang, rest))
                 || (with_arguments && !ruby_call_with_arguments(&hay[..i], rest));
@@ -1159,6 +1198,7 @@ const SYSTEM_NAMESPACES: &[&str] = &[
     "System.IO.",
     "System.Diagnostics.",
     "System.Globalization.",
+    "System.Net.",
     "System.",
 ];
 
@@ -2421,6 +2461,11 @@ mod tests {
         for code in [
             "func F() int { print(1); return 2 }",
             "func F() int { slog.Info(\"x\"); return 2 }",
+            "func F(ctx context.Context) int { slog.InfoContext(ctx, \"x\"); return 2 }",
+            "func F(ctx context.Context) int { slog.WarnContext(ctx, \"x\"); return 2 }",
+            "func F(ctx context.Context) int { slog.ErrorContext(ctx, \"x\"); return 2 }",
+            "func F(ctx context.Context) int { slog.DebugContext(ctx, \"x\"); return 2 }",
+            "func F(ctx context.Context) int { slog.LogAttrs(ctx, slog.LevelInfo, \"x\"); return 2 }",
         ] {
             assert!(reason(Lang::Go, &[], code).is_some(), "{code}");
         }
@@ -2481,6 +2526,14 @@ mod tests {
         assert!(observed(Lang::Php, &[], "function f() { vprintf('x', []); }").prints);
         assert!(!observed(Lang::Php, &[], "function f() { fwrite(STDOUT, 'x'); }").prints);
         assert!(reason(Lang::Powershell, &[], "function F { Write-Host 1; 2 }").is_some());
+        assert_eq!(
+            reason(
+                Lang::Powershell,
+                &[],
+                "function Write-HostFile { param($Path) $Path }"
+            ),
+            None
+        );
         assert!(
             reason(
                 Lang::Csharp,
@@ -2685,6 +2738,30 @@ mod tests {
             ),
             (
                 Lang::Csharp,
+                "public static string F(string x) => Dns.GetHostName() + x;",
+            ),
+            (
+                Lang::Csharp,
+                "public static string F(string x) => System.Net.Dns.GetHostName() + x;",
+            ),
+            (
+                Lang::Csharp,
+                "public static int F(int x) => Process.GetCurrentProcess().Id + x;",
+            ),
+            (
+                Lang::Csharp,
+                "public static int F(int x) => System.Diagnostics.Process.GetCurrentProcess().Id + x;",
+            ),
+            (
+                Lang::Csharp,
+                "public static string F(string x) => Path.GetFullPath(x);",
+            ),
+            (
+                Lang::Csharp,
+                "public static string F(string x) => System.IO.Path.GetFullPath(x);",
+            ),
+            (
+                Lang::Csharp,
                 "public static string F(string x) => Path.Combine(AppContext.BaseDirectory, x);",
             ),
             (
@@ -2763,6 +2840,17 @@ mod tests {
             (Lang::Powershell, "function F { param($X) $HOME + $X }"),
             (Lang::Powershell, "function F { param($X) $PWD.Path }"),
             (Lang::Powershell, "function F { param($X) $PSHOME }"),
+            (Lang::Powershell, "function F { (Get-Culture).Name }"),
+            (Lang::Powershell, "function F { (Get-UICulture).Name }"),
+            (Lang::Powershell, "function F { Get-TimeZone }"),
+            (
+                Lang::Powershell,
+                "function F { param($X) \"$PSCulture/$X\" }",
+            ),
+            (
+                Lang::Powershell,
+                "function F { param($X) \"$PSUICulture/$X\" }",
+            ),
             (
                 Lang::Powershell,
                 "function F { param($X) Join-Path $HOME 'x' }",
@@ -2771,6 +2859,14 @@ mod tests {
             (Lang::Powershell, "function F { param($X) \"$HOME$X\" }"),
             (Lang::Powershell, "function F { param($X) \"$PWD$X\" }"),
             (Lang::Powershell, "function F { param($X) \"$PSHOME$X\" }"),
+            (
+                Lang::Powershell,
+                "function F { param($X) \"$PSCulture$X\" }",
+            ),
+            (
+                Lang::Powershell,
+                "function F { param($X) \"$PSUICulture$X\" }",
+            ),
             (Lang::Powershell, "function F { param($X) \"$PID$X\" }"),
             (
                 Lang::Powershell,
@@ -2792,6 +2888,8 @@ mod tests {
                 Lang::C,
                 "int f(int x) {\n    char buf[64];\n    gethostname(buf, sizeof buf);\n    return buf[0] + x;\n}",
             ),
+            (Lang::C, "int f(int x) {\n    return (int)getppid() + x;\n}"),
+            (Lang::C, "int f(int x) {\n    return (int)geteuid() + x;\n}"),
         ];
         for (lang, code) in env {
             let why = reason(*lang, &["x"], code);
@@ -2862,6 +2960,22 @@ mod tests {
             ),
             None
         );
+        assert_eq!(
+            reason(
+                Lang::Powershell,
+                &[],
+                "function F { param($PSCultureName) $PSCultureName }"
+            ),
+            None
+        );
+        assert_eq!(
+            reason(
+                Lang::Powershell,
+                &[],
+                "function F { param($PSUICultureName) $PSUICultureName }"
+            ),
+            None
+        );
         // An escaped `` `$PID `` in a string is text, not the variable.
         assert_eq!(
             reason(
@@ -2879,6 +2993,24 @@ mod tests {
             ),
             None
         );
+        // A longer cmdlet or function name is not `Get-Date`, `Get-Location`, `Get-Random`, or `New-Guid`.
+        for code in [
+            "function Get-DateFormat { 'yyyy' }",
+            "function Get-Date-Format { 'yyyy' }",
+            "function Format-Get-Date { 'yyyy' }",
+            "function F { param($X) Get-LocationLabel -City $X }",
+            "function Get-RandomSeedHelp { 'pass -SetSeed 42' }",
+            "function New-GuidFormatter { 'hex' }",
+        ] {
+            assert_eq!(reason(Lang::Powershell, &[], code), None, "{code}");
+        }
+        for code in [
+            "function F { Get-Date }",
+            "function F { Get-Date -Format o }",
+            "function F { (Get-Date).Year }",
+        ] {
+            assert!(reason(Lang::Powershell, &[], code).is_some(), "{code}");
+        }
         // A longer name is another member or variable (#1565).
         assert_eq!(
             reason(Lang::Ts, &[], "function f(x){ return process.pidfd + x }"),
@@ -3227,6 +3359,30 @@ function f(): string {
             "def counter():\n    global n\n    n += 1\n    return n",
         );
         assert!(state.is_some_and(|w| w.contains("state")));
+        assert!(
+            reason(
+                Lang::Php,
+                &["x"],
+                "function scaled($x) { return $x * $GLOBALS['rate']; }"
+            )
+            .is_some_and(|w| w.contains("state") && w.contains("$GLOBALS"))
+        );
+        assert!(
+            reason(
+                Lang::Php,
+                &[],
+                "function bump() { return $GLOBALS['n']++; }"
+            )
+            .is_some_and(|w| w.contains("state") && w.contains("$GLOBALS"))
+        );
+        assert_eq!(
+            reason(
+                Lang::Php,
+                &["x"],
+                "function f($x) { return $GLOBALS_X['rate'] * $x; }"
+            ),
+            None
+        );
         assert!(reason(Lang::Ruby, &[], "def self.bump\n  @count += 1\nend").is_some());
         // Comments and strings mention the words without reading anything.
         assert_eq!(
@@ -4230,5 +4386,31 @@ function f(): string {
             &mut clean,
         );
         assert!(clean.risks.is_empty(), "{:?}", clean.risks);
+    }
+
+    #[test]
+    fn module_qualified_python_datetime_clock_calls_keep_function() {
+        for call in [
+            "datetime.datetime.now()",
+            "datetime.datetime.utcnow()",
+            "datetime.datetime.today()",
+            "datetime.date.today()",
+        ] {
+            let code = format!("import datetime\ndef f():\n    return {call}");
+            let why = reason(Lang::Python, &[], &code);
+            assert!(
+                why.as_deref()
+                    .is_some_and(|w| w.contains("clock or randomness")),
+                "{call}: {why:?}"
+            );
+        }
+        assert_eq!(
+            reason(
+                Lang::Python,
+                &[],
+                "def f(helper):\n    return helper.datetime.datetime.now() + helper.datetime.date.today()"
+            ),
+            None
+        );
     }
 }
