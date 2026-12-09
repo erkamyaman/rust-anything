@@ -5,6 +5,10 @@
 - Python: an unannotated parameter with a signed number default (`n=-1`, `scale=-0.5`, `step=+2`)
   is typed `int` or `number` instead of `unknown`. Plain integer defaults (`flags=0xFF`, big ints)
   stay `int`; imaginary and out-of-range float defaults stay `unknown` (#1965 by @m3lonxd).
+- C: `exports` and `analyze` find functions inside include guards, `#if 1` and `extern "C"`
+  blocks. Functions under any other `#if`/`#ifdef` are listed with a blocker, since the recorded
+  library may not compile them, and a `main` there (such as an `#ifdef TEST_MAIN` self-test) no
+  longer leaves the file out of the recording (#1957 by @m3lonxd).
 - TS/JS: an export that calls `process.getuid()`, `geteuid()`, `getgid()`, `getegid()` or
   `getgroups()` stays in TypeScript, and `analyze` lists it as reading shared state. Before, such an
   export came out ready and `bridge` scaffolded it, so the port would read the deploying machine's
