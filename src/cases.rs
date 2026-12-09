@@ -1035,16 +1035,43 @@ mod tests {
             identity(&first_large, crate::lang::Lang::Python),
             identity(&second_large, crate::lang::Lang::Python)
         );
+        let python_cases = concat!(
+            r#"{"fn":"is_odd","args":[3],"ok":true}"#,
+            "\n",
+            r#"{"fn":"is_odd","args":[3.0],"ok":true}"#,
+            "\n",
+            r#"{"fn":"is_odd","args":[36028797018963969],"ok":true}"#,
+            "\n",
+            r#"{"fn":"is_odd","args":[36028797018963971],"ok":true}"#,
+            "\n",
+        );
+        assert!(
+            plan(python_cases, false, &[], crate::lang::Lang::Python)
+                .unwrap()
+                .0
+                .is_empty()
+        );
+        let ts_cases = concat!(
+            r#"{"fn":"f","args":[3],"ok":true}"#,
+            "\n",
+            r#"{"fn":"f","args":[3.0],"ok":true}"#,
+            "\n",
+        );
         assert_eq!(
-            identity(&integer, crate::lang::Lang::Ts),
-            identity(&float, crate::lang::Lang::Ts)
+            plan(ts_cases, false, &[], crate::lang::Lang::Ts)
+                .unwrap()
+                .0
+                .iter()
+                .map(|d| (d.line, d.same_as))
+                .collect::<Vec<_>>(),
+            [(2, 1)]
         );
 
         let inputs = concat!(
             r#"{ "fn":"f","args":[3],"ok":true,"from":{"source":"inputs","line":1} }"#,
             "\n",
             r#"{ "fn":"f","args":[3],"ok":true,"from":{"source":"inputs","line":2} }"#,
-            "\\n",
+            "\n",
         );
         assert!(
             plan(inputs, true, &[], crate::lang::Lang::Python)
