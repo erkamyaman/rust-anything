@@ -147,7 +147,7 @@ fn known_failures_let_a_port_pass_on_what_is_done_and_ratchet_when_it_improves()
     )
     .unwrap();
     harness::build(&dir).unwrap();
-    let g = gate(0);
+    let g = gate(0, None);
     assert!(!g.passed);
     let c = check(&g, "known failures").unwrap();
     assert!(
@@ -160,7 +160,7 @@ fn known_failures_let_a_port_pass_on_what_is_done_and_ratchet_when_it_improves()
     let (_, p) = diff(&dir, Update::Prune);
     assert_eq!((p.listed, p.known_failing), (0, 0));
     assert!(known_failures::read(&dir).unwrap().is_empty());
-    let g = gate(0);
+    let g = gate(0, None);
     assert!(g.passed, "{}", rust_anything::gate::text(&g));
     assert!(check(&g, "known failures").is_none());
 
@@ -172,6 +172,6 @@ fn known_failures_let_a_port_pass_on_what_is_done_and_ratchet_when_it_improves()
     assert!(runs[2].passed && runs[2].known_failing > 0);
     assert_eq!(runs[4].passing, runs[4].total);
     let shown = known_failures::history_text(&known_failures::history_report(&dir));
-    assert!(shown.contains("4 gate runs"), "{shown}");
+    assert!(shown.contains("5 gate runs"), "{shown}");
     std::fs::remove_dir_all(repo).unwrap();
 }
