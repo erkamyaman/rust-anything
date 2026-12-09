@@ -1513,7 +1513,23 @@ fn benchmark_marks_functions_whose_cases_do_not_match() {
         resolve_from: None,
         node_args: &[],
     });
+    let cli = |extra: &[&str]| {
+        let out = common::cli()
+            .args(["bench"])
+            .arg(&dir)
+            .args(["--min-ms", "1"])
+            .args(extra)
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let (text, json) = (cli(&[]), cli(&["--json"]));
     std::fs::remove_dir_all(root).unwrap();
+    // `bench` names the load average where the platform has one; `--json` stays the rows.
+    if cfg!(unix) {
+        assert!(text.contains("Load average"), "{text}");
+    }
+    assert!(!json.contains("Load average"), "{json}");
     let rows = result.unwrap();
     let failing: Vec<(&str, bool)> = rows.iter().map(|r| (r.name.as_str(), r.failing)).collect();
     assert_eq!(failing, [("double", false), ("triple", true)], "{rows:?}");
