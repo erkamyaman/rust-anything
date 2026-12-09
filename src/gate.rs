@@ -619,9 +619,42 @@ fn starts(chars: &[char], i: usize, s: &str) -> bool {
         .all(|(k, c)| chars.get(i + k) == Some(&c))
 }
 
+fn expression_keyword_before(chars: &[char], end: usize) -> bool {
+    let ident = |c: char| c.is_alphanumeric() || c == '_';
+    let mut start = end;
+    while start > 0 && ident(chars[start - 1]) {
+        start -= 1;
+    }
+    let keyword: String = chars[start..end].iter().collect();
+    matches!(
+        keyword.as_str(),
+        "return"
+            | "yield"
+            | "in"
+            | "not"
+            | "and"
+            | "or"
+            | "if"
+            | "else"
+            | "elif"
+            | "while"
+            | "lambda"
+            | "await"
+            | "case"
+            | "of"
+            | "throw"
+            | "typeof"
+    ) && (start == 0 || !matches!(chars[start - 1], '.' | '$' | '@'))
+}
+
 /// A number literal at `start`, as `(past_the_token, normalized_value)`. Type suffixes are
-/// consumed but left out of the value; radix integers become decimal.
-fn number_token(chars: &[char], start: usize) -> Option<(usize, String)> {
+/// consumed but left out of the value; radix integers become decimal. Original-language scans
+/// can recognize keywords that introduce an expression; Rust port scans keep their old rules.
+fn number_token(
+    chars: &[char],
+    start: usize,
+    expression_keywords: bool,
+) -> Option<(usize, String)> {
     let ident = |c: char| c.is_alphanumeric() || c == '_';
     let c = *chars.get(start)?;
     let free = start == 0 || !ident(chars[start - 1]);
@@ -639,7 +672,9 @@ fn number_token(chars: &[char], start: usize) -> Option<(usize, String)> {
             while b > 0 && chars[b - 1].is_whitespace() {
                 b -= 1;
             }
-            b == 0 || !(ident(chars[b - 1]) || matches!(chars[b - 1], ')' | ']' | '"' | '\''))
+            b == 0
+                || (expression_keywords && expression_keyword_before(chars, b))
+                || !(ident(chars[b - 1]) || matches!(chars[b - 1], ')' | ']' | '"' | '\''))
         }
     };
     let sign = if negative { "-" } else { "" };
@@ -759,7 +794,7 @@ fn numbers_in_blanked(text: &str) -> Vec<String> {
     let mut numbers = Vec::new();
     let mut i = 0;
     while i < chars.len() {
-        if let Some((mut end, mut number)) = number_token(&chars, i) {
+        if let Some((mut end, mut number)) = number_token(&chars, i, true) {
             if matches!(chars.get(end.saturating_sub(1)), Some('j' | 'J')) {
                 i = end;
                 continue;
@@ -1029,7 +1064,7 @@ fn scan_all(text: &str) -> Scan {
                 continue;
             }
         }
-        if let Some((end, number)) = number_token(&chars, i) {
+        if let Some((end, number)) = number_token(&chars, i, false) {
             scan.code.extend(&chars[i..end]);
             scan.numbers.push((line, number));
             i = end;
@@ -5709,6 +5744,38 @@ mod guard_tests {
         );
         assert!(check.passed, "{check:?}");
         assert_eq!(check.detail, "no recorded values written into the port");
+    }
+
+    #[test]
+    fn unary_numbers_after_expression_keywords_keep_their_sign() {
+        let scanned = super::numbers_in_blanked(
+            "return -1; yield -2; in -3; not -4; and -5; or -6; if -7; else -8; \
+             elif -9; while -10; lambda -11; await -12; case -13; of -14; throw -15; \
+             typeof -16; n - 17; x-18",
+        );
+        assert_eq!(
+            scanned,
+            [
+                "-1", "-2", "-3", "-4", "-5", "-6", "-7", "-8", "-9", "-10", "-11", "-12", "-13",
+                "-14", "-15", "-16", "17", "18"
+            ]
+        );
+
+        let check = python_original_literals(
+            "guard-original-unary-numbers-after-keywords",
+            "def first(n):\n    return -0x12345 * n\n\
+             def second(n):\n    return -0x23456 * n\n\
+             def third(n):\n    return -0x34567 * n\n",
+            "[74565,144470,214375]",
+            "pub fn values() -> [u64; 3] { [74565, 144470, 214375] }\n",
+        );
+        assert!(
+            !check.passed,
+            "positive recorded results must not match negative original literals: {check:?}"
+        );
+        for value in ["74565", "144470", "214375"] {
+            assert!(check.detail.contains(value), "{value}: {check:?}");
+        }
     }
 
     #[test]
