@@ -162,3 +162,89 @@ fn known_failures_let_a_port_pass_on_what_is_done_and_ratchet_when_it_improves()
     assert!(shown.contains("4 gate runs"), "{shown}");
     std::fs::remove_dir_all(repo).unwrap();
 }
+
+#[test]
+fn only_unlisted_failures_appear_in_regression_groups() {
+    if !common::have("node") {
+        return;
+    }
+    let (repo, dir) = bridged(
+        "known-regressions",
+        "export function isEven(n: number): boolean {\n  return n % 2 === 0\n}\n\nexport function isPositive(n: number): boolean {\n  return n > 0\n}\n",
+        "pub fn is_even(n: f64) -> Result<bool, String> {\n    let _ = &n;\n    Ok(false)\n}\n\npub fn is_positive(n: f64) -> Result<bool, String> {\n    let _ = &n;\n    Ok(false)\n}\n",
+    );
+    let inputs = repo.join("inputs.jsonl");
+    std::fs::write(
+        &inputs,
+        "{\"fn\": \"isEven\", \"args\": [2]}\n\
+         {\"fn\": \"isEven\", \"args\": [4]}\n\
+         {\"fn\": \"isEven\", \"args\": [3]}\n\
+         {\"fn\": \"isPositive\", \"args\": [1]}\n",
+    )
+    .unwrap();
+    harness::record(&RecordOptions {
+        crate_dir: &dir,
+        count: 0,
+        inputs: Some(&inputs),
+        module: None,
+        resolve_from: None,
+        node_args: &[],
+        sandbox: false,
+    })
+    .unwrap();
+    harness::build(&dir).unwrap();
+
+    let (before, _) = diff(&dir, Update::Read);
+    assert_eq!(
+        (before.failed, before.total),
+        (3, 4),
+        "{:?}",
+        before.mismatches
+    );
+    let positive = before
+        .groups
+        .iter()
+        .find(|g| g.function.as_deref() == Some("isPositive"))
+        .unwrap()
+        .id
+        .clone();
+
+    let (written, p) = diff(&dir, Update::Write);
+    assert_eq!(p.known_failing, 3);
+    assert!(written.groups.is_empty(), "{:?}", written.groups);
+
+    let list = dir.join(known_failures::FILE);
+    let text = std::fs::read_to_string(&list).unwrap();
+    let kept: String = text
+        .lines()
+        .filter(|l| !l.ends_with("# isEven(4)"))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    assert_eq!(kept.lines().count() + 1, text.lines().count(), "{text}");
+    std::fs::write(&list, kept).unwrap();
+
+    let (after, p) = diff(&dir, Update::Read);
+    assert_eq!((after.failed, p.known_failing), (1, 2));
+    assert_eq!(after.groups.len(), 1, "{:?}", after.groups);
+    let g = &after.groups[0];
+    assert_eq!(
+        (g.example["fn"].as_str(), &g.example["args"], g.cases),
+        (Some("isEven"), &serde_json::json!([4]), 1)
+    );
+
+    let (_, examples) = harness::group_examples(&after, &positive, 5).unwrap();
+    assert_eq!(examples.len(), 1, "{examples:?}");
+    assert_eq!(
+        (
+            examples[0]["fn"].as_str(),
+            &examples[0]["args"],
+            &examples[0]["known_failure"]
+        ),
+        (
+            Some("isPositive"),
+            &serde_json::json!([1]),
+            &serde_json::Value::Bool(true)
+        )
+    );
+    std::fs::remove_dir_all(repo).unwrap();
+}

@@ -185,6 +185,12 @@ pub fn apply(outcome: &mut DiffOutcome, entries: &[Entry]) -> Progress {
         outcome
             .mismatches
             .sort_by_key(|m| m.get("known_failure").is_some());
+        if progress.known_failing > 0 {
+            let unmarked = outcome
+                .mismatches
+                .partition_point(|m| m.get("known_failure").is_none());
+            outcome.groups = crate::mismatch::group_mismatches(&outcome.mismatches[..unmarked]);
+        }
         progress.fixed = entries
             .iter()
             .zip(&used)

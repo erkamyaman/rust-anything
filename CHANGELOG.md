@@ -57,6 +57,10 @@
   difference, by the id the grouped output shows, and `last-diff.json` keeps up to three mismatches
   of every difference besides the first 20, each with its `group`, instead of the first 20 only.
   The MCP `diff` tool takes `fn`, `group` and `show` and returns `verdict_line` (#1883, #1884).
+- `diff`'s distinct differences count only the cases `known-failures.txt` does not list, so they
+  show what regressed. Before, a difference whose cases were all listed still appeared, and a
+  difference shared with a new failure counted its listed cases too. `diff --group <id>` (MCP
+  `group`) still finds a difference with listed cases and shows them as known failures (#2030).
 - `record` names the cases where the original hit an engine limit (V8's `Maximum call stack size
   exceeded` or `Invalid string length`, Python's `RecursionError` and `MemoryError`, Ruby's
   `SystemStackError`, Java's `StackOverflowError` and `OutOfMemoryError`, and the like), and `diff`
