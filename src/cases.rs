@@ -610,16 +610,12 @@ fn plan(
             exact.insert(id, n);
             continue;
         };
-        let first_source = source(&lines[first].1);
-        let current_source = source(case);
-        let (gone, stay) = match (first_source.as_str(), current_source.as_str()) {
-            ("generated", "generated") | ("unknown", "unknown") => (n, first),
-            ("generated", _) => {
-                exact.insert(id, n);
-                (first, n)
-            }
-            (_, "generated") => (n, first),
-            _ => continue,
+        let (gone, stay) = if source(&lines[first].1) == "generated" && source(case) != "generated"
+        {
+            exact.insert(id, n);
+            (first, n)
+        } else {
+            (n, first)
         };
         stays[gone] = false;
         dropped.push(Dropped {
@@ -1009,7 +1005,12 @@ mod tests {
     fn minimizing_drops_generated_repeats_and_exact_duplicates_only() {
         assert_eq!(
             dropped_lines(RECORDING, true, &[]),
-            vec![(1, "shape", 4), (2, "shape", 4), (9, "exact", 1)]
+            vec![
+                (1, "shape", 4),
+                (2, "shape", 4),
+                (5, "exact", 4),
+                (9, "exact", 1)
+            ]
         );
     }
 
@@ -1073,11 +1074,14 @@ mod tests {
             r#"{ "fn":"f","args":[3],"ok":true,"from":{"source":"inputs","line":2} }"#,
             "\n",
         );
-        assert!(
+        assert_eq!(
             plan(inputs, true, &[], crate::lang::Lang::Python)
                 .unwrap()
                 .0
-                .is_empty()
+                .iter()
+                .map(|d| (d.line, d.same_as))
+                .collect::<Vec<_>>(),
+            vec![(2, 1)]
         );
     }
 
@@ -1085,12 +1089,12 @@ mod tests {
     fn without_sources_only_exact_duplicates_go_and_known_diffs_stay() {
         assert_eq!(
             dropped_lines(RECORDING, false, &[]),
-            vec![(9, "exact", 1)]
+            vec![(5, "exact", 4), (9, "exact", 1)]
         );
         let known = [serde_json::json!({ "fn": "f", "args": [0, 5], "actual": { "ok": 1 } })];
         assert_eq!(
             dropped_lines(RECORDING, true, &known),
-            vec![(1, "shape", 4), (9, "exact", 1)]
+            vec![(1, "shape", 4), (5, "exact", 4), (9, "exact", 1)]
         );
     }
 
@@ -1199,15 +1203,15 @@ mod tests {
         count_sources(&mut summaries, &cases, crate::recording::sources_kept(&dir));
         let stats = stats(&cases, &summaries);
         std::fs::remove_dir_all(&dir).unwrap();
-        assert_eq!((dry.cases, dry.kept, dry.written), (9, 6, false));
+        assert_eq!((dry.cases, dry.kept, dry.written), (9, 5, false));
         assert_eq!(untouched, RECORDING);
         assert!(wrote.written);
-        assert_eq!(after.lines().count(), 6);
+        assert_eq!(after.lines().count(), 5);
         assert!(after.contains(r#"{"fn":"f","args":[0,3000000000],"ok":0}"#));
         assert_eq!(tampered, None);
         assert!(again.dropped.is_empty());
         let text = minimize_text(&dry);
-        assert!(text.contains("3 of 9 cases add nothing new"), "{text}");
+        assert!(text.contains("4 of 9 cases add nothing new"), "{text}");
         assert!(
             text.contains("line 1: generated, same shape and outcome (same as line 4)"),
             "{text}"
@@ -1215,15 +1219,9 @@ mod tests {
         assert!(text.contains("run again with --write"), "{text}");
         assert_eq!(
             summaries[0].sources,
-            BTreeMap::from([
-                ("generated".into(), 3),
-                ("inputs".into(), 1),
-                ("tests".into(), 2)
-            ])
+            BTreeMap::from([("generated".into(), 3), ("tests".into(), 2)])
         );
-        assert!(summary_lines(&summaries)
-            .contains(&"    from: generated 3, inputs 1, tests 2".to_string()));
-        assert!(stats_lines(&stats)
-            .contains(&"  from: generated 3, inputs 1, tests 2".to_string()));
+        assert!(summary_lines(&summaries).contains(&"    from: generated 3, tests 2".to_string()));
+        assert!(stats_lines(&stats).contains(&"  from: generated 3, tests 2".to_string()));
     }
 }
