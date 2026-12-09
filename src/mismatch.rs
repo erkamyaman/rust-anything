@@ -650,20 +650,23 @@ pub fn attach_sources(mismatches: &mut [Value], crate_dir: &std::path::Path) {
     let Ok(text) = std::fs::read_to_string(crate_dir.join(crate::harness::CASES)) else {
         return;
     };
+    let Ok(manifest) = crate::bridge::Manifest::load(crate_dir) else {
+        return;
+    };
     let kept = crate::recording::sources_kept(crate_dir);
     let mut sources: std::collections::HashMap<String, Option<Value>> = Default::default();
     for line in text.lines().filter(|l| !l.trim().is_empty()) {
         let Ok(case) = crate::harness::parse_deep(line) else {
             continue;
         };
-        for key in crate::fuzz::case_keys(&case) {
+        for key in crate::fuzz::case_keys_for_language(&case, manifest.language) {
             sources
                 .entry(key)
                 .or_insert_with(|| case.get(crate::recording::FROM).cloned());
         }
     }
     for m in mismatches {
-        let key = crate::fuzz::key(&m["fn"], &m["args"]);
+        let key = crate::fuzz::key_for_language(&m["fn"], &m["args"], manifest.language);
         let from = match sources.get(&key) {
             Some(Some(from)) => from.clone(),
             Some(None) if kept => json!({ "source": "generated" }),
