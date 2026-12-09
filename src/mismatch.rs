@@ -163,18 +163,75 @@ fn string_cause(expected: &str, actual: &str) -> Option<&'static str> {
     differs_outside_ascii.then_some("unicode")
 }
 
+/// The numeric kind and value carried by a JSON number or a numeric wire marker.
+fn numeric_value(value: &Value) -> Option<(f64, &'static str)> {
+    match value {
+        Value::Number(number) => Some((
+            number.as_f64()?,
+            if number.is_i64() || number.is_u64() {
+                "int"
+            } else {
+                "float"
+            },
+        )),
+        Value::Object(object) if object.len() == 1 => {
+            let (key, kind) = if object.contains_key("$float") {
+                ("$float", "float")
+            } else if object.contains_key("$int") {
+                ("$int", "int")
+            } else if object.contains_key("$num") {
+                ("$num", "number")
+            } else {
+                return None;
+            };
+            Some((object.get(key)?.as_str()?.parse().ok()?, kind))
+        }
+        _ => None,
+    }
+}
+
+fn numeric_kind(value: &Value) -> Option<&'static str> {
+    match value {
+        Value::Number(number) => Some(if number.is_i64() || number.is_u64() {
+            "int"
+        } else {
+            "float"
+        }),
+        Value::Object(object) if object.len() == 1 => {
+            if object.contains_key("$float") {
+                Some("float")
+            } else if object.contains_key("$int") {
+                Some("int")
+            } else if object.contains_key("$num") {
+                Some("number")
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+fn comparison_type_name(value: &Value) -> &'static str {
+    numeric_kind(value).unwrap_or_else(|| type_name(value))
+}
+
 /// Why two different scalar values might differ: a float off in its last digits, an integer
 /// against the same float, a number against its text, or null against undefined.
 fn value_cause(expected: &Value, actual: &Value) -> Option<&'static str> {
-    match (expected, actual) {
-        (Value::Number(e), Value::Number(a)) => {
-            let (x, y) = (e.as_f64()?, a.as_f64()?);
-            if x == y {
-                return Some("int vs float");
-            }
-            let scale = x.abs().max(y.abs()).max(f64::MIN_POSITIVE);
-            ((x - y).abs() / scale <= 1e-9).then_some("float rounding")
+    if let (Some((x, expected_kind)), Some((y, actual_kind))) =
+        (numeric_value(expected), numeric_value(actual))
+    {
+        if x == y {
+            return (expected_kind != actual_kind
+                && expected_kind != "number"
+                && actual_kind != "number")
+                .then_some("int vs float");
         }
+        let scale = x.abs().max(y.abs()).max(f64::MIN_POSITIVE);
+        return ((x - y).abs() / scale <= 1e-9).then_some("float rounding");
+    }
+    match (expected, actual) {
         (Value::Number(n), Value::String(t)) | (Value::String(t), Value::Number(n)) => {
             let (number, text) = (n.as_f64()?, t.trim().parse::<f64>().ok()?);
             (number == text).then_some("number as text")
@@ -334,10 +391,23 @@ fn walk(expected: &Value, actual: &Value, path: &str) -> Option<At> {
     let at = |kind: &str| At {
         path: Some(path.to_string()),
         kind: kind.to_string(),
-        expected_type: Some(type_name(expected).to_string()),
-        actual_type: Some(type_name(actual).to_string()),
+        expected_type: Some(comparison_type_name(expected).to_string()),
+        actual_type: Some(comparison_type_name(actual).to_string()),
         ..At::default()
     };
+    if numeric_kind(expected).is_some() || numeric_kind(actual).is_some() {
+        if expected == actual {
+            return None;
+        }
+        return Some(At {
+            cause: value_cause(expected, actual).map(str::to_string),
+            ..at(if comparison_type_name(expected) != comparison_type_name(actual) {
+                "type"
+            } else {
+                "value"
+            })
+        });
+    }
     if expected != actual
         && let Some(found) = marker_mixup(expected, actual, path)
     {
@@ -402,7 +472,7 @@ fn walk(expected: &Value, actual: &Value, path: &str) -> Option<At> {
             }
             Some(at("value"))
         }
-        _ if type_name(expected) != type_name(actual) => Some(At {
+        _ if comparison_type_name(expected) != comparison_type_name(actual) => Some(At {
             cause: value_cause(expected, actual).map(str::to_string),
             ..at("type")
         }),
@@ -1442,6 +1512,24 @@ mod tests {
         );
         assert_eq!(cause(json!(1.5), json!(2.5)), None);
         assert_eq!(cause(json!(1), json!(1.0)).as_deref(), Some("int vs float"));
+        assert_eq!(
+            cause(json!({ "$float": "21.0" }), json!(21)),
+            Some("int vs float".into())
+        );
+        assert_eq!(
+            cause(
+                json!({ "$float": "4.611686018427388e+18" }),
+                json!({ "$int": "4611686018427387903" })
+            ),
+            Some("int vs float".into())
+        );
+        let marked = locate_value(
+            &json!({ "ok": { "$float": "21.0" } }),
+            &json!({ "ok": 21 })
+        );
+        assert_eq!(marked.label(), "return $.ok (type, int vs float)");
+        assert_eq!(marked.expected_type.as_deref(), Some("float"));
+        assert_eq!(marked.actual_type.as_deref(), Some("int"));
         assert_eq!(
             cause(json!(12), json!("12")).as_deref(),
             Some("number as text")
