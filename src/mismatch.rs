@@ -402,7 +402,9 @@ fn walk(expected: &Value, actual: &Value, path: &str) -> Option<At> {
         if let (Some((e, expected_kind)), Some((a, actual_kind))) =
             (numeric_value(expected), numeric_value(actual))
             && e == a
-            && (expected_kind == actual_kind || expected_kind == "number" || actual_kind == "number")
+            && (expected_kind == actual_kind
+                || expected_kind == "number"
+                || actual_kind == "number")
         {
             return None;
         }
