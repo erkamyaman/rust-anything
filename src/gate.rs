@@ -2642,13 +2642,15 @@ fn held_out_known_failures_check(
     opts: &GateOptions,
 ) -> Check {
     let listed = crate::report::count(known.known_failing, "listed case");
+    let s = if known.known_failing == 1 { "s" } else { "" };
     let detail = match opts.held_out_seed {
         Some(seed) => format!(
-            "not run: {listed} in {} still fail; --held-out-seed {seed} cannot be replayed until the list is empty",
+            "not run: {listed} in {} still fail{s}; --held-out-seed {seed} cannot be replayed \
+             until the list is empty",
             crate::known_failures::FILE
         ),
         None => format!(
-            "skipped: {listed} in {} still fail, and held-out inputs would only find \\
+            "skipped: {listed} in {} still fail{s}, and held-out inputs would only find \
              them again; it runs once the list is empty",
             crate::known_failures::FILE
         ),
@@ -6523,6 +6525,26 @@ mod known_failures_tests {
         let no_seed = held_out_known_failures_check(&known, &GateOptions::default());
         assert!(no_seed.passed, "{no_seed:?}");
         assert!(no_seed.detail.contains("skipped"), "{no_seed:?}");
+        let one = Progress {
+            known_failing: 1,
+            ..progress(1, vec![])
+        };
+        let one = held_out_known_failures_check(&one, &GateOptions::default());
+        assert!(
+            one.detail
+                .contains("1 listed case in known-failures.txt still fails,")
+        );
+        assert!(
+            check
+                .detail
+                .contains("3 listed cases in known-failures.txt still fail;")
+        );
+        for detail in [&check.detail, &no_seed.detail, &one.detail] {
+            assert!(
+                !detail.contains('\\') && !detail.contains('\n'),
+                "{detail:?}"
+            );
+        }
     }
 
     #[test]
