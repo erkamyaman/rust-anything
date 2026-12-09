@@ -582,8 +582,8 @@ fn plan(
     let lines = parse_plan_lines(text)?;
     let listed_ids = listed_case_ids(&lines, listed);
     let mut dropped = Vec::new();
-    let stays = drop_exact_duplicates(&lines, &listed_ids, kept, &mut dropped);
-    drop_shape_duplicates(&lines, &stays, &listed_ids, &named, kept, &mut dropped);
+    let stays = drop_exact_duplicates(&lines, &listed_ids, kept, language, &mut dropped);
+    drop_shape_duplicates(&lines, &stays, &listed_ids, &named, kept, language, &mut dropped);
     dropped.sort_by_key(|d| d.line);
     Ok((dropped, lines.len()))
 }
@@ -640,13 +640,13 @@ fn drop_exact_duplicates(
     lines: &[(usize, Value)],
     listed_ids: &[Option<usize>],
     kept: bool,
+    language: crate::lang::Lang,
     dropped: &mut Vec<Dropped>,
 ) -> Vec<bool> {
     let mut exact: BTreeMap<(String, Option<usize>), usize> = BTreeMap::new();
     let mut stays = vec![true; lines.len()];
     for (n, (_, case)) in lines.iter().enumerate() {
-        let id = identity(case, language);
-        let id = (identity(case), listed_ids[n]);
+        let id = (identity(case, language), listed_ids[n]);
         let Some(&first) = exact.get(&id) else {
             exact.insert(id, n);
             continue;
@@ -661,23 +661,12 @@ fn drop_exact_duplicates(
         stays[gone] = false;
         dropped.push(Dropped {
             line: lines[gone].0,
-            function: name(&lines[gone].1),
-            function: case_display_name(case),
+            function: case_display_name(&lines[gone].1),
             reason: "exact duplicate".into(),
             same_as: lines[stay].0,
             source: crate::recording::source_kind(lines[gone].1.get(crate::recording::FROM), kept),
         });
     }
-    let generated = |case: &Value| source(case) == "generated";
-    let protected = |case: &Value| {
-        crate::fuzz::case_keys_for_language(case, language)
-            .iter()
-            .any(|k| named.contains(k))
-    };
-    for (n, (line, case)) in lines.iter().enumerate() {
-        if stays[n]
-            && !generated(case)
-            && let Some(sig) = signature(case, language)
     stays
 }
 
@@ -685,12 +674,13 @@ fn seed_kept_shapes(
     lines: &[(usize, Value)],
     stays: &[bool],
     kept: bool,
+    language: crate::lang::Lang,
 ) -> BTreeMap<String, usize> {
     let mut shapes = BTreeMap::new();
     for (n, (line, case)) in lines.iter().enumerate() {
         if stays[n]
             && !is_generated_case(case, kept)
-            && let Some(sig) = signature(case)
+            && let Some(sig) = signature(case, language)
         {
             shapes.entry(sig).or_insert(*line);
         }
@@ -704,9 +694,10 @@ fn drop_shape_duplicates(
     listed_ids: &[Option<usize>],
     named: &std::collections::HashSet<String>,
     kept: bool,
+    language: crate::lang::Lang,
     dropped: &mut Vec<Dropped>,
 ) {
-    let mut shapes = seed_kept_shapes(lines, stays, kept);
+    let mut shapes = seed_kept_shapes(lines, stays, kept, language);
     for (n, (line, case)) in lines.iter().enumerate() {
         if !stays[n] || !is_generated_case(case, kept) {
             continue;
@@ -718,7 +709,7 @@ fn drop_shape_duplicates(
             shapes.insert(sig, *line);
             continue;
         };
-        if !is_protected_case(case, listed_ids[n], named) {
+        if !is_protected_case(case, listed_ids[n], named, language) {
             dropped.push(Dropped {
                 line: *line,
                 function: case_display_name(case),
@@ -738,9 +729,10 @@ fn is_protected_case(
     case: &Value,
     listed_id: Option<usize>,
     named: &std::collections::HashSet<String>,
+    language: crate::lang::Lang,
 ) -> bool {
     listed_id.is_some()
-        || crate::fuzz::case_keys(case)
+        || crate::fuzz::case_keys_for_language(case, language)
             .iter()
             .any(|k| named.contains(k))
 }
@@ -780,9 +772,8 @@ pub fn minimize(crate_dir: &Path, write: bool) -> Result<Minimized> {
     } else {
         crate::lang::Lang::Ts
     };
-    let (dropped, cases) = plan(&text, kept, &known, language)?;
     let listed = crate::known_failures::read(crate_dir)?;
-    let (dropped, cases) = plan(&text, kept, &known, &listed)?;
+    let (dropped, cases) = plan(&text, kept, &known, language, &listed)?;
     let written = write_minimized(crate_dir, &path, &text, &dropped, cases, write)?;
     Ok(Minimized {
         schema: crate::state::schema("minimize"),
@@ -1071,8 +1062,7 @@ mod tests {
     }
 
     fn dropped_lines(text: &str, kept: bool, known: &[Value]) -> Vec<(usize, &'static str, usize)> {
-        plan(text, kept, known, crate::lang::Lang::Ts)
-        plan(text, kept, known, &[])
+        plan(text, kept, known, crate::lang::Lang::Ts, &[])
             .unwrap()
             .0
             .into_iter()
