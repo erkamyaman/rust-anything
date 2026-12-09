@@ -6441,50 +6441,54 @@ mod guard_tests {
     }
 
     #[test]
-    fn static_checks_honor_missing_baseline_acceptance_options() {
+    fn a_lifted_crate_honors_accept_missing_baseline() {
         let (repo, dir) = unit_repo("gate-lifted-options", &[]);
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(
+            dir.join("Cargo.toml"),
+            "[package]\nname = \"unit\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        )
+        .unwrap();
+        std::fs::write(dir.join("src/lib.rs"), "").unwrap();
         crate::state::save(
             &dir,
             crate::state::LAST_GATE,
             &serde_json::json!({"passed": true}),
         );
-        let manifest = crate::bridge::Manifest::load(&dir).unwrap();
 
-        let mut checks = Vec::new();
-        let mut notes = Vec::new();
-        super::static_checks(
-            &dir,
-            &manifest,
-            &super::GateOptions::default(),
-            &mut checks,
-            &mut notes,
-        );
-        assert!(
-            checks
-                .iter()
-                .any(|check| check.name == "tests baseline" && !check.passed),
-            "{checks:?}"
-        );
-
+        let refused = super::lifted_checks(&dir, "tool", &super::GateOptions::default()).unwrap();
         let opts = super::GateOptions {
             accept_missing_baseline: Some("moved the crate".into()),
             ..super::GateOptions::default()
         };
-        checks.clear();
-        notes.clear();
-        super::static_checks(&dir, &manifest, &opts, &mut checks, &mut notes);
+        let accepted = super::lifted_checks(&dir, "tool", &opts).unwrap();
+        std::fs::remove_dir_all(repo).unwrap();
+
         assert!(
-            checks.iter().all(|check| check.name != "tests baseline"),
-            "{checks:?}"
+            refused
+                .checks
+                .iter()
+                .any(|check| check.name == "tests baseline" && !check.passed),
+            "{:?}",
+            refused.checks
         );
         assert!(
-            notes
+            accepted
+                .checks
+                .iter()
+                .all(|check| check.name != "tests baseline"),
+            "{:?}",
+            accepted.checks
+        );
+        assert!(
+            accepted
+                .notes
                 .iter()
                 .any(|note| note
                     .contains("accepted with --accept-missing-baseline: moved the crate")),
-            "{notes:?}"
+            "{:?}",
+            accepted.notes
         );
-        std::fs::remove_dir_all(repo).unwrap();
     }
 }
 
