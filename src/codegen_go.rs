@@ -1794,8 +1794,8 @@ func hasOption(options, want string) bool {
 
 // quotedScalar is what the `,string` option makes of a field: the value as JSON text, inside a
 // string. encoding/json applies it by the field's declared type (a bool, number or string, or a
-// pointer to one), so a scalar held in an `any` field is left as it is. NaN, infinities, -0 and
-// a string already carried as {"$bytes": ...} stay.
+// pointer to one), so a scalar held in an `any` field is left as it is. NaN, infinities and a
+// string already carried as {"$bytes": ...} stay, and -0 is written "-0" as encoding/json does.
 func quotedScalar(declared reflect.Type, v reflect.Value, encoded any) any {
 	for declared.Kind() == reflect.Pointer {
 		declared = declared.Elem()
@@ -1818,9 +1818,12 @@ func quotedScalar(declared reflect.Type, v reflect.Value, encoded any) any {
 		v = v.Elem()
 	}
 	if (v.Kind() == reflect.Float32 || v.Kind() == reflect.Float64) &&
-		(math.IsNaN(v.Float()) || math.IsInf(v.Float(), 0) ||
-			(v.Float() == 0 && math.Signbit(v.Float()))) {
+		(math.IsNaN(v.Float()) || math.IsInf(v.Float(), 0)) {
 		return encoded
+	}
+	if (v.Kind() == reflect.Float32 || v.Kind() == reflect.Float64) &&
+		v.Float() == 0 && math.Signbit(v.Float()) {
+		return "-0"
 	}
 	text, err := json.Marshal(encoded)
 	if err != nil {
@@ -3089,7 +3092,7 @@ func Sum32(xs []float32) float64 {
                 // pointer to one.
                 "any": 42,
                 "ptr": "7",
-                "neg_zero": {"$num": "-0"},
+                "neg_zero": "-0",
                 "Bad": {"$bytes": [120, 255]},
             }),
             "{lines:?}"
