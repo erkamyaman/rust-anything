@@ -33,7 +33,7 @@ pub const ROUTINES: &[Routine] = &[
     },
     Routine {
         what: "file basename split",
-        original: r"\bFile\.basename\s*\(|\b(?:filepath|path)\.Base\(|\bPath\.GetFileName\(",
+        original: r"\bbasename\s*\(|\b(?:filepath|path)\.Base\(|\bPath\.GetFileName\(",
         port: r#"\.(?:rsplit_once|rfind|rsplitn|rsplit)\(\s*(?:2\s*,\s*)?(?:'/'|"/")|\.split\(\s*(?:'/'|"/")\s*\)\.(?:last|next_back)\(\)"#,
         edges: r#""dir/", "/", "", "a//b", "C:\\x""#,
     },
@@ -57,7 +57,7 @@ pub const ROUTINES: &[Routine] = &[
     },
     Routine {
         what: "URL encoding",
-        original: r"\b(?:encodeURIComponent|encodeURI|urlencode|rawurlencode|CGI\.escape|URI\.encode_www_form_component|ERB::Util\.url_encode|URLEncoder\.encode|url\.QueryEscape|url\.PathEscape|Uri\.EscapeDataString|WebUtility\.UrlEncode)\s*\(",
+        original: r"\b(?:encodeURIComponent|encodeURI|quote_plus|quote|urlencode|rawurlencode|CGI\.escape|URI\.encode_www_form_component|ERB::Util\.url_encode|URLEncoder\.encode|url\.QueryEscape|url\.PathEscape|Uri\.EscapeDataString|WebUtility\.UrlEncode)\s*\(",
         port: r"%\{[^}]*:0?2[xX]\}",
         edges: r#"" " (%20 or +), "~", "!*'()", "é" (two UTF-8 bytes), "/""#,
     },
@@ -388,7 +388,7 @@ mod tests {
             ),
             (
                 "return s.trim()",
-                "s.trim_start_matches(|c: char| c == ' ' || c == '\n')",
+                "s.trim_start_matches(|c: char| c == ' ' || c == '\\n')",
                 "whitespace trim",
             ),
             (
@@ -499,9 +499,30 @@ mod tests {
     }
 
     #[test]
-    fn bare_stdlib_names_without_their_import_are_not_detected() {
-        assert!(hits("const base = basename(name)", "name.split('/').last()").is_empty());
-        assert!(hits("encoded = quote(value)", "format!(\"%{value:02x}\")").is_empty());
+    fn module_prefixed_basename_and_quote_are_still_detected() {
+        for (original, port, expected) in [
+            (
+                "base = os.path.basename(name)",
+                "name.split('/').last()",
+                "file basename split",
+            ),
+            (
+                "const base = path.basename(name)",
+                "name.split('/').last()",
+                "file basename split",
+            ),
+            (
+                "encoded = urllib.parse.quote(value)",
+                "format!(\"%{value:02x}\")",
+                "URL encoding",
+            ),
+        ] {
+            assert_eq!(hits(original, port), [expected], "{original}");
+        }
+    }
+
+    #[test]
+    fn a_bare_join_imported_from_elsewhere_is_not_detected() {
         assert!(
             hits(
                 "from pathlib import Path\nfull = join(dir, name)",
