@@ -193,6 +193,9 @@ fn value_cause(expected: &Value, actual: &Value) -> Option<&'static str> {
         if x == y {
             return (expected_kind != actual_kind).then_some("int vs float");
         }
+        if expected_kind != "float" && actual_kind != "float" {
+            return None;
+        }
         let scale = x.abs().max(y.abs()).max(f64::MIN_POSITIVE);
         return ((x - y).abs() / scale <= 1e-9).then_some("float rounding");
     }
@@ -201,6 +204,9 @@ fn value_cause(expected: &Value, actual: &Value) -> Option<&'static str> {
             let (x, y) = (e.as_f64()?, a.as_f64()?);
             if x == y {
                 return Some("int vs float");
+            }
+            if !e.is_f64() && !a.is_f64() {
+                return None;
             }
             let scale = x.abs().max(y.abs()).max(f64::MIN_POSITIVE);
             ((x - y).abs() / scale <= 1e-9).then_some("float rounding")
@@ -384,6 +390,12 @@ fn walk(expected: &Value, actual: &Value, path: &str) -> Option<At> {
             cause: value_cause(expected, actual).map(str::to_string),
             ..at(if same_kind { "value" } else { "type" })
         });
+    }
+    if expected != actual
+        && ((number_marker(expected).is_some() && actual.is_object())
+            || (number_marker(actual).is_some() && expected.is_object()))
+    {
+        return Some(at("type"));
     }
     if expected != actual
         && let Some(found) = marker_mixup(expected, actual, path)
@@ -1489,6 +1501,25 @@ mod tests {
         );
         assert_eq!(cause(json!(1.5), json!(2.5)), None);
         assert_eq!(cause(json!(1), json!(1.0)).as_deref(), Some("int vs float"));
+        assert_eq!(cause(json!(1_000_000_000_000_i64), json!(1_000_000_000_001_i64)), None);
+        assert_eq!(
+            cause(json!({ "$int": "1000000000000" }), json!({ "$int": "1000000000001" })),
+            None
+        );
+        let marker_vs_object = locate_value(
+            &json!({ "ok": { "$float": "21.0" } }),
+            &json!({ "ok": { "nested": 21 } }),
+        );
+        assert_eq!(marker_vs_object.label(), "return $ (type)");
+        assert_eq!(marker_vs_object.expected_type.as_deref(), Some("float"));
+        assert_eq!(marker_vs_object.actual_type.as_deref(), Some("object"));
+        let object_vs_marker = locate_value(
+            &json!({ "ok": { "nested": 21 } }),
+            &json!({ "ok": { "$int": "21" } }),
+        );
+        assert_eq!(object_vs_marker.label(), "return $ (type)");
+        assert_eq!(object_vs_marker.expected_type.as_deref(), Some("object"));
+        assert_eq!(object_vs_marker.actual_type.as_deref(), Some("int"));
         assert_eq!(
             cause(json!({ "$float": "21.0" }), json!(21)),
             Some("int vs float".into())
