@@ -780,6 +780,9 @@ pub fn minimize(crate_dir: &Path, write: bool) -> Result<Minimized> {
     } else {
         crate::lang::Lang::Ts
     };
+    // A file that does not parse names no case, so treating it as empty would drop the cases it
+    // lists: refuse it first, as every other reader of `known-diffs.jsonl` does.
+    let known = crate::recording::known_diffs(crate_dir)?;
     let listed = crate::known_failures::read(crate_dir)?;
     let (dropped, cases) = plan(&text, kept, &known, language, &listed)?;
     let written = write_minimized(crate_dir, &path, &text, &dropped, cases, write)?;
@@ -1139,6 +1142,34 @@ mod tests {
         let plan = result.unwrap();
         assert!(!plan.dropped.iter().any(|case| case.line == 2));
         assert!(plan.dropped.iter().any(|case| case.line == 3));
+    }
+
+    #[test]
+    fn a_known_diffs_file_that_does_not_parse_stops_the_minimizing() {
+        let dir = std::env::temp_dir().join(format!(
+            "ra-cases-minimize-known-diffs-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let cases = concat!(
+            r#"{"fn":"f","args":[2],"ok":0,"from":{"source":"generated"}}"#,
+            "\n",
+            r#"{"fn":"f","args":[4],"ok":0,"from":{"source":"generated"}}"#,
+            "\n",
+        );
+        std::fs::write(dir.join(CASES), cases).unwrap();
+        // No `reason`: `known_diffs` refuses the entry, so it cannot say which cases stay.
+        std::fs::write(
+            dir.join(crate::recording::KNOWN_DIFFS),
+            r#"{"fn":"f","args":[4],"actual":0}"#,
+        )
+        .unwrap();
+        let err = minimize(&dir, true).unwrap_err();
+        let after = std::fs::read_to_string(dir.join(CASES)).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(err.to_string().contains("`reason`"), "{err}");
+        assert_eq!(after, cases, "the recording was left as it was");
     }
 
     #[test]

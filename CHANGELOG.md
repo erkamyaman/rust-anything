@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `diff` names a numeric mismatch as `float rounding` only when the values are within a few ULPs,
+  and never for two exact whole numbers below 2^53. Before, its relative `1e-9` threshold could
+  label an off-by-one timestamp, id or byte count as floating-point rounding (#2040).
 - `diff --redact` hides argument comments in fixed `known-failures.txt` entries in text,
   JSON and MCP output, and keeps the known-failure mark on remaining mismatches. Before,
   fixed entries could expose arguments and redacted mismatches lost their known-failure mark
@@ -28,6 +31,8 @@
   Without Anneal, gate notes that it exists. `RUST_ANYTHING_ANNEAL` names another program to run.
   The README and the FAQ say how the two differ: Anneal proves Rust code against a spec, Rust
   Anything checks that a port matches the original program.
+- Swift ports preserve call-site argument labels and compile their generated wrappers when a
+  parameter has no internal binding, such as `func pick(_: Int, _ value: Int)` (#2035).
 - New crate `crates/js-compat`: the JS semantics a TS port needs, gathered from the Maskito port
   with their tests. `jsre`, a regex engine that matches V8 (0 differences on 657,180 generated
   cases), and `regexp`, a cached `RegExp` object over it; `string` (UTF-16 `String.prototype`,
