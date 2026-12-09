@@ -4306,7 +4306,9 @@ fn bench_times_the_port_alone_and_blames_a_slow_port_not_the_crossing() {
         verdict.advice
     );
     assert!(
-        !verdict.advice.contains("calling across"),
+        verdict
+            .advice
+            .contains("For double, calling across costs more than the work"),
         "{}",
         verdict.advice
     );
