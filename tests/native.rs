@@ -4300,7 +4300,9 @@ fn bench_times_the_port_alone_and_blames_a_slow_port_not_the_crossing() {
     let verdict = harness::verdict(&report.rows, rust_anything::lang::Lang::Ts, &dir);
     assert!(
         verdict.advice.contains("shout is slower in Rust")
-            || verdict.advice.contains("the port itself is slower for shout"),
+            || verdict
+                .advice
+                .contains("the port itself is slower for shout"),
         "{}",
         verdict.advice
     );
