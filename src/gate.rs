@@ -764,7 +764,11 @@ fn numbers_in_blanked(text: &str) -> Vec<String> {
                 i = end;
                 continue;
             }
-            if chars.get(end) == Some(&'.') && chars.get(end + 1) != Some(&'.') {
+            let decimal_mantissa = !number.contains(['.', 'e', 'E'])
+                && !(chars.get(i) == Some(&'0')
+                    && matches!(chars.get(i + 1), Some('x' | 'X' | 'o' | 'O' | 'b' | 'B')));
+            if decimal_mantissa && chars.get(end) == Some(&'.') && chars.get(end + 1) != Some(&'.')
+            {
                 let after_dot = end + 1;
                 match chars.get(after_dot) {
                     Some('e' | 'E') => {
@@ -5642,6 +5646,18 @@ mod guard_tests {
             );
             assert!(check.detail.contains("1234567"), "{check:?}");
         }
+    }
+
+    #[test]
+    fn python_attribute_dots_after_complete_floats_keep_the_float_values() {
+        let check = python_original_literals(
+            "guard-original-float-attribute-dots",
+            "VALUES = [(12_345.67.\n real), (23_456.78.\n real), (34_567.89.\n real)]\n",
+            "[12345.67,23456.78,34567.89]",
+            "pub fn values() -> [f64; 3] { [12345.67, 23456.78, 34567.89] }\n",
+        );
+        assert!(check.passed, "{check:?}");
+        assert_eq!(check.detail, "no recorded values written into the port");
     }
 
     #[test]
