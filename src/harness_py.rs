@@ -447,14 +447,20 @@ def dec(v, hashable=False):
     if set(v) == {"$object", "attrs"} and isinstance(v["attrs"], dict):
         cls = dataclass_named(v["$object"])
         if cls is not None:
-            params = cls.__dataclass_params__
-            generated_hash = params.unsafe_hash or (params.eq and params.frozen)
             hashed = set()
+            hash_owner = next(owner for owner in cls.__mro__ if "__hash__" in owner.__dict__)
+            params = getattr(hash_owner, "__dataclass_params__", None)
+            generated_hash = (
+                hash_owner is not object
+                and hash_owner.__dict__["__hash__"] is not None
+                and params is not None
+                and (params.unsafe_hash or params.eq and params.frozen)
+            )
             if hashable and generated_hash:
                 # A frozen eq dataclass with a custom __hash__ is indistinguishable here.
                 hashed = {
                     field.name
-                    for field in dataclasses.fields(cls)
+                    for field in dataclasses.fields(hash_owner)
                     if field.hash is True or field.hash is None and field.compare
                 }
             return cls(**{k: dec(x, k in hashed) for k, x in v["attrs"].items()})
@@ -1216,6 +1222,15 @@ class P:
     tags: frozenset
 frozen_objects = {P(frozenset({"a"}))}
 out["frozen_dataclass_in_set"] = m.dec(m.enc(frozen_objects)) == frozen_objects
+@dataclass(frozen=True)
+class Base:
+    tags: frozenset
+@dataclass(frozen=True, eq=False)
+class Child(Base):
+    pass
+inherited_objects = {Child(frozenset({"a"}))}
+inherited = next(iter(m.dec(m.enc(inherited_objects))))
+out["inherited_hash_dataclass_field_is_frozenset"] = type(inherited.tags) is frozenset
 @dataclass(frozen=True)
 class Mixed:
     key: frozenset
