@@ -470,6 +470,35 @@ mod tests {
     }
 
     #[test]
+    fn aliased_typescript_named_imports_are_detected() {
+        assert_eq!(
+            hits(
+                "import { extname as extension } from 'node:path';\\nconst ext = extension(name)",
+                "name.rfind('.')",
+            ),
+            ["file extension split"]
+        );
+    }
+
+    #[test]
+    fn aliased_and_multiline_python_imports_are_detected() {
+        assert_eq!(
+            hits(
+                "from os.path import (\\n    splitext as split_ext,\\n)\\nstem, ext = split_ext(name)",
+                "name.rfind('.')",
+            ),
+            ["file extension split"]
+        );
+        assert_eq!(
+            hits(
+                "from urllib.parse import (\\n    quote as url_quote,\\n)\\nencoded = url_quote(value)",
+                "format!(\\"%{value:02x}\\")",
+            ),
+            ["URL encoding"]
+        );
+    }
+
+    #[test]
     fn bare_stdlib_names_without_their_import_are_not_detected() {
         assert!(
             hits("const base = basename(name)", "name.split('/').last()").is_empty()
