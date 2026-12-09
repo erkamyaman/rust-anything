@@ -156,11 +156,12 @@ fn go_bridges_slice_mutators_and_printers_and_keeps_what_it_cannot_see() {
     let (exports, kept) = bridge_one(
         Lang::Go,
         "m.go",
-        "package m\n\nimport (\n\t\"fmt\"\n\t\"log\"\n\t\"sort\"\n)\n\n\
+        "package m\n\nimport (\n\t\"context\"\n\t\"fmt\"\n\t\"log\"\n\t\"log/slog\"\n\t\"sort\"\n)\n\n\
          func SortInPlace(xs []int) { sort.Ints(xs) }\n\n\
          func Fill(xs []int) int { xs[0] = 1; return len(xs) }\n\n\
          func Say(s string) int { fmt.Println(s); return len(s) }\n\n\
          func Warn(s string) int { log.Println(s); return len(s) }\n\n\
+         func Audit(n int) int { slog.LogAttrs(context.Background(), slog.LevelInfo, \"audit\", slog.Int(\"n\", n)); return n }\n\n\
          func Total(xs []int) int { t := 0; for _, x := range xs { t += x }; return t }\n",
     );
     for bridged in ["SortInPlace", "Fill", "Say", "Total"] {
@@ -169,11 +170,13 @@ fn go_bridges_slice_mutators_and_printers_and_keeps_what_it_cannot_see() {
             "{bridged}: {exports:?} / {kept:?}"
         );
     }
-    assert!(
-        kept.iter()
-            .any(|k| k.starts_with("Warn: ") && k.contains("prints")),
-        "{kept:?}"
-    );
+    for printer in ["Warn", "Audit"] {
+        assert!(
+            kept.iter()
+                .any(|k| k.starts_with(&format!("{printer}: ")) && k.contains("prints")),
+            "{printer}: {kept:?}"
+        );
+    }
 }
 
 #[test]

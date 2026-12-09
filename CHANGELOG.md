@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Go: `log/slog`'s `slog.InfoContext(`, `slog.WarnContext(`, `slog.ErrorContext(`,
+  `slog.DebugContext(` and `slog.LogAttrs(` count as printing, like `slog.Info(`, so
+  `bridge` keeps a function that logs through one of them in Go (#1923).
 - `map` shows the last gate outcome for every port in its Markdown report and marks
   results from an earlier port version (#1893 by @jakezwang).
 - `spec check` and the MCP `spec_check` tool report the path when `spec/SPEC.md`
