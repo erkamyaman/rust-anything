@@ -33,7 +33,7 @@ pub const ROUTINES: &[Routine] = &[
     },
     Routine {
         what: "file basename split",
-        original: r"\b(?:filepath|path)\.Base\(|\bPath\.GetFileName\(",
+        original: r"\bFile\.basename\s*\(|\b(?:filepath|path)\.Base\(|\bPath\.GetFileName\(",
         port: r#"\.(?:rsplit_once|rfind|rsplitn|rsplit)\(\s*(?:2\s*,\s*)?(?:'/'|"/")|\.split\(\s*(?:'/'|"/")\s*\)\.(?:last|next_back)\(\)"#,
         edges: r#""dir/", "/", "", "a//b", "C:\\x""#,
     },
