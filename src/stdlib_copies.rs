@@ -57,7 +57,7 @@ pub const ROUTINES: &[Routine] = &[
     },
     Routine {
         what: "URL encoding",
-        original: r"\b(?:encodeURIComponent|encodeURI|quote_plus|quote|urlencode|rawurlencode|CGI\.escape|URI\.encode_www_form_component|ERB::Util\.url_encode|URLEncoder\.encode|url\.QueryEscape|url\.PathEscape|Uri\.EscapeDataString|WebUtility\.UrlEncode)\s*\(",
+        original: r"\b(?:encodeURIComponent|encodeURI|urlencode|rawurlencode|CGI\.escape|URI\.encode_www_form_component|ERB::Util\.url_encode|URLEncoder\.encode|url\.QueryEscape|url\.PathEscape|Uri\.EscapeDataString|WebUtility\.UrlEncode)\s*\(",
         port: r"%\{[^}]*:0?2[xX]\}",
         edges: r#"" " (%20 or +), "~", "!*'()", "é" (two UTF-8 bytes), "/""#,
     },
@@ -131,11 +131,11 @@ fn imported_stdlib_names(source: &str) -> std::collections::HashSet<String> {
     let mut names = std::collections::HashSet::new();
     let ts_import = Regex::new(r#"(?s)\bimport\s*\{([^}]*)\}\s*from\s*['"](?:node:)?path['"]"#)
         .expect("a valid TypeScript path import pattern");
-    let python_import = Regex::new(r"(?m)^\s*from\s+os\.path\s+import\s+([^\n]+)")
+    let python_import = Regex::new(r"(?m)^\s*from\s+(os\.path|urllib\.parse)\s+import\s+([^\n]+)")
         .expect("a valid Python path import pattern");
 
     for captures in ts_import.captures_iter(source) {
-        if let Some(imports) = captures.get(1) {
+        if let (Some(module), Some(imports)) = (captures.get(1), captures.get(2)) {
             for item in imports.as_str().split(',') {
                 let name = item.trim();
                 if !name.is_empty() && !name.contains(" as ") {
@@ -145,7 +145,7 @@ fn imported_stdlib_names(source: &str) -> std::collections::HashSet<String> {
         }
     }
     for captures in python_import.captures_iter(source) {
-        if let Some(imports) = captures.get(1) {
+        if let (Some(module), Some(imports)) = (captures.get(1), captures.get(2)) {
             for item in imports.as_str().trim().trim_start_matches('(').trim_end_matches(')').split(',') {
                 let name = item.trim();
                 if !name.is_empty() && !name.contains(" as ") {
@@ -163,6 +163,7 @@ fn imported_original_call(index: usize, names: &std::collections::HashSet<String
         0 => &["path:extname", "os.path:splitext"],
         1 => &["path:basename", "os.path:basename"],
         2 => &["path:join", "os.path:join"],
+        5 => &["urllib.parse:quote", "urllib.parse:quote_plus"],
         _ => &[],
     };
     for candidate in candidates {
