@@ -1064,7 +1064,7 @@ mod tests {
                 .iter()
                 .map(|d| (d.line, d.same_as))
                 .collect::<Vec<_>>(),
-            [(2, 1)]
+            vec![(2, 1)]
         );
 
         let inputs = concat!(
