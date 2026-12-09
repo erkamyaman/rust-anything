@@ -2114,7 +2114,8 @@ pub fn as_number(value: &serde_json::Value) -> Option<f64> {
 /// `src/js.rs`: `bridge` writes it when a function takes JSON, and keeps one that is already there.
 pub fn required_deps(kind: Kind, api: &PortApi, js: bool) -> Vec<(&'static str, String)> {
     let wire = kind == Kind::Napi && api.functions.iter().any(|f| !f.is_async);
-    let json = api.needs_json() || wire || js;
+    // PyO3 uses the record codec for exception messages too, even when the port only uses Strings.
+    let json = api.needs_json() || wire || js || kind == Kind::Pyo3;
     let any_async = api.all().any(|f| f.is_async);
     let mut deps = Vec::new();
     match kind {
@@ -2844,6 +2845,20 @@ mod tests {
     }
 
     #[test]
+    fn a_pyo3_crate_gets_serde_json_for_surrogate_exception_messages() {
+        let api = parse_port(
+            "/// Port of advertised.\npub fn advertised(effort: String) -> Result<String, String> {\n    Ok(effort)\n}\n",
+        );
+        assert!(!api.needs_json());
+        let names: Vec<&str> = required_deps(Kind::Pyo3, &api, false)
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect();
+        assert!(names.contains(&"serde_json"), "{names:?}");
+        assert!(!names.contains(&"serde"), "{names:?}");
+    }
+
+    #[test]
     fn camel_case_joins_snake_case_words() {
         assert_eq!(camel_case("a_b_c"), "aBC");
         assert_eq!(camel_case("snake_case_name"), "snakeCaseName");
@@ -3144,6 +3159,22 @@ impl Holder {
                     "{lib}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn ruby_and_php_radix_defaults_keep_plain_i64_port_type() {
+        let param = Param {
+            name: "mask".into(),
+            ts_type: "int".into(),
+            optional: true,
+            default: Some("0xff".into()),
+            ..Default::default()
+        };
+        for lang in [crate::lang::Lang::Ruby, crate::lang::Lang::Php] {
+            let mut m = manifest(Kind::Napi, Vec::new(), Vec::new());
+            m.language = lang;
+            assert_eq!(port_param_type(&m, &param).rust(), "i64", "{lang:?}");
         }
     }
 }
