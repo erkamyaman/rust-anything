@@ -82,12 +82,13 @@ fn known_failures_let_a_port_pass_on_what_is_done_and_ratchet_when_it_improves()
     })
     .unwrap();
     harness::build(&dir).unwrap();
-    let gate = |held_out_cases: usize| {
+    let gate = |held_out_cases: usize, accept_known_failures: Option<usize>| {
         rust_anything::gate::gate_with(
             &dir,
             &[],
             &GateOptions {
                 held_out_cases,
+                accept_known_failures,
                 ..GateOptions::default()
             },
         )
@@ -98,7 +99,7 @@ fn known_failures_let_a_port_pass_on_what_is_done_and_ratchet_when_it_improves()
     let (before, p) = diff(&dir, Update::Read);
     assert!(before.failed > 0, "a negative first argument must fail");
     assert_eq!((p.known_failing, p.listed), (0, 0));
-    assert!(!gate(0).passed);
+    assert!(!gate(0, None).passed);
 
     // Listing the failures turns them into known failures.
     let (written, p) = diff(&dir, Update::Write);
@@ -111,7 +112,18 @@ fn known_failures_let_a_port_pass_on_what_is_done_and_ratchet_when_it_improves()
             .iter()
             .all(|m| m["known_failure"] == true)
     );
-    let g = gate(5);
+    let unaccepted = gate(5, None);
+    let c = check(&unaccepted, "known failures").unwrap();
+    assert!(!unaccepted.passed && !c.passed, "{unaccepted:?}");
+    assert!(
+        c.detail.contains("no tests baseline")
+            && c.detail.contains("fresh clone or CI")
+            && c.detail.contains(&format!("--accept-known-failures {}", p.listed)),
+        "{c:?}"
+    );
+
+    // A fresh clone passes only after the exact number of entries is accepted.
+    let g = gate(5, Some(p.listed));
     assert!(g.passed, "{}", rust_anything::gate::text(&g));
     let held_out = check(&g, "held-out").unwrap();
     assert!(held_out.detail.starts_with("skipped: "), "{held_out:?}");
@@ -154,10 +166,11 @@ fn known_failures_let_a_port_pass_on_what_is_done_and_ratchet_when_it_improves()
 
     // Each gate added its counts to the history.
     let runs = known_failures::history(&dir);
-    assert_eq!(runs.len(), 4, "{runs:?}");
+    assert_eq!(runs.len(), 5, "{runs:?}");
     assert!(!runs[0].passed && runs[0].failing > 0);
-    assert!(runs[1].passed && runs[1].known_failing > 0);
-    assert_eq!(runs[3].passing, runs[3].total);
+    assert!(!runs[1].passed, "the unaccepted fresh-clone list must fail");
+    assert!(runs[2].passed && runs[2].known_failing > 0);
+    assert_eq!(runs[4].passing, runs[4].total);
     let shown = known_failures::history_text(&known_failures::history_report(&dir));
     assert!(shown.contains("4 gate runs"), "{shown}");
     std::fs::remove_dir_all(repo).unwrap();
