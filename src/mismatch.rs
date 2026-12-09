@@ -185,6 +185,19 @@ fn comparison_type_name(value: &Value) -> &'static str {
     number_marker(value).map_or_else(|| type_name(value), |(kind, _)| kind)
 }
 
+fn float_rounding(x: f64, y: f64) -> Option<&'static str> {
+    let exact_integer_limit = 9_007_199_254_740_992.0;
+    if x.fract() == 0.0
+        && y.fract() == 0.0
+        && x.abs() < exact_integer_limit
+        && y.abs() < exact_integer_limit
+    {
+        return None;
+    }
+    let scale = x.abs().max(y.abs()).max(f64::MIN_POSITIVE);
+    ((x - y).abs() <= 4.0 * f64::EPSILON * scale).then_some("float rounding")
+}
+
 /// Why two different scalar values might differ: a float off by a few ULPs in its last digits,
 /// an integer against the same float, a number against its text, or null against undefined.
 fn value_cause(expected: &Value, actual: &Value) -> Option<&'static str> {
@@ -196,8 +209,7 @@ fn value_cause(expected: &Value, actual: &Value) -> Option<&'static str> {
         if expected_kind != "float" && actual_kind != "float" {
             return None;
         }
-        let scale = x.abs().max(y.abs()).max(f64::MIN_POSITIVE);
-        return ((x - y).abs() / scale <= 1e-9).then_some("float rounding");
+        return float_rounding(x, y);
     }
     match (expected, actual) {
         (Value::Number(e), Value::Number(a)) => {
@@ -208,16 +220,7 @@ fn value_cause(expected: &Value, actual: &Value) -> Option<&'static str> {
             if !e.is_f64() && !a.is_f64() {
                 return None;
             }
-            let exact_integer_limit = 9_007_199_254_740_992.0;
-            if x.fract() == 0.0
-                && y.fract() == 0.0
-                && x.abs() < exact_integer_limit
-                && y.abs() < exact_integer_limit
-            {
-                return None;
-            }
-            let scale = x.abs().max(y.abs()).max(f64::MIN_POSITIVE);
-            ((x - y).abs() <= 4.0 * f64::EPSILON * scale).then_some("float rounding")
+            float_rounding(x, y)
         }
         (Value::Number(n), Value::String(t)) | (Value::String(t), Value::Number(n)) => {
             let (number, text) = (n.as_f64()?, t.trim().parse::<f64>().ok()?);
@@ -1525,6 +1528,13 @@ mod tests {
             None
         );
         assert_eq!(cause(json!(1_073_741_823.5), json!(1_073_741_823)), None);
+        assert_eq!(
+            cause(
+                json!({ "$float": "1699999999999.0" }),
+                json!(1_700_000_000_000_i64)
+            ),
+            None
+        );
         assert_eq!(
             cause(
                 json!(9_007_199_254_740_990_i64),
