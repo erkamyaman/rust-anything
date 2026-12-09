@@ -2219,8 +2219,8 @@ mod tests {
         let recorded = "{\"fn\":\"flip\",\"args\":[true],\"ok\":false}\n";
 
         let mut blocked = HashSet::from([
-            case_id(&json!({ "fn": "flip", "args": [true] })),
-            case_id(&json!({ "fn": "flip", "args": [false] })),
+            case_id_for_language(&json!({ "fn": "flip", "args": [true] }), manifest.language),
+            case_id_for_language(&json!({ "fn": "flip", "args": [false] }), manifest.language),
         ]);
         assert!(
             perturbed_cases(recorded, &manifest, &signatures, 1, 7, &mut blocked).is_empty(),
@@ -2229,7 +2229,10 @@ mod tests {
 
         let mut kwargs_only = HashSet::from([
             case_id(&json!({ "fn": "flip", "args": [true] })),
-            case_id(&json!({ "fn": "flip", "args": [false], "kwargs": { "k": 1 } })),
+            case_id_for_language(
+                &json!({ "fn": "flip", "args": [false], "kwargs": { "k": 1 } }),
+                manifest.language,
+            ),
         ]);
         let generated = perturbed_cases(recorded, &manifest, &signatures, 1, 7, &mut kwargs_only);
         assert_eq!(generated.len(), 1, "{generated:?}");
@@ -2340,7 +2343,7 @@ mod tests {
             ];
             let signatures = Signatures::of(&manifest);
             let base = json!({ "fn": "tag", "args": [], "kwargs": { "text": value, "suffix": "!", "extra": 9 } });
-            let mut seen = HashSet::from([case_id(&base)]);
+            let mut seen = HashSet::from([case_id_for_language(&base, manifest.language)]);
             let generated =
                 perturbed_cases(&base.to_string(), &manifest, &signatures, 1, 7, &mut seen);
             assert_eq!(generated.len(), 1, "{ty}: {generated:?}");
@@ -2354,7 +2357,7 @@ mod tests {
             if let Some(expected) = expected {
                 assert_eq!(case["kwargs"]["text"], expected);
             }
-            let mut blocked = HashSet::from([case_id(case)]);
+            let mut blocked = HashSet::from([case_id_for_language(case, manifest.language)]);
             // These types have exactly one sign/boolean perturbation.
             if ty != "string" {
                 assert!(
