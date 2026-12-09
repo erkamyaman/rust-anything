@@ -11,6 +11,37 @@
   takes or returns `serde_json::Value` sees it so; a type of the port's own (a struct, a
   `BTreeMap`) is read and written as before. Re-record Python units whose values hold such dicts,
   and escape such a dict in a hand-written `--inputs` file.
+- The library function `tolerance::apply` compares `panic` fields as plain strings again, as
+  documented. Since #1699 it counted two different panic messages as a match for every language;
+  that relaxation now applies only to Go replay (`tolerance::apply_go`), where `diff` and `gate`
+  behave as before.
+- `doctor` checks that `rust-anything` is on PATH, where the plugin's MCP config
+  (`plugin/.mcp.json`) starts it, and says to `npm install -g rust-anything` when it is not; the
+  install docs say to put that line in a cloud environment's setup script. On Windows it points to
+  Scoop or Cargo, since the plugin cannot start npm's `.cmd` shim, and a file on PATH that is not
+  executable does not count (#1901 by @kolinabir).
+- `cases <crate>` and the MCP `cases` tool summarize a recording per function: cases, how many
+  threw, the kinds of value each parameter took (string, number, bool, null, array with its item
+  kinds, object, or a marker such as `$utf16`, `$bigint`, `$date`) and the kinds of result, with
+  a `Class.method` entry for each method of a class and `--json` (#1900 by @kolinabir).
+- `diff` keeps the first 20 mismatches in `.rust-anything/last-diff.json` and enough more that
+  every difference group has up to 3, so a group the first 20 do not reach can be read from the
+  file. Before, it kept the first 20 mismatches only (#1898 by @kolinabir).
+- `analyze`, `obligations` and `map` on a Java repository are 2.9 to 8x faster, with the same
+  output: an import that names no file no longer scans every path of the workspace for its
+  folder's first file; a table built once answers it. Guava (median of 3, busy macOS machine):
+  `analyze --json` 19.4 s to 6.7 s, `obligations --json` 32.2 s to 6.4 s, `map --json` 40.7 s to
+  4.9 s, byte-identical output (#1897 by @kolinabir).
+- `refresh --no-batch` drops a crate's batches and regenerates its bindings without them, where a
+  refused batch needed a hand edit of `rust-anything.json`. The refusal "batch results must be
+  numbers, booleans or strings" now says how to drop the batch. The MCP `refresh` tool drops them
+  with `batch: []`. Dropping says that the global allocator batches install goes too, and
+  removes the Java and Kotlin batch classes the batches wrote (#1896 by @kolinabir).
+- `bench` names the load average and, for TS/JS, the Node version it ran under, below its table,
+  and warns when the load is at least the core count (the timings include other work) or when
+  `node` is outside `engines.node` in the original's `package.json` (else `.nvmrc`), since the
+  original's time then is not what the project sees. A range it cannot read, such as `lts/*`, gets
+  no warning (#1895 by @kolinabir).
 - `map` shows the last gate outcome for every port in its Markdown report and marks
   results from an earlier port version (#1893 by @jakezwang).
 - `spec check` and the MCP `spec_check` tool report the path when `spec/SPEC.md`
