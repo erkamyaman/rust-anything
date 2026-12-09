@@ -1118,24 +1118,51 @@ fn printing_helpers<'s>(definitions: &[Node<'_>], source: &'s str) -> HashMap<&'
         .collect()
 }
 
-fn collect_function_definitions<'t>(node: Node<'t>, source: &str, out: &mut Vec<Node<'t>>) {
-    let alternative = node.child_by_field_name("alternative");
-    let skip_body = match node.kind() {
-        "preproc_if" | "preproc_elif" => node
-            .child_by_field_name("condition")
-            .is_some_and(|c| text(c, source).trim() == "0"),
-        _ => false,
+fn is_include_guard(node: Node<'_>, source: &str) -> bool {
+    if node.kind() != "preproc_ifdef"
+        || node.child_by_field_name("alternative").is_some()
+        || !text(node, source).starts_with("#ifndef")
+    {
+        return false;
+    }
+    let Some(name) = node.child_by_field_name("name") else {
+        return false;
     };
-    let skip_alternative = match node.kind() {
-        "preproc_if" | "preproc_elif" => node
-            .child_by_field_name("condition")
-            .is_some_and(|c| text(c, source).trim() == "1"),
-        _ => false,
+    named_children(node).get(1).is_some_and(|def| {
+        def.kind() == "preproc_def"
+            && def
+                .child_by_field_name("name")
+                .is_some_and(|n| text(n, source) == text(name, source))
+    })
+}
+
+fn collect_function_definitions<'t>(
+    node: Node<'t>,
+    source: &str,
+    conditional: bool,
+    out: &mut Vec<(Node<'t>, bool)>,
+) {
+    let alternative = node.child_by_field_name("alternative");
+    let condition = node
+        .child_by_field_name("condition")
+        .map(|c| text(c, source).trim());
+    let (skip_body, skip_alternative) = match node.kind() {
+        "preproc_if" | "preproc_elif" => (condition == Some("0"), condition == Some("1")),
+        _ => (false, false),
+    };
+    let (body_conditional, alternative_conditional) = match node.kind() {
+        "preproc_if" => (
+            conditional || condition != Some("1"),
+            conditional || condition != Some("0"),
+        ),
+        "preproc_ifdef" => (conditional || !is_include_guard(node, source), true),
+        "preproc_elif" | "preproc_elifdef" => (true, true),
+        _ => (conditional, conditional),
     };
     for child in named_children(node) {
         if alternative.is_some_and(|alt| alt.id() == child.id()) {
             if !skip_alternative {
-                collect_function_definitions(child, source, out);
+                collect_function_definitions(child, source, alternative_conditional, out);
             }
             continue;
         }
@@ -1143,18 +1170,23 @@ fn collect_function_definitions<'t>(node: Node<'t>, source: &str, out: &mut Vec<
             continue;
         }
         match child.kind() {
-            "function_definition" => out.push(child),
+            "function_definition" => out.push((child, body_conditional)),
             "preproc_if"
             | "preproc_ifdef"
             | "preproc_else"
             | "preproc_elif"
             | "preproc_elifdef"
             | "linkage_specification"
-            | "declaration_list" => collect_function_definitions(child, source, out),
+            | "declaration_list" => {
+                collect_function_definitions(child, source, body_conditional, out)
+            }
             _ => {}
         }
     }
 }
+
+const CONDITIONAL: &str =
+    "defined inside an `#if`/`#ifdef` block: it may not be compiled into the recorded library";
 
 /// Non-`static` function definitions in `.c` files.
 pub fn exports(path: &str, source: &str) -> Vec<ExportedFn> {
@@ -1164,11 +1196,12 @@ pub fn exports(path: &str, source: &str) -> Vec<ExportedFn> {
     let Some(tree) = syntax::parse(&language(), source) else {
         return Vec::new();
     };
-    let mut definitions = Vec::new();
-    collect_function_definitions(tree.root_node(), source, &mut definitions);
+    let mut collected = Vec::new();
+    collect_function_definitions(tree.root_node(), source, false, &mut collected);
+    let definitions: Vec<_> = collected.iter().map(|&(node, _)| node).collect();
     let printing = printing_helpers(&definitions, source);
     let mut out = Vec::new();
-    for node in definitions {
+    for (node, conditional) in collected {
         if is_static(node, source) {
             continue;
         }
@@ -1294,6 +1327,9 @@ pub fn exports(path: &str, source: &str) -> Vec<ExportedFn> {
                 "prints through {kind} `{helper}`: the recording only compares return values, not output"
             ));
         }
+        if conditional {
+            blocker.get_or_insert_with(|| CONDITIONAL.to_string());
+        }
         out.push(ExportedFn {
             name,
             file: path.to_string(),
@@ -1341,8 +1377,8 @@ pub fn called_implementations(root: &Path, unit: &str, ported: &[&str]) -> Vec<s
     let mut callees = std::collections::HashSet::new();
     let mut headers = Vec::new();
     let mut definitions = Vec::new();
-    collect_function_definitions(tree.root_node(), &source, &mut definitions);
-    for function in definitions {
+    collect_function_definitions(tree.root_node(), &source, false, &mut definitions);
+    for (function, _) in definitions {
         let name = function
             .child_by_field_name("declarator")
             .map(|mut d| {
@@ -1426,11 +1462,12 @@ pub fn defines_main(source: &str) -> bool {
         return false;
     };
     let mut definitions = Vec::new();
-    collect_function_definitions(tree.root_node(), source, &mut definitions);
-    definitions.into_iter().any(|n| {
-        n.child_by_field_name("declarator")
-            .and_then(|d| d.child_by_field_name("declarator"))
-            .is_some_and(|i| text(i, source) == "main")
+    collect_function_definitions(tree.root_node(), source, false, &mut definitions);
+    definitions.into_iter().any(|(n, conditional)| {
+        !conditional
+            && n.child_by_field_name("declarator")
+                .and_then(|d| d.child_by_field_name("declarator"))
+                .is_some_and(|i| text(i, source) == "main")
     })
 }
 
@@ -1915,13 +1952,14 @@ mod tests {
         assert_eq!(
             summary,
             [
-                ("feat", true),
+                ("feat", false),
                 ("notify", false),
                 ("in_extern_c", true),
                 ("picked", true),
                 ("branch_fn", false),
             ]
         );
+        assert_eq!(fns[0].blocker.as_deref(), Some(CONDITIONAL));
         assert!(
             fns[1]
                 .blocker
@@ -1930,18 +1968,30 @@ mod tests {
             "{:?}",
             fns[1].blocker
         );
-        assert!(
-            fns[4]
-                .blocker
-                .as_deref()
-                .is_some_and(|b| b.contains("conditional branches")),
-            "{:?}",
-            fns[4].blocker
-        );
+        assert_eq!(fns[4].blocker.as_deref(), Some(CONDITIONAL));
         assert!(!defines_main(src));
-        assert!(defines_main(
+        assert!(!defines_main(
             "#ifdef STANDALONE\nint main(void) { return 0; }\n#endif\n"
         ));
+        assert!(defines_main(
+            "#if 1\nint main(void) { return 0; }\n#endif\n"
+        ));
+        assert!(defines_main(
+            "#ifndef APP_C\n#define APP_C\nint main(void) { return 0; }\n#endif\n"
+        ));
         assert!(defines_main("extern \"C\" int main(void) { return 0; }\n"));
+    }
+
+    #[test]
+    fn library_with_an_ifdef_self_test_main_keeps_its_exports() {
+        let src = "int add(int a, int b) { return a + b; }\n\
+                   #ifdef TEST_MAIN\n\
+                   int main(void) { return add(1, 2) == 3 ? 0 : 1; }\n\
+                   #endif\n";
+        assert!(!defines_main(src));
+        let fns = exports("lib.c", src);
+        assert_eq!(fns.len(), 1);
+        assert_eq!(fns[0].name, "add");
+        assert_eq!(fns[0].blocker, None);
     }
 }

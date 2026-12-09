@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- C: `exports` and `analyze` find functions inside include guards, `#if 1` and `extern "C"`
+  blocks. Functions under any other `#if`/`#ifdef` are listed with a blocker, since the recorded
+  library may not compile them, and a `main` there (such as an `#ifdef TEST_MAIN` self-test) no
+  longer leaves the file out of the recording (#1957 by @m3lonxd).
 - `map` shows the last gate outcome for every port in its Markdown report and marks
   results from an earlier port version (#1893 by @jakezwang).
 - `spec check` and the MCP `spec_check` tool report the path when `spec/SPEC.md`
