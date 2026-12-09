@@ -2169,7 +2169,7 @@ fn known_failures_check(
     });
     let said = opts.accept_known_failures.unwrap_or(0);
     match added {
-        added if added > said => {
+        added if added > said || (!has_baseline && said != added) => {
             let detail = if has_baseline {
                 format!(
                     "{added} {} added to {FILE} since the last passing gate: a case that fails now and \
@@ -6556,6 +6556,16 @@ mod known_failures_tests {
             "{}",
             c.detail
         );
+        for count in [4, 6] {
+            let inexact = GateOptions {
+                accept_known_failures: Some(count),
+                ..GateOptions::default()
+            };
+            notes.clear();
+            let c = known_failures_check(&dir, &progress(5, vec![]), &inexact, &mut notes).unwrap();
+            assert!(!c.passed, "acceptance count {count} must not pass: {c:?}");
+            assert!(c.detail.contains("--accept-known-failures 5"), "{c:?}");
+        }
         let accepted = GateOptions {
             accept_known_failures: Some(5),
             ..GateOptions::default()
