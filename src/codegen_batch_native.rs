@@ -704,13 +704,28 @@ pub fn go_wrapper(m: &Manifest, api: &PortApi) -> Result<String, String> {
                 }
             );
         }
-        let fail = |zero: &str| {
+        let names: Vec<&str> = g.fixed.iter().map(|(n, ..)| n.as_str()).collect();
+        let recv = local("b", &names);
+        let errp = local("errp", &names);
+        let res = local("res", &names);
+        let total = local("total", &names);
+        let status = local("status", &names);
+        let buf = local("buf", &names);
+        let lens = local("lens", &names);
+        let all = local("all", &names);
+        let out_var = local("out", &names);
+        let at = local("at", &names);
+        let values = local("values", &names);
+        let i_var = local("i", &names);
+        let n_var = local("n", &names);
+        let v_var = local("v", &names);
+        let fail = |zero: &str, status: &str, errp: &str| {
             if g.fallible {
                 format!(
-                    "\tif status == 1 {{\n\t\treturn {zero}, rustAnythingToErr(rustAnythingErr(errp))\n\t}}\n"
+                    "\tif {status} == 1 {{\n\t\treturn {zero}, rustAnythingToErr(rustAnythingErr({errp}))\n\t}}\n"
                 )
             } else {
-                "\tif status == 1 {\n\t\tpanic(rustAnythingErr(errp))\n\t}\n".to_string()
+                format!("\tif {status} == 1 {{\n\t\tpanic(rustAnythingErr({errp}))\n\t}}\n")
             }
         };
         let ok = if g.fallible { ", nil" } else { "" };
@@ -724,17 +739,17 @@ pub fn go_wrapper(m: &Manifest, api: &PortApi) -> Result<String, String> {
         let result = &g.result;
         let run_body = match g.result_c {
             "string" => format!(
-                "\tb.mu.RLock()\n\tdefer b.mu.RUnlock()\n\tif b.h == nil {{\n\t\tpanic(\"rust-anything: {class} is closed\")\n\t}}\n\
-                 \tvar errp *C.char\n\tvar res unsafe.Pointer\n\tvar total C.size_t\n\
-                 \tstatus := C.rust_anything_b_{name}_run(b.h{args}, &res, &total, &errp)\n\
-                 \truntime.KeepAlive(b)\n{fail}\
+                "\t{recv}.mu.RLock()\n\tdefer {recv}.mu.RUnlock()\n\tif {recv}.h == nil {{\n\t\tpanic(\"rust-anything: {class} is closed\")\n\t}}\n\
+                 \tvar {errp} *C.char\n\tvar {res} unsafe.Pointer\n\tvar {total} C.size_t\n\
+                 \t{status} := C.rust_anything_b_{name}_run({recv}.h{args}, &{res}, &{total}, &{errp})\n\
+                 \truntime.KeepAlive({recv})\n{fail}\
                  \t// Rust writes the results straight into Go memory; each result is a slice of it.\n\
-                 \tbuf := make([]byte, int(total))\n\tlens := make([]C.size_t, b.n)\n\
-                 \tC.rust_anything_b_take_strings(res, rustAnythingBytes(buf), total, rustAnythingPtr(lens), C.size_t(b.n))\n\
-                 \tall := unsafe.String(unsafe.SliceData(buf), len(buf))\n\
-                 \tout := make([]{result}, b.n)\n\tat := 0\n\tfor i, n := range lens {{\n\t\tout[i] = {result}(all[at : at+int(n)])\n\t\tat += int(n)\n\t}}\n\
-                 \treturn out{ok}\n",
-                fail = fail("nil"),
+                 \t{buf} := make([]byte, int({total}))\n\t{lens} := make([]C.size_t, {recv}.n)\n\
+                 \tC.rust_anything_b_take_strings({res}, rustAnythingBytes({buf}), {total}, rustAnythingPtr({lens}), C.size_t({recv}.n))\n\
+                 \t{all} := unsafe.String(unsafe.SliceData({buf}), len({buf}))\n\
+                 \t{out_var} := make([]{result}, {recv}.n)\n\t{at} := 0\n\tfor {i_var}, {n_var} := range {lens} {{\n\t\t{out_var}[{i_var}] = {result}({all}[{at} : {at}+int({n_var})])\n\t\t{at} += int({n_var})\n\t}}\n\
+                 \treturn {out_var}{ok}\n",
+                fail = fail("nil", &status, &errp),
             ),
             c => {
                 let cty = match c {
@@ -743,34 +758,42 @@ pub fn go_wrapper(m: &Manifest, api: &PortApi) -> Result<String, String> {
                     _ => "C.bool",
                 };
                 format!(
-                    "\tb.mu.RLock()\n\tdefer b.mu.RUnlock()\n\tif b.h == nil {{\n\t\tpanic(\"rust-anything: {class} is closed\")\n\t}}\n\
-                     \tvar errp *C.char\n\tvalues := make([]{cty}, b.n)\n\
-                     \tstatus := C.rust_anything_b_{name}_run(b.h{args}, rustAnythingPtr(values), C.size_t(b.n), &errp)\n\
-                     \truntime.KeepAlive(b)\n{fail}\
-                     \tout := make([]{result}, b.n)\n\tfor i, v := range values {{\n\t\tout[i] = {result}(v)\n\t}}\n\
-                     \treturn out{ok}\n",
-                    fail = fail("nil"),
+                    "\t{recv}.mu.RLock()\n\tdefer {recv}.mu.RUnlock()\n\tif {recv}.h == nil {{\n\t\tpanic(\"rust-anything: {class} is closed\")\n\t}}\n\
+                     \tvar {errp} *C.char\n\t{values} := make([]{cty}, {recv}.n)\n\
+                     \t{status} := C.rust_anything_b_{name}_run({recv}.h{args}, rustAnythingPtr({values}), C.size_t({recv}.n), &{errp})\n\
+                     \truntime.KeepAlive({recv})\n{fail}\
+                     \t{out_var} := make([]{result}, {recv}.n)\n\tfor {i_var}, {v_var} := range {values} {{\n\t\t{out_var}[{i_var}] = {result}({v_var})\n\t}}\n\
+                     \treturn {out_var}{ok}\n",
+                    fail = fail("nil", &status, &errp),
                 )
             }
         };
         let rank = if ranked(g.s.f.ret.trim()) {
             // `Rank`'s own parameter list is the port's: a parameter called `min` must not be
             // declared twice.
-            let names: Vec<&str> = g.fixed.iter().map(|(n, ..)| n.as_str()).collect();
             let min = local("min", &names);
+            let mut rank_names = names.clone();
+            rank_names.push(&min);
+            let r_recv = local("b", &rank_names);
+            let r_errp = local("errp", &rank_names);
+            let r_order = local("order", &rank_names);
+            let r_n = local("n", &rank_names);
+            let r_status = local("status", &rank_names);
+            let r_out = local("out", &rank_names);
+            let r_i = local("i", &rank_names);
             let mut rank_params = params.clone();
             rank_params.push(format!("{min} float64"));
             format!(
                 "\n// Rank returns the indexes of the items whose result is at least min, highest first.\n\
-                 func (b *{class}) Rank({}) {} {{\n\
-                 \tb.mu.RLock()\n\tdefer b.mu.RUnlock()\n\tif b.h == nil {{\n\t\tpanic(\"rust-anything: {class} is closed\")\n\t}}\n\
-                 \tvar errp *C.char\n\torder := make([]C.uint32_t, b.n)\n\tvar n C.size_t\n\
-                 \tstatus := C.rust_anything_b_{name}_rank(b.h{args}, C.double({min}), rustAnythingPtr(order), C.size_t(b.n), &n, &errp)\n\
-                 \truntime.KeepAlive(b)\n{}\
-                 \tout := make([]int, int(n))\n\tfor i := range out {{\n\t\tout[i] = int(order[i])\n\t}}\n\treturn out{ok}\n}}\n",
+                 func ({r_recv} *{class}) Rank({}) {} {{\n\
+                 \t{r_recv}.mu.RLock()\n\tdefer {r_recv}.mu.RUnlock()\n\tif {r_recv}.h == nil {{\n\t\tpanic(\"rust-anything: {class} is closed\")\n\t}}\n\
+                 \tvar {r_errp} *C.char\n\t{r_order} := make([]C.uint32_t, {r_recv}.n)\n\tvar {r_n} C.size_t\n\
+                 \t{r_status} := C.rust_anything_b_{name}_rank({r_recv}.h{args}, C.double({min}), rustAnythingPtr({r_order}), C.size_t({r_recv}.n), &{r_n}, &{r_errp})\n\
+                 \truntime.KeepAlive({r_recv})\n{}\
+                 \t{r_out} := make([]int, int({r_n}))\n\tfor {r_i} := range {r_out} {{\n\t\t{r_out}[{r_i}] = int({r_order}[{r_i}])\n\t}}\n\treturn {r_out}{ok}\n}}\n",
                 rank_params.join(", "),
                 wrap("int"),
-                fail("nil"),
+                fail("nil", &r_status, &r_errp),
             )
         } else {
             String::new()
@@ -785,7 +808,7 @@ pub fn go_wrapper(m: &Manifest, api: &PortApi) -> Result<String, String> {
              \tif h == nil {{\n\t\tpanic(\"rust-anything: building {class} failed\")\n\t}}\n\
              \tb := &{class}{{h: h, n: len(items)}}\n\truntime.SetFinalizer(b, (*{class}).Close)\n\treturn b\n}}\n\n\
              // Close frees the items on the Rust side.\nfunc (b *{class}) Close() {{\n\tb.mu.Lock()\n\tdefer b.mu.Unlock()\n\tif b.h != nil {{\n\t\tC.rust_anything_b_{name}_free(b.h)\n\t\tb.h = nil\n\t\truntime.SetFinalizer(b, nil)\n\t}}\n}}\n\n\
-             // Run returns {name}'s result for every item, in order.\nfunc (b *{class}) Run({params}) {ret} {{\n{run_body}}}\n{rank}",
+             // Run returns {name}'s result for every item, in order.\nfunc ({recv} *{class}) Run({params}) {ret} {{\n{run_body}}}\n{rank}",
             item = g.e.params[g.s.item].name,
             params = params.join(", "),
             ret = wrap(result),
@@ -1224,6 +1247,14 @@ pub fn java_files(m: &Manifest, api: &PortApi) -> Result<Vec<(String, String)>, 
             .map(|(_, n, t)| format!(", {} {n}", t.java))
             .collect();
         let args: String = g.fixed.iter().map(|(_, n, _)| format!(", {n}")).collect();
+        let names: Vec<&str> = g.fixed.iter().map(|(_, n, _)| n.as_str()).collect();
+        let slot = local("slot", &names);
+        let lens_var = local("lens", &names);
+        let chars = local("chars", &names);
+        let out_var = local("out", &names);
+        let at = local("at", &names);
+        let i_var = local("i", &names);
+        let handle = local("handle", &names);
         let list = if item_java == "String" {
             format!(
                 "\n    /** Copies the items into Rust. */\n    public {class}(java.util.List<String> {item}s) {{\n        this({item}s.toArray(new String[0]));\n    }}\n"
@@ -1234,18 +1265,22 @@ pub fn java_files(m: &Manifest, api: &PortApi) -> Result<Vec<(String, String)>, 
         let rank = if ranked(g.s.f.ret.trim()) {
             // `rank`'s own parameter list is the port's: a parameter called `min` must not be
             // declared twice.
-            let names: Vec<&str> = g.fixed.iter().map(|(_, n, _)| n.as_str()).collect();
             let min = local("min", &names);
+            let mut rank_names = names.clone();
+            rank_names.push(&min);
+            let r_slot = local("slot", &rank_names);
+            let r_out = local("out", &rank_names);
+            let r_handle = local("handle", &rank_names);
             let mut rank_params = params.clone();
             rank_params.push(format!("double {min}"));
             format!(
                 "\n    /** Indexes of the items whose result is at least {{@code min}}, highest result first. */\n    \
-                 public int[] rank({}) {{\n        state.lock.readLock().lock();\n        try {{\n            \
-                 String[] slot = RustAnythingError.slot();\n            \
-                 int[] out = nRank(state.requireHandle(){args}, {min}, slot);\n            RustAnythingError.check(slot);\n            \
-                 java.lang.ref.Reference.reachabilityFence(this);\n            return out;\n        }} finally {{\n            \
-                 state.lock.readLock().unlock();\n        }}\n    }}\n\n    \
-                 private static native int[] nRank(long handle{native_params}, double {min}, String[] slot);\n",
+                 public int[] rank({}) {{\n        this.state.lock.readLock().lock();\n        try {{\n            \
+                 String[] {r_slot} = RustAnythingError.slot();\n            \
+                 int[] {r_out} = nRank(this.state.requireHandle(){args}, {min}, {r_slot});\n            RustAnythingError.check({r_slot});\n            \
+                 java.lang.ref.Reference.reachabilityFence(this);\n            return {r_out};\n        }} finally {{\n            \
+                 this.state.lock.readLock().unlock();\n        }}\n    }}\n\n    \
+                 private static native int[] nRank(long {r_handle}{native_params}, double {min}, String[] {r_slot});\n",
                 rank_params.join(", ")
             )
         } else {
@@ -1254,21 +1289,21 @@ pub fn java_files(m: &Manifest, api: &PortApi) -> Result<Vec<(String, String)>, 
         let strings = g.result.java == "String";
         let run_body = if strings {
             format!(
-                "        state.lock.readLock().lock();\n        try {{\n            \
-                 String[] slot = RustAnythingError.slot();\n            int[] lens = new int[count];\n            \
-                 char[] chars = nRun(state.requireHandle(){args}, lens, slot);\n            RustAnythingError.check(slot);\n            \
+                "        this.state.lock.readLock().lock();\n        try {{\n            \
+                 String[] {slot} = RustAnythingError.slot();\n            int[] {lens_var} = new int[this.count];\n            \
+                 char[] {chars} = nRun(this.state.requireHandle(){args}, {lens_var}, {slot});\n            RustAnythingError.check({slot});\n            \
                  java.lang.ref.Reference.reachabilityFence(this);\n            \
                  // One array from Rust; each result is a slice of it.\n            \
-                 String[] out = new String[count];\n            int at = 0;\n            for (int i = 0; i < count; i++) {{\n                \
-                 out[i] = new String(chars, at, lens[i]);\n                at += lens[i];\n            }}\n            return out;\n        }} finally {{\n            \
-                 state.lock.readLock().unlock();\n        }}\n"
+                 String[] {out_var} = new String[this.count];\n            int {at} = 0;\n            for (int {i_var} = 0; {i_var} < this.count; {i_var}++) {{\n                \
+                 {out_var}[{i_var}] = new String({chars}, {at}, {lens_var}[{i_var}]);\n                {at} += {lens_var}[{i_var}];\n            }}\n            return {out_var};\n        }} finally {{\n            \
+                 this.state.lock.readLock().unlock();\n        }}\n"
             )
         } else {
             format!(
-                "        state.lock.readLock().lock();\n        try {{\n            \
-                 String[] slot = RustAnythingError.slot();\n            {ret}[] out = nRun(state.requireHandle(){args}, slot);\n            \
-                 RustAnythingError.check(slot);\n            java.lang.ref.Reference.reachabilityFence(this);\n            return out;\n        }} finally {{\n            \
-                 state.lock.readLock().unlock();\n        }}\n",
+                "        this.state.lock.readLock().lock();\n        try {{\n            \
+                 String[] {slot} = RustAnythingError.slot();\n            {ret}[] {out_var} = nRun(this.state.requireHandle(){args}, {slot});\n            \
+                 RustAnythingError.check({slot});\n            java.lang.ref.Reference.reachabilityFence(this);\n            return {out_var};\n        }} finally {{\n            \
+                 this.state.lock.readLock().unlock();\n        }}\n",
                 ret = g.result.java
             )
         };
@@ -1298,21 +1333,51 @@ pub fn java_files(m: &Manifest, api: &PortApi) -> Result<Vec<(String, String)>, 
              /** Frees the items on the Rust side. */\n    @Override\n    public void close() {{\n        cleanable.clean();\n    }}\n\n    \
              private static native long nNew({item_java}[] items);\n\n    \
              private static native void nFree(long handle);\n\n    \
-             private static native {native_ret}[] nRun(long handle{native_params}{lens}, String[] slot);\n}}\n",
+             private static native {native_ret}[] nRun(long {handle}{native_params}{lens_param}, String[] {slot});\n}}\n",
             name = g.e.name,
             ret = g.result.java,
             params = params.join(", "),
             native_ret = if strings { "char" } else { g.result.java },
-            lens = if strings { ", int[] lens" } else { "" },
+            lens_param = if strings {
+                format!(", int[] {lens_var}")
+            } else {
+                String::new()
+            },
         );
-        let dir = if g.package.is_empty() {
-            "java".to_string()
-        } else {
-            format!("java/{}", g.package.replace('.', "/"))
-        };
-        files.push((format!("{dir}/{class}.java"), src));
+        let path = java_path(&g.package, class)
+            .ok_or_else(|| format!("`{}` does not make a Java class name", g.e.name))?;
+        files.push((path, src));
     }
     Ok(files)
+}
+
+/// Where a batch class is written, beside the original class: `None` when the names would put it
+/// anywhere but under `java/` (a function called `../../X`).
+fn java_path(package: &str, class: &str) -> Option<String> {
+    let path = if package.is_empty() {
+        format!("java/{class}.java")
+    } else {
+        format!("java/{}/{class}.java", package.replace('.', "/"))
+    };
+    std::path::Path::new(&path)
+        .components()
+        .all(|c| matches!(c, std::path::Component::Normal(_)))
+        .then_some(path)
+}
+
+/// The files `java_files` writes for the manifest's batches, named from the manifest alone: a
+/// crate whose port no longer serves its batches (the reason to drop them) still says which
+/// files they left.
+pub fn java_paths(m: &Manifest) -> Vec<String> {
+    m.batches
+        .iter()
+        .filter_map(|b| {
+            let (class, _) = crate::lang::java::receiver(export(m, b).ok()?);
+            let package = class.rsplit_once('.').map_or("", |(p, _)| p);
+            let class = format!("{}Batch", crate::codegen_batch::pascal(&b.function));
+            java_path(package, &class)
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -1556,5 +1621,132 @@ mod tests {
         assert!(rs.contains(", min: i64, min_: f64,"), "{rs}");
         assert_eq!(rs.matches(">= min_)").count(), 1, "{rs}");
         assert_eq!(rs.matches(">= min)").count(), 0, "{rs}");
+    }
+
+    #[test]
+    fn go_and_java_wrappers_avoid_ports_parameter_names() {
+        let go_int = manifest(
+            crate::lang::Lang::Go,
+            "names.go",
+            "package names\n\nfunc Spaced(text string, b int, status int, out int, n int, values int, errp int, order int) int {\n\treturn len(text) + b + status + out + n + values + errp + order\n}\n",
+            "Spaced:text",
+        );
+        let go_src = generated(&go_int, |m, api| go_wrapper(m, api).unwrap());
+        assert!(
+            go_src.contains("func (b_ *SpacedBatch) Run(b int, status int, out int, n int, values int, errp int, order int) []int"),
+            "{go_src}"
+        );
+        assert!(
+            go_src.contains("values_ := make([]C.int64_t, b_.n)"),
+            "{go_src}"
+        );
+        assert!(
+            go_src.contains(
+                "status_ := C.rust_anything_b_Spaced_run(b_.h, C.int64_t(b), C.int64_t(status),"
+            ),
+            "{go_src}"
+        );
+        assert!(go_src.contains("out_ := make([]int, b_.n)"), "{go_src}");
+        assert!(
+            go_src.contains("func (b_ *SpacedBatch) Rank(b int, status int, out int, n int, values int, errp int, order int, min float64)"),
+            "{go_src}"
+        );
+        assert!(
+            go_src.contains("order_ := make([]C.uint32_t, b_.n)"),
+            "{go_src}"
+        );
+        assert!(go_src.contains("var n_ C.size_t"), "{go_src}");
+        assert!(go_src.contains("var errp_ *C.char"), "{go_src}");
+
+        let go_str = manifest(
+            crate::lang::Lang::Go,
+            "names.go",
+            "package names\n\nfunc JoinText(text string, b int, res int, total int, buf int, lens int, all int, at int) string {\n\treturn text\n}\n",
+            "JoinText:text",
+        );
+        let go_str_src = generated(&go_str, |m, api| go_wrapper(m, api).unwrap());
+        assert!(
+            go_str_src.contains("var res_ unsafe.Pointer"),
+            "{go_str_src}"
+        );
+        assert!(go_str_src.contains("var total_ C.size_t"), "{go_str_src}");
+        assert!(
+            go_str_src.contains("buf_ := make([]byte, int(total_))"),
+            "{go_str_src}"
+        );
+        assert!(
+            go_str_src.contains("lens_ := make([]C.size_t, b_.n)"),
+            "{go_str_src}"
+        );
+        assert!(go_str_src.contains("all_ := unsafe.String"), "{go_str_src}");
+        assert!(go_str_src.contains("at_ := 0"), "{go_str_src}");
+
+        let java_str = manifest(
+            crate::lang::Lang::Java,
+            "com/example/Textkit.java",
+            "package com.example;\n\npublic final class Textkit {\n    public static String spaced(String text, int slot, int lens, int chars, int out, int at, int i, int state, int count, int handle) {\n        return text;\n    }\n}\n",
+            "spaced:text",
+        );
+        let (_, java_src) = generated(&java_str, |m, api| java_files(m, api).unwrap())
+            .into_iter()
+            .next()
+            .unwrap();
+        assert!(
+            java_src.contains("this.state.lock.readLock().lock();"),
+            "{java_src}"
+        );
+        assert!(java_src.contains("new int[this.count]"), "{java_src}");
+        assert!(
+            java_src.contains("String[] slot_ = RustAnythingError.slot();"),
+            "{java_src}"
+        );
+        assert!(
+            java_src.contains("int[] lens_ = new int[this.count];"),
+            "{java_src}"
+        );
+        assert!(
+            java_src.contains("char[] chars_ = nRun(this.state.requireHandle()"),
+            "{java_src}"
+        );
+        assert!(
+            java_src.contains("String[] out_ = new String[this.count];"),
+            "{java_src}"
+        );
+        assert!(java_src.contains("int at_ = 0;"), "{java_src}");
+        assert!(
+            java_src.contains("for (int i_ = 0; i_ < this.count; i_++)"),
+            "{java_src}"
+        );
+        assert!(
+            java_src.contains("private static native char[] nRun(long handle_"),
+            "{java_src}"
+        );
+        assert!(
+            java_src.contains(", int[] lens_, String[] slot_);"),
+            "{java_src}"
+        );
+
+        let java_int = manifest(
+            crate::lang::Lang::Java,
+            "com/example/Textkit.java",
+            "package com.example;\n\npublic final class Textkit {\n    public static long score(String text, int slot, int out, int handle, int state) {\n        return text.length();\n    }\n}\n",
+            "score:text",
+        );
+        let (_, java_rank_src) = generated(&java_int, |m, api| java_files(m, api).unwrap())
+            .into_iter()
+            .next()
+            .unwrap();
+        assert!(
+            java_rank_src.contains("int[] out_ = nRank(this.state.requireHandle()"),
+            "{java_rank_src}"
+        );
+        assert!(
+            java_rank_src.contains("private static native int[] nRank(long handle_"),
+            "{java_rank_src}"
+        );
+        assert!(
+            java_rank_src.contains(", double min, String[] slot_);"),
+            "{java_rank_src}"
+        );
     }
 }
