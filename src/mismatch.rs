@@ -403,20 +403,19 @@ fn walk(expected: &Value, actual: &Value, path: &str) -> Option<At> {
             (numeric_value(expected), numeric_value(actual))
             && e == a
         {
-            if expected_kind == actual_kind
-                || expected_kind == "number"
-                || actual_kind == "number"
-            {
+            if expected_kind == actual_kind || expected_kind == "number" || actual_kind == "number" {
                 return None;
             }
         }
         return Some(At {
             cause: value_cause(expected, actual).map(str::to_string),
-            ..at(if comparison_type_name(expected) != comparison_type_name(actual) {
-                "type"
-            } else {
-                "value"
-            })
+            ..at(
+                if comparison_type_name(expected) != comparison_type_name(actual) {
+                    "type"
+                } else {
+                    "value"
+                },
+            )
         });
     }
     if expected != actual
@@ -1541,10 +1540,7 @@ mod tests {
         assert_eq!(marked_large.label(), "return $.ok (type, int vs float)");
         assert_eq!(marked_large.expected_type.as_deref(), Some("float"));
         assert_eq!(marked_large.actual_type.as_deref(), Some("int"));
-        let marked = locate_value(
-            &json!({ "ok": { "$float": "21.0" } }),
-            &json!({ "ok": 21 }),
-        );
+        let marked = locate_value(&json!({ "ok": { "$float": "21.0" } }), &json!({ "ok": 21 }));
         assert_eq!(marked.label(), "return $.ok (type, int vs float)");
         assert_eq!(marked.expected_type.as_deref(), Some("float"));
         assert_eq!(marked.actual_type.as_deref(), Some("int"));
