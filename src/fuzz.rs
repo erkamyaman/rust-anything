@@ -377,8 +377,9 @@ fn random_seed() -> u64 {
     splitmix((nanos as u64) ^ u64::from(std::process::id())) % 1_000_000_000
 }
 
-/// Numbers compared by value and object keys sorted, so the same value from two runtimes (`1`
-/// and `1.0`, or the keys of one object in a different order) is one key.
+/// JavaScript numbers compared by value and object keys sorted, so `1` and `1.0` or an
+/// object with its keys in a different order have the same key. Other languages use
+/// `norm_for_language` to retain their own numeric distinctions.
 pub(crate) fn norm(v: &Value) -> Value {
     norm_for_language(v, crate::lang::Lang::Ts)
 }
