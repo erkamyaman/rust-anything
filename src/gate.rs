@@ -2654,10 +2654,12 @@ fn held_out_known_failures_check(
         ),
     };
     Check {
-        fix: opts.held_out_seed.map(|_| format!(
-            "resolve the listed failures in {} before replaying held-out inputs",
-            crate::known_failures::FILE
-        )),
+        fix: opts.held_out_seed.map(|_| {
+            format!(
+                "resolve the listed failures in {} before replaying held-out inputs",
+                crate::known_failures::FILE
+            )
+        }),
         name: "held-out",
         passed: opts.held_out_seed.is_none(),
         detail,
