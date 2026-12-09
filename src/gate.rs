@@ -2574,18 +2574,12 @@ fn run(crate_dir: &Path, node_args: &[String], opts: &GateOptions) -> Result<Gat
                     && d.missing.is_empty()
                     && d.batches.iter().all(crate::batch_check::BatchDiff::ok);
                 if clean && known.known_failing > 0 {
-                    checks.push(Check {
+                    checks.push(held_out_known_failures_check(&known, opts).unwrap_or(Check {
                         fix: None,
                         name: "held-out",
                         passed: true,
-                        detail: format!(
-                            "skipped: {} in {} still fail{}, and held-out inputs would only find \
-                             them again; it runs once the list is empty",
-                            crate::report::count(known.known_failing, "listed case"),
-                            crate::known_failures::FILE,
-                            if known.known_failing == 1 { "s" } else { "" }
-                        ),
-                    });
+                        detail: "held-out inputs were not run".into(),
+                    }));
                 } else if clean {
                     // The held-out check takes a while: show what is known first.
                     emit(crate_dir, &checks, &mut sent);
@@ -2644,6 +2638,37 @@ fn run(crate_dir: &Path, node_args: &[String], opts: &GateOptions) -> Result<Gat
         comparison: crate::recording::Loosening::read(crate_dir),
         notes,
         ..GateOutcome::default()
+    })
+}
+
+/// A known failing case prevents held-out inputs from running until the list is empty.
+fn held_out_known_failures_check(
+    known: &crate::known_failures::Progress,
+    opts: &GateOptions,
+) -> Option<Check> {
+    if known.known_failing == 0 {
+        return None;
+    }
+    let listed = crate::report::count(known.known_failing, "listed case");
+    let detail = match opts.held_out_seed {
+        Some(seed) => format!(
+            "not run: {listed} in {} still fail; --held-out-seed {seed} cannot be replayed until the list is empty",
+            crate::known_failures::FILE
+        ),
+        None => format!(
+            "skipped: {listed} in {} still fail, and held-out inputs would only find \\
+             them again; it runs once the list is empty",
+            crate::known_failures::FILE
+        ),
+    };
+    Some(Check {
+        fix: opts.held_out_seed.map(|_| format!(
+            "resolve the listed failures in {} before replaying held-out inputs",
+            crate::known_failures::FILE
+        )),
+        name: "held-out",
+        passed: opts.held_out_seed.is_none(),
+        detail,
     })
 }
 
@@ -6486,6 +6511,20 @@ mod known_failures_tests {
         )
         .unwrap();
         ids
+    }
+
+    #[test]
+    fn a_seeded_held_out_check_fails_when_known_failures_prevent_replay() {
+        let known = progress(1, vec![]);
+        let opts = GateOptions {
+            held_out_seed: Some(12345),
+            ..GateOptions::default()
+        };
+        let check = held_out_known_failures_check(&known, &opts).unwrap();
+        assert!(!check.passed, "{check:?}");
+        assert_eq!(check.name, "held-out");
+        assert!(check.detail.contains("--held-out-seed 12345"), "{check:?}");
+        assert!(!check.detail.contains("skipped"), "{check:?}");
     }
 
     #[test]
