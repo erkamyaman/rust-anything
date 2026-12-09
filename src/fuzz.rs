@@ -882,12 +882,14 @@ pub fn fuzz(opts: &FuzzOptions) -> Result<FuzzOutcome> {
                 let failing: HashSet<String> = d
                     .mismatches
                     .iter()
-                    .map(|m| key(&m["fn"], &m["args"]))
+                    .map(|m| key_for_language(&m["fn"], &m["args"], manifest.language))
                     .collect();
                 for (line, c) in lines(&ran) {
                     let wanted = match opts.keep {
                         Some(Keep::All) => true,
-                        Some(Keep::Mismatches) => case_keys(&c).iter().any(|k| failing.contains(k)),
+                        Some(Keep::Mismatches) => case_keys_for_language(&c, manifest.language)
+                            .iter()
+                            .any(|k| failing.contains(k)),
                         None => false,
                     };
                     if wanted {
@@ -1419,7 +1421,9 @@ pub fn held_out(opts: &HeldOutOptions) -> Result<HeldOutOutcome> {
     let seed = opts.seed.unwrap_or_else(random_seed);
     let recording = crate_dir.join(CASES);
     let original = std::fs::read_to_string(&recording).unwrap_or_default();
-    let mut seen: HashSet<String> = lines(&original).map(|(_, c)| case_id(&c)).collect();
+    let mut seen: HashSet<String> = lines(&original)
+        .map(|(_, c)| case_id_for_language(&c, manifest.language))
+        .collect();
     let (record_opts, diff_opts) = drivers(&crate_dir, opts.cases, None, opts.node_args, false);
     let mut outcome = HeldOutOutcome {
         seed,
