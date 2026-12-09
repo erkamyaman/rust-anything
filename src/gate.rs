@@ -2574,12 +2574,7 @@ fn run(crate_dir: &Path, node_args: &[String], opts: &GateOptions) -> Result<Gat
                     && d.missing.is_empty()
                     && d.batches.iter().all(crate::batch_check::BatchDiff::ok);
                 if clean && known.known_failing > 0 {
-                    checks.push(held_out_known_failures_check(&known, opts).unwrap_or(Check {
-                        fix: None,
-                        name: "held-out",
-                        passed: true,
-                        detail: "held-out inputs were not run".into(),
-                    }));
+                    checks.push(held_out_known_failures_check(&known, opts));
                 } else if clean {
                     // The held-out check takes a while: show what is known first.
                     emit(crate_dir, &checks, &mut sent);
@@ -2645,10 +2640,7 @@ fn run(crate_dir: &Path, node_args: &[String], opts: &GateOptions) -> Result<Gat
 fn held_out_known_failures_check(
     known: &crate::known_failures::Progress,
     opts: &GateOptions,
-) -> Option<Check> {
-    if known.known_failing == 0 {
-        return None;
-    }
+ ) -> Check {
     let listed = crate::report::count(known.known_failing, "listed case");
     let detail = match opts.held_out_seed {
         Some(seed) => format!(
@@ -2661,7 +2653,7 @@ fn held_out_known_failures_check(
             crate::known_failures::FILE
         ),
     };
-    Some(Check {
+    Check {
         fix: opts.held_out_seed.map(|_| format!(
             "resolve the listed failures in {} before replaying held-out inputs",
             crate::known_failures::FILE
@@ -2669,7 +2661,7 @@ fn held_out_known_failures_check(
         name: "held-out",
         passed: opts.held_out_seed.is_none(),
         detail,
-    })
+    }
 }
 
 /// Inputs the recording does not hold: fresh ones from a seed taken from the clock (not saved)
@@ -6520,7 +6512,7 @@ mod known_failures_tests {
             held_out_seed: Some(12345),
             ..GateOptions::default()
         };
-        let check = held_out_known_failures_check(&known, &opts).unwrap();
+        let check = held_out_known_failures_check(&known, &opts);
         assert!(!check.passed, "{check:?}");
         assert_eq!(check.name, "held-out");
         assert!(check.detail.contains("--held-out-seed 12345"), "{check:?}");
