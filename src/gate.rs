@@ -2380,13 +2380,7 @@ fn lifted_checks(crate_dir: &Path, app: &str, opts: &GateOptions) -> Result<Gate
         ran.push(crate::anneal::NAME);
     }
     if let Ok(manifest) = Manifest::load(crate_dir) {
-        static_checks(
-            crate_dir,
-            &manifest,
-            opts,
-            &mut checks,
-            &mut notes,
-        );
+        static_checks(crate_dir, &manifest, opts, &mut checks, &mut notes);
         ran.extend([
             "size",
             "literals",
@@ -2396,8 +2390,7 @@ fn lifted_checks(crate_dir: &Path, app: &str, opts: &GateOptions) -> Result<Gate
             "error cases",
             "panics",
         ]);
-        if let Some(c) = recording_check(crate_dir, &manifest, opts, &mut notes)
-        {
+        if let Some(c) = recording_check(crate_dir, &manifest, opts, &mut notes) {
             ran.push("recording");
             checks.push(c);
         }
@@ -6467,7 +6460,9 @@ mod guard_tests {
             &mut notes,
         );
         assert!(
-            checks.iter().any(|check| check.name == "tests baseline" && !check.passed),
+            checks
+                .iter()
+                .any(|check| check.name == "tests baseline" && !check.passed),
             "{checks:?}"
         );
 
@@ -6483,9 +6478,10 @@ mod guard_tests {
             "{checks:?}"
         );
         assert!(
-            notes.iter().any(|note| note.contains(
-                "accepted with --accept-missing-baseline: moved the crate"
-            )),
+            notes
+                .iter()
+                .any(|note| note
+                    .contains("accepted with --accept-missing-baseline: moved the crate")),
             "{notes:?}"
         );
         std::fs::remove_dir_all(repo).unwrap();
