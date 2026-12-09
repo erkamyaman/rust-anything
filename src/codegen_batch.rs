@@ -185,7 +185,9 @@ pub(crate) fn spec_with<'a>(
     }
     if !RESULTS.contains(&f.ret.trim()) && !value(f.ret.trim()) {
         return Err(format!(
-            "batch results must be numbers, booleans or strings (`String` or `Vec<u16>`); `{}` returns `{}`",
+            "batch results must be numbers, booleans or strings (`String` or `Vec<u16>`); `{}` returns `{}`; \
+             drop the batch: leave out `--batch`, or, if the crate already has it, run \
+             `rust-anything refresh <crate> --no-batch` to drop every batch of the crate",
             b.function, f.ret
         ));
     }
@@ -233,6 +235,8 @@ pub(crate) fn fixed(s: &Spec) -> Vec<(String, String)> {
 /// The default index: the items as the port takes them, the port called per item.
 pub(crate) fn default_index(s: &Spec, parallel: bool) -> String {
     let fixed = fixed(s);
+    let fixed_names: Vec<&str> = fixed.iter().map(|(n, _)| n.as_str()).collect();
+    let item_var = local("item", &fixed_names);
     let params: Vec<String> = fixed.iter().map(|(n, t)| format!("{n}: {t}")).collect();
     let args: Vec<String> =
         s.f.params
@@ -241,9 +245,9 @@ pub(crate) fn default_index(s: &Spec, parallel: bool) -> String {
             .map(|(i, (n, t))| {
                 let by_ref = t.trim() == "&str";
                 match (i == s.item, by_ref) {
-                    (true, true) => "item.as_str()".to_string(),
-                    (true, false) if is_copy(&s.item_ty) => "*item".into(),
-                    (true, false) => "item.clone()".into(),
+                    (true, true) => format!("{item_var}.as_str()"),
+                    (true, false) if is_copy(&s.item_ty) => format!("*{item_var}"),
+                    (true, false) => format!("{item_var}.clone()"),
                     (false, true) => format!("{n}.as_str()"),
                     (false, false) if is_copy(t) => n.clone(),
                     (false, false) => format!("{n}.clone()"),
@@ -263,7 +267,7 @@ pub(crate) fn default_index(s: &Spec, parallel: bool) -> String {
          pub struct {index} {{\n    items: Vec<{item}>,\n}}\n\n\
          impl {index} {{\n    pub fn new(items: Vec<{item}>) -> Self {{\n        Self {{ items }}\n    }}\n\n    \
          pub fn run(&self, {params}) -> Result<Vec<{ret}>, String> {{\n        \
-         {use_rayon}self.items.{iter}().map(|item| {call}).collect::<Vec<_>>().into_iter().collect()\n    }}\n}}\n",
+         {use_rayon}self.items.{iter}().map(|{item_var}| {call}).collect::<Vec<_>>().into_iter().collect()\n    }}\n}}\n",
         class = s.class,
         base = s.class.trim_end_matches("Batch"),
         index = s.index,
@@ -1233,5 +1237,27 @@ mod tests {
             "{py}"
         );
         assert!(!py.contains(".map_err(error)"), "{py}");
+    }
+
+    #[test]
+    fn default_index_closure_avoids_a_fixed_parameter_called_item() {
+        let api = crate::codegen::parse_port(
+            "pub fn tag(text: String, item: i64) -> String {\n    format!(\"{text}:{item}\")\n}\n\
+             pub fn echo(item: String, count: i64) -> String {\n    format!(\"{item}:{count}\")\n}\n",
+        );
+        let s_collision = spec(&Batch::parse("tag:text").unwrap(), &api).unwrap();
+        let idx_collision = default_index(&s_collision, false);
+        assert!(
+            idx_collision.contains("map(|item_| Ok::<_, String>(port::tag(item_.clone(), item)))"),
+            "{idx_collision}"
+        );
+
+        let s_batched_item = spec(&Batch::parse("echo:item").unwrap(), &api).unwrap();
+        let idx_batched_item = default_index(&s_batched_item, false);
+        assert!(
+            idx_batched_item
+                .contains("map(|item| Ok::<_, String>(port::echo(item.clone(), count)))"),
+            "{idx_batched_item}"
+        );
     }
 }
