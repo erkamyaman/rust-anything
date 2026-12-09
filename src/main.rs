@@ -260,7 +260,10 @@ enum Cmd {
         stats: bool,
         /// List the cases that add nothing new: exact duplicates, and generated cases whose
         /// argument shapes and outcome another case already has. Cases from tests, inputs files and
-        /// fuzz finds stay. Writes nothing without `--write`.
+        /// fuzz finds stay. Any recorded case whose exact identity is listed in
+        /// `known-failures.txt` is also retained even when it has the same shape and outcome as
+        /// another case. Exact duplicates can still reduce to one case. Writes nothing without
+        /// `--write`.
         #[arg(long, conflicts_with = "stats")]
         minimize: bool,
         /// With `--minimize`: drop those cases from cases.jsonl.

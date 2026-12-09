@@ -243,8 +243,11 @@
   first. `diff --all` (MCP `all`) lists every mismatch instead of the first 20.
 - `cases --minimize` lists the cases that add nothing new: exact duplicates, and generated cases
   whose argument shapes and outcome another case already has. Cases from tests, inputs files and
-  fuzz finds stay, and so does any case `known-diffs.jsonl` names. `--write` drops them
-  and keeps the recording trusted by `diff` and `gate`. JSON schema `rust-anything/minimize@1`.
+  fuzz finds stay, and so does any case `known-diffs.jsonl` names. Any recorded case whose exact
+  identity is listed in `known-failures.txt` is also retained even when it has the same shape and
+  outcome as another case, while true duplicate lines can still be reduced to one matching
+  identity. `--write` drops the reported cases and keeps the recording trusted by `diff` and `gate`. JSON schema
+  `rust-anything/minimize@1`.
 - `known-failures.txt` in a crate lists the recorded cases a port does not match yet, one
   `<function> <case>` per line (the case is the hash `diff --redact` prints). `diff` and `gate` count
   a listed case that fails as a known failure, so a port can land a function at a time. A listed
