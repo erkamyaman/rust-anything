@@ -199,27 +199,34 @@ fn imported_original_call(
     names: &std::collections::HashMap<String, String>,
     line: &str,
 ) -> Option<String> {
-    let candidates: &[&str] = match index {
-        0 => &["path:extname", "os.path:splitext"],
-        1 => &["path:basename", "os.path:basename"],
-        2 => &["path:join", "os.path:join"],
-        5 => &["urllib.parse:quote", "urllib.parse:quote_plus"],
+    let allowed: &[(&str, &[&str])] = match index {
+        0 => &[("path", &["extname"]), ("os.path", &["splitext"])],
+        1 => &[("path", &["basename"]), ("os.path", &["basename"])],
+        2 => &[("path", &["join"]), ("os.path", &["join"])],
+        5 => &[("urllib.parse", &["quote", "quote_plus"])],
         _ => &[],
     };
 
-    for candidate in candidates {
-        let (_, local) = candidate.split_once(':')?;
-        let Some(original) = names.get(*candidate) else {
+    for (key, original) in names {
+        let Some((module, local)) = key.split_once(':') else {
             continue;
         };
+        if !allowed
+            .iter()
+            .any(|(allowed_module, functions)| {
+                *allowed_module == module && functions.contains(&original.as_str())
+            })
+        {
+            continue;
+        }
+
         for (start, _) in line.match_indices(local) {
             let before = line[..start].chars().next_back();
             if before.is_some_and(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '.') {
                 continue;
             }
             let end = start + local.len();
-            let after = line[end..].trim_start();
-            if after.starts_with('(') {
+            if line[end..].trim_start().starts_with('(') {
                 return Some(original.clone());
             }
         }
