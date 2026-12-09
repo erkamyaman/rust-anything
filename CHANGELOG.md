@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Batch checks decode Python's `{"$float": "1.0"}` marker. A unit whose recorded results are
+  all whole-valued floats made `batch_check`'s `decode_f64` skip every case, so `go` and `gate`
+  failed with "0 recorded cases matched" while `diff` matched them all (#2072).
 - `diff` names a numeric mismatch as `float rounding` only when the values are within a few ULPs,
   and never for two exact whole numbers below 2^53. Before, its relative `1e-9` threshold could
   label an off-by-one timestamp, id or byte count as floating-point rounding (#2040).
