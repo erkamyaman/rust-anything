@@ -11,6 +11,9 @@
   `--throw-deprecation` throws a `DeprecationWarning`. The notes are in `analyze --json`, the MCP
   `analyze` result and `bridge`'s notes. Printing to standard error, reading the environment and the
   other reasons a function stays in the original are unchanged.
+- Swift ports preserve call-site argument labels and compile their generated wrappers when a
+  parameter has no internal binding, such as `func pick(_: Int, _ value: Int)` (#2035).
+
 - `gate` runs [Anneal](https://github.com/google/anneal) on a crate that keeps `unsafe` (#2000).
   When `cargo anneal` is installed, the machine is x86-64 Linux and the crate has
   `anneal/request.json` with its spec and proof, an `anneal` line after `unsafe` says `verified`,
