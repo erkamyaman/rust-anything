@@ -3016,7 +3016,7 @@ pub fn bridge_as(opts: &Options, batch_flag: &str) -> Result<Outcome> {
     check_as_json(&opts.as_json, &type_params, &unit.id)?;
     if let Some(pair) = defined
         .windows(2)
-        .find(|w| w[0].0 == w[1].0 && w[0].0 != "default")
+        .find(|w| w[0].0 == w[1].0 && !(lang == crate::lang::Lang::Ts && w[0].0 == "default"))
     {
         bail!(
             "`{}` is defined twice in `{}` ({} and {}), and the bridge names every export by \
@@ -4032,6 +4032,37 @@ mod tests {
             "{err:#}"
         );
         assert!(!out.exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn bridge_ports_a_file_whose_only_export_is_a_default_function() {
+        let dir = crate::app::temp_dir("bridge-only-default").unwrap();
+        std::fs::write(dir.join("package.json"), r#"{"name":"demo"}"#).unwrap();
+        std::fs::create_dir(dir.join("src")).unwrap();
+        std::fs::write(
+            dir.join("src/add.ts"),
+            "export default function (a: number, b: number): number { return a + b; }\n",
+        )
+        .unwrap();
+        let out = dir.join("rust/add-rs");
+        let outcome = bridge(&Options {
+            root: &dir,
+            unit: "src/add.ts",
+            kind: Some(Kind::Napi),
+            out: Some(out.clone()),
+            name: None,
+            force: false,
+            lang: None,
+            keep: vec![],
+            batch: vec![],
+            allocator: Allocator::default(),
+            as_json: vec![],
+        })
+        .unwrap();
+        assert_eq!(outcome.exports, vec!["default".to_string()]);
+        let lib = std::fs::read_to_string(out.join("src/lib.rs")).unwrap();
+        assert!(lib.contains("pub fn default"), "{lib}");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

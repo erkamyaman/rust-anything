@@ -711,6 +711,22 @@ fn check_bridgeable(root: &Path, report: &mut Report, lang: Lang, seam_input: Op
             }
             ts_memo.insert(file.clone(), defs);
         }
+        // `bridge` keeps every default export in TS when a unit has more than one.
+        if lang == Lang::Ts {
+            let defaults: usize = unit
+                .files
+                .iter()
+                .filter_map(|f| ts_memo.get(f))
+                .map(|defs| {
+                    defs.iter()
+                        .filter(|d| d.name == "default" && d.reason.is_none())
+                        .count()
+                })
+                .sum();
+            if defaults > 1 {
+                bridgeable -= defaults;
+            }
+        }
         // The same call chain `bridge` follows: a helper in another unit carries the state it reads
         // (issue #1042), so `bridgeable` has to count the same exports as `bridge`.
         let outside = crate::bridge::outside_state_calls(lang, root, &mut outside_index, &foreign);
