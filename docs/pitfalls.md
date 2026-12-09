@@ -942,6 +942,13 @@ on every path the port is reached by.
 recorded, so an empty port of `sort_in_place(xs) -> None` passed every case. Keep such exports in the
 original with the reason, in one rule shared by `bridge`, `analyze` and `profile`.
 
+**A print list covered `slog.Info(` but not its `…Context` siblings.** The Go list in `prints`
+named `slog.Info(`, `slog.Warn(`, `slog.Error(`, `slog.Debug(` and `slog.Log(`, so a function
+logging through `slog.InfoContext`, `slog.WarnContext`, `slog.ErrorContext`, `slog.DebugContext`
+or `slog.LogAttrs` was bridged and its output on standard error was never compared (#1923). When a
+list names a library's functions, list every variant that writes to the same place, and test the
+`…Context`/attrs call next to the plain one.
+
 **A stricter error check broke a decision that was written down.** Making a Swift trap refuse a
 Rust panic failed `tests/swift.rs` on CI, because a port reproduces Swift's overflow trap by
 panicking (DECISIONS M14). The test ran only where `swiftc` exists, so it did not run in the
