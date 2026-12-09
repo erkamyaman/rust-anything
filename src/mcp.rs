@@ -316,7 +316,7 @@ fn tool_result(name: &str, mut value: Value) -> Value {
 /// short of switching on; `None` for a tool with no verdict.
 fn verdict_failed(name: &str, value: &Value) -> Option<bool> {
     Some(match name {
-        "gate" => value["passed"] == false,
+        "gate" => return value["passed"].as_bool().map(|passed| !passed),
         "diff" => {
             value["failed"].as_u64().is_some_and(|n| n > 0)
                 || value["batches"].as_array().is_some_and(|batches| {
@@ -2623,6 +2623,20 @@ mod tests {
         let log = tool_result("log", json!({ "entries": [] }));
         assert_eq!(log["isError"], false);
         assert!(log["structuredContent"].get("verdict").is_none());
+        let gate_history = tool_result(
+            "gate",
+            json!({
+                "schema": "rust-anything/gate-history@1",
+                "file": ".rust-anything/progress.jsonl",
+                "runs": [
+                    { "at": "2026-01-01T00:00:00Z", "passing": 2, "known_failing": 0, "failing": 1, "total": 3, "passed": false },
+                    { "at": "2026-01-02T00:00:00Z", "passing": 3, "known_failing": 0, "failing": 0, "total": 3, "passed": true }
+                ]
+            }),
+        );
+        assert_eq!(gate_history["isError"], false);
+        assert!(gate_history["structuredContent"].get("verdict").is_none());
+        assert!(gate_history["structuredContent"].get("ok").is_none());
     }
 
     #[test]
