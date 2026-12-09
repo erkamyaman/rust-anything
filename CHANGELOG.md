@@ -16,6 +16,8 @@
   `Process.groups` stays in Ruby, and `analyze` lists it as reading shared state. Before, such an
   export came out ready and `bridge` scaffolded it, so the port would read the deploying machine's
   ids.
+- `RUST_ANYTHING_PYTHON` selects the interpreter for Python ports. `doctor` reports which
+  executable will run (#2069).
 - `analyze` and `bridge` warn about a ported function that logs or warns. A function whose only side
   effect is Python `logging` (including a module-level `logger = logging.getLogger(__name__)`),
   Python `warnings.warn` or TS/JS `process.emitWarning` is still ported, and its unit's notes now

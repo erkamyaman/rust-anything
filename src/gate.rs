@@ -2459,8 +2459,10 @@ fn run(crate_dir: &Path, node_args: &[String], opts: &GateOptions) -> Result<Gat
     let mut cases = None;
     let mut notes = Vec::new();
     let target = crate::cache::target_for(crate_dir)?.dir;
-    let mut checks =
-        crate::batch_check::without_generated_test(crate_dir, || rust_checks(crate_dir, &target));
+    let pyo3_python = crate::harness_py::pyo3_python(manifest.kind)?;
+    let mut checks = crate::batch_check::without_generated_test(crate_dir, || {
+        rust_checks_with_python(crate_dir, &target, pyo3_python.as_deref())
+    });
     checks.extend(lockfile);
     checks.extend(advisories_check(crate_dir));
     checks.push(ported_check(crate_dir));
@@ -3817,12 +3819,23 @@ fn advisories_check(crate_dir: &Path) -> Option<Check> {
 /// The checks that hold for any Rust crate, bindings or not: fmt, clippy (warnings are errors),
 /// cargo test, and `unsafe` only with a `// SAFETY:` comment.
 pub fn rust_checks(crate_dir: &Path, target_dir: &Path) -> Vec<Check> {
-    let cargo = |args: &[&str]| -> (bool, String, Option<String>) {
+    rust_checks_with_python(crate_dir, target_dir, None)
+}
+
+fn rust_checks_with_python(
+    crate_dir: &Path,
+    target_dir: &Path,
+    pyo3_python: Option<&std::ffi::OsStr>,
+) -> Vec<Check> {
+    let cargo = |args: &[&str], py: Option<&std::ffi::OsStr>| -> (bool, String, Option<String>) {
         let mut cmd = Command::new("cargo");
         cmd.args(args)
             .arg("--manifest-path")
             .arg(crate_dir.join("Cargo.toml"))
             .env("CARGO_TARGET_DIR", target_dir);
+        if let Some(py) = py {
+            cmd.env("PYO3_PYTHON", py);
+        }
         // Lint arguments go after `--`, so the manifest path must come before them.
         match crate::process::output(&mut cmd, crate::process::BUILD) {
             Ok(o) => (
@@ -3835,7 +3848,7 @@ pub fn rust_checks(crate_dir: &Path, target_dir: &Path) -> Vec<Check> {
     };
     let mut checks = Vec::new();
 
-    let (ok, out, fix) = cargo(&["fmt", "--check"]);
+    let (ok, out, fix) = cargo(&["fmt", "--check"], None);
     checks.push(Check {
         name: "fmt",
         passed: ok,
@@ -3857,6 +3870,9 @@ pub fn rust_checks(crate_dir: &Path, target_dir: &Path) -> Vec<Check> {
         .arg(crate_dir.join("Cargo.toml"))
         .args(["--", "-D", "warnings"])
         .env("CARGO_TARGET_DIR", target_dir);
+    if let Some(py) = pyo3_python {
+        clippy.env("PYO3_PYTHON", py);
+    }
     let (ok, out, fix) = match crate::process::output(&mut clippy, crate::process::BUILD) {
         Ok(o) => (
             o.status.success(),
@@ -3872,7 +3888,7 @@ pub fn rust_checks(crate_dir: &Path, target_dir: &Path) -> Vec<Check> {
         detail: if ok { "no warnings".into() } else { out },
     });
 
-    let (ok, out, fix) = cargo(&["test", "--quiet"]);
+    let (ok, out, fix) = cargo(&["test", "--quiet"], pyo3_python);
     checks.push(Check {
         fix,
         name: "cargo test",
