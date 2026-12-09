@@ -1154,11 +1154,18 @@ fn format_pattern(s: &str) -> Option<(regex::Regex, String)> {
 /// but the `#[cfg(test)]` items.
 pub fn literals_check(crate_dir: &Path, manifest: &Manifest) -> Option<Check> {
     let recorded = recorded_values(crate_dir)?;
-    let original: String = original_files(crate_dir, manifest)
+    let original_sources: Vec<String> = original_files(crate_dir, manifest)
         .iter()
         .filter_map(|p| std::fs::read_to_string(p).ok())
-        .collect::<Vec<_>>()
-        .join("\n");
+        .collect();
+    let original = original_sources.join("\n");
+    let original_numbers: HashSet<u64> = original_sources
+        .iter()
+        .map(|text| crate::lang::effects::blank(manifest.language, text))
+        .flat_map(|text| scan_rust(&text, false).numbers)
+        .filter_map(|(_, n)| n.parse::<f64>().ok())
+        .map(|v| (v + 0.0).to_bits())
+        .collect();
     let in_original = |text: &str| {
         original.contains(text)
             || serde_json::to_string(text)
@@ -1259,7 +1266,10 @@ pub fn literals_check(crate_dir: &Path, manifest: &Manifest) -> Option<Check> {
             };
             let bits = (v + 0.0).to_bits();
             let unsigned = n.strip_prefix('-').unwrap_or(n);
-            if recorded.numbers.contains(&bits) && !original.contains(unsigned) {
+            if recorded.numbers.contains(&bits)
+                && !original.contains(unsigned)
+                && !original_numbers.contains(&bits)
+            {
                 note(format!("n{bits}"), n.clone(), *line);
             }
         }
@@ -5442,6 +5452,123 @@ mod guard_tests {
         );
         assert!(sub.passed, "{sub:?}");
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn original_number_literal_spellings_match_port_values() {
+        let dir = crate::app::temp_dir("guard-original-number-spellings").unwrap();
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(
+            dir.join("colours.py"),
+            "BLACK = 0xFF000000\n\
+             COLOURS = {\"brown\": 0xA52A2A}\n\
+             OCTAL = 0o7_654_321\n\
+             BINARY = 0b1010_1100_1110_0001\n\
+             SEPARATED = 12_345_678\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join(CASES),
+            "{\"fn\":\"colours\",\"args\":[],\"ok\":[4278190080,10824234,2054353,44257,12345678,98765431,87654321,76543219]}\n",
+        )
+        .unwrap();
+        let manifest: Manifest = serde_json::from_value(serde_json::json!({
+            "schema": crate::bridge::SCHEMA,
+            "root": dir,
+            "unit": "colours.py",
+            "language": "python",
+            "crate_name": "demo",
+            "kind": "pyo3",
+            "exports": [],
+        }))
+        .unwrap();
+
+        let matching = literals(
+            &dir,
+            &manifest,
+            "pub fn colours() -> [u64; 5] { [0xFF00_0000, 0xA52A2A, 0o7_654_321, 0b1010_1100_1110_0001, 12_345_678] }\n",
+        );
+        assert!(matching.passed, "{matching:?}");
+        assert_eq!(matching.detail, "no recorded values written into the port");
+
+        let absent = literals(
+            &dir,
+            &manifest,
+            "pub fn colours() -> [u64; 3] { [98_765_431, 87_654_321, 76_543_219] }\n",
+        );
+        assert!(
+            !absent.passed,
+            "values absent from the original must still fail: {absent:?}"
+        );
+        assert!(
+            absent.detail.contains("98765431 (src/port.rs:1)"),
+            "{absent:?}"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn numbers_only_in_original_comments_or_strings_do_not_match() {
+        let cases = [
+            (
+                "guard-original-python-comment-numbers",
+                "values.py",
+                "python",
+                "# 0x5E30A77 0x6F40B88 0x7A50C99\n",
+                "pyo3",
+                "[98765431,116657032,128257177]",
+            ),
+            (
+                "guard-original-python-string-numbers",
+                "values.py",
+                "python",
+                "TEXT = '0x5E30A77 0x6F40B88 0x7A50C99'\n",
+                "pyo3",
+                "[98765431,116657032,128257177]",
+            ),
+            (
+                "guard-original-js-non-code-numbers",
+                "values.js",
+                "ts",
+                "// 0x5E30A77\nconst template = `0x6F40B88 0x7A50C99`;\n",
+                "napi",
+                "[98765431,116657032,128257177]",
+            ),
+        ];
+        for (tag, unit, language, original, kind, recorded) in cases {
+            let dir = crate::app::temp_dir(tag).unwrap();
+            std::fs::create_dir_all(dir.join("src")).unwrap();
+            std::fs::write(dir.join(unit), original).unwrap();
+            std::fs::write(
+                dir.join(CASES),
+                format!("{{\"fn\":\"values\",\"args\":[],\"ok\":{recorded}}}\n"),
+            )
+            .unwrap();
+            let manifest: Manifest = serde_json::from_value(serde_json::json!({
+                "schema": crate::bridge::SCHEMA,
+                "root": dir,
+                "unit": unit,
+                "language": language,
+                "crate_name": "demo",
+                "kind": kind,
+                "exports": [],
+            }))
+            .unwrap();
+
+            let check = literals(
+                &dir,
+                &manifest,
+                "pub fn values() -> [u64; 3] { [0x5E30A77, 0x6F40B88, 0x7A50C99] }\n",
+            );
+            assert!(
+                !check.passed,
+                "{language} comments and strings must not count: {check:?}"
+            );
+            assert!(check.detail.contains("98765431"), "{check:?}");
+            assert!(check.detail.contains("116657032"), "{check:?}");
+            assert!(check.detail.contains("128257177"), "{check:?}");
+            std::fs::remove_dir_all(dir).unwrap();
+        }
     }
 
     #[test]
