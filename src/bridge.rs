@@ -887,6 +887,9 @@ fn without_literals(t: &str) -> String {
 }
 
 /// Types a bridge carries as data though they are not declared in the project.
+/// Why every default export of a unit with several stays in TS.
+pub(crate) const MULTI_DEFAULT_REASON: &str = "the unit has more than one default export";
+
 const DATA_TYPES: &[&str] = &[
     "Array",
     "ReadonlyArray",
@@ -2978,7 +2981,7 @@ pub fn bridge_as(opts: &Options, batch_flag: &str) -> Result<Outcome> {
             name: f.name,
             file: f.file,
             line: f.line,
-            reason: "the unit has more than one default export".to_string(),
+            reason: MULTI_DEFAULT_REASON.to_string(),
         }));
     }
     let mut defined: Vec<(&str, String)> = exports
@@ -3193,8 +3196,14 @@ pub fn bridge_as(opts: &Options, batch_flag: &str) -> Result<Outcome> {
         notes.push("The unit works with string offsets: src/utf16.rs has UTF-16 helpers that match JS indexing. A substring that can cut a surrogate pair goes back to JS as a `serde_json::Value` built by `js::utf16_string(utf16::slice_units(..))`, not a `String` (run `refresh` after changing the signature).".into());
     }
     for j in &js_only {
+        // The shadow forwards a default only when one source file has it.
+        let tail = if j.reason == MULTI_DEFAULT_REASON {
+            "The shadow module cannot forward it: keep default imports on the original files, or bridge each file separately with `bridge_as`."
+        } else {
+            "The shadow module re-exports the original."
+        };
         notes.push(format!(
-            "`{}` stays in {}: {}. The shadow module re-exports the original.",
+            "`{}` stays in {}: {}. {tail}",
             j.name,
             lang.name(),
             j.reason

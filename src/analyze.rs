@@ -712,6 +712,7 @@ fn check_bridgeable(root: &Path, report: &mut Report, lang: Lang, seam_input: Op
             ts_memo.insert(file.clone(), defs);
         }
         // `bridge` keeps every default export in TS when a unit has more than one.
+        let mut dup_defaults = false;
         if lang == Lang::Ts {
             let defaults: usize = unit
                 .files
@@ -725,6 +726,7 @@ fn check_bridgeable(root: &Path, report: &mut Report, lang: Lang, seam_input: Op
                 .sum();
             if defaults > 1 {
                 bridgeable -= defaults;
+                dup_defaults = true;
             }
         }
         // The same call chain `bridge` follows: a helper in another unit carries the state it reads
@@ -774,6 +776,12 @@ fn check_bridgeable(root: &Path, report: &mut Report, lang: Lang, seam_input: Op
                     "No export can cross the C ABI bridge (contexts, function pointers, \
                      structs by value, pointers it cannot pair with a length): bridge a wrapper \
                      with plain arguments, an API change."
+                        .to_string()
+                }
+                Lang::Ts if dup_defaults && bridgeable == 0 => {
+                    "The unit has more than one default \
+                     export, and `bridge` keeps them all in TypeScript: bridge each file \
+                     separately with `bridge_as`."
                         .to_string()
                 }
                 Lang::Ts => "Every export is JS-shaped (functions, plugin objects, iterators): \
