@@ -403,7 +403,8 @@ fn walk(expected: &Value, actual: &Value, path: &str) -> Option<At> {
             (numeric_value(expected), numeric_value(actual))
             && e == a
         {
-            if expected_kind == actual_kind || expected_kind == "number" || actual_kind == "number" {
+            if expected_kind == actual_kind || expected_kind == "number" || actual_kind == "number"
+            {
                 return None;
             }
         }
