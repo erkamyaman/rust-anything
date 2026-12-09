@@ -2960,6 +2960,27 @@ pub fn bridge_as(opts: &Options, batch_flag: &str) -> Result<Outcome> {
             });
         }
     }
+    // A unit has one default export: when files bring more, they all stay in TS, since the port
+    // names every export by itself.
+    if lang == crate::lang::Lang::Ts
+        && exports
+            .iter()
+            .map(|f| &f.name)
+            .chain(js_only.iter().map(|j| &j.name))
+            .filter(|n| *n == "default")
+            .count()
+            > 1
+    {
+        let (defaults, rest): (Vec<_>, Vec<_>) =
+            exports.into_iter().partition(|f| f.name == "default");
+        exports = rest;
+        js_only.extend(defaults.into_iter().map(|f| JsOnly {
+            name: f.name,
+            file: f.file,
+            line: f.line,
+            reason: "the unit has more than one default export".to_string(),
+        }));
+    }
     let mut defined: Vec<(&str, String)> = exports
         .iter()
         .map(|f| (f.name.as_str(), format!("{}:{}", f.file, f.line)))
@@ -2993,7 +3014,10 @@ pub fn bridge_as(opts: &Options, batch_flag: &str) -> Result<Outcome> {
         );
     }
     check_as_json(&opts.as_json, &type_params, &unit.id)?;
-    if let Some(pair) = defined.windows(2).find(|w| w[0].0 == w[1].0) {
+    if let Some(pair) = defined
+        .windows(2)
+        .find(|w| w[0].0 == w[1].0 && w[0].0 != "default")
+    {
         bail!(
             "`{}` is defined twice in `{}` ({} and {}), and the bridge names every export by \
              itself, so one would silently replace the other. Bridge the module you want on its \
