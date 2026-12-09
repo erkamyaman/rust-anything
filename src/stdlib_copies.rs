@@ -388,7 +388,7 @@ mod tests {
             ),
             (
                 "return s.trim()",
-                "s.trim_start_matches(|c: char| c == ' ' || c == '\\n')",
+                "s.trim_start_matches(|c: char| c == ' ' || c == '\n')",
                 "whitespace trim",
             ),
             (
@@ -473,7 +473,7 @@ mod tests {
     fn aliased_typescript_named_imports_are_detected() {
         assert_eq!(
             hits(
-                "import { extname as extension } from 'node:path';\\nconst ext = extension(name)",
+                "import { extname as extension } from 'node:path';\nconst ext = extension(name)",
                 "name.rfind('.')",
             ),
             ["file extension split"]
@@ -484,15 +484,15 @@ mod tests {
     fn aliased_and_multiline_python_imports_are_detected() {
         assert_eq!(
             hits(
-                "from os.path import (\\n    splitext as split_ext,\\n)\\nstem, ext = split_ext(name)",
+                "from os.path import (\n    splitext as split_ext,\n)\nstem, ext = split_ext(name)",
                 "name.rfind('.')",
             ),
             ["file extension split"]
         );
         assert_eq!(
             hits(
-                "from urllib.parse import (\\n    quote as url_quote,\\n)\\nencoded = url_quote(value)",
-                "format!(\\"%{value:02x}\\")",
+                "from urllib.parse import (\n    quote as url_quote,\n)\nencoded = url_quote(value)",
+                "format!(\"%{value:02x}\")",
             ),
             ["URL encoding"]
         );
