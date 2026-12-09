@@ -410,11 +410,7 @@ pub(crate) fn key(name: &Value, args: &Value) -> String {
     key_for_language(name, args, crate::lang::Lang::Ts)
 }
 
-pub(crate) fn key_for_language(
-    name: &Value,
-    args: &Value,
-    language: crate::lang::Lang,
-) -> String {
+pub(crate) fn key_for_language(name: &Value, args: &Value, language: crate::lang::Lang) -> String {
     serde_json::to_string(&(
         norm_for_language(name, language),
         norm_for_language(args, language),
@@ -459,10 +455,7 @@ pub(crate) fn case_keys(c: &Value) -> Vec<String> {
     case_keys_for_language(c, crate::lang::Lang::Ts)
 }
 
-pub(crate) fn case_keys_for_language(
-    c: &Value,
-    language: crate::lang::Lang,
-) -> Vec<String> {
+pub(crate) fn case_keys_for_language(c: &Value, language: crate::lang::Lang) -> Vec<String> {
     if let Some(class) = c.get("class") {
         return vec![key_for_language(
             class,
@@ -653,11 +646,7 @@ fn journal_inputs(
 
 /// The recorded lines of `first` that `second` recorded the same, how many `first` holds, and how
 /// many of those `second` recorded otherwise.
-fn steady_lines(
-    first: &str,
-    second: &str,
-    language: crate::lang::Lang,
-) -> (String, usize, usize) {
+fn steady_lines(first: &str, second: &str, language: crate::lang::Lang) -> (String, usize, usize) {
     let again: HashMap<String, Value> = lines(second)
         .map(|(_, c)| (case_id_for_language(&c, language), c))
         .collect();
