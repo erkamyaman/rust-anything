@@ -134,14 +134,13 @@ fn imported_stdlib_names(source: &str) -> std::collections::HashMap<String, Stri
         .collect::<Vec<_>>()
         .join("\n");
     let mut names = std::collections::HashMap::new();
-    let Ok(ts_import) = Regex::new(
-        r#"(?s)\bimport\s*\{([^}]*)\}\s*from\s*['"](?:node:)?path['"]"#,
-    ) else {
+    let Ok(ts_import) = Regex::new(r#"(?s)\bimport\s*\{([^}]*)\}\s*from\s*['"](?:node:)?path['"]"#)
+    else {
         return names;
     };
-    let Ok(python_import) = Regex::new(
-        r"(?m)^\s*from\s+(os\.path|urllib\.parse)\s+import\s+(\([^)]*\)|[^\n]+)",
-    ) else {
+    let Ok(python_import) =
+        Regex::new(r"(?m)^\s*from\s+(os\.path|urllib\.parse)\s+import\s+(\([^)]*\)|[^\n]+)")
+    else {
         return names;
     };
 
@@ -182,10 +181,7 @@ fn imported_stdlib_names(source: &str) -> std::collections::HashMap<String, Stri
                     _ => continue,
                 };
                 if !original.is_empty() && !local.is_empty() {
-                    names.insert(
-                        format!("{}:{local}", module.as_str()),
-                        original.to_string(),
-                    );
+                    names.insert(format!("{}:{local}", module.as_str()), original.to_string());
                 }
             }
         }
@@ -507,12 +503,8 @@ mod tests {
 
     #[test]
     fn bare_stdlib_names_without_their_import_are_not_detected() {
-        assert!(
-            hits("const base = basename(name)", "name.split('/').last()").is_empty()
-        );
-        assert!(
-            hits("encoded = quote(value)", "format!(\"%{value:02x}\")").is_empty()
-        );
+        assert!(hits("const base = basename(name)", "name.split('/').last()").is_empty());
+        assert!(hits("encoded = quote(value)", "format!(\"%{value:02x}\")").is_empty());
         assert!(
             hits(
                 "from pathlib import Path\nfull = join(dir, name)",
@@ -524,9 +516,7 @@ mod tests {
 
     #[test]
     fn bare_join_without_a_standard_path_import_is_not_detected() {
-        assert!(
-            hits("const full = join(dir, name)", "format!(\"{dir}/{name}\")").is_empty()
-        );
+        assert!(hits("const full = join(dir, name)", "format!(\"{dir}/{name}\")").is_empty());
         assert!(
             hits(
                 "const full = Array.prototype.join.call(parts, '/')",
