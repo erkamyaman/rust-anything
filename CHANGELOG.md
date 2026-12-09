@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Python reads a set or frozenset nested in a set, in a tuple inside a set, or used as a dict key
+  back as a frozenset, so `record`, `diff` and `bench` no longer stop with `unhashable type: 'set'`
+  (#2066). A top-level set keeps its type.
 - `diff` names a numeric mismatch as `float rounding` only when the values are within a few ULPs,
   and never for two exact whole numbers below 2^53. Before, its relative `1e-9` threshold could
   label an off-by-one timestamp, id or byte count as floating-point rounding (#2040).
