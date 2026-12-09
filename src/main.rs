@@ -2238,7 +2238,7 @@ fn run() -> Result<ExitCode> {
             } else {
                 rust_anything::known_failures::Update::Read
             };
-            let (mut d, known, updated) = match profile {
+            let (mut d, mut known, updated) = match profile {
                 Profile::Host => {
                     if device.is_some() || jni_libs.is_some() {
                         anyhow::bail!("`--device` and `--jni-libs` need `--profile android`");
@@ -2275,6 +2275,9 @@ fn run() -> Result<ExitCode> {
             }
             if redact {
                 rust_anything::mismatch::redact_diff(&mut d);
+                if let Some(p) = &mut known {
+                    p.redact();
+                }
             }
             // The same recording checks as `gate`: a recording whose fingerprint file is gone,
             // whose original changed, or whose lines were edited says nothing about the port.
@@ -2391,7 +2394,12 @@ fn run() -> Result<ExitCode> {
                 for m in &d.mismatches {
                     if m.get("case").is_some() {
                         say!(
-                            "- {} (case {})",
+                            "- {}{} (case {})",
+                            if m["known_failure"] == true {
+                                "(known failure) "
+                            } else {
+                                ""
+                            },
                             m["fn"].as_str().unwrap_or_default(),
                             m["case"].as_str().unwrap_or_default()
                         );

@@ -248,3 +248,102 @@ fn only_unlisted_failures_appear_in_regression_groups() {
     );
     std::fs::remove_dir_all(repo).unwrap();
 }
+
+#[test]
+fn redaction_hides_fixed_case_arguments_and_keeps_known_failure_marks() {
+    use serde_json::{Value, json};
+
+    if !common::have("node") {
+        return;
+    }
+    let (repo, dir) = bridged(
+        "known-failures-redact",
+        "export function echo(value: string): string { return value }\n",
+        "pub fn echo(value: String) -> Result<String, String> { Ok(value) }\n",
+    );
+    let _cleanup = common::Scratch(repo.clone());
+    let inputs = repo.join("inputs.jsonl");
+    std::fs::write(
+        &inputs,
+        "{\"fn\":\"echo\",\"args\":[\"private-fixed-case\"]}\n\
+         {\"fn\":\"echo\",\"args\":[\"private-failing-case\"]}\n",
+    )
+    .unwrap();
+    harness::record(&RecordOptions {
+        crate_dir: &dir,
+        count: 0,
+        inputs: Some(&inputs),
+        module: None,
+        resolve_from: None,
+        node_args: &[],
+        sandbox: false,
+    })
+    .unwrap();
+    // The stand-in lets the test change one result without rebuilding a native port.
+    common::mark_built(&dir);
+    std::fs::write(dir.join("index.cjs"), "exports.echo = () => 'wrong'\n").unwrap();
+    let (_, progress) = diff(&dir, Update::Write);
+    assert_eq!(progress.known_failing, 2);
+    let saved = std::fs::read_to_string(dir.join(known_failures::FILE)).unwrap();
+    let fixed_id = known_failures::read(&dir)
+        .unwrap()
+        .into_iter()
+        .find(|e| e.written.contains("private-fixed-case"))
+        .unwrap()
+        .id();
+    std::fs::write(
+        dir.join("index.cjs"),
+        "exports.echo = value => value === 'private-fixed-case' ? value : 'wrong'\n",
+    )
+    .unwrap();
+
+    let run = |redact: bool, json: bool| {
+        let mut cmd = common::cli();
+        cmd.arg("diff").arg(&dir);
+        if redact {
+            cmd.arg("--redact");
+        }
+        if json {
+            cmd.arg("--json");
+        }
+        let out = cmd.output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let unredacted: Value = serde_json::from_str(&run(false, true)).unwrap();
+    assert!(
+        unredacted["progress"]["fixed"][0]["entry"]
+            .as_str()
+            .unwrap()
+            .contains("private-fixed-case")
+    );
+
+    let assert_redacted = |report: &Value| {
+        let text = report.to_string();
+        for secret in ["private-fixed-case", "private-failing-case"] {
+            assert!(!text.contains(secret), "{text}");
+        }
+        assert_eq!(report["progress"]["fixed"][0]["entry"], fixed_id);
+        assert_eq!(report["progress"]["known_failing"], 1);
+        assert_eq!(report["mismatches"][0]["known_failure"], true);
+    };
+    let redacted: Value = serde_json::from_str(&run(true, true)).unwrap();
+    assert_redacted(&redacted);
+
+    let text = run(true, false);
+    assert!(!text.contains("private-fixed-case"), "{text}");
+    assert!(!text.contains("private-failing-case"), "{text}");
+    assert!(text.contains("(known failure) echo (case "), "{text}");
+
+    let response = rust_anything::mcp::handle(&json!({
+        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": { "name": "diff", "arguments": { "crate": dir, "redact": true } }
+    }))
+    .unwrap();
+    assert_redacted(&response["result"]["structuredContent"]);
+    assert_eq!(
+        std::fs::read_to_string(dir.join(known_failures::FILE)).unwrap(),
+        saved,
+        "redaction must not rewrite the list"
+    );
+}

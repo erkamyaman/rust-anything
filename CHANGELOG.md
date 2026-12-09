@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `diff --redact` hides argument comments in fixed `known-failures.txt` entries in text,
+  JSON and MCP output, and keeps the known-failure mark on remaining mismatches. Before,
+  fixed entries could expose arguments and redacted mismatches lost their known-failure mark
+  (#2028).
 - `analyze` and `bridge` warn about a ported function that logs or warns. A function whose only side
   effect is Python `logging` (including a module-level `logger = logging.getLogger(__name__)`),
   Python `warnings.warn` or TS/JS `process.emitWarning` is still ported, and its unit's notes now
