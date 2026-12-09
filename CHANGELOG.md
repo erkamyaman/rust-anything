@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Batch checks decode Python's `{"$float": "1.0"}` marker. A unit whose recorded results are
+  all whole-valued floats made `batch_check`'s `decode_f64` skip every case, so `go` and `gate`
+  failed with "0 recorded cases matched" while `diff` matched them all (#2072).
 - `gate`'s `literals` check recognizes a number the original writes in hexadecimal, octal,
   binary or with digit separators as the same value written into the port, including uppercase
   radix prefixes and operands after Python `//`. Integer literals are compared exactly instead

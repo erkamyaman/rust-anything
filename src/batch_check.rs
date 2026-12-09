@@ -271,13 +271,21 @@ fn decode_units(v: &Value) -> Option<Vec<u16>> {
 fn decode_f64(v: &Value) -> Option<f64> {
     match v {
         Value::Number(n) => n.as_f64(),
-        Value::Object(o) if o.len() == 1 => match o.get("$num")?.as_str()? {
-            "NaN" => Some(f64::NAN),
-            "Infinity" => Some(f64::INFINITY),
-            "-Infinity" => Some(f64::NEG_INFINITY),
-            "-0" => Some(-0.0),
-            _ => None,
-        },
+        Value::Object(o) if o.len() == 1 => {
+            if let Some(text) = o.get("$float").and_then(Value::as_str) {
+                // The Python driver writes `{"$float": "1.0"}` for a float with a
+                // whole value, to keep it apart from the int `1`. Any other text
+                // under that key is a dictionary of the original's own.
+                return text.parse::<f64>().ok();
+            }
+            match o.get("$num")?.as_str()? {
+                "NaN" => Some(f64::NAN),
+                "Infinity" => Some(f64::INFINITY),
+                "-Infinity" => Some(f64::NEG_INFINITY),
+                "-0" => Some(-0.0),
+                _ => None,
+            }
+        }
         _ => None,
     }
 }
@@ -2730,6 +2738,23 @@ mod tests {
         assert_eq!(
             rust_expr(&json!({"$num": "NaN"}), "f64", &mut serde),
             Some(("f64::NAN".into(), "F:NaN".into()))
+        );
+        // The Python driver records a float with a whole value as `{"$float": "…"}`
+        // to keep it apart from an int. Batch checks must decode it: before, every
+        // case of a Python unit returning whole floats was skipped, and the check
+        // failed with "0 recorded cases matched".
+        assert_eq!(
+            rust_expr(&json!({"$float": "-1.0"}), "f64", &mut serde),
+            Some(("-1.0_f64".into(), format!("F:{}", (-1.0_f64).to_bits())))
+        );
+        assert_eq!(
+            rust_expr(&json!({"$float": "28.0"}), "f64", &mut serde),
+            Some(("28.0_f64".into(), format!("F:{}", 28.0_f64.to_bits())))
+        );
+        // Any other text under `$float` is a dictionary of the original's own.
+        assert_eq!(
+            rust_expr(&json!({"$float": "text"}), "f64", &mut serde),
+            None
         );
         assert_eq!(
             rust_expr(&json!(i64::MIN), "i64", &mut serde),
