@@ -715,7 +715,7 @@ fn from_journal(
         counts.nondeterministic = changed;
         if !steady.is_empty() {
             std::fs::write(&recording, &steady)?;
-            crate::recording::stamp_recording(&recording, &cases)?;
+            crate::recording::stamp_recording(&recording, &cases, manifest.language)?;
             let steady = std::fs::read_to_string(&recording)?;
             let d = diff_recorded(&diff_opts, recorded - changed)?;
             outcome.cases = d.total;
@@ -791,7 +791,10 @@ pub fn fuzz(opts: &FuzzOptions) -> Result<FuzzOutcome> {
     let recording = crate_dir.join(CASES);
     let original = std::fs::read_to_string(&recording).unwrap_or_default();
     let recorded: Vec<Value> = lines(&original).map(|(_, c)| c).collect();
-    let mut seen: HashSet<String> = recorded.iter().map(case_id).collect();
+    let mut seen: HashSet<String> = recorded
+        .iter()
+        .map(|case| case_id_for_language(case, manifest.language))
+        .collect();
     let (record_opts, diff_opts) = drivers(
         &crate_dir,
         opts.cases,
