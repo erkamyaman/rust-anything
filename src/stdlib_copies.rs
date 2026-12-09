@@ -33,7 +33,7 @@ pub const ROUTINES: &[Routine] = &[
     },
     Routine {
         what: "file basename split",
-        original: r"\bbasename\s*\(|\b(?:filepath|path)\.Base\(|\bPath\.GetFileName\(",
+        original: r"\b(?:filepath|path)\.Base\(|\bPath\.GetFileName\(",
         port: r#"\.(?:rsplit_once|rfind|rsplitn|rsplit)\(\s*(?:2\s*,\s*)?(?:'/'|"/")|\.split\(\s*(?:'/'|"/")\s*\)\.(?:last|next_back)\(\)"#,
         edges: r#""dir/", "/", "", "a//b", "C:\\x""#,
     },
@@ -126,6 +126,61 @@ fn relative(path: &Path, base: &Path) -> String {
         .replace('\\', "/")
 }
 
+/// Names imported directly from the standard path modules in this source file.
+fn imported_path_names(source: &str) -> std::collections::HashSet<String> {
+    let mut names = std::collections::HashSet::new();
+    let ts_import = Regex::new(r#"(?s)\bimport\s*\{([^}]*)\}\s*from\s*['"](?:node:)?path['"]"#)
+        .expect("a valid TypeScript path import pattern");
+    let python_import = Regex::new(r"(?m)^\s*from\s+os\.path\s+import\s+([^\n]+)")
+        .expect("a valid Python path import pattern");
+
+    for captures in ts_import.captures_iter(source) {
+        if let Some(imports) = captures.get(1) {
+            for item in imports.as_str().split(',') {
+                let name = item.trim();
+                if !name.is_empty() && !name.contains(" as ") {
+                    names.insert(name.to_string());
+                }
+            }
+        }
+    }
+    for captures in python_import.captures_iter(source) {
+        if let Some(imports) = captures.get(1) {
+            for item in imports.as_str().trim().trim_start_matches('(').trim_end_matches(')').split(',') {
+                let name = item.trim();
+                if !name.is_empty() && !name.contains(" as ") {
+                    names.insert(name.to_string());
+                }
+            }
+        }
+    }
+    names
+}
+
+/// A bare call is accepted only when its identifier was imported from its owning module.
+fn imported_original_call(index: usize, names: &std::collections::HashSet<String>, line: &str) -> Option<String> {
+    let candidates: &[&str] = match index {
+        0 => &["extname", "splitext"],
+        1 => &["basename"],
+        2 => &["join"],
+        _ => &[],
+    };
+    for name in candidates {
+        if !names.contains(*name) {
+            continue;
+        }
+        let pattern = Regex::new(&format!(r"\b{}\s*\(", regex::escape(name)))
+            .expect("an imported identifier is a valid regex");
+        if let Some(found) = pattern.find(line) {
+            if line[..found.start()].trim_end().ends_with('.') {
+                continue;
+            }
+            return Some(name.to_string());
+        }
+    }
+    None
+}
+
 /// The first call of each routine in the original's files: its place and text.
 fn original_calls(files: &[PathBuf], root: &Path) -> Vec<Option<(String, String)>> {
     let mut found: Vec<Option<(String, String)>> = vec![None; ROUTINES.len()];
@@ -133,17 +188,23 @@ fn original_calls(files: &[PathBuf], root: &Path) -> Vec<Option<(String, String)
         let Ok(text) = std::fs::read_to_string(file) else {
             continue;
         };
+        let imported_names = imported_path_names(&text);
         for (n, line) in text.lines().enumerate().filter(|(_, l)| !is_comment(l)) {
             for (i, (original, _)) in COMPILED.iter().enumerate() {
                 if found[i].is_some() {
                     continue;
                 }
-                if let Some(m) = original.find(line) {
-                    let call = m
-                        .as_str()
-                        .trim_end_matches(['(', ' '])
-                        .trim_start_matches('.');
-                    found[i] = Some((format!("{}:{}", relative(file, root), n + 1), call.into()));
+                let call = original
+                    .find(line)
+                    .map(|m| {
+                        m.as_str()
+                            .trim_end_matches(['(', ' '])
+                            .trim_start_matches('.')
+                            .to_string()
+                    })
+                    .or_else(|| imported_original_call(i, &imported_names, line));
+                if let Some(call) = call {
+                    found[i] = Some((format!("{}:{}", relative(file, root), n + 1), call));
                 }
             }
         }
@@ -303,6 +364,34 @@ mod tests {
         for (original, port, what) in pairs {
             assert_eq!(hits(original, port), [what], "{original} / {port}");
         }
+    }
+
+    #[test]
+    fn named_typescript_path_imports_are_detected() {
+        for (original, expected) in [
+            ("import { extname } from 'node:path';\nconst ext = extname(name)", "file extension split"),
+            ("import { join } from 'path';\nconst full = join(dir, name)", "path join"),
+            ("import { basename } from 'node:path';\nconst base = basename(name)", "file basename split"),
+        ] {
+            assert_eq!(hits(original, "let value = name.rfind('.');"), [expected], "{original}");
+        }
+    }
+
+    #[test]
+    fn named_python_path_imports_are_detected() {
+        for (original, expected) in [
+            ("from os.path import splitext\nstem, ext = splitext(name)", "file extension split"),
+            ("from os.path import basename\nbase = basename(name)", "file basename split"),
+            ("from os.path import join\nfull = join(directory, name)", "path join"),
+        ] {
+            assert_eq!(hits(original, "let value = name.rfind('.');"), [expected], "{original}");
+        }
+    }
+
+    #[test]
+    fn bare_join_without_a_standard_path_import_is_not_detected() {
+        assert!(hits("const full = join(dir, name)", "format!(\"{dir}/{name}\")").is_empty());
+        assert!(hits("const full = Array.prototype.join.call(parts, '/')", "format!(\"{dir}/{name}\")").is_empty());
     }
 
     #[test]
