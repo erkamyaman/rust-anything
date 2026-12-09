@@ -455,10 +455,6 @@ pub(crate) fn case_id_for_language(c: &Value, language: crate::lang::Lang) -> St
 /// The key a case is reported under by the language drivers' mismatches: the function and its
 /// arguments (with non-empty keyword arguments appended, as Python and Ruby show them), or the
 /// class with its constructor arguments and calls.
-pub(crate) fn case_keys(c: &Value) -> Vec<String> {
-    case_keys_for_language(c, crate::lang::Lang::Ts)
-}
-
 pub(crate) fn case_keys_for_language(c: &Value, language: crate::lang::Lang) -> Vec<String> {
     let (target, args) = case_mismatch_input(c);
     vec![key_for_language(target, args.as_ref(), language)]
