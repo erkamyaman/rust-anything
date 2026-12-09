@@ -4980,7 +4980,7 @@ mod tests {
         )
         .unwrap();
         std::fs::write(dir.join("src/lib.rs"), "pub fn f(a:u8)->u8{a}\n").unwrap();
-        let outcome = super::lifted_checks(&dir, "tool").unwrap();
+        let outcome = super::lifted_checks(&dir, "tool", &super::GateOptions::default()).unwrap();
         let fmt = outcome.checks.iter().find(|c| c.name == "fmt");
         let shown = format!("{fmt:?}");
         let (failed, fix) = fmt.map_or((false, None), |c| (!c.passed, c.fix.clone()));
