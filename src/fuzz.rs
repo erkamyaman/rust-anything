@@ -1494,7 +1494,7 @@ pub fn held_out(opts: &HeldOutOptions) -> Result<HeldOutOutcome> {
     let failing: HashSet<String> = d
         .mismatches
         .iter()
-        .map(|m| key(&m["fn"], &m["args"]))
+        .map(|m| key_for_language(&m["fn"], &m["args"], manifest.language))
         .collect();
     for (_, c) in lines(&ran) {
         let failed = case_keys_for_language(&c, manifest.language)
