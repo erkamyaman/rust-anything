@@ -399,6 +399,17 @@ fn walk(expected: &Value, actual: &Value, path: &str) -> Option<At> {
         if expected == actual {
             return None;
         }
+        if let (Some((e, expected_kind)), Some((a, actual_kind))) =
+            (numeric_value(expected), numeric_value(actual))
+            && e == a
+        {
+            if expected_kind == actual_kind
+                || expected_kind == "number"
+                || actual_kind == "number"
+            {
+                return None;
+            }
+        }
         return Some(At {
             cause: value_cause(expected, actual).map(str::to_string),
             ..at(if comparison_type_name(expected) != comparison_type_name(actual) {
@@ -1523,6 +1534,13 @@ mod tests {
             ),
             Some("int vs float".into())
         );
+        let marked_large = locate_value(
+            &json!({ "ok": { "$float": "4.611686018427388e+18" } }),
+            &json!({ "ok": { "$int": "4611686018427387903" } })
+        );
+        assert_eq!(marked_large.label(), "return $.ok (type, int vs float)");
+        assert_eq!(marked_large.expected_type.as_deref(), Some("float"));
+        assert_eq!(marked_large.actual_type.as_deref(), Some("int"));
         let marked = locate_value(
             &json!({ "ok": { "$float": "21.0" } }),
             &json!({ "ok": 21 })
