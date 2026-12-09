@@ -560,10 +560,9 @@ fn signature(case: &Value, language: crate::lang::Lang) -> Option<String> {
     ))
 }
 
-/// The lines of a recording to drop: exact duplicates of an earlier line (any source), and
-/// generated cases whose argument shapes and outcome a kept line already has. Cases from tests,
-/// inputs files, fuzz finds and journals stay, and so does any case a `known-diffs.jsonl` entry
-/// names. Returns the dropped lines and the number of recorded lines.
+/// The lines of a recording to drop: duplicate generated or unknown lines, and generated cases
+/// whose argument shapes and outcome a kept line already has. Source-tagged cases and any case a
+/// `known-diffs.jsonl` entry names stay. Returns the dropped lines and the number of recorded lines.
 fn plan(
     text: &str,
     kept: bool,
@@ -1010,12 +1009,48 @@ mod tests {
     fn minimizing_drops_generated_repeats_and_exact_duplicates_only() {
         assert_eq!(
             dropped_lines(RECORDING, true, &[]),
-            vec![
-                (1, "shape", 4),
-                (2, "shape", 4),
-                (5, "exact", 4),
-                (9, "exact", 1)
-            ]
+            vec![(1, "shape", 4), (2, "shape", 4), (9, "exact", 1)]
+        );
+    }
+
+    #[test]
+    fn identity_preserves_python_numbers_and_keeps_input_cases() {
+        let integer = serde_json::json!({ "fn": "is_odd", "args": [3], "ok": true });
+        let float = serde_json::json!({ "fn": "is_odd", "args": [3.0], "ok": true });
+        let first_large = serde_json::json!({
+            "fn": "is_odd",
+            "args": [36_028_797_018_963_969_u64],
+            "ok": true
+        });
+        let second_large = serde_json::json!({
+            "fn": "is_odd",
+            "args": [36_028_797_018_963_971_u64],
+            "ok": true
+        });
+        assert_ne!(
+            identity(&integer, crate::lang::Lang::Python),
+            identity(&float, crate::lang::Lang::Python)
+        );
+        assert_ne!(
+            identity(&first_large, crate::lang::Lang::Python),
+            identity(&second_large, crate::lang::Lang::Python)
+        );
+        assert_eq!(
+            identity(&integer, crate::lang::Lang::Ts),
+            identity(&float, crate::lang::Lang::Ts)
+        );
+
+        let inputs = concat!(
+            r#"{ "fn":"f","args":[3],"ok":true,"from":{"source":"inputs","line":1} }"#,
+            "\\n",
+            r#"{ "fn":"f","args":[3],"ok":true,"from":{"source":"inputs","line":2} }"#,
+            "\\n",
+        );
+        assert!(
+            plan(inputs, true, &[], crate::lang::Lang::Python)
+                .unwrap()
+                .0
+                .is_empty()
         );
     }
 
@@ -1023,12 +1058,12 @@ mod tests {
     fn without_sources_only_exact_duplicates_go_and_known_diffs_stay() {
         assert_eq!(
             dropped_lines(RECORDING, false, &[]),
-            vec![(5, "exact", 4), (9, "exact", 1)]
+            vec![(9, "exact", 1)]
         );
         let known = [serde_json::json!({ "fn": "f", "args": [0, 5], "actual": { "ok": 1 } })];
         assert_eq!(
             dropped_lines(RECORDING, true, &known),
-            vec![(1, "shape", 4), (5, "exact", 4), (9, "exact", 1)]
+            vec![(1, "shape", 4), (9, "exact", 1)]
         );
     }
 
@@ -1137,15 +1172,15 @@ mod tests {
         count_sources(&mut summaries, &cases, crate::recording::sources_kept(&dir));
         let stats = stats(&cases, &summaries);
         std::fs::remove_dir_all(&dir).unwrap();
-        assert_eq!((dry.cases, dry.kept, dry.written), (9, 5, false));
+        assert_eq!((dry.cases, dry.kept, dry.written), (9, 6, false));
         assert_eq!(untouched, RECORDING);
         assert!(wrote.written);
-        assert_eq!(after.lines().count(), 5);
+        assert_eq!(after.lines().count(), 6);
         assert!(after.contains(r#"{"fn":"f","args":[0,3000000000],"ok":0}"#));
         assert_eq!(tampered, None);
         assert!(again.dropped.is_empty());
         let text = minimize_text(&dry);
-        assert!(text.contains("4 of 9 cases add nothing new"), "{text}");
+        assert!(text.contains("3 of 9 cases add nothing new"), "{text}");
         assert!(
             text.contains("line 1: generated, same shape and outcome (same as line 4)"),
             "{text}"
@@ -1153,9 +1188,15 @@ mod tests {
         assert!(text.contains("run again with --write"), "{text}");
         assert_eq!(
             summaries[0].sources,
-            BTreeMap::from([("generated".into(), 3), ("tests".into(), 2)])
+            BTreeMap::from([
+                ("generated".into(), 3),
+                ("inputs".into(), 1),
+                ("tests".into(), 2)
+            ])
         );
-        assert!(summary_lines(&summaries).contains(&"    from: generated 3, tests 2".to_string()));
-        assert!(stats_lines(&stats).contains(&"  from: generated 3, tests 2".to_string()));
+        assert!(summary_lines(&summaries)
+            .contains(&"    from: generated 3, inputs 1, tests 2".to_string()));
+        assert!(stats_lines(&stats)
+            .contains(&"  from: generated 3, inputs 1, tests 2".to_string()));
     }
 }
