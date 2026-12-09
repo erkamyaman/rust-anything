@@ -521,18 +521,18 @@ fn order(items: &[Value]) -> &'static str {
 
 /// A line without its source, numbers and key order made canonical: two lines with the same
 /// identity record the same call with the same outcome.
-fn identity(case: &Value) -> String {
+fn identity(case: &Value, language: crate::lang::Lang) -> String {
     let mut c = case.clone();
     if let Some(map) = c.as_object_mut() {
         map.remove(crate::recording::FROM);
         map.remove("module");
     }
-    crate::fuzz::norm(&c).to_string()
+    crate::fuzz::norm_for_language(&c, language).to_string()
 }
 
 /// The function, the shapes of its arguments and what it did: everything but the values of the
 /// arguments. `None` for a class scenario, which is a sequence and never merged.
-fn signature(case: &Value) -> Option<String> {
+fn signature(case: &Value, language: crate::lang::Lang) -> Option<String> {
     let name = case["fn"].as_str()?;
     let mut outcome = case.clone();
     if let Some(map) = outcome.as_object_mut() {
@@ -556,7 +556,7 @@ fn signature(case: &Value) -> Option<String> {
         "{name}\0{}\0{}\0{}",
         args.join(","),
         kwargs.join(","),
-        crate::fuzz::norm(&outcome)
+        crate::fuzz::norm_for_language(&outcome, language)
     ))
 }
 
@@ -564,11 +564,16 @@ fn signature(case: &Value) -> Option<String> {
 /// generated cases whose argument shapes and outcome a kept line already has. Cases from tests,
 /// inputs files, fuzz finds and journals stay, and so does any case a `known-diffs.jsonl` entry
 /// names. Returns the dropped lines and the number of recorded lines.
-fn plan(text: &str, kept: bool, known: &[Value]) -> Result<(Vec<Dropped>, usize)> {
+fn plan(
+    text: &str,
+    kept: bool,
+    known: &[Value],
+    language: crate::lang::Lang,
+) -> Result<(Vec<Dropped>, usize)> {
     let named: std::collections::HashSet<String> = known
         .iter()
         .filter(|e| e.get("args").is_some())
-        .map(|e| crate::fuzz::key(&e["fn"], &e["args"]))
+        .map(|e| crate::fuzz::key_for_language(&e["fn"], &e["args"], language))
         .collect();
     let mut lines = Vec::new();
     let all: Vec<&str> = text.lines().collect();
@@ -601,22 +606,26 @@ fn plan(text: &str, kept: bool, known: &[Value]) -> Result<(Vec<Dropped>, usize)
     };
     let mut stays = vec![true; lines.len()];
     for (n, (_, case)) in lines.iter().enumerate() {
-        let id = identity(case);
+        let id = identity(case, language);
         let Some(&first) = exact.get(&id) else {
             exact.insert(id, n);
             continue;
         };
-        let (gone, stay) = if source(&lines[first].1) == "generated" && source(case) != "generated"
-        {
-            exact.insert(id, n);
-            (first, n)
-        } else {
-            (n, first)
+        let first_source = source(&lines[first].1);
+        let current_source = source(case);
+        let (gone, stay) = match (first_source.as_str(), current_source.as_str()) {
+            ("generated", "generated") | ("unknown", "unknown") => (n, first),
+            ("generated", _) => {
+                exact.insert(id, n);
+                (first, n)
+            }
+            (_, "generated") => (n, first),
+            _ => continue,
         };
         stays[gone] = false;
         dropped.push(Dropped {
             line: lines[gone].0,
-            function: name(case),
+            function: name(&lines[gone].1),
             reason: "exact duplicate".into(),
             same_as: lines[stay].0,
             source: source(&lines[gone].1),
@@ -624,14 +633,14 @@ fn plan(text: &str, kept: bool, known: &[Value]) -> Result<(Vec<Dropped>, usize)
     }
     let generated = |case: &Value| source(case) == "generated";
     let protected = |case: &Value| {
-        crate::fuzz::case_keys(case)
+        crate::fuzz::case_keys_for_language(case, language)
             .iter()
             .any(|k| named.contains(k))
     };
     for (n, (line, case)) in lines.iter().enumerate() {
         if stays[n]
             && !generated(case)
-            && let Some(sig) = signature(case)
+            && let Some(sig) = signature(case, language)
         {
             shapes.entry(sig).or_insert(*line);
         }
@@ -640,7 +649,7 @@ fn plan(text: &str, kept: bool, known: &[Value]) -> Result<(Vec<Dropped>, usize)
         if !stays[n] || !generated(case) {
             continue;
         }
-        let Some(sig) = signature(case) else {
+        let Some(sig) = signature(case, language) else {
             continue;
         };
         match shapes.get(&sig) {
@@ -683,7 +692,8 @@ pub fn minimize(crate_dir: &Path, write: bool) -> Result<Minimized> {
         std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
     let kept = crate::recording::sources_kept(crate_dir);
     let known = crate::recording::known_diffs(crate_dir).unwrap_or_default();
-    let (dropped, cases) = plan(&text, kept, &known)?;
+    let manifest = crate::bridge::Manifest::load(crate_dir)?;
+    let (dropped, cases) = plan(&text, kept, &known, manifest.language)?;
     let written = write && !dropped.is_empty();
     if written {
         let gone: std::collections::HashSet<usize> = dropped.iter().map(|d| d.line).collect();
@@ -960,7 +970,7 @@ mod tests {
     }
 
     fn dropped_lines(text: &str, kept: bool, known: &[Value]) -> Vec<(usize, &'static str, usize)> {
-        plan(text, kept, known)
+        plan(text, kept, known, crate::lang::Lang::Ts)
             .unwrap()
             .0
             .into_iter()
@@ -1082,6 +1092,7 @@ mod tests {
             "{\"fn\":\"f\",\"args\":[],\"ok\":1}\n{\"fn\":\"f\"",
             true,
             &[],
+            crate::lang::Lang::Ts,
         )
         .unwrap_err();
         assert!(
@@ -1096,6 +1107,20 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join(CASES), RECORDING).unwrap();
+        std::fs::write(
+            dir.join(crate::bridge::MANIFEST),
+            serde_json::json!({
+                "schema": crate::bridge::SCHEMA,
+                "root": ".",
+                "unit": "python",
+                "language": "python",
+                "kind": "pyo3",
+                "crate_name": "a_rs",
+                "exports": []
+            })
+            .to_string(),
+        )
+        .unwrap();
         std::fs::write(
             dir.join(crate::recording::RECORDED_FROM),
             serde_json::json!({ "sources": true, "cases": 9, "cases_hash": "x" }).to_string(),
