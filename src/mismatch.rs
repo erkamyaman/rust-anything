@@ -1547,6 +1547,20 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(
+            dir.join(crate::bridge::MANIFEST),
+            json!({
+                "schema": crate::bridge::SCHEMA,
+                "root": ".",
+                "unit": "ts",
+                "language": "ts",
+                "kind": "napi",
+                "crate_name": "a_rs",
+                "exports": []
+            })
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::write(
             dir.join(crate::harness::CASES),
             concat!(
                 r#"{"fn":"f","args":[1],"ok":1}"#,
@@ -1581,5 +1595,50 @@ mod tests {
         );
         assert_eq!(mismatches[2]["from"]["source"], "inputs");
         assert_eq!(mismatches[3].get("from"), None);
+    }
+
+    #[test]
+    fn python_mismatch_uses_the_float_case_source() {
+        let dir = std::env::temp_dir().join(format!(
+            "ra-mismatch-python-numbers-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join(crate::bridge::MANIFEST),
+            json!({
+                "schema": crate::bridge::SCHEMA,
+                "root": ".",
+                "unit": "python",
+                "language": "python",
+                "kind": "pyo3",
+                "crate_name": "a_rs",
+                "exports": []
+            })
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join(crate::harness::CASES),
+            concat!(
+                r#"{"fn":"is_odd","args":[3],"ok":true,"from":{"source":"inputs","file":"inputs.jsonl","line":1}}"#,
+                "\n",
+                r#"{"fn":"is_odd","args":[3.0],"error":"TypeError","from":{"source":"inputs","file":"inputs.jsonl","line":2}}"#,
+                "\n",
+            ),
+        )
+        .unwrap();
+        let mut mismatches = vec![json!({ "fn": "is_odd", "args": [3.0] })];
+        attach_sources(&mut mismatches, &dir);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(
+            mismatches[0]["from"],
+            json!({
+                "source": "inputs",
+                "file": "inputs.jsonl",
+                "line": 2
+            })
+        );
     }
 }
