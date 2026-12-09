@@ -2458,3 +2458,25 @@ fn analyze_warns_when_the_node_on_path_is_not_the_one_the_project_asks_for() {
     );
     assert!(!fine.contains("engines.node"), "{fine}");
 }
+
+#[test]
+fn a_default_export_is_counted_with_the_named_ones() {
+    let root = std::env::temp_dir().join(format!("ra-default-export-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::write(
+        root.join("package.json"),
+        r#"{"name":"slug","type":"module"}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("src/slug.ts"),
+        "export default function slugify(s: string): string {\n  return s.toLowerCase()\n}\n\n\
+         export function trim(s: string): string {\n  return s.trim()\n}\n",
+    )
+    .unwrap();
+    let report = analyze(&root).unwrap();
+    let _ = std::fs::remove_dir_all(&root);
+    let total: usize = report.units.iter().map(|u| u.exports).sum();
+    assert_eq!(total, 2);
+}
