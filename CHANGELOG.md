@@ -9,6 +9,8 @@
   JSON and MCP output, and keeps the known-failure mark on remaining mismatches. Before,
   fixed entries could expose arguments and redacted mismatches lost their known-failure mark
   (#2028).
+- `gate` and `enable` recognize case reductions made by a hash-verified `cases --minimize --write`.
+  Unexplained reductions still need explicit acceptance (#2026).
 - `analyze` and `bridge` warn about a ported function that logs or warns. A function whose only side
   effect is Python `logging` (including a module-level `logger = logging.getLogger(__name__)`),
   Python `warnings.warn` or TS/JS `process.emitWarning` is still ported, and its unit's notes now
