@@ -24,7 +24,7 @@ pub(crate) const SKIP_DIRS: &[&str] = &["vendor", "testdata", "node_modules", "t
 
 /// The first value on a single-line go.mod directive.
 pub(crate) fn mod_directive<'a>(go_mod: &'a str, directive: &str) -> Option<&'a str> {
-    go_mod.lines().find_map(|line| {
+    super::without_bom(go_mod).lines().find_map(|line| {
         let mut words = line.split_whitespace();
         if words.next()? != directive {
             return None;
@@ -41,7 +41,7 @@ pub fn module_path(go_mod: &str) -> Option<String> {
 fn requirements(go_mod: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut in_block = false;
-    for line in go_mod.lines() {
+    for line in super::without_bom(go_mod).lines() {
         let line = line.trim();
         if line.starts_with("require (") {
             in_block = true;
@@ -93,11 +93,12 @@ pub fn discover(root: &Path) -> Result<Workspace> {
             .map_or(String::new(), |(d, _)| d.to_string());
         if name == "go.mod" {
             let text = std::fs::read_to_string(entry.path()).unwrap_or_default();
+            let text = super::without_bom(&text);
             modules.push(Package {
-                name: module_path(&text).unwrap_or_else(|| dir.clone()),
+                name: module_path(text).unwrap_or_else(|| dir.clone()),
                 src_root: dir.clone(),
                 dir,
-                deps: requirements(&text),
+                deps: requirements(text),
                 dev_deps: Vec::new(),
                 namespaces: Vec::new(),
             });
@@ -1238,6 +1239,16 @@ func Echo(p Point) Point { return p }"#,
         assert_eq!(
             package_name("\u{feff}package\ttabbed\n").as_deref(),
             Some("tabbed")
+        );
+    }
+
+    #[test]
+    fn reads_go_mod_with_utf8_bom() {
+        let bom_mod = "\u{feff}module example.com/demo\n\nrequire example.com/dep v1.0.0\n";
+        assert_eq!(module_path(bom_mod).as_deref(), Some("example.com/demo"));
+        assert_eq!(
+            requirements("\u{feff}require example.com/dep v1.0.0\n"),
+            ["example.com/dep"]
         );
     }
 }
