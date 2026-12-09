@@ -1593,7 +1593,8 @@ mod tests {
         let first = "{\"fn\":\"f\",\"args\":[1],\"ok\":2}\n{\"fn\":\"g\",\"args\":[1],\"ok\":7}\n\
                      {\"fn\":\"h\",\"args\":[1],\"ok\":1}\n";
         let second = "{\"fn\":\"g\",\"args\":[1],\"ok\":9}\n{\"fn\":\"f\",\"args\":[1],\"ok\":2}\n";
-        let (steady, recorded, changed) = steady_lines(first, second);
+        let (steady, recorded, changed) =
+            steady_lines(first, second, crate::lang::Lang::Ts);
         assert_eq!(steady, "{\"fn\":\"f\",\"args\":[1],\"ok\":2}\n");
         assert_eq!(
             (recorded, changed),
@@ -1610,7 +1611,10 @@ mod tests {
             "exports": [{ "name": "f", "file": "a.py", "line": 1, "params": [], "returns": "str", "is_async": false }],
         }))
         .unwrap();
-        let mut seen = HashSet::from([case_id(&json!({ "fn": "f", "args": [0] }))]);
+        let mut seen = HashSet::from([case_id_for_language(
+            &json!({ "fn": "f", "args": [0] }),
+            manifest.language,
+        )]);
         let text = "{\"fn\":\"f\",\"args\":[1],\"expected\":{\"ok\":1}}\n\n\
                     {\"fn\":\"f\",\"args\":[1]}\n{\"fn\":\"f\",\"args\":[0]}\n\
                     {\"fn\":\"f\",\"args\":[2],\"kwargs\":{\"k\":1}}\n{\"fn\":\"gone\",\"args\":[]}\n";
@@ -1636,6 +1640,32 @@ mod tests {
             bad.to_string(),
             "j.jsonl:2: \"args\" must be an array of arguments"
         );
+    }
+
+    #[test]
+    fn python_journal_treats_a_float_call_as_new_after_an_integer_recording() {
+        let manifest: Manifest = serde_json::from_value(json!({
+            "schema": "x",
+            "root": "/",
+            "unit": "a.py",
+            "language": "python",
+            "kind": "pyo3",
+            "crate_name": "a-rs",
+            "exports": [{ "name": "is_odd", "file": "a.py", "line": 1, "params": [], "returns": "bool", "is_async": false }]
+        }))
+        .unwrap();
+        let recorded = json!({ "fn": "is_odd", "args": [3] });
+        let mut seen = HashSet::from([case_id_for_language(&recorded, manifest.language)]);
+        let (inputs, counts) = journal_inputs(
+            Path::new("journal.jsonl"),
+            r#"{"fn":"is_odd","args":[3.0]}"#,
+            &manifest,
+            &mut seen,
+        )
+        .unwrap();
+        assert_eq!(counts.new, 1);
+        assert_eq!(counts.repeated, 0);
+        assert!(inputs.contains(r#""args":[3.0]"#));
     }
 
     #[test]
