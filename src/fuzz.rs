@@ -1585,8 +1585,7 @@ mod tests {
         let first = "{\"fn\":\"f\",\"args\":[1],\"ok\":2}\n{\"fn\":\"g\",\"args\":[1],\"ok\":7}\n\
                      {\"fn\":\"h\",\"args\":[1],\"ok\":1}\n";
         let second = "{\"fn\":\"g\",\"args\":[1],\"ok\":9}\n{\"fn\":\"f\",\"args\":[1],\"ok\":2}\n";
-        let (steady, recorded, changed) =
-            steady_lines(first, second, crate::lang::Lang::Ts);
+        let (steady, recorded, changed) = steady_lines(first, second, crate::lang::Lang::Ts);
         assert_eq!(steady, "{\"fn\":\"f\",\"args\":[1],\"ok\":2}\n");
         assert_eq!(
             (recorded, changed),
