@@ -126,30 +126,45 @@ fn relative(path: &Path, base: &Path) -> String {
         .replace('\\', "/")
 }
 
-/// Names imported directly from the standard path modules in this source file.
-fn imported_stdlib_names(source: &str) -> std::collections::HashSet<String> {
+/// Local names imported from standard-library modules, mapped to their original names.
+fn imported_stdlib_names(source: &str) -> std::collections::HashMap<String, String> {
     let source = source
         .lines()
         .filter(|line| !is_comment(line))
         .collect::<Vec<_>>()
         .join("\n");
-    let mut names = std::collections::HashSet::new();
-    let ts_import = Regex::new(r#"(?s)\bimport\s*\{([^}]*)\}\s*from\s*['"](?:node:)?path['"]"#)
-        .expect("a valid TypeScript path import pattern");
-    let python_import = Regex::new(r"(?m)^\s*from\s+(os\.path|urllib\.parse)\s+import\s+([^\n]+)")
-        .expect("a valid Python path import pattern");
+    let mut names = std::collections::HashMap::new();
+    let Ok(ts_import) = Regex::new(
+        r#"(?s)\bimport\s*\{([^}]*)\}\s*from\s*['"](?:node:)?path['"]"#,
+    ) else {
+        return names;
+    };
+    let Ok(python_import) = Regex::new(
+        r"(?m)^\s*from\s+(os\.path|urllib\.parse)\s+import\s+(\([^)]*\)|[^\n]+)",
+    ) else {
+        return names;
+    };
 
-    for captures in ts_import.captures_iter(source) {
+    for captures in ts_import.captures_iter(&source) {
         if let Some(imports) = captures.get(1) {
             for item in imports.as_str().split(',') {
-                let name = item.trim();
-                if !name.is_empty() && !name.contains(" as ") {
-                    names.insert(format!("path:{name}"));
+                let mut parts = item.split_whitespace();
+                let Some(original) = parts.next() else {
+                    continue;
+                };
+                let local = match (parts.next(), parts.next()) {
+                    (Some("as"), Some(alias)) => alias,
+                    (None, None) => original,
+                    _ => continue,
+                };
+                if !original.is_empty() && !local.is_empty() {
+                    names.insert(format!("path:{local}"), original.to_string());
                 }
             }
         }
     }
-    for captures in python_import.captures_iter(source) {
+
+    for captures in python_import.captures_iter(&source) {
         if let (Some(module), Some(imports)) = (captures.get(1), captures.get(2)) {
             let imports = imports
                 .as_str()
@@ -157,9 +172,20 @@ fn imported_stdlib_names(source: &str) -> std::collections::HashSet<String> {
                 .trim_start_matches('(')
                 .trim_end_matches(')');
             for item in imports.split(',') {
-                let name = item.trim();
-                if !name.is_empty() && !name.contains(" as ") {
-                    names.insert(format!("{}:{name}", module.as_str()));
+                let mut parts = item.split_whitespace();
+                let Some(original) = parts.next() else {
+                    continue;
+                };
+                let local = match (parts.next(), parts.next()) {
+                    (Some("as"), Some(alias)) => alias,
+                    (None, None) => original,
+                    _ => continue,
+                };
+                if !original.is_empty() && !local.is_empty() {
+                    names.insert(
+                        format!("{}:{local}", module.as_str()),
+                        original.to_string(),
+                    );
                 }
             }
         }
@@ -170,7 +196,7 @@ fn imported_stdlib_names(source: &str) -> std::collections::HashSet<String> {
 /// A bare call is accepted only when its identifier was imported from its owning module.
 fn imported_original_call(
     index: usize,
-    names: &std::collections::HashSet<String>,
+    names: &std::collections::HashMap<String, String>,
     line: &str,
 ) -> Option<String> {
     let candidates: &[&str] = match index {
@@ -180,24 +206,27 @@ fn imported_original_call(
         5 => &["urllib.parse:quote", "urllib.parse:quote_plus"],
         _ => &[],
     };
+
     for candidate in candidates {
-        let Some((_, name)) = candidate.split_once(':') else {
+        let (_, local) = candidate.split_once(':')?;
+        let Some(original) = names.get(*candidate) else {
             continue;
         };
-        if !names.contains(*candidate) {
-            continue;
-        }
-        let pattern = Regex::new(&format!(r"\b{}\s*\(", regex::escape(name)))
-            .expect("an imported identifier is a valid regex");
-        if let Some(found) = pattern.find(line) {
-            if line[..found.start()].trim_end().ends_with('.') {
+        for (start, _) in line.match_indices(local) {
+            let before = line[..start].chars().next_back();
+            if before.is_some_and(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '.') {
                 continue;
             }
-            return Some(name.to_string());
+            let end = start + local.len();
+            let after = line[end..].trim_start();
+            if after.starts_with('(') {
+                return Some(original.clone());
+            }
         }
     }
     None
 }
+
 /// The first call of each routine in the original's files: its place and text.
 fn original_calls(files: &[PathBuf], root: &Path) -> Vec<Option<(String, String)>> {
     let mut found: Vec<Option<(String, String)>> = vec![None; ROUTINES.len()];
