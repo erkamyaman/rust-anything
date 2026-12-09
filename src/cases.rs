@@ -1042,7 +1042,7 @@ mod tests {
 
         let inputs = concat!(
             r#"{ "fn":"f","args":[3],"ok":true,"from":{"source":"inputs","line":1} }"#,
-            "\\n",
+            "\n",
             r#"{ "fn":"f","args":[3],"ok":true,"from":{"source":"inputs","line":2} }"#,
             "\\n",
         );
