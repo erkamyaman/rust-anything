@@ -2175,7 +2175,11 @@ fn known_failures_check(
                     "{added} {} added to {FILE} since the last passing gate: a case that fails now and \
                      passed before is a regression, not a known failure. Fix the port; if the cases are \
                      meant to fail for now, run `rust-anything gate {} --accept-known-failures {added}`",
-                    if added == 1 { "entry was" } else { "entries were" },
+                    if added == 1 {
+                        "entry was"
+                    } else {
+                        "entries were"
+                    },
                     crate::app::cli_path(crate_dir)
                 )
             } else {
@@ -6561,7 +6565,9 @@ mod known_failures_tests {
         assert!(c.passed, "{c:?}");
         assert_eq!(
             notes,
-            vec!["5 entries in known-failures.txt accepted without a tests baseline (fresh clone or CI) with --accept-known-failures"]
+            vec![
+                "5 entries in known-failures.txt accepted without a tests baseline (fresh clone or CI) with --accept-known-failures"
+            ]
         );
         baseline(&dir, Some(ids[..3].to_vec()));
         let c = known_failures_check(&dir, &progress(5, vec![]), &none, &mut notes).unwrap();
