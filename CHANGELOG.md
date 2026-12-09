@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Java: the generated `<Class>Shadow` wrappers catch an exception from the original, still run and
+  compare the Rust port, then rethrow it. When both sides throw, they match on the exception class,
+  and on the message only with `record --messages`, as `diff` and `gate` do (#1990 by @m3lonxd).
 - `map` shows the last gate outcome for every port in its Markdown report and marks
   results from an earlier port version (#1893 by @jakezwang).
 - `spec check` and the MCP `spec_check` tool report the path when `spec/SPEC.md`

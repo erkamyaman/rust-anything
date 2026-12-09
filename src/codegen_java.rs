@@ -1348,6 +1348,11 @@ pub fn shadows(m: &Manifest, api: &crate::codegen::PortApi) -> Vec<(String, Stri
             } else {
                 format!("shadow/{}/{simple}Shadow.java", package.replace('.', "/"))
             };
+            let same_message = if m.messages {
+                "\n                && java.util.Objects.equals(\n                    java.util.Objects.toString(((Throwable) expected).getMessage(), \"\"),\n                    java.util.Objects.toString(((Throwable) actual).getMessage(), \"\"))"
+            } else {
+                ""
+            };
             let mut out = String::new();
             if !package.is_empty() {
                 let _ = writeln!(out, "package {package};\n");
@@ -1363,13 +1368,10 @@ pub fn shadows(m: &Manifest, api: &crate::codegen::PortApi) -> Vec<(String, Stri
                  \x20   private static void compare(String name, Object expected, Object actual) {{\n        CALLS.incrementAndGet();\n\
                  \x20       boolean differ;\n        if (expected instanceof Throwable || actual instanceof Throwable) {{\n\
                  \x20           differ = !(expected instanceof Throwable && actual instanceof Throwable\n\
-                 \x20               && java.util.Objects.equals(\n\
-                 \x20                   java.util.Objects.toString(((Throwable) expected).getMessage(), \"\"),\n\
-                 \x20                   java.util.Objects.toString(((Throwable) actual).getMessage(), \"\")\n\
-                 \x20               ));\n        }} else {{\n\
+                 \x20               && expected.getClass().getName().equals(actual.getClass().getName()){same_message});\n        }} else {{\n\
                  \x20           differ = !rustanything.RustAnythingJson.write(expected).equals(rustanything.RustAnythingJson.write(actual));\n\
                  \x20       }}\n        if (differ) {{\n            if (MISMATCHES.incrementAndGet() <= 10) {{\n                System.err.println(\"[rust-anything] mismatch in \" + name + \": expected \" + expected + \", got \" + actual);\n            }}\n        }}\n    }}\n\n{}}}\n",
-                methods.join("\n")
+                methods.join("\n"),
             );
             (path, out)
         })
@@ -2940,6 +2942,26 @@ public class Parser {
             shadow.contains(
                 "rustanything.RustAnythingError.from(String.valueOf(raFx.get(\"error\")))"
             ),
+            "{shadow}"
+        );
+        let same_class = "&& expected.getClass().getName().equals(actual.getClass().getName())";
+        assert!(shadow.contains(&format!("{same_class});")), "{shadow}");
+        assert!(!shadow.contains("getMessage()"), "{shadow}");
+
+        let manifest = Manifest {
+            messages: true,
+            ..manifest
+        };
+        let (_, shadow) = shadows(&manifest, &api).into_iter().next().unwrap();
+        assert!(
+            shadow.contains(&format!(
+                "{same_class}\n                && java.util.Objects.equals("
+            )),
+            "{shadow}"
+        );
+        assert!(
+            shadow
+                .contains("java.util.Objects.toString(((Throwable) actual).getMessage(), \"\")));"),
             "{shadow}"
         );
     }
