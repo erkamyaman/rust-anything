@@ -447,7 +447,17 @@ def dec(v, hashable=False):
     if set(v) == {"$object", "attrs"} and isinstance(v["attrs"], dict):
         cls = dataclass_named(v["$object"])
         if cls is not None:
-            return cls(**{k: dec(x, hashable) for k, x in v["attrs"].items()})
+            params = cls.__dataclass_params__
+            generated_hash = params.unsafe_hash or (params.eq and params.frozen)
+            hashed = set()
+            if hashable and generated_hash:
+                # A frozen eq dataclass with a custom __hash__ is indistinguishable here.
+                hashed = {
+                    field.name
+                    for field in dataclasses.fields(cls)
+                    if field.hash is True or field.hash is None and field.compare
+                }
+            return cls(**{k: dec(x, k in hashed) for k, x in v["attrs"].items()})
     return {k: dec(x) for k, x in v.items()}
 
 
@@ -1157,7 +1167,7 @@ mod tests {
         std::fs::write(&driver, DRIVER_PY).unwrap();
         let script = r#"
 import sys, importlib.util, json, decimal, datetime, fractions, io, types, uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 spec = importlib.util.spec_from_file_location("driver", sys.argv[1])
 m = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(m)
@@ -1206,6 +1216,45 @@ class P:
     tags: frozenset
 frozen_objects = {P(frozenset({"a"}))}
 out["frozen_dataclass_in_set"] = m.dec(m.enc(frozen_objects)) == frozen_objects
+@dataclass(frozen=True)
+class Mixed:
+    key: frozenset
+    tags: set = field(compare=False, hash=False)
+mixed = next(iter(m.dec(m.enc({Mixed(frozenset({"a"}), {"tag"})}))))
+out["hashed_dataclass_field_is_frozenset"] = type(mixed.key) is frozenset
+out["hash_excluded_dataclass_field_is_mutable"] = type(mixed.tags) is set
+@dataclass(eq=False)
+class Identity:
+    tags: set
+identity = next(iter(m.dec(m.enc({Identity({"tag"})}))))
+out["identity_hashed_dataclass_field_is_mutable"] = type(identity.tags) is set
+@dataclass(frozen=True)
+class CustomHash:
+    tags: set
+    def __hash__(self):
+        return 0
+custom_hash = next(iter(m.dec(m.enc({CustomHash({"tag"})}))))
+out["custom_hash_compare_field_is_frozenset"] = type(custom_hash.tags) is frozenset
+@dataclass(frozen=True)
+class Guarded:
+    tags: frozenset
+    def __post_init__(self):
+        if type(self.tags) is not frozenset:
+            raise TypeError("tags must be frozenset")
+guarded_objects = {Guarded(frozenset({"a"}))}
+guarded_decoded = m.dec(m.enc(guarded_objects))
+out["guarded_dataclass_in_set"] = guarded_decoded == guarded_objects
+counted_constructions = 0
+@dataclass(frozen=True)
+class Counted:
+    tags: frozenset
+    def __post_init__(self):
+        global counted_constructions
+        counted_constructions += 1
+counted_objects = {Counted(frozenset({"a"}))}
+counted_constructions = 0
+m.dec(m.enc(counted_objects))
+out["dataclass_constructed_once"] = counted_constructions == 1
 stdout, _ = m.post_state([], {}, {"args_after": [], "kwargs_after": {}}, m.Capture(chr(0xDFFF)))
 out["surrogate_stdout_well_formed"] = stdout["stdout"] == "\ufffd"
 literal_stdout, _ = m.post_state([], {}, {"args_after": [], "kwargs_after": {}}, m.Capture(r"\udfff"))
