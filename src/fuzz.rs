@@ -428,6 +428,7 @@ fn non_empty_kwargs(c: &Value) -> Option<&Value> {
 
 /// Structural identity used to deduplicate cases in `seen`, keeping positional `args` and
 /// `kwargs` separate so calls with different argument styles stay distinct.
+#[cfg(test)]
 pub(crate) fn case_id(c: &Value) -> String {
     case_id_for_language(c, crate::lang::Lang::Ts)
 }
