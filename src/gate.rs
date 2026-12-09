@@ -2366,7 +2366,7 @@ fn recording_check(
     })
 }
 
-fn lifted_checks(crate_dir: &Path, app: &str) -> Result<GateOutcome> {
+fn lifted_checks(crate_dir: &Path, app: &str, opts: &GateOptions) -> Result<GateOutcome> {
     let target = crate::cache::target_for(crate_dir)?.dir;
     let mut checks =
         crate::batch_check::without_generated_test(crate_dir, || rust_checks(crate_dir, &target));
@@ -2380,13 +2380,7 @@ fn lifted_checks(crate_dir: &Path, app: &str) -> Result<GateOutcome> {
         ran.push(crate::anneal::NAME);
     }
     if let Ok(manifest) = Manifest::load(crate_dir) {
-        static_checks(
-            crate_dir,
-            &manifest,
-            &GateOptions::default(),
-            &mut checks,
-            &mut notes,
-        );
+        static_checks(crate_dir, &manifest, opts, &mut checks, &mut notes);
         ran.extend([
             "size",
             "literals",
@@ -2396,8 +2390,7 @@ fn lifted_checks(crate_dir: &Path, app: &str) -> Result<GateOutcome> {
             "error cases",
             "panics",
         ]);
-        if let Some(c) = recording_check(crate_dir, &manifest, &GateOptions::default(), &mut notes)
-        {
+        if let Some(c) = recording_check(crate_dir, &manifest, opts, &mut notes) {
             ran.push("recording");
             checks.push(c);
         }
@@ -2441,7 +2434,7 @@ fn run(crate_dir: &Path, node_args: &[String], opts: &GateOptions) -> Result<Gat
     }
     let _lock = crate::fuzz::RecordingLock::take_recovered(crate_dir)?;
     if let Some(app) = lifted_into(crate_dir) {
-        return lifted_checks(crate_dir, &app);
+        return lifted_checks(crate_dir, &app, opts);
     }
     let manifest = Manifest::load(crate_dir)?;
     harness::check_node_flags(None, None, node_args, &manifest)?;
@@ -2574,18 +2567,7 @@ fn run(crate_dir: &Path, node_args: &[String], opts: &GateOptions) -> Result<Gat
                     && d.missing.is_empty()
                     && d.batches.iter().all(crate::batch_check::BatchDiff::ok);
                 if clean && known.known_failing > 0 {
-                    checks.push(Check {
-                        fix: None,
-                        name: "held-out",
-                        passed: true,
-                        detail: format!(
-                            "skipped: {} in {} still fail{}, and held-out inputs would only find \
-                             them again; it runs once the list is empty",
-                            crate::report::count(known.known_failing, "listed case"),
-                            crate::known_failures::FILE,
-                            if known.known_failing == 1 { "s" } else { "" }
-                        ),
-                    });
+                    checks.push(held_out_known_failures_check(&known, opts));
                 } else if clean {
                     // The held-out check takes a while: show what is known first.
                     emit(crate_dir, &checks, &mut sent);
@@ -2645,6 +2627,38 @@ fn run(crate_dir: &Path, node_args: &[String], opts: &GateOptions) -> Result<Gat
         notes,
         ..GateOutcome::default()
     })
+}
+
+/// A known failing case prevents held-out inputs from running until the list is empty.
+fn held_out_known_failures_check(
+    known: &crate::known_failures::Progress,
+    opts: &GateOptions,
+) -> Check {
+    let listed = crate::report::count(known.known_failing, "listed case");
+    let s = if known.known_failing == 1 { "s" } else { "" };
+    let detail = match opts.held_out_seed {
+        Some(seed) => format!(
+            "not run: {listed} in {} still fail{s}; --held-out-seed {seed} cannot be replayed \
+             until the list is empty",
+            crate::known_failures::FILE
+        ),
+        None => format!(
+            "skipped: {listed} in {} still fail{s}, and held-out inputs would only find \
+             them again; it runs once the list is empty",
+            crate::known_failures::FILE
+        ),
+    };
+    Check {
+        fix: opts.held_out_seed.map(|_| {
+            format!(
+                "resolve the listed failures in {} before replaying held-out inputs",
+                crate::known_failures::FILE
+            )
+        }),
+        name: "held-out",
+        passed: opts.held_out_seed.is_none(),
+        detail,
+    }
 }
 
 /// Inputs the recording does not hold: fresh ones from a seed taken from the clock (not saved)
@@ -4987,7 +5001,7 @@ mod tests {
         )
         .unwrap();
         std::fs::write(dir.join("src/lib.rs"), "pub fn f(a:u8)->u8{a}\n").unwrap();
-        let outcome = super::lifted_checks(&dir, "tool").unwrap();
+        let outcome = super::lifted_checks(&dir, "tool", &super::GateOptions::default()).unwrap();
         let fmt = outcome.checks.iter().find(|c| c.name == "fmt");
         let shown = format!("{fmt:?}");
         let (failed, fix) = fmt.map_or((false, None), |c| (!c.passed, c.fix.clone()));
@@ -6446,6 +6460,57 @@ mod guard_tests {
             assert!(findings.is_empty(), "{inside}: {findings:?}");
         }
     }
+
+    #[test]
+    fn a_lifted_crate_honors_accept_missing_baseline() {
+        let (repo, dir) = unit_repo("gate-lifted-options", &[]);
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(
+            dir.join("Cargo.toml"),
+            "[package]\nname = \"unit\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        )
+        .unwrap();
+        std::fs::write(dir.join("src/lib.rs"), "").unwrap();
+        crate::state::save(
+            &dir,
+            crate::state::LAST_GATE,
+            &serde_json::json!({"passed": true}),
+        );
+
+        let refused = super::lifted_checks(&dir, "tool", &super::GateOptions::default()).unwrap();
+        let opts = super::GateOptions {
+            accept_missing_baseline: Some("moved the crate".into()),
+            ..super::GateOptions::default()
+        };
+        let accepted = super::lifted_checks(&dir, "tool", &opts).unwrap();
+        std::fs::remove_dir_all(repo).unwrap();
+
+        assert!(
+            refused
+                .checks
+                .iter()
+                .any(|check| check.name == "tests baseline" && !check.passed),
+            "{:?}",
+            refused.checks
+        );
+        assert!(
+            accepted
+                .checks
+                .iter()
+                .all(|check| check.name != "tests baseline"),
+            "{:?}",
+            accepted.checks
+        );
+        assert!(
+            accepted
+                .notes
+                .iter()
+                .any(|note| note
+                    .contains("accepted with --accept-missing-baseline: moved the crate")),
+            "{:?}",
+            accepted.notes
+        );
+    }
 }
 
 #[cfg(test)]
@@ -6486,6 +6551,44 @@ mod known_failures_tests {
         )
         .unwrap();
         ids
+    }
+
+    #[test]
+    fn a_seeded_held_out_check_fails_when_known_failures_prevent_replay() {
+        let known = progress(1, vec![]);
+        let opts = GateOptions {
+            held_out_seed: Some(12345),
+            ..GateOptions::default()
+        };
+        let check = held_out_known_failures_check(&known, &opts);
+        assert!(!check.passed, "{check:?}");
+        assert_eq!(check.name, "held-out");
+        assert!(check.detail.contains("--held-out-seed 12345"), "{check:?}");
+        assert!(!check.detail.contains("skipped"), "{check:?}");
+
+        let no_seed = held_out_known_failures_check(&known, &GateOptions::default());
+        assert!(no_seed.passed, "{no_seed:?}");
+        assert!(no_seed.detail.contains("skipped"), "{no_seed:?}");
+        let one = Progress {
+            known_failing: 1,
+            ..progress(1, vec![])
+        };
+        let one = held_out_known_failures_check(&one, &GateOptions::default());
+        assert!(
+            one.detail
+                .contains("1 listed case in known-failures.txt still fails,")
+        );
+        assert!(
+            check
+                .detail
+                .contains("3 listed cases in known-failures.txt still fail;")
+        );
+        for detail in [&check.detail, &no_seed.detail, &one.detail] {
+            assert!(
+                !detail.contains('\\') && !detail.contains('\n'),
+                "{detail:?}"
+            );
+        }
     }
 
     #[test]

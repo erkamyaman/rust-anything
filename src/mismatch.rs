@@ -994,6 +994,9 @@ pub(crate) fn redact_path(path: &str) -> String {
 /// they part, and where the case came from without its test name.
 pub fn redact_mismatch(m: &Value) -> Value {
     let mut out = json!({ "fn": m["fn"], "case": hash(&m["args"]) });
+    if m["known_failure"] == true {
+        out["known_failure"] = Value::Bool(true);
+    }
     if let Some(from) = m.get(crate::recording::FROM) {
         out[crate::recording::FROM] = crate::recording::redact_from(from);
     }
@@ -1310,6 +1313,16 @@ mod tests {
             hash(&json!({ "a": 1, "b": 2 })),
             hash(&json!({ "b": 2, "a": 1 }))
         );
+    }
+
+    #[test]
+    fn a_redacted_mismatch_keeps_its_known_failure_mark() {
+        let r = redact_mismatch(&json!({
+            "fn": "echo", "args": ["private-value"], "known_failure": true,
+            "expected": { "ok": "private-value" }, "actual": { "ok": "wrong" }
+        }));
+        assert_eq!(r["known_failure"], true);
+        assert!(!r.to_string().contains("private-value"), "{r}");
     }
 
     #[test]

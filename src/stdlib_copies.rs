@@ -126,6 +126,107 @@ fn relative(path: &Path, base: &Path) -> String {
         .replace('\\', "/")
 }
 
+/// Local names imported from standard-library modules, mapped to their original names.
+fn imported_stdlib_names(source: &str) -> std::collections::HashMap<String, String> {
+    let source = source
+        .lines()
+        .filter(|line| !is_comment(line))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut names = std::collections::HashMap::new();
+    let Ok(ts_import) = Regex::new(r#"(?s)\bimport\s*\{([^}]*)\}\s*from\s*['"](?:node:)?path['"]"#)
+    else {
+        return names;
+    };
+    let Ok(python_import) =
+        Regex::new(r"(?m)^\s*from\s+(os\.path|urllib\.parse)\s+import\s+(\([^)]*\)|[^\n]+)")
+    else {
+        return names;
+    };
+
+    for captures in ts_import.captures_iter(&source) {
+        if let Some(imports) = captures.get(1) {
+            for item in imports.as_str().split(',') {
+                let mut parts = item.split_whitespace();
+                let Some(original) = parts.next() else {
+                    continue;
+                };
+                let local = match (parts.next(), parts.next()) {
+                    (Some("as"), Some(alias)) => alias,
+                    (None, None) => original,
+                    _ => continue,
+                };
+                if !original.is_empty() && !local.is_empty() {
+                    names.insert(format!("path:{local}"), original.to_string());
+                }
+            }
+        }
+    }
+
+    for captures in python_import.captures_iter(&source) {
+        if let (Some(module), Some(imports)) = (captures.get(1), captures.get(2)) {
+            let imports = imports
+                .as_str()
+                .trim()
+                .trim_start_matches('(')
+                .trim_end_matches(')');
+            for item in imports.split(',') {
+                let mut parts = item.split_whitespace();
+                let Some(original) = parts.next() else {
+                    continue;
+                };
+                let local = match (parts.next(), parts.next()) {
+                    (Some("as"), Some(alias)) => alias,
+                    (None, None) => original,
+                    _ => continue,
+                };
+                if !original.is_empty() && !local.is_empty() {
+                    names.insert(format!("{}:{local}", module.as_str()), original.to_string());
+                }
+            }
+        }
+    }
+    names
+}
+
+/// A bare call is accepted only when its identifier was imported from its owning module.
+fn imported_original_call(
+    index: usize,
+    names: &std::collections::HashMap<String, String>,
+    line: &str,
+) -> Option<String> {
+    let allowed: &[(&str, &[&str])] = match index {
+        0 => &[("path", &["extname"]), ("os.path", &["splitext"])],
+        1 => &[("path", &["basename"]), ("os.path", &["basename"])],
+        2 => &[("path", &["join"]), ("os.path", &["join"])],
+        5 => &[("urllib.parse", &["quote", "quote_plus"])],
+        _ => &[],
+    };
+
+    for (key, original) in names {
+        let Some((module, local)) = key.split_once(':') else {
+            continue;
+        };
+        if !allowed.iter().any(|(allowed_module, functions)| {
+            *allowed_module == module && functions.contains(&original.as_str())
+        }) {
+            continue;
+        }
+
+        for (start, _) in line.match_indices(local) {
+            let before = line[..start].chars().next_back();
+            if before.is_some_and(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '.') {
+                continue;
+            }
+            let end = start + local.len();
+            if line[end..].trim_start().starts_with('(') {
+                return Some(original.clone());
+            }
+        }
+    }
+    None
+}
+
 /// The first call of each routine in the original's files: its place and text.
 fn original_calls(files: &[PathBuf], root: &Path) -> Vec<Option<(String, String)>> {
     let mut found: Vec<Option<(String, String)>> = vec![None; ROUTINES.len()];
@@ -133,17 +234,23 @@ fn original_calls(files: &[PathBuf], root: &Path) -> Vec<Option<(String, String)
         let Ok(text) = std::fs::read_to_string(file) else {
             continue;
         };
+        let imported_names = imported_stdlib_names(&text);
         for (n, line) in text.lines().enumerate().filter(|(_, l)| !is_comment(l)) {
             for (i, (original, _)) in COMPILED.iter().enumerate() {
                 if found[i].is_some() {
                     continue;
                 }
-                if let Some(m) = original.find(line) {
-                    let call = m
-                        .as_str()
-                        .trim_end_matches(['(', ' '])
-                        .trim_start_matches('.');
-                    found[i] = Some((format!("{}:{}", relative(file, root), n + 1), call.into()));
+                let call = original
+                    .find(line)
+                    .map(|m| {
+                        m.as_str()
+                            .trim_end_matches(['(', ' '])
+                            .trim_start_matches('.')
+                            .to_string()
+                    })
+                    .or_else(|| imported_original_call(i, &imported_names, line));
+                if let Some(call) = call {
+                    found[i] = Some((format!("{}:{}", relative(file, root), n + 1), call));
                 }
             }
         }
@@ -303,6 +410,138 @@ mod tests {
         for (original, port, what) in pairs {
             assert_eq!(hits(original, port), [what], "{original} / {port}");
         }
+    }
+
+    #[test]
+    fn named_typescript_path_imports_are_detected() {
+        for (original, port, expected) in [
+            (
+                "import { extname } from 'node:path';\nconst ext = extname(name)",
+                "name.rfind('.')",
+                "file extension split",
+            ),
+            (
+                "import { join } from 'path';\nconst full = join(dir, name)",
+                "format!(\"{dir}/{name}\")",
+                "path join",
+            ),
+            (
+                "import { basename } from 'node:path';\nconst base = basename(name)",
+                "name.split('/').last()",
+                "file basename split",
+            ),
+        ] {
+            assert_eq!(hits(original, port), [expected], "{original}");
+        }
+    }
+
+    #[test]
+    fn named_python_path_imports_are_detected() {
+        for (original, port, expected) in [
+            (
+                "from os.path import splitext\nstem, ext = splitext(name)",
+                "name.rfind('.')",
+                "file extension split",
+            ),
+            (
+                "from os.path import basename\nbase = basename(name)",
+                "name.split('/').last()",
+                "file basename split",
+            ),
+            (
+                "from os.path import join\nfull = join(directory, name)",
+                "format!(\"{dir}/{name}\")",
+                "path join",
+            ),
+        ] {
+            assert_eq!(hits(original, port), [expected], "{original}");
+        }
+    }
+
+    #[test]
+    fn named_python_url_quote_import_is_detected() {
+        assert_eq!(
+            hits(
+                "from urllib.parse import quote\nencoded = quote(value)",
+                "format!(\"%{value:02x}\")",
+            ),
+            ["URL encoding"]
+        );
+    }
+
+    #[test]
+    fn aliased_typescript_named_imports_are_detected() {
+        assert_eq!(
+            hits(
+                "import { extname as extension } from 'node:path';\nconst ext = extension(name)",
+                "name.rfind('.')",
+            ),
+            ["file extension split"]
+        );
+    }
+
+    #[test]
+    fn aliased_and_multiline_python_imports_are_detected() {
+        assert_eq!(
+            hits(
+                "from os.path import (\n    splitext as split_ext,\n)\nstem, ext = split_ext(name)",
+                "name.rfind('.')",
+            ),
+            ["file extension split"]
+        );
+        assert_eq!(
+            hits(
+                "from urllib.parse import (\n    quote as url_quote,\n)\nencoded = url_quote(value)",
+                "format!(\"%{value:02x}\")",
+            ),
+            ["URL encoding"]
+        );
+    }
+
+    #[test]
+    fn module_prefixed_basename_and_quote_are_still_detected() {
+        for (original, port, expected) in [
+            (
+                "base = os.path.basename(name)",
+                "name.split('/').last()",
+                "file basename split",
+            ),
+            (
+                "const base = path.basename(name)",
+                "name.split('/').last()",
+                "file basename split",
+            ),
+            (
+                "encoded = urllib.parse.quote(value)",
+                "format!(\"%{value:02x}\")",
+                "URL encoding",
+            ),
+        ] {
+            assert_eq!(hits(original, port), [expected], "{original}");
+        }
+    }
+
+    #[test]
+    fn a_bare_join_imported_from_elsewhere_is_not_detected() {
+        assert!(
+            hits(
+                "from pathlib import Path\nfull = join(dir, name)",
+                "format!(\"{dir}/{name}\")",
+            )
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn bare_join_without_a_standard_path_import_is_not_detected() {
+        assert!(hits("const full = join(dir, name)", "format!(\"{dir}/{name}\")").is_empty());
+        assert!(
+            hits(
+                "const full = Array.prototype.join.call(parts, '/')",
+                "format!(\"{dir}/{name}\")",
+            )
+            .is_empty()
+        );
     }
 
     #[test]
