@@ -769,6 +769,7 @@
   `app lift` said "run `app record` first", with no folder, and `app wire` said to run
   `app front-door`, which then sent you back to `app record`. A folder that reads as a library
   still names `app front-door`, which builds a library's front door without a recording.
+- Gate literal scanning ignores fixed numeric bridge tokens such as `Infinity`. It still checks recorded data and strings in escaped objects (#2068).
 
 ## 5.2.0 (2026-12-06)
 
