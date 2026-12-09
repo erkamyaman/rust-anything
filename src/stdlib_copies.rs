@@ -127,7 +127,7 @@ fn relative(path: &Path, base: &Path) -> String {
 }
 
 /// Names imported directly from the standard path modules in this source file.
-fn imported_path_names(source: &str) -> std::collections::HashSet<String> {
+fn imported_stdlib_names(source: &str) -> std::collections::HashSet<String> {
     let mut names = std::collections::HashSet::new();
     let ts_import = Regex::new(r#"(?s)\bimport\s*\{([^}]*)\}\s*from\s*['"](?:node:)?path['"]"#)
         .expect("a valid TypeScript path import pattern");
@@ -149,7 +149,7 @@ fn imported_path_names(source: &str) -> std::collections::HashSet<String> {
             for item in imports.as_str().trim().trim_start_matches('(').trim_end_matches(')').split(',') {
                 let name = item.trim();
                 if !name.is_empty() && !name.contains(" as ") {
-                    names.insert(format!("os.path:{name}"));
+                    names.insert(format!("{}:{name}", module.as_str()));
                 }
             }
         }
@@ -188,7 +188,7 @@ fn original_calls(files: &[PathBuf], root: &Path) -> Vec<Option<(String, String)
         let Ok(text) = std::fs::read_to_string(file) else {
             continue;
         };
-        let imported_names = imported_path_names(&text);
+        let imported_names = imported_stdlib_names(&text);
         for (n, line) in text.lines().enumerate().filter(|(_, l)| !is_comment(l)) {
             for (i, (original, _)) in COMPILED.iter().enumerate() {
                 if found[i].is_some() {
@@ -386,6 +386,24 @@ mod tests {
         ] {
             assert_eq!(hits(original, port), [expected], "{original}");
         }
+    }
+
+    #[test]
+    fn named_python_url_quote_import_is_detected() {
+        assert_eq!(
+            hits(
+                "from urllib.parse import quote\nencoded = quote(value)",
+                "format!(\"%{value:02x}\")",
+            ),
+            ["URL encoding"]
+        );
+    }
+
+    #[test]
+    fn bare_stdlib_names_without_their_import_are_not_detected() {
+        assert!(hits("const base = basename(name)", "name.split('/').last()").is_empty());
+        assert!(hits("encoded = quote(value)", "format!(\"%{value:02x}\")").is_empty());
+        assert!(hits("from pathlib import Path\nfull = join(dir, name)", "format!(\"{dir}/{name}\")").is_empty());
     }
 
     #[test]
