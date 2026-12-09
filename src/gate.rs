@@ -759,7 +759,44 @@ fn numbers_in_blanked(text: &str) -> Vec<String> {
     let mut numbers = Vec::new();
     let mut i = 0;
     while i < chars.len() {
-        if let Some((end, number)) = number_token(&chars, i) {
+        if let Some((mut end, mut number)) = number_token(&chars, i) {
+            if matches!(chars.get(end.saturating_sub(1)), Some('j' | 'J')) {
+                i = end;
+                continue;
+            }
+            if chars.get(end) == Some(&'.') && chars.get(end + 1) != Some(&'.') {
+                let after_dot = end + 1;
+                match chars.get(after_dot) {
+                    Some('e' | 'E') => {
+                        let sign = usize::from(matches!(chars.get(after_dot + 1), Some('+' | '-')));
+                        let exponent = after_dot + 1 + sign;
+                        if chars.get(exponent).is_some_and(char::is_ascii_digit) {
+                            end = exponent + 1;
+                            while chars
+                                .get(end)
+                                .is_some_and(|c| c.is_ascii_digit() || *c == '_')
+                            {
+                                end += 1;
+                            }
+                            number.push('.');
+                            number.extend(chars[after_dot..end].iter().filter(|c| **c != '_'));
+                        }
+                    }
+                    Some('j' | 'J') => {
+                        i = after_dot + 1;
+                        continue;
+                    }
+                    Some(c) if c.is_alphabetic() || *c == '_' => {}
+                    _ => {
+                        number.push('.');
+                        end = after_dot;
+                    }
+                }
+            }
+            if matches!(chars.get(end), Some('j' | 'J')) {
+                i = end + 1;
+                continue;
+            }
             numbers.push(number);
             i = end;
         } else {
@@ -5563,6 +5600,63 @@ mod guard_tests {
             "{absent:?}"
         );
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn python_trailing_decimal_floats_do_not_match_port_integers() {
+        for (tag, original, recorded_floats, port_floats) in [
+            (
+                "guard-original-trailing-decimal-exponents",
+                "VALUES = [1_234_567.e2, 2_345_678.e2, 3_456_789.e2]\n",
+                "[123456700.0,234567800.0,345678900.0]",
+                "pub fn values() -> [f64; 3] { [123456700.0, 234567800.0, 345678900.0] }\n",
+            ),
+            (
+                "guard-original-trailing-decimal-floats",
+                "VALUES = [1234567., 2345678., 3456789.]\n",
+                "[1234567.0,2345678.0,3456789.0]",
+                "pub fn values() -> [f64; 3] { [1234567.0, 2345678.0, 3456789.0] }\n",
+            ),
+        ] {
+            let matching = python_original_literals(
+                &format!("{tag}-matching"),
+                original,
+                recorded_floats,
+                port_floats,
+            );
+            assert!(matching.passed, "{tag}: {matching:?}");
+            if !original.contains(".e") {
+                // `1234567.` spells the integer's digits, so the text match still exempts it.
+                continue;
+            }
+
+            let check = python_original_literals(
+                tag,
+                original,
+                "[1234567,2345678,3456789]",
+                "pub fn values() -> [u64; 3] { [1234567, 2345678, 3456789] }\n",
+            );
+            assert!(
+                !check.passed,
+                "{tag}: float literals must not exempt integer values: {check:?}"
+            );
+            assert!(check.detail.contains("1234567"), "{check:?}");
+        }
+    }
+
+    #[test]
+    fn python_imaginary_literals_do_not_match_port_real_numbers() {
+        let check = python_original_literals(
+            "guard-original-imaginary-numbers",
+            "VALUES = [12_345j, 23_456.J, 34_567.j, 1.5J]\n",
+            "[12345,23456,34567]",
+            "pub fn values() -> [u64; 3] { [12345, 23456, 34567] }\n",
+        );
+        assert!(
+            !check.passed,
+            "imaginary literals must not exempt real values: {check:?}"
+        );
+        assert!(check.detail.contains("12345"), "{check:?}");
     }
 
     fn python_original_literals(tag: &str, original: &str, recorded: &str, port: &str) -> Check {
