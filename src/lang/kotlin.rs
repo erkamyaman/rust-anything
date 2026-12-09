@@ -395,6 +395,12 @@ pub fn kotlin_to_ts_param(t: &str) -> Result<String, String> {
 
 fn kotlin_to_ts_inner(t: &str, in_param: bool) -> Result<String, String> {
     let t = t.trim();
+    let t = super::strip_outer_parens(t)
+        .filter(|inner| split_top(inner).len() == 1)
+        .unwrap_or(t);
+    if t.contains("->") {
+        return Err("takes or returns a function type".into());
+    }
     if t == "*" {
         return Err("takes or returns `Any`: values of any type".into());
     }
@@ -1040,6 +1046,7 @@ impl JvmOverloadsResolver {
 struct CollectCtx<'a> {
     state: &'a MutableState,
     jvm_overloads: &'a JvmOverloadsResolver,
+    aliases: &'a [super::TypeAlias],
 }
 
 fn collect(
@@ -1146,13 +1153,34 @@ fn collect(
                     .iter()
                     .find(|n| is_type_node(n.kind()))
                     .map_or_else(|| "Any".to_string(), |n| type_text(*n, source));
-                let ts_type = kotlin_to_ts_param(&ptype).unwrap_or_else(|reason| {
+                let resolved = super::resolve_type_aliases(&ptype, ctx.aliases);
+                let resolved_type = match &resolved {
+                    Ok(resolved) => resolved.text.as_str(),
+                    Err(reason) => {
+                        blocker.get_or_insert_with(|| reason.clone());
+                        ptype.as_str()
+                    }
+                };
+                let ts_type = kotlin_to_ts_param(resolved_type).unwrap_or_else(|reason| {
+                    let reason = resolved.as_ref().map_or(reason.clone(), |r| {
+                        super::alias_mapping_reason(r, reason, |target| {
+                            kotlin_to_ts_param(target).err()
+                        })
+                    });
                     blocker.get_or_insert(reason);
                     "unknown".into()
                 });
-                let java_type = kotlin_to_java_param(&ptype).unwrap_or_else(|| {
+                let java_type = kotlin_to_java_param(resolved_type).unwrap_or_else(|| {
                     blocker.get_or_insert_with(|| {
-                        format!("`{ptype}` has no Java counterpart for the wrapper")
+                        let reason =
+                            format!("`{resolved_type}` has no Java counterpart for the wrapper");
+                        resolved.as_ref().map_or(reason.clone(), |r| {
+                            super::alias_mapping_reason(r, reason, |target| {
+                                kotlin_to_java_param(target).is_none().then(|| {
+                                    format!("`{target}` has no Java counterpart for the wrapper")
+                                })
+                            })
+                        })
                     });
                     "Object".into()
                 });
@@ -1183,13 +1211,32 @@ fn collect(
                 },
                 |n| type_text(*n, source),
             );
-        let returns = kotlin_to_ts(&ret).unwrap_or_else(|reason| {
+        let resolved = super::resolve_type_aliases(&ret, ctx.aliases);
+        let resolved_type = match &resolved {
+            Ok(resolved) => resolved.text.as_str(),
+            Err(reason) => {
+                blocker.get_or_insert_with(|| reason.clone());
+                ret.as_str()
+            }
+        };
+        let returns = kotlin_to_ts(resolved_type).unwrap_or_else(|reason| {
+            let reason = resolved.as_ref().map_or(reason.clone(), |r| {
+                super::alias_mapping_reason(r, reason, |target| kotlin_to_ts(target).err())
+            });
             blocker.get_or_insert(reason);
             "unknown".into()
         });
-        let native_return = kotlin_to_java(&ret).unwrap_or_else(|| {
-            blocker
-                .get_or_insert_with(|| format!("`{ret}` has no Java counterpart for the wrapper"));
+        let native_return = kotlin_to_java(resolved_type).unwrap_or_else(|| {
+            blocker.get_or_insert_with(|| {
+                let reason = format!("`{resolved_type}` has no Java counterpart for the wrapper");
+                resolved.as_ref().map_or(reason.clone(), |r| {
+                    super::alias_mapping_reason(r, reason, |target| {
+                        kotlin_to_java(target)
+                            .is_none()
+                            .then(|| format!("`{target}` has no Java counterpart for the wrapper"))
+                    })
+                })
+            });
             "Object".into()
         });
         if out.iter().any(|f: &ExportedFn| f.name == name) {
@@ -1304,6 +1351,23 @@ pub fn exports(path: &str, source: &str) -> Vec<ExportedFn> {
         return Vec::new();
     };
     let root = tree.root_node();
+    let aliases: Vec<super::TypeAlias> = named_children(root)
+        .into_iter()
+        .filter(|node| node.kind() == "type_alias")
+        .filter_map(|node| {
+            let name = node.child_by_field_name("type")?;
+            let target = named_children(node).into_iter().rev().find(|child| {
+                child.id() != name.id() && !matches!(child.kind(), "modifiers" | "type_parameters")
+            })?;
+            Some(super::TypeAlias {
+                name: text(name, source).to_string(),
+                target: type_text(target, source),
+                generic: named_children(node)
+                    .iter()
+                    .any(|child| child.kind() == "type_parameters"),
+            })
+        })
+        .collect();
     let package = package_name_in(root, source);
     let stem = path
         .rsplit('/')
@@ -1331,6 +1395,7 @@ pub fn exports(path: &str, source: &str) -> Vec<ExportedFn> {
     let ctx = CollectCtx {
         state: &state,
         jvm_overloads: &jvm_overloads,
+        aliases: &aliases,
     };
     for child in named_children(root) {
         match child.kind() {
@@ -1427,6 +1492,51 @@ pub fn receiver(f: &ExportedFn) -> (String, String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn same_file_typealiases_resolve_or_name_the_alias() {
+        let source = "typealias Row = List<Int>\n\
+                      typealias Rows = List<Row>\n\
+                      typealias Bad = Set<Int>\n\
+                      typealias A = B\n\
+                      typealias B = A\n\
+                      typealias Fn = (Int) -> Int\n\
+                      typealias M<K> = Map<K, Int>\n\n\
+                      fun rowSum(row: Row): Int = row.sum()\n\
+                      fun nested(rows: Rows, optional: Row?): Int = 0\n\
+                      fun refused(value: Bad): Int = 0\n\
+                      fun cyclic(value: A): Int = 0\n\
+                      fun callback(value: Fn?): Int = 0\n\
+                      fun generic(value: M<String>): Int = 0\n";
+        let out = exports("src/Rows.kt", source);
+        let find = |name: &str| out.iter().find(|f| f.name == name).unwrap();
+        assert_eq!(find("rowSum").params[0].ts_type, "int[]");
+        assert_eq!(
+            find("rowSum").params[0].native_type.as_deref(),
+            Some("List<Integer>")
+        );
+        assert_eq!(find("nested").params[0].ts_type, "int[][]");
+        assert_eq!(find("nested").params[1].ts_type, "int[] | undefined");
+        for name in ["rowSum", "nested"] {
+            assert_eq!(find(name).blocker, None, "{name}: {out:?}");
+        }
+        assert_eq!(
+            find("refused").blocker.as_deref(),
+            Some("type alias `Bad` resolves to `Set<Int>`: uses `Set`, an unordered collection")
+        );
+        assert_eq!(
+            find("cyclic").blocker.as_deref(),
+            Some("type alias cycle: A -> B -> A")
+        );
+        assert_eq!(
+            find("callback").blocker.as_deref(),
+            Some("type alias `Fn` resolves to `(Int) -> Int`: takes or returns a function type")
+        );
+        assert_eq!(
+            find("generic").blocker.as_deref(),
+            Some("generic type alias `M` is not supported")
+        );
+    }
 
     #[test]
     fn this_state_and_calls_are_told_apart_from_plain_reads() {

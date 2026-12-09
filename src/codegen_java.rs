@@ -2773,7 +2773,7 @@ public class Sets {
 
     #[test]
     fn kotlin_concrete_collections_compile_in_the_native_class() {
-        let src = "package calc\n\nfun total(xs: ArrayList<Int>): Int = xs.sum()\n\n\
+        let src = "package calc\n\ntypealias Row = List<Int>\n\nfun rowSum(row: Row): Int = row.sum()\n\nfun total(xs: ArrayList<Int>): Int = xs.sum()\n\n\
                    fun counts(words: List<String>): HashMap<String, Int> = HashMap()\n\n\
                    fun uniq(words: List<String>): LinkedHashSet<String> = LinkedHashSet(words)\n\n\
                    fun evens(xs: List<Int>): ArrayList<Int> = ArrayList(xs)\n";
@@ -2801,6 +2801,15 @@ public class Sets {
         let mut api = crate::codegen::parse_port(&crate::codegen::port_rs(&manifest));
         crate::bridge::match_export_names(&manifest, &mut api);
         let native = native_class(&manifest, &api);
+        let wrapper = wrappers(&manifest, &api)
+            .into_iter()
+            .find(|(path, _)| path.ends_with("CalcKt.java"))
+            .unwrap()
+            .1;
+        assert!(
+            wrapper.contains("public static int rowSum(List<Integer> row)"),
+            "{wrapper}"
+        );
         assert!(
             native
                 .contains("public static HashMap<String, Integer> call_counts(List<String> arg0)"),
@@ -2824,6 +2833,9 @@ public class Sets {
         std::fs::write(pkg.join("RustAnythingWire.java"), WIRE_JAVA).unwrap();
         std::fs::write(pkg.join("RustAnythingError.java"), ERROR_JAVA).unwrap();
         std::fs::write(pkg.join("RustAnythingJson.java"), JSON_JAVA).unwrap();
+        let calc = dir.join("calc");
+        std::fs::create_dir_all(&calc).unwrap();
+        std::fs::write(calc.join("CalcKt.java"), wrapper).unwrap();
         let out = std::process::Command::new("javac")
             .current_dir(&dir)
             .args(["-d", "out"])
@@ -2832,6 +2844,7 @@ public class Sets {
                 "rustanything/RustAnythingWire.java",
                 "rustanything/RustAnythingError.java",
                 "rustanything/RustAnythingJson.java",
+                "calc/CalcKt.java",
             ])
             .output()
             .unwrap();

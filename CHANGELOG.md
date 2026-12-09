@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Swift, Kotlin and Go bridge functions whose signatures use same-file type aliases. Alias chains
+  and aliases nested in collections or optionals are resolved; unsupported targets, generic aliases
+  and cycles stay in the original with a reason that names the alias (#2038).
 - Batch checks decode Python's `{"$float": "1.0"}` marker. A unit whose recorded results are
   all whole-valued floats made `batch_check`'s `decode_f64` skip every case, so `go` and `gate`
   failed with "0 recorded cases matched" while `diff` matched them all (#2072).
