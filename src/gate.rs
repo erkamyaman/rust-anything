@@ -2640,7 +2640,7 @@ fn run(crate_dir: &Path, node_args: &[String], opts: &GateOptions) -> Result<Gat
 fn held_out_known_failures_check(
     known: &crate::known_failures::Progress,
     opts: &GateOptions,
- ) -> Check {
+) -> Check {
     let listed = crate::report::count(known.known_failing, "listed case");
     let detail = match opts.held_out_seed {
         Some(seed) => format!(
@@ -6517,6 +6517,10 @@ mod known_failures_tests {
         assert_eq!(check.name, "held-out");
         assert!(check.detail.contains("--held-out-seed 12345"), "{check:?}");
         assert!(!check.detail.contains("skipped"), "{check:?}");
+
+        let no_seed = held_out_known_failures_check(&known, &GateOptions::default());
+        assert!(no_seed.passed, "{no_seed:?}");
+        assert!(no_seed.detail.contains("skipped"), "{no_seed:?}");
     }
 
     #[test]
