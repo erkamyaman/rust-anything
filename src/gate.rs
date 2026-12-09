@@ -619,6 +619,78 @@ fn starts(chars: &[char], i: usize, s: &str) -> bool {
         .all(|(k, c)| chars.get(i + k) == Some(&c))
 }
 
+/// A number literal at `start`, as `(past_the_token, normalized_value)`. Type suffixes are
+/// consumed but left out of the value; radix integers become decimal.
+fn number_token(chars: &[char], start: usize) -> Option<(usize, String)> {
+    let ident = |c: char| c.is_alphanumeric() || c == '_';
+    let c = *chars.get(start)?;
+    let free = start == 0 || !ident(chars[start - 1]);
+    let after_range = start >= 2 && chars[start - 1] == '.' && chars[start - 2] == '.';
+    if !c.is_ascii_digit() || !free || (start > 0 && chars[start - 1] == '.' && !after_range) {
+        return None;
+    }
+    let negative = {
+        let mut k = start;
+        while k > 0 && chars[k - 1] == ' ' {
+            k -= 1;
+        }
+        k > 0 && chars[k - 1] == '-' && {
+            let mut b = k - 1;
+            while b > 0 && chars[b - 1].is_whitespace() {
+                b -= 1;
+            }
+            b == 0 || !(ident(chars[b - 1]) || matches!(chars[b - 1], ')' | ']' | '"' | '\''))
+        }
+    };
+    let sign = if negative { "-" } else { "" };
+    let mut end = start;
+    if c == '0' && matches!(chars.get(end + 1), Some('x' | 'X' | 'o' | 'O' | 'b' | 'B')) {
+        let radix = match chars[end + 1] {
+            'x' | 'X' => 16,
+            'o' | 'O' => 8,
+            _ => 2,
+        };
+        while end < chars.len() && ident(chars[end]) {
+            end += 1;
+        }
+        let digits: String = chars[start + 2..end]
+            .iter()
+            .filter(|c| **c != '_')
+            .take_while(|c| c.is_digit(radix))
+            .collect();
+        return u128::from_str_radix(&digits, radix)
+            .ok()
+            .map(|value| (end, format!("{sign}{value}")));
+    }
+    let digits = |chars: &[char], mut at: usize| {
+        while chars
+            .get(at)
+            .is_some_and(|c| c.is_ascii_digit() || *c == '_')
+        {
+            at += 1;
+        }
+        at
+    };
+    end = digits(chars, end);
+    if chars.get(end) == Some(&'.') && chars.get(end + 1).is_some_and(char::is_ascii_digit) {
+        end = digits(chars, end + 1);
+    }
+    if matches!(chars.get(end), Some('e' | 'E')) {
+        let exponent_sign = usize::from(matches!(chars.get(end + 1), Some('+' | '-')));
+        if chars
+            .get(end + 1 + exponent_sign)
+            .is_some_and(char::is_ascii_digit)
+        {
+            end = digits(chars, end + 1 + exponent_sign);
+        }
+    }
+    let number: String = chars[start..end].iter().filter(|c| **c != '_').collect();
+    while end < chars.len() && ident(chars[end]) {
+        end += 1;
+    }
+    Some((end, format!("{sign}{number}")))
+}
+
 /// Splits Rust source into code, string literals (unescaped) and number literals (without `_`
 /// or a type suffix, a leading `-` kept, hex, octal and binary read as their decimal value).
 /// Lines in `code` are the source's own. With `skip_tests`, the items under `#[cfg(test)]` and
@@ -650,6 +722,51 @@ fn scan_rust(text: &str, skip_tests: bool) -> Scan {
         }
     }
     scan
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum NumberValue {
+    Integer(String),
+    Float(u64),
+}
+
+/// The value used to compare two number literals. Integers stay exact; only literals with a
+/// decimal point or exponent use floating-point comparison.
+fn number_value(number: &str) -> Option<NumberValue> {
+    if number.contains(['.', 'e', 'E']) {
+        return number
+            .parse::<f64>()
+            .ok()
+            .map(|value| NumberValue::Float((value + 0.0).to_bits()));
+    }
+    let (negative, digits) = number
+        .strip_prefix('-')
+        .map_or((false, number), |digits| (true, digits));
+    let digits = digits.trim_start_matches('0');
+    let digits = if digits.is_empty() { "0" } else { digits };
+    Some(NumberValue::Integer(if negative && digits != "0" {
+        format!("-{digits}")
+    } else {
+        digits.to_string()
+    }))
+}
+
+/// Number tokens in source whose comments and strings have already been blanked by its language
+/// scanner. This deliberately does not apply Rust's `//` comment rule: in Python, Ruby and
+/// PowerShell those two characters are operators.
+fn numbers_in_blanked(text: &str) -> Vec<String> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut numbers = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        if let Some((end, number)) = number_token(&chars, i) {
+            numbers.push(number);
+            i = end;
+        } else {
+            i += 1;
+        }
+    }
+    numbers
 }
 
 /// The 1-based, inclusive line ranges of the items marked `#[cfg(test)]` or `#[test]` in `code`
@@ -727,15 +844,6 @@ fn test_ranges(code: &str) -> Vec<(usize, usize)> {
 fn scan_all(text: &str) -> Scan {
     let chars: Vec<char> = text.chars().collect();
     let ident = |c: char| c.is_alphanumeric() || c == '_';
-    let digits = |chars: &[char], mut i: usize| {
-        while chars
-            .get(i)
-            .is_some_and(|c| c.is_ascii_digit() || *c == '_')
-        {
-            i += 1;
-        }
-        i
-    };
     let mut scan = Scan::default();
     let mut line = 1;
     let mut i = 0;
@@ -880,62 +988,10 @@ fn scan_all(text: &str) -> Scan {
                 continue;
             }
         }
-        let after_range = i >= 2 && chars[i - 1] == '.' && chars[i - 2] == '.';
-        if c.is_ascii_digit() && free && (i == 0 || chars[i - 1] != '.' || after_range) {
-            let start = i;
-            // `-5` is a negative literal, `a - 5` and `a-5` are subtractions: the minus belongs
-            // to the number when what is before it cannot end an operand.
-            let negative = {
-                let mut k = start;
-                while k > 0 && chars[k - 1] == ' ' {
-                    k -= 1;
-                }
-                k > 0 && chars[k - 1] == '-' && {
-                    let mut b = k - 1;
-                    while b > 0 && chars[b - 1].is_whitespace() {
-                        b -= 1;
-                    }
-                    b == 0
-                        || !(ident(chars[b - 1]) || matches!(chars[b - 1], ')' | ']' | '"' | '\''))
-                }
-            };
-            let sign = if negative { "-" } else { "" };
-            if c == '0' && matches!(chars.get(i + 1), Some('x' | 'o' | 'b')) {
-                let radix = match chars[i + 1] {
-                    'x' => 16,
-                    'o' => 8,
-                    _ => 2,
-                };
-                while i < chars.len() && ident(chars[i]) {
-                    i += 1;
-                }
-                scan.code.extend(&chars[start..i]);
-                let digits: String = chars[start + 2..i]
-                    .iter()
-                    .filter(|c| **c != '_')
-                    .take_while(|c| c.is_digit(radix))
-                    .collect();
-                if let Ok(v) = u128::from_str_radix(&digits, radix) {
-                    scan.numbers.push((line, format!("{sign}{v}")));
-                }
-                continue;
-            }
-            i = digits(&chars, i);
-            if chars.get(i) == Some(&'.') && chars.get(i + 1).is_some_and(char::is_ascii_digit) {
-                i = digits(&chars, i + 1);
-            }
-            if matches!(chars.get(i), Some('e' | 'E')) {
-                let sign = usize::from(matches!(chars.get(i + 1), Some('+' | '-')));
-                if chars.get(i + 1 + sign).is_some_and(char::is_ascii_digit) {
-                    i = digits(&chars, i + 1 + sign);
-                }
-            }
-            let number: String = chars[start..i].iter().filter(|c| **c != '_').collect();
-            while i < chars.len() && ident(chars[i]) {
-                i += 1;
-            }
-            scan.code.extend(&chars[start..i]);
-            scan.numbers.push((line, format!("{sign}{number}")));
+        if let Some((end, number)) = number_token(&chars, i) {
+            scan.code.extend(&chars[i..end]);
+            scan.numbers.push((line, number));
+            i = end;
             continue;
         }
         if c == '\n' {
@@ -1159,12 +1215,11 @@ pub fn literals_check(crate_dir: &Path, manifest: &Manifest) -> Option<Check> {
         .filter_map(|p| std::fs::read_to_string(p).ok())
         .collect();
     let original = original_sources.join("\n");
-    let original_numbers: HashSet<u64> = original_sources
+    let original_numbers: HashSet<NumberValue> = original_sources
         .iter()
         .map(|text| crate::lang::effects::blank(manifest.language, text))
-        .flat_map(|text| scan_rust(&text, false).numbers)
-        .filter_map(|(_, n)| n.parse::<f64>().ok())
-        .map(|v| (v + 0.0).to_bits())
+        .flat_map(|text| numbers_in_blanked(&text))
+        .filter_map(|number| number_value(&number))
         .collect();
     let in_original = |text: &str| {
         original.contains(text)
@@ -1266,9 +1321,12 @@ pub fn literals_check(crate_dir: &Path, manifest: &Manifest) -> Option<Check> {
             };
             let bits = (v + 0.0).to_bits();
             let unsigned = n.strip_prefix('-').unwrap_or(n);
+            let value = number_value(n);
             if recorded.numbers.contains(&bits)
                 && !original.contains(unsigned)
-                && !original_numbers.contains(&bits)
+                && value
+                    .as_ref()
+                    .is_none_or(|value| !original_numbers.contains(value))
             {
                 note(format!("n{bits}"), n.clone(), *line);
             }
@@ -5505,6 +5563,69 @@ mod guard_tests {
             "{absent:?}"
         );
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    fn python_original_literals(tag: &str, original: &str, recorded: &str, port: &str) -> Check {
+        let dir = crate::app::temp_dir(tag).unwrap();
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(dir.join("values.py"), original).unwrap();
+        std::fs::write(
+            dir.join(CASES),
+            format!("{{\"fn\":\"values\",\"args\":[],\"ok\":{recorded}}}\n"),
+        )
+        .unwrap();
+        let manifest: Manifest = serde_json::from_value(serde_json::json!({
+            "schema": crate::bridge::SCHEMA,
+            "root": dir,
+            "unit": "values.py",
+            "language": "python",
+            "crate_name": "demo",
+            "kind": "pyo3",
+            "exports": [],
+        }))
+        .unwrap();
+        let check = literals(&dir, &manifest, port);
+        std::fs::remove_dir_all(dir).unwrap();
+        check
+    }
+
+    #[test]
+    fn original_numbers_after_python_floor_division_match_port_values() {
+        let check = python_original_literals(
+            "guard-original-floor-division-numbers",
+            "def values(n):\n    return n // 0x12345 + n // 0x23456 + n // 0x34567\n",
+            "[74565,144470,214375]",
+            "pub fn values() -> [u64; 3] { [74565, 144470, 214375] }\n",
+        );
+        assert!(check.passed, "{check:?}");
+        assert_eq!(check.detail, "no recorded values written into the port");
+    }
+
+    #[test]
+    fn uppercase_original_radix_prefixes_match_port_values() {
+        let check = python_original_literals(
+            "guard-original-uppercase-radix-prefixes",
+            "VALUES = [0X12345, 0O432126, 0B11110001001000000]\n",
+            "[74565,144470,123456]",
+            "pub fn values() -> [u64; 3] { [74565, 144470, 123456] }\n",
+        );
+        assert!(check.passed, "{check:?}");
+        assert_eq!(check.detail, "no recorded values written into the port");
+    }
+
+    #[test]
+    fn distinct_large_original_integers_do_not_match_port_values() {
+        let check = python_original_literals(
+            "guard-original-large-integers-stay-exact",
+            "VALUES = [0x20000000000005, 0x20000000000009, 0x2000000000000d]\n",
+            "[9007199254740996,9007199254741000,9007199254741004]",
+            "pub fn values() -> [u64; 3] { [9007199254740996, 9007199254741000, 9007199254741004] }\n",
+        );
+        assert!(
+            !check.passed,
+            "distinct integers must not collide: {check:?}"
+        );
+        assert!(check.detail.contains("9007199254740996"), "{check:?}");
     }
 
     #[test]

@@ -3,8 +3,10 @@
 ## Unreleased
 
 - `gate`'s `literals` check recognizes a number the original writes in hexadecimal, octal,
-  binary or with digit separators as the same value written into the port. Before, it searched
-  the original only for the port literal's normalized decimal spelling (#2067).
+  binary or with digit separators as the same value written into the port, including uppercase
+  radix prefixes and operands after Python `//`. Integer literals are compared exactly instead
+  of through floating-point values. Before, the check searched only for the port literal's
+  normalized decimal spelling (#2067).
 - `diff` names a numeric mismatch as `float rounding` only when the values are within a few ULPs,
   and never for two exact whole numbers below 2^53. Before, its relative `1e-9` threshold could
   label an off-by-one timestamp, id or byte count as floating-point rounding (#2040).
