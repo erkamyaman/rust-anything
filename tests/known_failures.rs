@@ -118,7 +118,8 @@ fn known_failures_let_a_port_pass_on_what_is_done_and_ratchet_when_it_improves()
     assert!(
         c.detail.contains("no tests baseline")
             && c.detail.contains("fresh clone or CI")
-            && c.detail.contains(&format!("--accept-known-failures {}", p.listed)),
+            && c.detail
+                .contains(&format!("--accept-known-failures {}", p.listed)),
         "{c:?}"
     );
 
