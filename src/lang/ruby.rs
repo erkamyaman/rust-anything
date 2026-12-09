@@ -306,6 +306,7 @@ fn any_group(do_frames: &[bool], brace_frames: &[bool]) -> bool {
 /// `end`, not at the first one: otherwise every gem after a nested block is read as a runtime
 /// dependency. A group written with braces ends at its matching `}` instead.
 fn gem_names(text: &str) -> (Vec<String>, Vec<String>) {
+    let text = super::without_bom(text);
     static SPEC: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     let spec = SPEC.get_or_init(|| {
         regex::Regex::new(r#"\badd_(runtime_|development_)?dependency\s*\(?\s*['"]([^'"]+)['"]"#)
@@ -866,19 +867,15 @@ fn first_constant<'a>(node: Node, source: &'a str) -> Option<&'a str> {
     children.into_iter().find_map(|c| first_constant(c, source))
 }
 
-/// The dialect type of a literal default (`"-"`, `0`, `1.5`, `true`, `[]`).
+/// The dialect type of a literal default (`"-"`, `0`, `1_000`, `0xff`, `1.5`, `true`, `[]`).
 fn literal_type(value: &str) -> Option<&'static str> {
     let v = value.trim();
     if v.starts_with('"') || v.starts_with('\'') {
         Some("string")
     } else if v == "true" || v == "false" {
         Some("boolean")
-    } else if v.parse::<i64>().is_ok() {
-        Some("int")
-    } else if v.parse::<f64>().is_ok() {
-        Some("number")
     } else {
-        None
+        super::numeric_literal_type(v)
     }
 }
 
@@ -1136,13 +1133,18 @@ fn namespace(
                 private = false;
                 module_function = false;
             }
-            "call" if text(item, source).starts_with("private_class_method") => {
-                hidden.push(text(item, source).to_string());
+            "call"
+                if text(item, source)
+                    .split(|c: char| c.is_whitespace() || matches!(c, '(' | '\\'))
+                    .next()
+                    == Some("private_class_method") =>
+            {
+                hidden.extend(symbols(text(item, source)));
             }
             "call"
                 if matches!(
                     text(item, source)
-                        .split(|c: char| c.is_whitespace() || c == '(')
+                        .split(|c: char| c.is_whitespace() || matches!(c, '(' | '\\'))
                         .next(),
                     Some("private" | "protected")
                 ) =>
@@ -1151,7 +1153,7 @@ fn namespace(
             }
             "call"
                 if text(item, source)
-                    .split(|c: char| c.is_whitespace() || c == '(')
+                    .split(|c: char| c.is_whitespace() || matches!(c, '(' | '\\'))
                     .next()
                     == Some("public") =>
             {
@@ -1204,7 +1206,7 @@ fn namespace(
             _ => {}
         }
     }
-    found.retain(|f| !hidden.iter().any(|h| h.contains(&format!(":{}", f.name))));
+    found.retain(|f| !hidden.contains(&f.name));
     found.retain(|f| !(extended.contains(&f.name) && private_names.contains(&f.name)));
     found.sort_by_key(|f| f.line);
     out.extend(found);
@@ -1221,7 +1223,7 @@ const OPERATORS: [&str; 28] = [
 /// suffix kept (`:save!` is `save!`) and operator names whole (`:+`, `:[]=`). Skips `Foo::Bar`
 /// and `key:`, and a hash rocket (`:a=>1`) ends at `a`.
 fn symbols(call: &str) -> Vec<String> {
-    let word = |c: char| c.is_alphanumeric() || c == '_';
+    let word = |c: char| c.is_alphanumeric() || c == '_' || !c.is_ascii();
     let chars: Vec<char> = call.chars().collect();
     let mut out = Vec::new();
     let mut i = 0;
@@ -1233,7 +1235,7 @@ fn symbols(call: &str) -> Vec<String> {
         }
         if !chars
             .get(i + 1)
-            .is_some_and(|&c| c.is_alphabetic() || c == '_')
+            .is_some_and(|&c| c.is_alphabetic() || c == '_' || !c.is_ascii())
         {
             let rest: String = chars[i + 1..].iter().take(3).collect();
             match OPERATORS.iter().find(|op| rest.starts_with(**op)) {
@@ -1515,6 +1517,20 @@ group :test {
     }
 
     #[test]
+    fn private_class_method_symbol_that_extends_another_name_does_not_hide_it() {
+        let src = "module Clamp\n  def self.clamp(v) = v\n  def self.clamp_all(v) = v\n  \
+                   def self.continued(v) = v\n  def self.a\u{0301}(v) = v\n  \
+                   private_class_method :clamp_all\n  \
+                   private_class_method\\\n    :continued\n  \
+                   private_class_method :a\u{0301}\nend\n";
+        let names: Vec<String> = exports("lib/clamp.rb", src)
+            .into_iter()
+            .map(|f| f.name)
+            .collect();
+        assert_eq!(names, ["clamp"]);
+    }
+
+    #[test]
     fn extend_of_another_module_exports_nothing() {
         let src = "module Slug\n  extend Helpers\n\n  def make(text) = text\nend\n\n\
                    class Box\n  extend self\n\n  def make(text) = text\nend\n";
@@ -1615,6 +1631,31 @@ group :test {
     }
 
     #[test]
+    fn a_literal_default_names_its_dialect_type() {
+        assert_eq!(literal_type("\"-\""), Some("string"));
+        assert_eq!(literal_type("'0'"), Some("string"));
+        assert_eq!(literal_type("true"), Some("boolean"));
+        assert_eq!(literal_type("false"), Some("boolean"));
+        assert_eq!(literal_type("0"), Some("int"));
+        assert_eq!(literal_type("-3"), Some("int"));
+        assert_eq!(literal_type("1_000"), Some("int"));
+        assert_eq!(literal_type("-1_000"), Some("int"));
+        assert_eq!(literal_type("0xff"), Some("int"));
+        assert_eq!(literal_type("0xFF_00"), Some("int"));
+        assert_eq!(literal_type("-0b11"), Some("int"));
+        assert_eq!(literal_type("0o17"), Some("int"));
+        assert_eq!(literal_type("1.5"), Some("number"));
+        assert_eq!(literal_type("1_000.5"), Some("number"));
+        assert_eq!(literal_type("-1_000.5"), Some("number"));
+        assert_eq!(literal_type("SEP"), None);
+        assert_eq!(literal_type("_100"), None);
+        assert_eq!(literal_type("100_"), None);
+        assert_eq!(literal_type("0x_ff"), None);
+        assert_eq!(literal_type("1__0"), None);
+        assert_eq!(literal_type("inf"), None);
+    }
+
+    #[test]
     fn scans_division_and_integer_operator_assignments() {
         let facts = scan("x = a / b\nx /= 2\nx %= 3\ny = a ** b\ny **= 2\ny <<= 1\n");
         assert_eq!(
@@ -1625,5 +1666,12 @@ group :test {
             facts.risks.get(&Risk::IntegerSemantics).map(Vec::as_slice),
             Some(&[4, 5, 6][..])
         );
+    }
+
+    #[test]
+    fn gemfile_with_utf8_bom_keeps_first_group_as_dev_deps() {
+        let (deps, dev) = gem_names("\u{feff}group :test do\n  gem \"rspec\"\nend\ngem \"rack\"\n");
+        assert_eq!(deps, ["rack"]);
+        assert_eq!(dev, ["rspec"]);
     }
 }
