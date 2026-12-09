@@ -129,20 +129,19 @@ fn relative(path: &Path, base: &Path) -> String {
 /// Names imported directly from the standard path modules in this source file.
 fn imported_path_names(source: &str) -> std::collections::HashSet<String> {
     let mut names = std::collections::HashSet::new();
-    let ts_import = Regex::new(r#"(?s)\bimport\s*\{([^}]*)\}\s*from\s*['"]((?:node:)?path)['"]"#)
+    let ts_import = Regex::new(r#"(?s)\bimport\s*\{([^}]*)\}\s*from\s*['"](?:node:)?path['"]"#)
         .expect("a valid TypeScript path import pattern");
     let python_import = Regex::new(r"(?m)^\s*from\s+os\.path\s+import\s+([^\n]+)")
         .expect("a valid Python path import pattern");
 
     for captures in ts_import.captures_iter(source) {
-        if let (Some(imports), Some(module)) = (captures.get(1), captures.get(2)) {
+        if let Some(imports) = captures.get(1) {
             for item in imports.as_str().split(',') {
                 let name = item.trim();
                 if !name.is_empty() && !name.contains(" as ") {
                     names.insert(format!("path:{name}"));
                 }
             }
-            let _ = module;
         }
     }
     for captures in python_import.captures_iter(source) {
