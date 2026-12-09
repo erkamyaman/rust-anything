@@ -128,6 +128,11 @@ fn relative(path: &Path, base: &Path) -> String {
 
 /// Names imported directly from the standard path modules in this source file.
 fn imported_stdlib_names(source: &str) -> std::collections::HashSet<String> {
+    let source = source
+        .lines()
+        .filter(|line| !is_comment(line))
+        .collect::<Vec<_>>()
+        .join("\n");
     let mut names = std::collections::HashSet::new();
     let ts_import = Regex::new(r#"(?s)\bimport\s*\{([^}]*)\}\s*from\s*['"](?:node:)?path['"]"#)
         .expect("a valid TypeScript path import pattern");
@@ -381,9 +386,21 @@ mod tests {
     #[test]
     fn named_typescript_path_imports_are_detected() {
         for (original, port, expected) in [
-            ("import { extname } from 'node:path';\nconst ext = extname(name)", "name.rfind('.')", "file extension split"),
-            ("import { join } from 'path';\nconst full = join(dir, name)", "format!(\"{dir}/{name}\")", "path join"),
-            ("import { basename } from 'node:path';\nconst base = basename(name)", "name.split('/').last()", "file basename split"),
+            (
+                "import { extname } from 'node:path';\nconst ext = extname(name)",
+                "name.rfind('.')",
+                "file extension split",
+            ),
+            (
+                "import { join } from 'path';\nconst full = join(dir, name)",
+                "format!(\"{dir}/{name}\")",
+                "path join",
+            ),
+            (
+                "import { basename } from 'node:path';\nconst base = basename(name)",
+                "name.split('/').last()",
+                "file basename split",
+            ),
         ] {
             assert_eq!(hits(original, port), [expected], "{original}");
         }
@@ -392,9 +409,21 @@ mod tests {
     #[test]
     fn named_python_path_imports_are_detected() {
         for (original, port, expected) in [
-            ("from os.path import splitext\nstem, ext = splitext(name)", "name.rfind('.')", "file extension split"),
-            ("from os.path import basename\nbase = basename(name)", "name.split('/').last()", "file basename split"),
-            ("from os.path import join\nfull = join(directory, name)", "format!(\"{dir}/{name}\")", "path join"),
+            (
+                "from os.path import splitext\nstem, ext = splitext(name)",
+                "name.rfind('.')",
+                "file extension split",
+            ),
+            (
+                "from os.path import basename\nbase = basename(name)",
+                "name.split('/').last()",
+                "file basename split",
+            ),
+            (
+                "from os.path import join\nfull = join(directory, name)",
+                "format!(\"{dir}/{name}\")",
+                "path join",
+            ),
         ] {
             assert_eq!(hits(original, port), [expected], "{original}");
         }
@@ -413,16 +442,35 @@ mod tests {
 
     #[test]
     fn bare_stdlib_names_without_their_import_are_not_detected() {
-        assert!(hits("const base = basename(name)", "name.split('/').last()").is_empty());
-        assert!(hits("encoded = quote(value)", "format!(\"%{value:02x}\")").is_empty());
-        assert!(hits("from pathlib import Path\nfull = join(dir, name)", "format!(\"{dir}/{name}\")").is_empty());
+        assert!(
+            hits("const base = basename(name)", "name.split('/').last()").is_empty()
+        );
+        assert!(
+            hits("encoded = quote(value)", "format!(\"%{value:02x}\")").is_empty()
+        );
+        assert!(
+            hits(
+                "from pathlib import Path\nfull = join(dir, name)",
+                "format!(\"{dir}/{name}\")",
+            )
+            .is_empty()
+        );
     }
 
     #[test]
     fn bare_join_without_a_standard_path_import_is_not_detected() {
-        assert!(hits("const full = join(dir, name)", "format!(\"{dir}/{name}\")").is_empty());
-        assert!(hits("const full = Array.prototype.join.call(parts, '/')", "format!(\"{dir}/{name}\")").is_empty());
+        assert!(
+            hits("const full = join(dir, name)", "format!(\"{dir}/{name}\")").is_empty()
+        );
+        assert!(
+            hits(
+                "const full = Array.prototype.join.call(parts, '/')",
+                "format!(\"{dir}/{name}\")",
+            )
+            .is_empty()
+        );
     }
+
     #[test]
     fn nothing_is_found_unless_both_sides_are_there() {
         for (original, port) in [
