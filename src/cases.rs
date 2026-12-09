@@ -583,7 +583,15 @@ fn plan(
     let listed_ids = listed_case_ids(&lines, listed);
     let mut dropped = Vec::new();
     let stays = drop_exact_duplicates(&lines, &listed_ids, kept, language, &mut dropped);
-    drop_shape_duplicates(&lines, &stays, &listed_ids, &named, kept, language, &mut dropped);
+    drop_shape_duplicates(
+        &lines,
+        &stays,
+        &listed_ids,
+        &named,
+        kept,
+        language,
+        &mut dropped,
+    );
     dropped.sort_by_key(|d| d.line);
     Ok((dropped, lines.len()))
 }
@@ -1179,7 +1187,7 @@ mod tests {
             "\n",
         );
         assert!(
-            plan(python_cases, false, &[], crate::lang::Lang::Python)
+            plan(python_cases, false, &[], crate::lang::Lang::Python, &[])
                 .unwrap()
                 .0
                 .is_empty()
@@ -1191,7 +1199,7 @@ mod tests {
             "\n",
         );
         assert_eq!(
-            plan(ts_cases, false, &[], crate::lang::Lang::Ts)
+            plan(ts_cases, false, &[], crate::lang::Lang::Ts, &[])
                 .unwrap()
                 .0
                 .iter()
@@ -1207,7 +1215,7 @@ mod tests {
             "\n",
         );
         assert_eq!(
-            plan(inputs, true, &[], crate::lang::Lang::Python)
+            plan(inputs, true, &[], crate::lang::Lang::Python, &[])
                 .unwrap()
                 .0
                 .iter()
