@@ -14,6 +14,7 @@ pub mod app;
 pub mod app_shadow;
 pub mod audit;
 pub mod batch_check;
+pub mod bench_env;
 pub mod bridge;
 pub mod cache;
 pub mod card;

@@ -162,7 +162,7 @@ Rust is not automatically faster. A small function called across a bridge one ca
 | `rust-anything record <crate>` | Record what the original returns, throws and prints (`--inputs`, `--from-tests`, `--pin-clock`) |
 | `rust-anything explore <crate>` | Every state a class reaches, each by its shortest call sequence (`--dot` draws the graph) |
 | `rust-anything diff <crate>` | Replay every recorded case against the Rust module |
-| `rust-anything bench <crate>` | Time the original and Rust on the recorded cases, bridge included |
+| `rust-anything bench <crate>` | Time the original and Rust on the recorded cases, bridge included; names the load average and Node version and warns when either is off |
 | `rust-anything fuzz <crate>` | Fresh inputs through both sides: what the recording did not cover |
 | `rust-anything gate <crate>` | The definition of done |
 | `rust-anything selftest` | Plant wrong ports in a scratch folder and check that `diff` and `gate` refuse each |

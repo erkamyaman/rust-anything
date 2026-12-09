@@ -542,7 +542,11 @@ def load(path):
 
 
 def error_text(e):
-    return f"{type(e).__name__}: {e}"
+    message = str(e)
+    encoded = enc_str(message)
+    if isinstance(encoded, dict):
+        return {"$error": {"type": type(e).__name__, "message": encoded}}
+    return f"{type(e).__name__}: {message}"
 
 
 def required_count(fn):
@@ -859,8 +863,10 @@ def native(package_dir, name):
     return importlib.import_module(name)
 
 
-def error_type(text):
-    return text.split(":", 1)[0]
+def error_type(error):
+    if isinstance(error, dict) and set(error) == {"$error"}:
+        return error["$error"].get("type", "")
+    return error.split(":", 1)[0]
 
 
 def same(expected, actual, sort, messages=False):
@@ -875,7 +881,7 @@ def same(expected, actual, sort, messages=False):
             return True
         if not messages and error_type(actual["error"]) == error_type(expected["error"]):
             return True
-        return actual["error"].startswith("TypeError: argument '")
+        return isinstance(actual["error"], str) and actual["error"].startswith("TypeError: argument '")
     return canon(expected.get("ok"), sort) == canon(actual.get("ok"), sort)
 
 
