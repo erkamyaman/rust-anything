@@ -1501,9 +1501,15 @@ mod tests {
         );
         assert_eq!(cause(json!(1.5), json!(2.5)), None);
         assert_eq!(cause(json!(1), json!(1.0)).as_deref(), Some("int vs float"));
-        assert_eq!(cause(json!(1_000_000_000_000_i64), json!(1_000_000_000_001_i64)), None);
         assert_eq!(
-            cause(json!({ "$int": "1000000000000" }), json!({ "$int": "1000000000001" })),
+            cause(json!(1_000_000_000_000_i64), json!(1_000_000_000_001_i64)),
+            None
+        );
+        assert_eq!(
+            cause(
+                json!({ "$int": "1000000000000" }),
+                json!({ "$int": "1000000000001" })
+            ),
             None
         );
         let marker_vs_object = locate_value(
