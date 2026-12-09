@@ -1536,14 +1536,14 @@ mod tests {
         );
         let marked_large = locate_value(
             &json!({ "ok": { "$float": "4.611686018427388e+18" } }),
-            &json!({ "ok": { "$int": "4611686018427387903" } })
+            &json!({ "ok": { "$int": "4611686018427387903" } }),
         );
         assert_eq!(marked_large.label(), "return $.ok (type, int vs float)");
         assert_eq!(marked_large.expected_type.as_deref(), Some("float"));
         assert_eq!(marked_large.actual_type.as_deref(), Some("int"));
         let marked = locate_value(
             &json!({ "ok": { "$float": "21.0" } }),
-            &json!({ "ok": 21 })
+            &json!({ "ok": 21 }),
         );
         assert_eq!(marked.label(), "return $.ok (type, int vs float)");
         assert_eq!(marked.expected_type.as_deref(), Some("float"));
