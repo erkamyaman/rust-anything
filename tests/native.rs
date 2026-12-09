@@ -4301,7 +4301,7 @@ fn bench_times_the_port_alone_and_blames_a_slow_port_not_the_crossing() {
     assert!(
         verdict
             .advice
-            .contains("the port itself is slower for shout"),
+            .contains("shout is slower in Rust even without the crossing"),
         "{}",
         verdict.advice
     );
