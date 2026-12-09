@@ -135,7 +135,7 @@ fn imported_stdlib_names(source: &str) -> std::collections::HashSet<String> {
         .expect("a valid Python path import pattern");
 
     for captures in ts_import.captures_iter(source) {
-        if let (Some(module), Some(imports)) = (captures.get(1), captures.get(2)) {
+        if let Some(imports) = captures.get(1) {
             for item in imports.as_str().split(',') {
                 let name = item.trim();
                 if !name.is_empty() && !name.contains(" as ") {
@@ -146,7 +146,12 @@ fn imported_stdlib_names(source: &str) -> std::collections::HashSet<String> {
     }
     for captures in python_import.captures_iter(source) {
         if let (Some(module), Some(imports)) = (captures.get(1), captures.get(2)) {
-            for item in imports.as_str().trim().trim_start_matches('(').trim_end_matches(')').split(',') {
+            let imports = imports
+                .as_str()
+                .trim()
+                .trim_start_matches('(')
+                .trim_end_matches(')');
+            for item in imports.split(',') {
                 let name = item.trim();
                 if !name.is_empty() && !name.contains(" as ") {
                     names.insert(format!("{}:{name}", module.as_str()));
@@ -158,7 +163,11 @@ fn imported_stdlib_names(source: &str) -> std::collections::HashSet<String> {
 }
 
 /// A bare call is accepted only when its identifier was imported from its owning module.
-fn imported_original_call(index: usize, names: &std::collections::HashSet<String>, line: &str) -> Option<String> {
+fn imported_original_call(
+    index: usize,
+    names: &std::collections::HashSet<String>,
+    line: &str,
+) -> Option<String> {
     let candidates: &[&str] = match index {
         0 => &["path:extname", "os.path:splitext"],
         1 => &["path:basename", "os.path:basename"],
@@ -167,7 +176,9 @@ fn imported_original_call(index: usize, names: &std::collections::HashSet<String
         _ => &[],
     };
     for candidate in candidates {
-        let Some((_, name)) = candidate.split_once(':') else { continue; };
+        let Some((_, name)) = candidate.split_once(':') else {
+            continue;
+        };
         if !names.contains(*candidate) {
             continue;
         }
