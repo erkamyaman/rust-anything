@@ -1427,6 +1427,8 @@ pub fn receiver(f: &ExportedFn) -> (String, String) {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     #[test]
     fn resolve_finds_the_smallest_file_of_a_package_folder() {
         let ws = Workspace {
@@ -1446,9 +1448,9 @@ mod tests {
             ("src/main/kotlin/a/b/c/Deep.kt", 2usize),
             ("src/main/kotlin/Root.kt", 3usize),
         ]);
-        let dirs = super::super::java::DirIndex::new(&index);
+        let dirs = crate::lang::java::DirIndex::new(&index);
         let file = |spec: &str| match resolve(spec, &index, &ws, &dirs) {
-            super::super::Resolution::File(i) => Some(i),
+            crate::lang::Resolution::File(i) => Some(i),
             _ => None,
         };
         assert_eq!(file("a.b.*"), Some(1));
@@ -1461,8 +1463,6 @@ mod tests {
         assert_eq!(file("Root"), Some(3), "a class file is found by its path");
         assert_eq!(file("other.*"), None);
     }
-
-    use super::*;
 
     #[test]
     fn this_state_and_calls_are_told_apart_from_plain_reads() {
