@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Python: an export that calls `os.getcwdb()` or `os.path.realpath()` stays in Python, and
+  `analyze` lists it as reading shared state, as `os.getcwd()` and `os.path.abspath()` already
+  did. Before, such an export came out ready and `bridge` scaffolded it, so the recording held
+  this machine's working directory and a port that returns it matched every case.
 - Go, PHP and C: an export that calls `os.Getgroups()`, `posix_getgroups()` or `getgroups()`
   stays in its language, and `analyze` lists it as reading shared state, as Node's
   `process.getgroups()`, Python's `os.getgroups()` and Ruby's `Process.groups` already did.

@@ -232,11 +232,15 @@ fn environment(lang: Lang) -> &'static [&'static str] {
             "environ.get(",
             "getenv(",
             "os.getcwd(",
+            // `os.getcwd()` as bytes.
+            "os.getcwdb(",
             "Path.home(",
             "Path.cwd(",
             "expanduser(",
             "os.path.expanduser(",
             "os.path.abspath(",
+            // A relative path resolves against the working directory, as with `abspath`.
+            "os.path.realpath(",
             "os.getpid(",
             "os.getppid(",
             "getpass.getuser(",

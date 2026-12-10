@@ -383,6 +383,7 @@ const READ_BY_NAME: &[(&str, &str)] = &[
     ("os", "cpu_count"),
     ("os.path", "expanduser"),
     ("os.path", "abspath"),
+    ("os.path", "realpath"),
     ("pathlib", "Path"),
     ("socket", "gethostname"),
     ("getpass", "getuser"),
@@ -636,9 +637,11 @@ pub fn scan_in(source: &str, tree: Option<&tree_sitter::Tree>) -> FileFacts {
                 // `os.environ` itself is read below, however it is used.
                 "os.getenv"
                 | "os.getcwd"
+                | "os.getcwdb"
                 | "getenv"
                 | "os.path.expanduser"
                 | "os.path.abspath"
+                | "os.path.realpath"
                 | "os.getpid"
                 | "os.getppid"
                 | "os.getlogin"
@@ -3081,6 +3084,14 @@ mod tests {
                 Risk::SharedState,
             ),
             (
+                "import os\ndef f(p):\n    return os.path.realpath(p)\n",
+                Risk::SharedState,
+            ),
+            (
+                "import os\ndef f():\n    return os.getcwdb()\n",
+                Risk::SharedState,
+            ),
+            (
                 "import uuid\ndef f():\n    return uuid.uuid1()\n",
                 Risk::ClockAndRandom,
             ),
@@ -3095,6 +3106,7 @@ mod tests {
             "from socket import *\ndef f():\n    return gethostname()\n",
             "from os import *\ndef f():\n    return geteuid()\n",
             "from os import *\ndef f():\n    return getgroups()\n",
+            "from os.path import *\ndef f(p):\n    return realpath(p)\n",
         ] {
             let facts = scan(code);
             assert!(
