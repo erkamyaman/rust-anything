@@ -1655,6 +1655,46 @@ mod tests {
     }
 
     #[test]
+    fn resolve_matches_folders_ending_in_the_namespace_dir_and_picks_the_smallest_file() {
+        let ws = Workspace {
+            packages: vec![Package {
+                name: "Acme".into(),
+                dir: "src/Acme".into(),
+                src_root: "src/Acme".into(),
+                deps: Vec::new(),
+                dev_deps: Vec::new(),
+                namespaces: Vec::new(),
+            }],
+            files: Vec::new(),
+        };
+        let index = HashMap::from([
+            // Outside the project: its folder ends in `Text` but it must not win.
+            ("src/Other/Text/A.cs", 0usize),
+            ("src/Acme/B/Text/Z.cs", 1usize),
+            ("src/Acme/A/Text/N.cs", 2usize),
+            ("src/Acme/A/Text/M.cs", 3usize),
+            ("src/Acme/Lib/Json/Only.cs", 4usize),
+            // `Context` ends in `text` but not in `/Text`.
+            ("src/Acme/Context/A.cs", 5usize),
+        ]);
+        let folders = FolderIndex::new(&index);
+        // Several folders end in `Text`: the smallest file path among them wins.
+        assert!(matches!(
+            resolve("Acme.Text", &ws, &folders),
+            crate::lang::Resolution::File(3)
+        ));
+        // The folder path only has to end in the namespace folder, not equal it.
+        assert!(matches!(
+            resolve("Acme.Json", &ws, &folders),
+            crate::lang::Resolution::File(4)
+        ));
+        assert!(matches!(
+            resolve("Acme.Missing", &ws, &folders),
+            crate::lang::Resolution::External(_)
+        ));
+    }
+
+    #[test]
     fn flags_qualified_regex_and_hash_collections() {
         let unordered = scan(
             r#"
