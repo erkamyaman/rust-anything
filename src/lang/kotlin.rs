@@ -1112,6 +1112,50 @@ fn shadowing_classifier(function: Node<'_>, ty: &str, ctx: &CollectCtx<'_>) -> O
     })
 }
 
+fn alias_target_shadowing_classifier(
+    resolved: &super::ResolvedAlias,
+    ctx: &CollectCtx<'_>,
+) -> Option<String> {
+    resolved.expansions.iter().find_map(|(_, target)| {
+        let mut names = Vec::new();
+        let mut start = None;
+        for (offset, ch) in target
+            .char_indices()
+            .chain(std::iter::once((target.len(), ' ')))
+        {
+            if ch.is_alphanumeric() || ch == '_' {
+                start.get_or_insert(offset);
+            } else if let Some(start) = start.take() {
+                names.push((start, offset, &target[start..offset]));
+            }
+        }
+        names.iter().rev().find_map(|&(start, end, written)| {
+            let before = target[..start].chars().rev().find(|ch| !ch.is_whitespace());
+            let after = target[end..].chars().find(|ch| !ch.is_whitespace());
+            let qualified_project_type = before == Some('.')
+                && names
+                    .iter()
+                    .rev()
+                    .find(|(_, qualifier_end, _)| *qualifier_end <= start)
+                    .is_some_and(|&(_, _, qualifier)| {
+                        ctx.classifiers
+                            .iter()
+                            .any(|(name, owner)| name == qualifier && owner.is_none())
+                    });
+            if qualified_project_type {
+                return Some(written.to_string());
+            }
+            if before == Some('.') || after == Some('.') {
+                return None;
+            }
+            ctx.classifiers
+                .iter()
+                .find(|(name, owner)| name == written && owner.is_none())
+                .map(|(name, _)| name.clone())
+        })
+    })
+}
+
 fn collect(
     container: Node<'_>,
     source: &str,
@@ -1221,6 +1265,11 @@ fn collect(
                     blocker.get_or_insert_with(|| super::uses_class(&class));
                 }
                 let resolved = super::resolve_type_aliases_at_use(&ptype, &aliases, ctx.aliases);
+                if let Ok(resolved) = &resolved
+                    && let Some(class) = alias_target_shadowing_classifier(resolved, ctx)
+                {
+                    blocker.get_or_insert_with(|| super::uses_class(&class));
+                }
                 let resolved_type = match &resolved {
                     Ok(resolved) => resolved.text.as_str(),
                     Err(reason) => {
@@ -1260,28 +1309,36 @@ fn collect(
                 });
             }
         }
-        let ret = named_children(function)
+        let explicit_ret = named_children(function)
             .iter()
             .find(|n| n.start_byte() > name_node.end_byte() && is_type_node(n.kind()))
-            .map_or_else(
-                || {
-                    let is_expr_body = named_children(function)
-                        .iter()
-                        .find(|n| n.kind() == "function_body")
-                        .is_some_and(|body| text(*body, source).trim_start().starts_with('='));
-                    if is_expr_body {
-                        blocker.get_or_insert_with(|| {
-                            "expression body has no explicit return type".into()
-                        });
-                    }
-                    "Unit".to_string()
-                },
-                |n| type_text(*n, source),
-            );
-        if let Some(class) = shadowing_classifier(function, &ret, ctx) {
+            .map(|n| type_text(*n, source));
+        let ret = explicit_ret.clone().unwrap_or_else(|| {
+            let is_expr_body = named_children(function)
+                .iter()
+                .find(|n| n.kind() == "function_body")
+                .is_some_and(|body| text(*body, source).trim_start().starts_with('='));
+            if is_expr_body {
+                blocker.get_or_insert_with(|| "expression body has no explicit return type".into());
+            }
+            "Unit".to_string()
+        });
+        let resolved = if explicit_ret.is_some() {
+            if let Some(class) = shadowing_classifier(function, &ret, ctx) {
+                blocker.get_or_insert_with(|| super::uses_class(&class));
+            }
+            super::resolve_type_aliases_at_use(&ret, &aliases, ctx.aliases)
+        } else {
+            Ok(super::ResolvedAlias {
+                text: ret.clone(),
+                expansions: Vec::new(),
+            })
+        };
+        if let Ok(resolved) = &resolved
+            && let Some(class) = alias_target_shadowing_classifier(resolved, ctx)
+        {
             blocker.get_or_insert_with(|| super::uses_class(&class));
         }
-        let resolved = super::resolve_type_aliases_at_use(&ret, &aliases, ctx.aliases);
         let resolved_type = match &resolved {
             Ok(resolved) => resolved.text.as_str(),
             Err(reason) => {
@@ -1720,6 +1777,66 @@ mod tests {
                 .is_some_and(|reason| reason.contains("class `String`")),
             "{direct:?}"
         );
+    }
+
+    #[test]
+    fn alias_targets_use_file_scope_classifiers() {
+        let source = "class Int\n\
+                      object Box { class Int }\n\
+                      typealias Row = List<Int>\n\
+                      typealias Count = Int\n\n\
+                      typealias NestedRow = List<Box.Int>\n\
+                      typealias NestedCount = Box.Int\n\
+                      typealias KotlinRow = kotlin.collections.List<kotlin.Int>\n\n\
+                      fun size(row: Row): kotlin.Int = row.size\n\
+                      fun count(): Count = Int()\n\
+                      fun nestedSize(row: NestedRow): kotlin.Int = row.size\n\
+                      fun nestedCount(): NestedCount = Box.Int()\n\
+                      fun kotlinSize(row: KotlinRow): kotlin.Int = row.size\n\
+                      fun kotlinCount(): kotlin.Int = 1\n";
+        let out = exports("src/Rows.kt", source);
+        for name in ["size", "count", "nestedSize", "nestedCount"] {
+            let export = out.iter().find(|f| f.name == name).unwrap();
+            assert!(
+                export
+                    .blocker
+                    .as_deref()
+                    .is_some_and(|reason| reason.contains("class `Int`")),
+                "{name}: {out:?}"
+            );
+        }
+        for name in ["kotlinSize", "kotlinCount"] {
+            let export = out.iter().find(|f| f.name == name).unwrap();
+            assert_eq!(export.blocker, None, "{name}: {out:?}");
+        }
+
+        let nested = "typealias Row = List<Int>\n\n\
+                      object Box {\n\
+                          class Int\n\
+                          @JvmStatic fun size(row: Row): kotlin.Int = row.size\n\
+                      }\n";
+        let out = exports("src/Box.kt", nested);
+        let size = out.iter().find(|f| f.name == "size").unwrap();
+        assert_eq!(size.blocker, None, "{out:?}");
+        assert_eq!(size.params[0].ts_type, "int[]");
+        assert_eq!(size.params[0].native_type.as_deref(), Some("List<Integer>"));
+    }
+
+    #[test]
+    fn omitted_return_does_not_resolve_a_unit_alias() {
+        let source = "typealias Unit = Int\n\n\
+                      fun implicit() {}\n\
+                      fun explicit(): Unit = 1\n";
+        let out = exports("src/Finish.kt", source);
+        let implicit = out.iter().find(|f| f.name == "implicit").unwrap();
+        assert_eq!(implicit.blocker, None, "{out:?}");
+        assert_eq!(implicit.returns, "void");
+        assert_eq!(implicit.native_return.as_deref(), Some("void"));
+
+        let explicit = out.iter().find(|f| f.name == "explicit").unwrap();
+        assert_eq!(explicit.blocker, None, "{out:?}");
+        assert_eq!(explicit.returns, "int");
+        assert_eq!(explicit.native_return.as_deref(), Some("int"));
     }
 
     #[test]

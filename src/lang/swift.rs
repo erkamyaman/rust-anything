@@ -587,7 +587,7 @@ pub struct SwiftSig {
     pub thrown_type: Option<String>,
     pub is_async: bool,
     pub generic: bool,
-    /// The result type as written; `Void` when there is none.
+    /// The result type as written; `()` when there is none.
     pub ret: String,
 }
 
@@ -739,7 +739,7 @@ fn read_signature(function: Node, source: &str) -> Option<(SwiftSig, Vec<SwiftPa
             thrown_type,
             is_async,
             generic,
-            ret: ret.unwrap_or_else(|| "Void".into()),
+            ret: ret.unwrap_or_else(|| "()".into()),
         },
         spans,
     ))
@@ -1278,6 +1278,23 @@ func generic(_ value: Pair<Int>) -> Int { 0 }
     }
 
     #[test]
+    fn omitted_return_does_not_resolve_a_void_alias() {
+        let source = "typealias Void = Swift.Int\n\
+                      func implicit() {}\n\
+                      func explicit() -> Void { 1 }\n";
+        let out = exports("Finish.swift", source);
+        let implicit = out.iter().find(|f| f.name == "implicit").unwrap();
+        assert_eq!(implicit.blocker, None, "{out:?}");
+        assert_eq!(implicit.returns, "void");
+        assert_eq!(implicit.native_return.as_deref(), Some("()"));
+
+        let explicit = out.iter().find(|f| f.name == "explicit").unwrap();
+        assert_eq!(explicit.blocker, None, "{out:?}");
+        assert_eq!(explicit.returns, "int");
+        assert_eq!(explicit.native_return.as_deref(), Some("Swift.Int"));
+    }
+
+    #[test]
     fn types_map_to_the_dialect_or_a_reason() {
         for (swift, ts) in [
             ("String", "string"),
@@ -1343,7 +1360,7 @@ func generic(_ value: Pair<Int>) -> Int { 0 }
                 (Some("c"), "c", "[String: Int]", None),
             ]
         );
-        assert_eq!(signature("func f()").unwrap().ret, "Void");
+        assert_eq!(signature("func f()").unwrap().ret, "()");
     }
 
     #[test]
