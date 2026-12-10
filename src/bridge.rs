@@ -3383,7 +3383,7 @@ fn ffi_bindings(m: &Manifest, api: &codegen::PortApi) -> Result<Vec<(String, Str
         crate::lang::Lang::Swift => {
             files.push((
                 crate::codegen_swift::wrapper_path(m),
-                crate::codegen_swift::wrapper(m),
+                crate::codegen_swift::wrapper(m).map_err(anyhow::Error::msg)?,
             ));
             files.extend(crate::codegen_swift::module_files(m));
         }

@@ -5299,6 +5299,28 @@ mod tests {
     }
 
     #[test]
+    fn a_go_fixed_size_array_alias_keeps_fixed_length_generation() {
+        let exports = crate::lang::go::exports(
+            "vec.go",
+            "package vec\ntype Vec4 = [4]float64\nfunc Sum(value Vec4) float64 { return 0 }\n",
+        );
+        let function = exports
+            .iter()
+            .find(|function| function.name == "Sum")
+            .unwrap();
+        let param = &function.params[0];
+        assert_eq!(super::fixed_array_param(param), Some((4, "float64")));
+        let cases = super::generate(function, 20, &[]);
+        assert!(!cases.is_empty());
+        assert!(
+            cases
+                .iter()
+                .all(|case| case[0].as_array().is_some_and(|values| values.len() == 4)),
+            "{cases:?}"
+        );
+    }
+
+    #[test]
     fn the_dropped_refusal_names_the_command_and_whether_a_recording_was_kept() {
         let dropped = vec![
             super::dropped_case("exit", &serde_json::json!({"fn": "half", "args": [3]})),

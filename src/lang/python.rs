@@ -593,6 +593,12 @@ pub fn scan_in(source: &str, tree: Option<&tree_sitter::Tree>) -> FileFacts {
                 | "time.monotonic_ns"
                 | "time.perf_counter"
                 | "time.perf_counter_ns"
+                | "time.process_time"
+                | "time.process_time_ns"
+                | "time.thread_time"
+                | "time.thread_time_ns"
+                | "time.clock_gettime"
+                | "time.clock_gettime_ns"
                 | "time.localtime"
                 | "time.gmtime"
                 | "time.strftime"
@@ -3168,6 +3174,18 @@ mod tests {
             ),
             (
                 "from time import monotonic_ns\ndef f():\n    return monotonic_ns()\n",
+                Risk::ClockAndRandom,
+            ),
+            (
+                "import time\ndef f():\n    return time.process_time()\n",
+                Risk::ClockAndRandom,
+            ),
+            (
+                "from time import thread_time_ns\ndef f():\n    return thread_time_ns()\n",
+                Risk::ClockAndRandom,
+            ),
+            (
+                "import time\ndef f():\n    return time.clock_gettime(time.CLOCK_MONOTONIC)\n",
                 Risk::ClockAndRandom,
             ),
             (

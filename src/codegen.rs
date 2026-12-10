@@ -2537,6 +2537,46 @@ mod tests {
     }
 
     #[test]
+    fn unsigned_aliases_keep_u64_port_signatures() {
+        let mut go = manifest(
+            Kind::Ffi,
+            crate::lang::go::exports(
+                "id.go",
+                "package id\ntype ID = uint64\nfunc Identity(value ID) ID { return value }\n",
+            ),
+            Vec::new(),
+        );
+        go.language = crate::lang::Lang::Go;
+        let go_port = port_rs(&go);
+        assert!(
+            go_port.contains("pub fn identity(value: u64) -> Result<u64, String>"),
+            "{go_port}"
+        );
+
+        let mut swift = manifest(
+            Kind::Ffi,
+            crate::lang::swift::exports(
+                "ID.swift",
+                "typealias ID = UInt64\n\
+                 typealias IDs = Array<UInt64>\n\
+                 func identity(_ value: ID) -> ID { value }\n\
+                 func identities(_ value: IDs) -> IDs { value }\n",
+            ),
+            Vec::new(),
+        );
+        swift.language = crate::lang::Lang::Swift;
+        let swift_port = port_rs(&swift);
+        assert!(
+            swift_port.contains("pub fn identity(value: u64) -> Result<u64, String>"),
+            "{swift_port}"
+        );
+        assert!(
+            swift_port.contains("pub fn identities(value: Vec<u64>) -> Result<Vec<u64>, String>"),
+            "{swift_port}"
+        );
+    }
+
+    #[test]
     fn a_class_named_like_a_standard_type_gets_another_rust_name() {
         for js in [
             "Box", "String", "Result", "Vec", "Option", "JsError", "JsValue",

@@ -2,9 +2,262 @@
 //! produce the same workspace, facts and exports, with types mapped into the TS-like type
 //! dialect the planner, generators and port stubs use (`string`, `number`, `int`, `T[]`, ...).
 
+use std::collections::HashMap;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Debug)]
+pub(super) struct TypeAlias {
+    pub name: String,
+    pub target: String,
+    pub generic: bool,
+}
+
+#[derive(Debug)]
+pub(super) struct ResolvedAlias {
+    pub text: String,
+    pub expansions: Vec<(String, String)>,
+}
+
+const MAX_ALIAS_DEPTH: usize = 64;
+const MAX_EXPANDED_TYPE_LEN: usize = 16 * 1024;
+
+pub(crate) fn strip_outer_parens(text: &str) -> Option<&str> {
+    let text = text.trim();
+    let inner = text.strip_prefix('(')?.strip_suffix(')')?;
+    let mut depth = 0usize;
+    for (index, ch) in text.char_indices() {
+        match ch {
+            '(' => depth += 1,
+            ')' => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 && index + ch.len_utf8() != text.len() {
+                    return None;
+                }
+            }
+            _ => {}
+        }
+    }
+    (depth == 0).then_some(inner)
+}
+
+/// Expands same-file type aliases wherever their names occur in a type.
+pub(super) fn resolve_type_aliases(
+    ty: &str,
+    aliases: &[TypeAlias],
+) -> Result<ResolvedAlias, String> {
+    resolve_type_aliases_at_use(ty, aliases, aliases)
+}
+
+/// Expands aliases visible where `ty` is written, then expands their targets in the file scope
+/// where the aliases were declared.
+pub(super) fn resolve_type_aliases_at_use(
+    ty: &str,
+    visible_aliases: &[TypeAlias],
+    file_aliases: &[TypeAlias],
+) -> Result<ResolvedAlias, String> {
+    fn expand(
+        ty: &str,
+        visible_aliases: &[TypeAlias],
+        file_aliases: &[TypeAlias],
+        stack: &mut Vec<String>,
+        memo: &mut HashMap<String, String>,
+        expansions: &mut Vec<(String, String)>,
+    ) -> Result<String, String> {
+        let mut out = String::with_capacity(ty.len());
+        let mut chars = ty.char_indices().peekable();
+        while let Some((start, ch)) = chars.next() {
+            if !(ch.is_alphabetic() || ch == '_') {
+                out.push(ch);
+                continue;
+            }
+            let mut end = start + ch.len_utf8();
+            while let Some(&(at, next)) = chars.peek() {
+                if !(next.is_alphanumeric() || next == '_') {
+                    break;
+                }
+                chars.next();
+                end = at + next.len_utf8();
+            }
+            let word = &ty[start..end];
+            if ty[..start].ends_with('.') {
+                out.push_str(word);
+                continue;
+            }
+            let Some(alias) = visible_aliases.iter().find(|alias| alias.name == word) else {
+                out.push_str(word);
+                continue;
+            };
+            if alias.generic {
+                return Err(format!(
+                    "generic type alias `{}` is not supported",
+                    alias.name
+                ));
+            }
+            if let Some(first) = stack.iter().position(|name| name == &alias.name) {
+                let mut cycle = stack[first..].to_vec();
+                cycle.push(alias.name.clone());
+                return Err(format!("type alias cycle: {}", cycle.join(" -> ")));
+            }
+            if stack.len() >= MAX_ALIAS_DEPTH {
+                return Err(format!(
+                    "type alias expansion exceeds the maximum depth of {MAX_ALIAS_DEPTH}"
+                ));
+            }
+            let expansion_index = expansions
+                .iter()
+                .position(|(name, _)| name == &alias.name)
+                .unwrap_or_else(|| {
+                    expansions.push((alias.name.clone(), String::new()));
+                    expansions.len() - 1
+                });
+            let target = if let Some(target) = memo.get(&alias.name) {
+                target.clone()
+            } else {
+                stack.push(alias.name.clone());
+                let target = expand(
+                    &alias.target,
+                    file_aliases,
+                    file_aliases,
+                    stack,
+                    memo,
+                    expansions,
+                )?;
+                stack.pop();
+                memo.insert(alias.name.clone(), target.clone());
+                target
+            };
+            expansions[expansion_index].1.clone_from(&target);
+            let next = ty[end..].chars().next();
+            let parenthesize = target.contains("->")
+                || (target.trim_end().ends_with('?') && matches!(next, Some('?' | '!')));
+            if parenthesize {
+                out.push('(');
+            }
+            out.push_str(&target);
+            if parenthesize {
+                out.push(')');
+            }
+            if out.len() > MAX_EXPANDED_TYPE_LEN {
+                return Err(format!(
+                    "type alias expansion exceeds the maximum length of {MAX_EXPANDED_TYPE_LEN} bytes"
+                ));
+            }
+        }
+        Ok(out)
+    }
+
+    let mut expansions = Vec::new();
+    let text = expand(
+        ty,
+        visible_aliases,
+        file_aliases,
+        &mut Vec::new(),
+        &mut HashMap::new(),
+        &mut expansions,
+    )?;
+    Ok(ResolvedAlias { text, expansions })
+}
+
+pub(super) fn alias_mapping_reason(
+    resolved: &ResolvedAlias,
+    reason: String,
+    mut mapping_reason: impl FnMut(&str) -> Option<String>,
+) -> String {
+    let failed = resolved
+        .expansions
+        .iter()
+        .rev()
+        .find_map(|(name, target)| mapping_reason(target).map(|why| (name, target, why)));
+    failed.map_or(reason, |(name, target, why)| {
+        format!("type alias `{name}` resolves to `{target}`: {why}")
+    })
+}
+
+#[cfg(test)]
+mod alias_tests {
+    use super::*;
+
+    fn alias(name: &str, target: &str) -> TypeAlias {
+        TypeAlias {
+            name: name.into(),
+            target: target.into(),
+            generic: false,
+        }
+    }
+
+    #[test]
+    fn aliases_leave_qualified_names_alone_and_preserve_postfix_binding() {
+        let aliases = [
+            alias("Data", "[UInt8]"),
+            alias("Row", "[]int"),
+            alias("Fn", "(Int) -> Int"),
+            alias("O", "Int?"),
+        ];
+        assert_eq!(
+            resolve_type_aliases("Foundation.Data", &aliases)
+                .unwrap()
+                .text,
+            "Foundation.Data"
+        );
+        assert_eq!(
+            resolve_type_aliases("other.Row", &aliases).unwrap().text,
+            "other.Row"
+        );
+        assert_eq!(
+            resolve_type_aliases("Fn?", &aliases).unwrap().text,
+            "((Int) -> Int)?"
+        );
+        assert_eq!(
+            resolve_type_aliases("O?", &aliases).unwrap().text,
+            "(Int?)?"
+        );
+    }
+
+    #[test]
+    fn alias_expansion_has_a_bounded_output() {
+        let mut aliases = vec![alias("A0", "Int")];
+        for i in 1..20 {
+            aliases.push(alias(
+                &format!("A{i}"),
+                &format!("(A{}, A{})", i - 1, i - 1),
+            ));
+        }
+        assert_eq!(
+            resolve_type_aliases("A19", &aliases).unwrap_err(),
+            "type alias expansion exceeds the maximum length of 16384 bytes"
+        );
+    }
+
+    #[test]
+    fn mapping_reason_names_the_alias_whose_target_is_refused() {
+        let resolved = resolve_type_aliases(
+            "map[Key]Bad",
+            &[alias("Key", "string"), alias("Bad", "chan int")],
+        )
+        .unwrap();
+        let reason = alias_mapping_reason(&resolved, "takes or returns a channel".into(), |ty| {
+            ty.contains("chan")
+                .then(|| "takes or returns a channel".to_string())
+        });
+        assert_eq!(
+            reason,
+            "type alias `Bad` resolves to `chan int`: takes or returns a channel"
+        );
+    }
+
+    #[test]
+    fn mapping_reason_stays_plain_when_no_alias_target_is_refused() {
+        let resolved = resolve_type_aliases("Set<Row>", &[alias("Row", "[Int]")]).unwrap();
+        let reason = alias_mapping_reason(
+            &resolved,
+            "uses `Set`, an unordered collection".into(),
+            |ty| ty.starts_with("Set<").then(|| "refused set".to_string()),
+        );
+        assert_eq!(reason, "uses `Set`, an unordered collection");
+    }
+}
 
 pub mod c;
 pub mod csharp;

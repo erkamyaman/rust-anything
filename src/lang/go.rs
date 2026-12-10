@@ -434,6 +434,22 @@ fn structs(root: Node, source: &str) -> Structs {
     out
 }
 
+fn type_aliases(root: Node<'_>, source: &str) -> Vec<super::TypeAlias> {
+    named_children(root)
+        .into_iter()
+        .filter(|node| node.kind() == "type_declaration")
+        .flat_map(named_children)
+        .filter(|node| node.kind() == "type_alias")
+        .filter_map(|node| {
+            Some(super::TypeAlias {
+                name: text(node.child_by_field_name("name")?, source).to_string(),
+                target: text(node.child_by_field_name("type")?, source).to_string(),
+                generic: node.child_by_field_name("type_parameters").is_some(),
+            })
+        })
+        .collect()
+}
+
 /// A Go type in the TS-like dialect, or why the bridge cannot carry it.
 ///
 /// A fixed-size array `[N]T` is a list (`T[]`) when it is the whole parameter or result: the
@@ -551,6 +567,7 @@ pub fn exports(path: &str, source: &str) -> Vec<ExportedFn> {
     };
     let root = tree.root_node();
     let structs = structs(root, source);
+    let aliases = type_aliases(root, source);
     let mut out = Vec::new();
     for node in named_children(root) {
         if node.kind() != "function_declaration" {
@@ -580,10 +597,24 @@ pub fn exports(path: &str, source: &str) -> Vec<ExportedFn> {
                     .child_by_field_name("type")
                     .map_or("", |t| text(t, source))
                     .to_string();
-                let ts_type = go_to_ts(&go_type, &structs).unwrap_or_else(|reason| {
-                    blocker.get_or_insert(reason);
-                    "unknown".into()
-                });
+                let resolved = super::resolve_type_aliases(&go_type, &aliases);
+                let native_type = resolved
+                    .as_ref()
+                    .map_or_else(|_| go_type.clone(), |resolved| resolved.text.clone());
+                let ts_type = match resolved {
+                    Ok(resolved) => go_to_ts(&resolved.text, &structs).unwrap_or_else(|reason| {
+                        blocker.get_or_insert_with(|| {
+                            super::alias_mapping_reason(&resolved, reason, |target| {
+                                go_to_ts(target, &structs).err()
+                            })
+                        });
+                        "unknown".into()
+                    }),
+                    Err(reason) => {
+                        blocker.get_or_insert(reason);
+                        "unknown".into()
+                    }
+                };
                 let mut cursor = p.walk();
                 let mut names: Vec<String> = p
                     .children_by_field_name("name", &mut cursor)
@@ -601,7 +632,7 @@ pub fn exports(path: &str, source: &str) -> Vec<ExportedFn> {
                     params.push(Param {
                         name: n,
                         ts_type: ts_type.clone(),
-                        native_type: Some(go_type.clone()),
+                        native_type: Some(native_type.clone()),
                         ..Default::default()
                     });
                 }
@@ -627,13 +658,32 @@ pub fn exports(path: &str, source: &str) -> Vec<ExportedFn> {
                 results.push(text(r, source).to_string());
             }
         }
-        let fallible = results.last().is_some_and(|r| r == "error");
+        let fallible = results.last().is_some_and(|r| {
+            super::resolve_type_aliases(r, &aliases)
+                .is_ok_and(|resolved| resolved.text.trim() == "error")
+        });
         if fallible {
             results.pop();
         }
         let mut dialect = Vec::new();
+        let mut native_results = Vec::new();
         for r in &results {
-            match go_to_ts(r, &structs) {
+            let resolved = super::resolve_type_aliases(r, &aliases);
+            native_results.push(
+                resolved
+                    .as_ref()
+                    .map_or_else(|_| r.clone(), |resolved| resolved.text.clone()),
+            );
+            match resolved
+                .as_ref()
+                .map_err(Clone::clone)
+                .and_then(|resolved| {
+                    go_to_ts(&resolved.text, &structs).map_err(|reason| {
+                        super::alias_mapping_reason(resolved, reason, |target| {
+                            go_to_ts(target, &structs).err()
+                        })
+                    })
+                }) {
                 Ok(t) => dialect.push(t),
                 Err(reason) => {
                     blocker.get_or_insert(reason);
@@ -666,7 +716,7 @@ pub fn exports(path: &str, source: &str) -> Vec<ExportedFn> {
             returns,
             native_return: Some(format!(
                 "({}{})",
-                results.join(", "),
+                native_results.join(", "),
                 if fallible {
                     if results.is_empty() {
                         "error"
@@ -701,9 +751,78 @@ pub fn package_name(source: &str) -> Option<String> {
         .filter(|name| !name.is_empty())
 }
 
+/// Exported aliases used directly by the named functions' signatures, before alias expansion.
+pub fn used_exported_aliases(sources: &[String], functions: &[String]) -> Vec<String> {
+    let mut used = Vec::new();
+    for source in sources {
+        let Some(tree) = syntax::parse(&language(), source) else {
+            continue;
+        };
+        let root = tree.root_node();
+        let aliases: Vec<String> = type_aliases(root, source)
+            .into_iter()
+            .map(|alias| alias.name)
+            .filter(|name| name.starts_with(char::is_uppercase))
+            .collect();
+        for function in named_children(root)
+            .into_iter()
+            .filter(|node| node.kind() == "function_declaration")
+        {
+            let Some(name) = function.child_by_field_name("name") else {
+                continue;
+            };
+            if !functions.iter().any(|wanted| wanted == text(name, source)) {
+                continue;
+            }
+            for field in ["parameters", "result"] {
+                let Some(signature) = function.child_by_field_name(field) else {
+                    continue;
+                };
+                syntax::walk(signature, |node| {
+                    if node.kind() != "type_identifier" {
+                        return;
+                    }
+                    let name = text(node, source);
+                    if aliases.iter().any(|alias| alias == name)
+                        && !used.iter().any(|alias| alias == name)
+                    {
+                        used.push(name.to_string());
+                    }
+                });
+            }
+        }
+    }
+    used.sort();
+    used
+}
+
 /// The `type` declarations named `names`, as written, from the given sources.
 pub fn type_decls(sources: &[String], names: &[String]) -> Vec<String> {
-    let mut out = Vec::new();
+    fn dependencies(root: Node<'_>, source: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        syntax::walk(root, |node| {
+            if node.kind() != "type_identifier" {
+                return;
+            }
+            let mut parent = node.parent();
+            while let Some(ancestor) = parent {
+                if ancestor.kind() == "qualified_type" {
+                    return;
+                }
+                if ancestor.id() == root.id() {
+                    break;
+                }
+                parent = ancestor.parent();
+            }
+            let name = text(node, source).to_string();
+            if !out.contains(&name) {
+                out.push(name);
+            }
+        });
+        out
+    }
+
+    let mut declarations = Vec::new();
     for source in sources {
         let Some(tree) = syntax::parse(&language(), source) else {
             continue;
@@ -714,18 +833,48 @@ pub fn type_decls(sources: &[String], names: &[String]) -> Vec<String> {
         {
             for spec in named_children(decl)
                 .into_iter()
-                .filter(|n| n.kind() == "type_spec")
+                .filter(|n| matches!(n.kind(), "type_spec" | "type_alias"))
             {
-                if spec
-                    .child_by_field_name("name")
-                    .is_some_and(|n| names.iter().any(|w| w == text(n, source)))
-                {
-                    out.push(format!("type {}", text(spec, source)));
-                }
+                let Some(name) = spec.child_by_field_name("name") else {
+                    continue;
+                };
+                let dependencies = spec
+                    .child_by_field_name("type")
+                    .map_or_else(Vec::new, |node| dependencies(node, source));
+                declarations.push((
+                    text(name, source).to_string(),
+                    dependencies,
+                    format!("type {}", text(spec, source)),
+                ));
             }
         }
     }
-    out
+    let mut needed = names.to_vec();
+    loop {
+        let before = needed.len();
+        for (name, dependencies, _) in &declarations {
+            if !needed.contains(name) {
+                continue;
+            }
+            for word in dependencies {
+                if declarations
+                    .iter()
+                    .any(|(candidate, _, _)| candidate == word)
+                    && !needed.iter().any(|candidate| candidate == word)
+                {
+                    needed.push(word.to_string());
+                }
+            }
+        }
+        if needed.len() == before {
+            break;
+        }
+    }
+    declarations
+        .into_iter()
+        .filter(|(name, _, _)| needed.contains(name))
+        .map(|(_, _, declaration)| declaration)
+        .collect()
 }
 
 /// The exported fields of struct type `name`: (field, Go type, JSON key). `None` when the type
@@ -1025,6 +1174,114 @@ fn unquote_go_string(node: Node, source: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn same_file_aliases_resolve_but_defined_types_do_not() {
+        let source = "package rows\n\n\
+                      type Row = []int\n\
+                      type row = []int\n\
+                      type Rows = []Row\n\
+                      type ID = uint64\n\
+                      type Vec4 = [4]float64\n\
+                      type Bad = chan int\n\
+                      type A = B\n\
+                      type B = A\n\
+                      type L[T any] = []T\n\
+                      type Defined []int\n\n\
+                      func RowSum(row Row) int { return 0 }\n\
+                      func UnexportedAlias(value row) int { return 0 }\n\
+                      func Nested(rows Rows, byKey map[string]Row) int { return 0 }\n\
+                      func Identity(value ID) ID { return value }\n\
+                      func Sum(value Vec4) float64 { return 0 }\n\
+                      func Refused(value Bad) int { return 0 }\n\
+                      func Cyclic(value A) int { return 0 }\n\
+                      func Generic(value L[int]) int { return 0 }\n\
+                      func DefinedValue(value Defined) int { return 0 }\n";
+        let out = exports("rows.go", source);
+        let find = |name: &str| out.iter().find(|f| f.name == name).unwrap();
+        assert_eq!(find("RowSum").params[0].ts_type, "int[]");
+        assert_eq!(
+            find("UnexportedAlias").params[0].native_type.as_deref(),
+            Some("[]int")
+        );
+        assert_eq!(find("UnexportedAlias").blocker, None);
+        assert_eq!(find("Nested").params[0].ts_type, "int[][]");
+        assert_eq!(find("Nested").params[1].ts_type, "Record<string, int[]>");
+        assert_eq!(
+            find("Identity").params[0].native_type.as_deref(),
+            Some("uint64")
+        );
+        assert_eq!(find("Identity").native_return.as_deref(), Some("(uint64)"));
+        assert_eq!(
+            find("Sum").params[0].native_type.as_deref(),
+            Some("[4]float64")
+        );
+        for name in ["RowSum", "UnexportedAlias", "Nested", "Identity", "Sum"] {
+            assert_eq!(find(name).blocker, None, "{name}: {out:?}");
+        }
+        assert_eq!(
+            find("Refused").blocker.as_deref(),
+            Some("type alias `Bad` resolves to `chan int`: takes or returns a channel")
+        );
+        assert_eq!(
+            find("Cyclic").blocker.as_deref(),
+            Some("type alias cycle: A -> B -> A")
+        );
+        assert_eq!(
+            find("Generic").blocker.as_deref(),
+            Some("generic type alias `L` is not supported")
+        );
+        let defined = find("DefinedValue").blocker.as_deref().unwrap_or_default();
+        assert!(
+            defined.contains("not a struct of plain fields"),
+            "{defined}"
+        );
+    }
+
+    #[test]
+    fn a_trailing_error_alias_is_the_error_channel() {
+        let source = "package rows\n\n\
+                      type Err = error\n\n\
+                      func Value() (int, Err) { return 1, nil }\n";
+        let out = exports("rows.go", source);
+        let value = out.iter().find(|f| f.name == "Value").unwrap();
+        assert_eq!(value.blocker, None, "{value:?}");
+        assert_eq!(value.returns, "int");
+        assert_eq!(value.native_return.as_deref(), Some("(int, error)"));
+    }
+
+    #[test]
+    fn type_declaration_dependencies_are_type_identifiers_only() {
+        let sources = vec![
+            "package rows\n\
+             type Dependency = []int\n\
+             type Config struct{}\n\
+             type Row struct{}\n\
+             type Wanted struct { Config string `json:\"Config\"`; Value Dependency; Remote other.Row }\n"
+                .to_string(),
+        ];
+        let declarations = type_decls(&sources, &["Wanted".into()]);
+        assert!(
+            declarations
+                .iter()
+                .any(|decl| decl.starts_with("type Wanted "))
+        );
+        assert!(
+            declarations
+                .iter()
+                .any(|decl| decl == "type Dependency = []int")
+        );
+        assert!(
+            !declarations
+                .iter()
+                .any(|decl| decl.starts_with("type Config "))
+        );
+        assert!(
+            !declarations
+                .iter()
+                .any(|decl| decl.starts_with("type Row "))
+        );
+    }
 
     #[test]
     fn range_is_unordered_only_over_a_map() {

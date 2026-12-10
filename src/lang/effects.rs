@@ -463,6 +463,13 @@ fn clock_and_random(lang: Lang) -> &'static [&'static str] {
             "time.monotonic_ns(",
             "time.perf_counter(",
             "time.perf_counter_ns(",
+            // The CPU time of the process or thread, and any clock by id.
+            "time.process_time(",
+            "time.process_time_ns(",
+            "time.thread_time(",
+            "time.thread_time_ns(",
+            "time.clock_gettime(",
+            "time.clock_gettime_ns(",
             "os.urandom(",
             // An aliased import (`from time import time as now_s`) is not seen here: this list
             // reads the text, and `now_s(` names nothing it knows. `analyze` resolves the alias.
@@ -3619,6 +3626,19 @@ mod tests {
         );
         // #1320
         for body in ["time.time_ns()", "time.perf_counter()", "os.urandom(8)"] {
+            let code = format!("def f():\n    return {body}\n");
+            assert!(reason(Lang::Python, &[], &code).is_some(), "{body}");
+        }
+        // The process and thread CPU clocks and `clock_gettime` read the clock as `time.time`
+        // does: one recorded case is one moment.
+        for body in [
+            "time.process_time()",
+            "time.process_time_ns()",
+            "time.thread_time()",
+            "time.thread_time_ns()",
+            "time.clock_gettime(time.CLOCK_MONOTONIC)",
+            "time.clock_gettime_ns(time.CLOCK_REALTIME)",
+        ] {
             let code = format!("def f():\n    return {body}\n");
             assert!(reason(Lang::Python, &[], &code).is_some(), "{body}");
         }

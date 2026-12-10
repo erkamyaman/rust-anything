@@ -495,6 +495,9 @@ fn dictionary(key: &str, value: &str, whole: &str) -> Result<String, String> {
 /// A Swift type in the TS-like dialect, or why the bridge cannot carry it.
 pub fn swift_to_ts(t: &str) -> Result<String, String> {
     let t = t.trim();
+    let t = super::strip_outer_parens(t)
+        .filter(|inner| split_top(inner).len() == 1)
+        .unwrap_or(t);
     if t.contains("->") {
         return Err("takes or returns a closure".into());
     }
@@ -584,7 +587,7 @@ pub struct SwiftSig {
     pub thrown_type: Option<String>,
     pub is_async: bool,
     pub generic: bool,
-    /// The result type as written; `Void` when there is none.
+    /// The result type as written; `()` when there is none.
     pub ret: String,
 }
 
@@ -736,7 +739,7 @@ fn read_signature(function: Node, source: &str) -> Option<(SwiftSig, Vec<SwiftPa
             thrown_type,
             is_async,
             generic,
-            ret: ret.unwrap_or_else(|| "Void".into()),
+            ret: ret.unwrap_or_else(|| "()".into()),
         },
         spans,
     ))
@@ -823,7 +826,158 @@ fn is_name_path(d: &str) -> bool {
     })
 }
 
-fn function_export(path: &str, function: Node, source: &str) -> Option<ExportedFn> {
+fn type_aliases(root: Node<'_>, source: &str) -> Vec<super::TypeAlias> {
+    named_children(root)
+        .into_iter()
+        .filter(|node| node.kind() == "typealias_declaration")
+        .filter_map(|node| {
+            let name = node.child_by_field_name("name")?;
+            let value = node.child_by_field_name("value")?;
+            Some(super::TypeAlias {
+                name: text(name, source).to_string(),
+                target: text(value, source).to_string(),
+                generic: named_children(node)
+                    .iter()
+                    .any(|child| child.kind() == "type_parameters"),
+            })
+        })
+        .collect()
+}
+
+// These names are declared or referenced as Swift types or modules by the generated wrapper,
+// codec, or driver. Copying a selected alias with one of these names into the wrapper can either
+// redeclare a generated type or change which standard type or module a generated helper refers to.
+const GENERATED_TYPE_NAMES: &[&str] = &[
+    "Array",
+    "Bool",
+    "Character",
+    "CommandLine",
+    "ContiguousArray",
+    "CustomStringConvertible",
+    "Data",
+    "Date",
+    "Dictionary",
+    "Double",
+    "Error",
+    "FileHandle",
+    "FileManager",
+    "Float",
+    "Foundation",
+    "Int",
+    "Int8",
+    "Int16",
+    "Int32",
+    "Int64",
+    "Optional",
+    "ProcessInfo",
+    "RACodable",
+    "RAJSON",
+    "RAJSONError",
+    "RAOutcome",
+    "RAParser",
+    "Result",
+    "String",
+    "Swift",
+    "UInt",
+    "UInt8",
+    "UInt16",
+    "UInt32",
+    "UInt64",
+    "Unicode",
+    "URL",
+    "UTF8",
+];
+
+fn generated_type_shadowing_alias(resolved: &super::ResolvedAlias) -> Option<String> {
+    resolved
+        .expansions
+        .iter()
+        .find(|(name, _)| GENERATED_TYPE_NAMES.contains(&name.as_str()))
+        .map(|(name, _)| {
+            format!("type alias `{name}` shadows a type used by the generated Swift code")
+        })
+}
+
+fn contains_unqualified_type_name(ty: &str, name: &str) -> bool {
+    ty.match_indices(name).any(|(start, matched)| {
+        let end = start + matched.len();
+        let identifier = |ch: char| ch.is_alphanumeric() || ch == '_';
+        let before = ty[..start].chars().next_back();
+        let after = ty[end..].chars().next();
+        if before.is_some_and(identifier) || after.is_some_and(identifier) {
+            return false;
+        }
+        let before = ty[..start].chars().rev().find(|ch| !ch.is_whitespace());
+        let after = ty[end..].chars().find(|ch| !ch.is_whitespace());
+        before != Some('.') && after != Some('.')
+    })
+}
+
+/// Top-level aliases used by bridged signatures, as written, for the wrapper that replaces the
+/// source file. Dependencies of an alias chain are retained too.
+pub(crate) fn type_alias_declarations(
+    source: &str,
+    signature_types: &[&str],
+    additional_generated_type_names: &[&str],
+) -> Result<Vec<String>, String> {
+    let Some(tree) = syntax::parse(&language(), source) else {
+        return Ok(Vec::new());
+    };
+    let declarations: Vec<_> = named_children(tree.root_node())
+        .into_iter()
+        .filter(|node| node.kind() == "typealias_declaration")
+        .filter_map(|node| {
+            let name = text(node.child_by_field_name("name")?, source).to_string();
+            let target = text(node.child_by_field_name("value")?, source).to_string();
+            Some((name, target, text(node, source).trim().to_string()))
+        })
+        .collect();
+    let mut needed: Vec<String> = declarations
+        .iter()
+        .filter(|(name, _, _)| {
+            signature_types
+                .iter()
+                .any(|ty| contains_unqualified_type_name(ty, name))
+        })
+        .map(|(name, _, _)| name.clone())
+        .collect();
+    loop {
+        let before = needed.len();
+        for (name, _, _) in &declarations {
+            if needed.contains(name) {
+                continue;
+            }
+            if declarations.iter().any(|(parent, parent_target, _)| {
+                needed.contains(parent) && contains_unqualified_type_name(parent_target, name)
+            }) {
+                needed.push(name.clone());
+            }
+        }
+        if needed.len() == before {
+            break;
+        }
+    }
+    if let Some(name) = needed
+        .iter()
+        .find(|name| additional_generated_type_names.contains(&name.as_str()))
+    {
+        return Err(format!(
+            "type alias `{name}` shadows a type used by the generated Swift code"
+        ));
+    }
+    Ok(declarations
+        .into_iter()
+        .filter(|(name, _, _)| needed.contains(name))
+        .map(|(_, _, declaration)| declaration)
+        .collect())
+}
+
+fn function_export(
+    path: &str,
+    function: Node,
+    source: &str,
+    aliases: &[super::TypeAlias],
+) -> Option<ExportedFn> {
     let vis = visibility(function, source);
     if matches!(vis.as_deref(), Some("private" | "fileprivate")) {
         return None;
@@ -864,10 +1018,29 @@ fn function_export(path: &str, function: Node, source: &str) -> Option<ExportedF
         if p.variadic {
             blocker.get_or_insert_with(|| format!("takes a variadic parameter `{}`", p.name));
         }
-        let ts_type = swift_to_ts(&p.ty).unwrap_or_else(|reason| {
+        let resolved = super::resolve_type_aliases(&p.ty, aliases);
+        if let Ok(resolved) = &resolved
+            && let Some(reason) = generated_type_shadowing_alias(resolved)
+        {
             blocker.get_or_insert(reason);
-            "unknown".into()
-        });
+        }
+        let native_type = resolved
+            .as_ref()
+            .map_or_else(|_| p.ty.clone(), |resolved| resolved.text.clone());
+        let ts_type = match resolved {
+            Ok(resolved) => swift_to_ts(&resolved.text).unwrap_or_else(|reason| {
+                blocker.get_or_insert_with(|| {
+                    super::alias_mapping_reason(&resolved, reason, |target| {
+                        swift_to_ts(target).err()
+                    })
+                });
+                "unknown".into()
+            }),
+            Err(reason) => {
+                blocker.get_or_insert(reason);
+                "unknown".into()
+            }
+        };
         if let Some(d) = p.default.as_deref().map(str::trim)
             && !literal_default(d)
         {
@@ -884,14 +1057,31 @@ fn function_export(path: &str, function: Node, source: &str) -> Option<ExportedF
         params.push(Param {
             name,
             ts_type,
-            native_type: Some(p.ty.clone()),
+            native_type: Some(native_type),
             ..Default::default()
         });
     }
-    let returns = swift_to_ts(&sig.ret).unwrap_or_else(|reason| {
+    let resolved_return = super::resolve_type_aliases(&sig.ret, aliases);
+    if let Ok(resolved) = &resolved_return
+        && let Some(reason) = generated_type_shadowing_alias(resolved)
+    {
         blocker.get_or_insert(reason);
-        "unknown".into()
-    });
+    }
+    let native_return = resolved_return
+        .as_ref()
+        .map_or_else(|_| sig.ret.clone(), |resolved| resolved.text.clone());
+    let returns = match resolved_return {
+        Ok(resolved) => swift_to_ts(&resolved.text).unwrap_or_else(|reason| {
+            blocker.get_or_insert_with(|| {
+                super::alias_mapping_reason(&resolved, reason, |target| swift_to_ts(target).err())
+            });
+            "unknown".into()
+        }),
+        Err(reason) => {
+            blocker.get_or_insert(reason);
+            "unknown".into()
+        }
+    };
     let mut cursor = function.walk();
     let start = function
         .children(&mut cursor)
@@ -922,7 +1112,7 @@ fn function_export(path: &str, function: Node, source: &str) -> Option<ExportedF
         params,
         returns,
         is_async: sig.is_async,
-        native_return: Some(sig.ret.clone()),
+        native_return: Some(native_return),
         prototype: Some(prototype),
         blocker,
         calls: calls(function, source),
@@ -939,10 +1129,11 @@ pub fn exports(path: &str, source: &str) -> Vec<ExportedFn> {
     let Some(tree) = syntax::parse(&language(), source) else {
         return Vec::new();
     };
+    let aliases = type_aliases(tree.root_node(), source);
     let mut out: Vec<ExportedFn> = named_children(tree.root_node())
         .into_iter()
         .filter(|n| n.kind() == "function_declaration")
-        .filter_map(|n| function_export(path, n, source))
+        .filter_map(|n| function_export(path, n, source, &aliases))
         .collect();
     let mut counts: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
     for f in &out {
@@ -971,6 +1162,137 @@ fn hashed(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn same_file_typealiases_resolve_or_name_the_alias() {
+        let src = r#"public typealias Row = [Int]
+typealias Rows = [Row]
+typealias ID = UInt64
+typealias OptionalID = ID?
+typealias Bad = Set<Int>
+typealias A = B
+typealias B = A
+typealias Pair<T> = (T, T)
+
+public func rowSum(_ row: Row) -> Int { row.reduce(0, +) }
+func nested(_ rows: Rows, optional: Row?) -> Int { 0 }
+func identity(_ value: ID) -> ID { value }
+func nestedOptional(_ value: OptionalID?) -> OptionalID? { value }
+func refused(_ value: Bad) -> Int { 0 }
+func containingAlias(_ rows: Set<Row>) -> Int { 0 }
+func cyclic(_ value: A) -> Int { 0 }
+func generic(_ value: Pair<Int>) -> Int { 0 }
+"#;
+        let out = exports("Sources/Rows.swift", src);
+        let find = |name: &str| out.iter().find(|f| f.name == name).unwrap();
+        assert_eq!(find("rowSum").params[0].ts_type, "int[]");
+        assert_eq!(find("nested").params[0].ts_type, "int[][]");
+        assert_eq!(find("nested").params[1].ts_type, "int[] | undefined");
+        assert_eq!(
+            find("identity").params[0].native_type.as_deref(),
+            Some("UInt64")
+        );
+        assert_eq!(find("identity").native_return.as_deref(), Some("UInt64"));
+        assert_eq!(
+            find("nestedOptional").params[0].native_type.as_deref(),
+            Some("(UInt64?)?")
+        );
+        assert_eq!(
+            find("nestedOptional").native_return.as_deref(),
+            Some("(UInt64?)?")
+        );
+        for name in ["rowSum", "nested", "identity", "nestedOptional"] {
+            assert_eq!(find(name).blocker, None, "{name}: {out:?}");
+        }
+        assert_eq!(
+            find("cyclic").blocker.as_deref(),
+            Some("type alias cycle: A -> B -> A")
+        );
+        assert_eq!(
+            find("generic").blocker.as_deref(),
+            Some("generic type alias `Pair` is not supported")
+        );
+        assert_eq!(
+            find("refused").blocker.as_deref(),
+            Some(
+                "type alias `Bad` resolves to `Set<Int>`: uses a `Set`, whose order changes from run to run"
+            )
+        );
+        assert_eq!(
+            find("containingAlias").blocker.as_deref(),
+            Some("uses a `Set`, whose order changes from run to run")
+        );
+    }
+
+    #[test]
+    fn wrapper_alias_selection_ignores_qualified_type_components() {
+        let source = "private typealias Int = Set<Swift.Int>\n\
+                      typealias Row = [Swift.Int]\n\
+                      typealias Rows = Array<Row>\n";
+        assert!(
+            type_alias_declarations(source, &["Swift.Int"], &[])
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            type_alias_declarations(source, &["Rows"], &[]).unwrap(),
+            ["typealias Row = [Swift.Int]", "typealias Rows = Array<Row>"]
+        );
+    }
+
+    #[test]
+    fn a_signature_alias_cannot_shadow_a_generated_codec_type() {
+        let source = "typealias Int = Swift.Int64\n\
+                      typealias Row = [Int]\n\
+                      func echo(_ xs: Row) -> Row { xs }\n";
+        let out = exports("Rows.swift", source);
+        let echo = out.iter().find(|f| f.name == "echo").unwrap();
+        assert_eq!(
+            echo.blocker.as_deref(),
+            Some("type alias `Int` shadows a type used by the generated Swift code")
+        );
+    }
+
+    #[test]
+    fn a_signature_alias_cannot_shadow_the_swift_module_used_by_the_driver() {
+        let source = "typealias Swift = Int\n\
+                      func echo(_ value: Swift) -> Swift { value }\n";
+        let out = exports("Echo.swift", source);
+        let echo = out.iter().find(|f| f.name == "echo").unwrap();
+        assert_eq!(
+            echo.blocker.as_deref(),
+            Some("type alias `Swift` shadows a type used by the generated Swift code")
+        );
+    }
+
+    #[test]
+    fn a_result_alias_cannot_shadow_the_generated_wrapper_result() {
+        let source = "typealias Result = Swift.Int\n\
+                      func echo(_ value: Result) -> Result { value }\n";
+        let out = exports("Result.swift", source);
+        let echo = out.iter().find(|f| f.name == "echo").unwrap();
+        assert_eq!(
+            echo.blocker.as_deref(),
+            Some("type alias `Result` shadows a type used by the generated Swift code")
+        );
+    }
+
+    #[test]
+    fn omitted_return_does_not_resolve_a_void_alias() {
+        let source = "typealias Void = Swift.Int\n\
+                      func implicit() {}\n\
+                      func explicit() -> Void { 1 }\n";
+        let out = exports("Finish.swift", source);
+        let implicit = out.iter().find(|f| f.name == "implicit").unwrap();
+        assert_eq!(implicit.blocker, None, "{out:?}");
+        assert_eq!(implicit.returns, "void");
+        assert_eq!(implicit.native_return.as_deref(), Some("()"));
+
+        let explicit = out.iter().find(|f| f.name == "explicit").unwrap();
+        assert_eq!(explicit.blocker, None, "{out:?}");
+        assert_eq!(explicit.returns, "int");
+        assert_eq!(explicit.native_return.as_deref(), Some("Swift.Int"));
+    }
 
     #[test]
     fn types_map_to_the_dialect_or_a_reason() {
@@ -1038,7 +1360,7 @@ mod tests {
                 (Some("c"), "c", "[String: Int]", None),
             ]
         );
-        assert_eq!(signature("func f()").unwrap().ret, "Void");
+        assert_eq!(signature("func f()").unwrap().ret, "()");
     }
 
     #[test]

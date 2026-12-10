@@ -525,7 +525,10 @@ func rustAnythingEncode(v any) any {
 pub fn wrapper(m: &Manifest, api: &crate::codegen::PortApi) -> String {
     let lib = m.lib_name();
     let sources = unit_sources(m);
-    let types = crate::lang::go::type_decls(&sources, &used_types(m));
+    let mut used_types = used_types(m);
+    let functions: Vec<String> = m.exports.iter().map(|export| export.name.clone()).collect();
+    used_types.extend(crate::lang::go::used_exported_aliases(&sources, &functions));
+    let types = crate::lang::go::type_decls(&sources, &used_types);
     let sentinels = crate::lang::go::sentinel_errors(&sentinel_sources(m));
     let any_effects = api
         .functions
@@ -2264,7 +2267,13 @@ pub fn shadow(m: &Manifest, original: &str) -> String {
         pkg = package_name(m),
         unit = m.unit,
     );
-    for t in used_types(m) {
+    let sources = unit_sources(m);
+    let functions: Vec<String> = m.exports.iter().map(|export| export.name.clone()).collect();
+    let mut shadow_types = used_types(m);
+    shadow_types.extend(crate::lang::go::used_exported_aliases(&sources, &functions));
+    shadow_types.sort();
+    shadow_types.dedup();
+    for t in shadow_types {
         let _ = write!(
             out,
             "\n// {t} is the original's type.\ntype {t} = orig.{t}\n"
@@ -2442,6 +2451,136 @@ pub fn shadow(m: &Manifest, original: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wrapper_keeps_exported_aliases_and_resolves_unexported_aliases() {
+        let dir = crate::app::temp_dir("go-type-alias-wrapper").unwrap();
+        let original = dir.join("original");
+        let generated = dir.join("generated");
+        std::fs::create_dir_all(&original).unwrap();
+        std::fs::create_dir_all(&generated).unwrap();
+        let src = "package rows\n\n\
+                   type Row = []int\n\
+                   type Rows = []Row\n\
+                   type row = []int\n\n\
+                   func RowSum(r Row) int { return 0 }\n\
+                   func RowsSum(rows Rows) int { return 0 }\n\
+                   func UnexportedSum(r row) int { return 0 }\n";
+        std::fs::write(original.join("rows.go"), src).unwrap();
+        let exports = crate::lang::go::exports("rows.go", src);
+        let manifest = Manifest {
+            schema: String::new(),
+            root: original,
+            root_written: None,
+            unit: "rows.go".into(),
+            language: crate::lang::Lang::Go,
+            kind: crate::bridge::Kind::Ffi,
+            crate_name: "rows-rs".into(),
+            exports,
+            classes: vec![],
+            js_only: vec![],
+            batches: vec![],
+            allocator: Default::default(),
+            float_tolerance: None,
+            ignore_key_order: false,
+            messages: false,
+            end_state: None,
+            domain: Default::default(),
+        };
+        let mut api = crate::codegen::parse_port(&crate::codegen::port_rs(&manifest));
+        crate::bridge::match_export_names(&manifest, &mut api);
+        let source = wrapper(&manifest, &api);
+        assert!(source.contains("type Row = []int"), "{source}");
+        assert!(source.contains("type Rows = []Row"), "{source}");
+        assert!(source.contains("func RowSum(raArg0 []int) int"), "{source}");
+        assert!(
+            source.contains("func RowsSum(raArg0 [][]int) int"),
+            "{source}"
+        );
+        assert!(
+            source.contains("func UnexportedSum(raArg0 []int) int"),
+            "{source}"
+        );
+        let shadow_source = shadow(&manifest, "example.com/original/rows");
+        assert!(
+            shadow_source.contains("type Row = orig.Row"),
+            "{shadow_source}"
+        );
+        assert!(
+            shadow_source.contains("type Rows = orig.Rows"),
+            "{shadow_source}"
+        );
+        std::fs::write(generated.join("rows.go"), source).unwrap();
+        std::fs::create_dir_all(generated.join("drv")).unwrap();
+        std::fs::write(
+            generated.join("drv/main.go"),
+            driver(&manifest, "example.com/rows"),
+        )
+        .unwrap();
+        std::fs::write(
+            generated.join("go.mod"),
+            "module example.com/rows\n\ngo 1.22\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(generated.join("external")).unwrap();
+        std::fs::write(
+            generated.join("external/external.go"),
+            "package external\n\n\
+             import rows \"example.com/rows\"\n\n\
+             func Use() int {\n\
+             \trow := rows.Row{1, 2}\n\
+             \tall := rows.Rows{row}\n\
+             \treturn rows.RowSum(row) + rows.RowsSum(all)\n\
+             }\n",
+        )
+        .unwrap();
+        let go_available = std::process::Command::new("go")
+            .arg("version")
+            .env("GOTOOLCHAIN", "local")
+            .output()
+            .is_ok_and(|out| out.status.success());
+        let cgo = go_available
+            && std::process::Command::new("go")
+                .args(["env", "CGO_ENABLED"])
+                .env("GOTOOLCHAIN", "local")
+                .output()
+                .is_ok_and(|out| {
+                    out.status.success() && String::from_utf8_lossy(&out.stdout).trim() == "1"
+                });
+        let cc = cgo
+            .then(|| {
+                std::process::Command::new("go")
+                    .args(["env", "CC"])
+                    .env("GOTOOLCHAIN", "local")
+                    .output()
+                    .ok()
+            })
+            .flatten()
+            .filter(|out| out.status.success())
+            .and_then(|out| String::from_utf8(out.stdout).ok())
+            .map(|cc| cc.trim().to_string())
+            .filter(|cc| !cc.is_empty());
+        if cc.as_deref().is_some_and(|cc| {
+            std::process::Command::new(cc)
+                .arg("--version")
+                .output()
+                .is_ok_and(|out| out.status.success())
+        }) {
+            let out = std::process::Command::new("go")
+                .current_dir(&generated)
+                .args(["vet", "./..."])
+                .env("GOTOOLCHAIN", "local")
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn reads_a_fixed_size_array() {
