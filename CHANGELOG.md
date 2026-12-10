@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `shadow` now says that a class method or constructor mismatch is printed but not journaled, and a
+  unit that exports only classes no longer gets the `fuzz --journal` hint it could never use. The
+  `shadow` output, the MCP `shadow` description, the generated modules' comments, the Shadow page,
+  `docs/rollout.md` and `docs/whole-apps.md` state the limit (#2031).
 - `analyze` stops on a C++ codebase instead of reading it as C. A folder with more C++ files
   (`.cpp`, `.cc`, `.hpp`, `.mm` and the like) than `.c` files was detected as C because of its
   `.h` headers, and the C adapter failed on almost every file and planned around the errors
@@ -801,6 +805,7 @@
   `app lift` said "run `app record` first", with no folder, and `app wire` said to run
   `app front-door`, which then sent you back to `app record`. A folder that reads as a library
   still names `app front-door`, which builds a library's front door without a recording.
+- Gate literal scanning ignores fixed numeric bridge tokens such as `Infinity`. It still checks recorded data and strings in escaped objects (#2068).
 - `gate-settings.json` accepts class names in performance budgets and checks the saved class
   benchmark rows. The `*` budget covers functions and classes without their own budget (#2029).
 
