@@ -854,6 +854,12 @@ fn python_runtime(r: &Runtime) -> Check {
     };
     let banner = probe(&program, r.args);
     let mut check = runtime_check(r, banner.as_deref(), None, Platform::HERE);
+    if check.status != Status::Ok && std::env::var_os(crate::harness_py::PYTHON_ENV).is_some() {
+        check.fix = Some(format!(
+            "point {} at a newer Python executable, or unset it",
+            crate::harness_py::PYTHON_ENV
+        ));
+    }
     let path = std::path::Path::new(&program);
     let resolved = (!path.is_absolute())
         .then(|| program.to_str().and_then(which))
