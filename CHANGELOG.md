@@ -5,6 +5,22 @@
 - Swift, Kotlin and Go bridge functions whose signatures use same-file type aliases. Alias chains
   and aliases nested in collections or optionals are resolved; unsupported targets, generic aliases
   and cycles stay in the original with a reason that names the alias (#2038).
+- Python: `bridge` and `analyze` count `time.process_time`, `time.thread_time`,
+  `time.clock_gettime` and their `_ns` forms as clock reads, as they already did `time.monotonic`
+  and `time.perf_counter`. Before, an export that took nothing and returned one of them came out
+  ready and `bridge` scaffolded it, though its one recorded case is one moment.
+- A comment inside a Go, PHP, Ruby or C# parameter list is no longer read as a parameter. Go
+  read it as a parameter of an empty type, PHP and Ruby as an unknown parameter kind and C# as
+  `params`, so the function stayed in its language; a C# record or constructor with such a
+  comment was refused too. The PHP and Ruby wrappers leave the comment out of the signature they
+  copy (#2033).
+- Python: `analyze` and `bridge` also warn about a function that logs or warns through a renamed
+  import. `import logging as lg` (`lg.warning(...)`, `lg.getLogger(...)` loggers),
+  `from logging import info, warning`, `import warnings as w` (`w.warn(...)`) and
+  `from warnings import warn` are read like `logging.info` and `warnings.warn`. Before, a function
+  that used them was ported with no note. A logger imported from another module, a logger
+  used in a class method, and `from logging import *` (or `from warnings import *`) are still not
+  recognised.
 - `shadow` now says that a class method or constructor mismatch is printed but not journaled, and a
   unit that exports only classes no longer gets the `fuzz --journal` hint it could never use. The
   `shadow` output, the MCP `shadow` description, the generated modules' comments, the Shadow page,
@@ -26,6 +42,9 @@
 - Batch checks decode Python's `{"$float": "1.0"}` marker. A unit whose recorded results are
   all whole-valued floats made `batch_check`'s `decode_f64` skip every case, so `go` and `gate`
   failed with "0 recorded cases matched" while `diff` matched them all (#2072).
+- Python reads a set or frozenset nested in a set, in a tuple inside a set, or used as a dict key
+  back as a frozenset, so `record`, `diff` and `bench` no longer stop with `unhashable type: 'set'`
+  (#2066). A top-level set keeps its type.
 - `gate`'s `literals` check recognizes a number the original writes in hexadecimal, octal,
   binary or with digit separators as the same value written into the port, including uppercase
   radix prefixes and operands after Python `//`, and preserves unary signs after keywords such
@@ -40,10 +59,14 @@
   JSON and MCP output, and keeps the known-failure mark on remaining mismatches. Before,
   fixed entries could expose arguments and redacted mismatches lost their known-failure mark
   (#2028).
+- `gate` and `enable` recognize case reductions made by a hash-verified `cases --minimize --write`.
+  Unexplained reductions still need explicit acceptance (#2026).
 - Ruby: an export that calls `Process.ppid`, `Process.euid`, `Process.gid`, `Process.egid` or
   `Process.groups` stays in Ruby, and `analyze` lists it as reading shared state. Before, such an
   export came out ready and `bridge` scaffolded it, so the port would read the deploying machine's
   ids.
+- `RUST_ANYTHING_PYTHON` selects the interpreter for Python ports. `doctor` reports which
+  executable will run (#2069).
 - `analyze` and `bridge` warn about a ported function that logs or warns. A function whose only side
   effect is Python `logging` (including a module-level `logger = logging.getLogger(__name__)`),
   Python `warnings.warn` or TS/JS `process.emitWarning` is still ported, and its unit's notes now
@@ -616,6 +639,12 @@
   folder's first file; a table built once answers it. Guava (median of 3, busy macOS machine):
   `analyze --json` 19.4 s to 6.7 s, `obligations --json` 32.2 s to 6.4 s, `map --json` 40.7 s to
   4.9 s, byte-identical output (#1897 by @kolinabir).
+- `analyze`, `obligations` and `map` on a C# repository are about 2 to 50x faster, with the same output:
+  a `using` no longer scans every path of the workspace for each project and candidate folder; a
+  table built once answers it. Kotlin imports read the per-folder table Java builds, instead of
+  scanning every path. jellyfin (one run each, busy macOS machine): `analyze --json` 276 s to
+  15.6 s, `obligations --json` 357 s to 22.2 s, `map --json` 295 s to 6.0 s; Newtonsoft.Json
+  8.7 s to 3.2 s, 10.4 s to 5.6 s, 7.4 s to 3.2 s; byte-identical output (#2101 by @kolinabir).
 - `refresh --no-batch <function>` drops a crate's batches and regenerates its bindings without
   them, where a refused batch needed a hand edit of `rust-anything.json`. The refusal "batch results
   must be numbers, booleans or strings" now says how to drop the batch. The MCP `refresh` tool drops

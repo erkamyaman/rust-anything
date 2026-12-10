@@ -369,15 +369,7 @@ fn probe(manifest: &Manifest, crate_dir: &Path, names: &[String]) -> Result<()> 
         }
         Lang::Python => {
             let (package_dir, lib) = crate::harness_py::package(crate_dir, manifest);
-            let python = if Command::new("python3")
-                .arg("--version")
-                .output()
-                .is_ok_and(|o| o.status.success())
-            {
-                "python3"
-            } else {
-                "python"
-            };
+            let python = crate::harness_py::python()?;
             let mut cmd = Command::new(python);
             cmd.args(["-c", PYTHON_PROBE])
                 .arg(&package_dir)
