@@ -588,6 +588,12 @@
   folder's first file; a table built once answers it. Guava (median of 3, busy macOS machine):
   `analyze --json` 19.4 s to 6.7 s, `obligations --json` 32.2 s to 6.4 s, `map --json` 40.7 s to
   4.9 s, byte-identical output (#1897 by @kolinabir).
+- `analyze`, `obligations` and `map` on a C# repository are 2 to 50x faster, with the same output:
+  a `using` no longer scans every path of the workspace for each project and candidate folder; a
+  table built once answers it. Kotlin imports read the per-folder table Java builds, instead of
+  scanning every path. jellyfin (one run each, busy macOS machine): `analyze --json` 276 s to
+  15.6 s, `obligations --json` 357 s to 22.2 s, `map --json` 295 s to 6.0 s; Newtonsoft.Json
+  8.7 s to 3.2 s, 10.4 s to 5.6 s, 7.4 s to 3.2 s; byte-identical output.
 - `refresh --no-batch <function>` drops a crate's batches and regenerates its bindings without
   them, where a refused batch needed a hand edit of `rust-anything.json`. The refusal "batch results
   must be numbers, booleans or strings" now says how to drop the batch. The MCP `refresh` tool drops
