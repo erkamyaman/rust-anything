@@ -2,6 +2,30 @@
 
 ## Unreleased
 
+- `analyze` stops on a C++ codebase instead of reading it as C. A folder with more C++ files
+  (`.cpp`, `.cc`, `.hpp`, `.mm` and the like) than `.c` files was detected as C because of its
+  `.h` headers, and the C adapter failed on almost every file and planned around the errors
+  (JavaScriptCore: 1,992 of 2,014 files). It now says there is no C++ adapter yet and points at
+  `app record`/`app replay`; `--lang c` still analyzes the `.c` and `.h` files, with that warning
+  (#2078).
+- `bridge` keeps a Go function in Go when it takes or returns a struct with an unexported field or a
+  `json:"-"` field, and the reason names the field. The wrapper writes only the visible fields, so
+  the port never saw the hidden value and a port that ignored it matched every recorded case (#2034).
+- Go, PHP and C: an export that calls `os.Getgroups()`, `posix_getgroups()` or `getgroups()`
+  stays in its language, and `analyze` lists it as reading shared state, as Node's
+  `process.getgroups()`, Python's `os.getgroups()` and Ruby's `Process.groups` already did.
+  Before, such an export came out ready and `bridge` scaffolded it, so the port would read the
+  deploying machine's group ids.
+- Batch checks decode Python's `{"$float": "1.0"}` marker. A unit whose recorded results are
+  all whole-valued floats made `batch_check`'s `decode_f64` skip every case, so `go` and `gate`
+  failed with "0 recorded cases matched" while `diff` matched them all (#2072).
+- `gate`'s `literals` check recognizes a number the original writes in hexadecimal, octal,
+  binary or with digit separators as the same value written into the port, including uppercase
+  radix prefixes and operands after Python `//`, and preserves unary signs after keywords such
+  as `return` using short sets of reserved words that cannot be identifiers. It ignores hexadecimal
+  floating-point tokens instead of treating their mantissas or exponent digits as integers.
+  Integer literals are compared exactly instead of through floating-point values. Before, the
+  check searched only for the port literal's normalized decimal spelling (#2067).
 - `diff` names a numeric mismatch as `float rounding` only when the values are within a few ULPs,
   and never for two exact whole numbers below 2^53. Before, its relative `1e-9` threshold could
   label an off-by-one timestamp, id or byte count as floating-point rounding (#2040).
@@ -9,6 +33,10 @@
   JSON and MCP output, and keeps the known-failure mark on remaining mismatches. Before,
   fixed entries could expose arguments and redacted mismatches lost their known-failure mark
   (#2028).
+- Ruby: an export that calls `Process.ppid`, `Process.euid`, `Process.gid`, `Process.egid` or
+  `Process.groups` stays in Ruby, and `analyze` lists it as reading shared state. Before, such an
+  export came out ready and `bridge` scaffolded it, so the port would read the deploying machine's
+  ids.
 - `analyze` and `bridge` warn about a ported function that logs or warns. A function whose only side
   effect is Python `logging` (including a module-level `logger = logging.getLogger(__name__)`),
   Python `warnings.warn` or TS/JS `process.emitWarning` is still ported, and its unit's notes now
@@ -20,6 +48,8 @@
   other reasons a function stays in the original are unchanged.
 - Python: an export that calls `os.getppid()`, `os.geteuid()`, `os.getegid()` or
   `os.getgroups()` stays in Python, and `analyze` lists it as reading shared state. Before, such an
+- Ruby: an export that calls `Process.ppid`, `Process.euid`, `Process.gid`, `Process.egid` or
+  `Process.groups` stays in Ruby, and `analyze` lists it as reading shared state. Before, such an
   export came out ready and `bridge` scaffolded it, so the port would read the deploying machine's
   ids.
 - `gate` runs [Anneal](https://github.com/google/anneal) on a crate that keeps `unsafe` (#2000).
@@ -770,6 +800,8 @@
   `app front-door`, which then sent you back to `app record`. A folder that reads as a library
   still names `app front-door`, which builds a library's front door without a recording.
 - Gate literal scanning ignores fixed numeric bridge tokens such as `Infinity`. It still checks recorded data and strings in escaped objects (#2068).
+- `gate-settings.json` accepts class names in performance budgets and checks the saved class
+  benchmark rows. The `*` budget covers functions and classes without their own budget (#2029).
 
 ## 5.2.0 (2026-12-06)
 
