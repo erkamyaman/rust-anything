@@ -781,7 +781,7 @@ fn check_bridgeable(root: &Path, report: &mut Report, lang: Lang, seam_input: Op
                 Lang::Ts if dup_defaults && bridgeable == 0 => {
                     "The unit has more than one default \
                      export, and `bridge` keeps them all in TypeScript: bridge each file \
-                     separately with `bridge_as`."
+                     on its own (`rust-anything bridge <root> <file>`)."
                         .to_string()
                 }
                 Lang::Ts => "Every export is JS-shaped (functions, plugin objects, iterators): \

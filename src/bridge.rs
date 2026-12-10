@@ -886,10 +886,10 @@ fn without_literals(t: &str) -> String {
     out
 }
 
-/// Types a bridge carries as data though they are not declared in the project.
 /// Why every default export of a unit with several stays in TS.
 pub(crate) const MULTI_DEFAULT_REASON: &str = "the unit has more than one default export";
 
+/// Types a bridge carries as data though they are not declared in the project.
 const DATA_TYPES: &[&str] = &[
     "Array",
     "ReadonlyArray",
@@ -3198,7 +3198,7 @@ pub fn bridge_as(opts: &Options, batch_flag: &str) -> Result<Outcome> {
     for j in &js_only {
         // The shadow forwards a default only when one source file has it.
         let tail = if j.reason == MULTI_DEFAULT_REASON {
-            "The shadow module cannot forward it: keep default imports on the original files, or bridge each file separately with `bridge_as`."
+            "The shadow module cannot forward it: keep default imports on the original files, or bridge each file on its own (`rust-anything bridge <root> <file>`)."
         } else {
             "The shadow module re-exports the original."
         };
