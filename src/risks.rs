@@ -765,25 +765,34 @@ pub fn regex_needs_fancy(pattern: &str, flags: &str) -> bool {
     if flags.contains('y') {
         return true;
     }
-    if ["(?=", "(?!", "(?<=", "(?<!", "\\k<"]
-        .iter()
-        .any(|needle| pattern.contains(needle))
-    {
-        return true;
-    }
     let bytes = pattern.as_bytes();
     let mut in_class = false;
     let mut i = 0;
     while i < bytes.len() {
         match bytes[i] {
             b'\\' => {
-                if !in_class && bytes.get(i + 1).is_some_and(|b| (b'1'..=b'9').contains(b)) {
-                    return true;
+                if !in_class {
+                    let rest = &bytes[i + 1..];
+                    if rest.first().is_some_and(|b| (b'1'..=b'9').contains(b))
+                        || rest.starts_with(b"k<")
+                    {
+                        return true;
+                    }
                 }
                 i += 1;
             }
-            b'[' => in_class = true,
-            b']' => in_class = false,
+            b'[' if !in_class => in_class = true,
+            b']' if in_class => in_class = false,
+            b'(' if !in_class => {
+                let rest = &bytes[i + 1..];
+                if rest.starts_with(b"?=")
+                    || rest.starts_with(b"?!")
+                    || rest.starts_with(b"?<=")
+                    || rest.starts_with(b"?<!")
+                {
+                    return true;
+                }
+            }
             _ => {}
         }
         i += 1;
@@ -924,5 +933,50 @@ mod tests {
         assert!(!regex_needs_fancy("[\\w\\d]+?", "g"));
         assert!(!regex_needs_fancy("(?<name>x)", "d"));
         assert!(!regex_needs_fancy("[\\1]", ""));
+    }
+
+    #[test]
+    fn escaped_or_classed_lookarounds_and_named_backrefs_are_not_fancy() {
+        for plain in [
+            r"\(?=a\)",
+            r"\(?!a\)",
+            r"\(?<=a\)",
+            r"\(?<!a\)",
+            r"\\k<name>",
+            r"[(?=]",
+            r"[(?!]",
+            r"[(?<=]",
+            r"[(?<!]",
+            r"[\k<name>]",
+            r"[\](?=a)]",
+            r"[é(?=]",
+            r"\\1",
+            r"a\",
+            "",
+        ] {
+            assert!(
+                !regex_needs_fancy(plain, ""),
+                "literal pattern should not need fancy regex: {plain}"
+            );
+        }
+        for fancy in [
+            r"(?=a)",
+            r"(?!a)",
+            r"(?<=a)b",
+            r"(?<!a)b",
+            r"(?<name>a)\k<name>",
+            r"\\(?=a)",
+            r"\\\k<name>",
+            r"\\\1",
+            r"\[(?=a)",
+            r"[a](?=b)",
+            r"[a[b](?=c)",
+            r"\é(?=a)",
+        ] {
+            assert!(
+                regex_needs_fancy(fancy, ""),
+                "real lookaround or backreference should need fancy regex: {fancy}"
+            );
+        }
     }
 }

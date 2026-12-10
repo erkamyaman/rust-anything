@@ -34,6 +34,8 @@
   temporary folder and gives each case the snapshot, less what its `fs.remove` names, with the
   case's own files over it. Before, trycmd ran every case in an empty folder, so each case that
   read the snapshot failed in the lift stage while `app replay` passed it (#2123).
+- `analyze`: escaped or character-class regex text like `\(?=a\)`, `[(?=]`, and `\\k<name>` is no
+  longer flagged as needing fancy regex features (`Risk::RegexSyntax`).
 
 ## 5.3.1 (2026-12-10)
 
