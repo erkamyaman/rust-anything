@@ -1348,9 +1348,7 @@ pub fn exports_in(
                 };
                 // Imports inside this function shadow the module's.
                 let mut visible = aliases.clone();
-                visible.extend(import_aliases(definition, source, &|n| {
-                    enclosing_function(n) == Some(definition)
-                }));
+                visible.extend(import_aliases(definition, source, &|_| true));
                 f.warnings = super::effects::port_warnings(
                     super::Lang::Python,
                     text(definition, source),
@@ -3376,6 +3374,10 @@ mod tests {
         assert_eq!(get("module_level").warnings, [PYTHON_WARNS]);
         assert_eq!(get("local_import").warnings, [LOGS_THROUGH_LOGGING]);
         assert_eq!(get("after").warnings, [PYTHON_WARNS]);
+        let nested = "def outer(n: int) -> int:\n    def inner() -> None:\n        \
+            import warnings as w\n        w.warn('old')\n    inner()\n    return n\n";
+        let (fns, _) = exports("conf.py", nested);
+        assert_eq!(fns[0].warnings, [PYTHON_WARNS]);
     }
 
     #[test]
