@@ -370,6 +370,27 @@ fn go_keeps_every_identity_call_of_the_os_package() {
     assert_eq!(exports, ["PageSize", "Twice"], "kept {kept:?}");
 }
 
+/// `filepath.Abs` joins a relative path to the working directory, as Python's `os.path.abspath`
+/// and C#'s `Path.GetFullPath` do, so the recording would hold this machine's directory and a port
+/// that returns it would match every case. A neighbour that reads only its argument,
+/// `filepath.Base`, still bridges.
+#[test]
+fn go_keeps_a_working_directory_read_through_filepath_abs() {
+    let (exports, kept) = bridge_one(
+        Lang::Go,
+        "paths.go",
+        "package paths\n\nimport \"path/filepath\"\n\n\
+         func Absolute(p string) (string, error) { return filepath.Abs(p) }\n\n\
+         func Base(p string) string { return filepath.Base(p) }\n",
+    );
+    assert!(
+        kept.iter()
+            .any(|k| k.starts_with("Absolute: ") && k.contains("reads the environment")),
+        "{kept:?}"
+    );
+    assert_eq!(exports, ["Base"], "kept {kept:?}");
+}
+
 #[test]
 fn java_bridges_collection_mutators_and_printers_and_keeps_what_it_cannot_see() {
     let (exports, kept) = bridge_one(

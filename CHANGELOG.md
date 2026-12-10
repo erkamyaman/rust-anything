@@ -6,6 +6,10 @@
   `path.win32.resolve()` stays in JS/TS, and `analyze` lists it as reading shared state, as
   `process.cwd()` already did. Before, such an export came out ready and `bridge` scaffolded it,
   so the recording held this machine's working directory for relative paths.
+- Go: an export that calls `filepath.Abs()` stays in Go, as one that calls `os.Getwd()` already
+  did. A relative path is joined to the working directory, so before, `bridge` scaffolded such an
+  export, the recording held this machine's directory and a port that returns it matched every
+  case.
 
 ## 5.3.1 (2026-12-10)
 

@@ -266,6 +266,8 @@ fn environment(lang: Lang) -> &'static [&'static str] {
             "os.LookupEnv(",
             "os.Environ(",
             "os.Getwd(",
+            // A relative path is joined to the working directory, as Python's `os.path.abspath(`.
+            "filepath.Abs(",
             "os.UserHomeDir(",
             "os.Hostname(",
             // `os.Expand(` stays out: it reads through the mapping function it is given.
@@ -3036,6 +3038,10 @@ mod tests {
             (
                 Lang::Go,
                 "func F(x string) string { return os.TempDir() + x }",
+            ),
+            (
+                Lang::Go,
+                "func F(x string) string { p, _ := filepath.Abs(x); return p }",
             ),
             (
                 Lang::Go,
