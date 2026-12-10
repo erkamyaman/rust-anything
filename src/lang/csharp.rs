@@ -546,7 +546,51 @@ fn namespace_dir(namespace: &str, project: &str) -> String {
     rest.replace('.', "/")
 }
 
-pub fn resolve(spec: &str, index: &HashMap<&str, usize>, ws: &Workspace) -> super::Resolution {
+/// Every folder's first file, plus the folders each trailing run of path segments names, worked
+/// out once for a run: without it every `using` scans every path of the workspace.
+pub struct FolderIndex<'a> {
+    dirs: super::java::DirIndex<'a>,
+    /// `a/b/c` -> the folders equal to it or ending in `/a/b/c`.
+    by_suffix: HashMap<&'a str, Vec<&'a str>>,
+}
+
+impl<'a> FolderIndex<'a> {
+    pub fn new(index: &HashMap<&'a str, usize>) -> Self {
+        let dirs = super::java::DirIndex::new(index);
+        let mut by_suffix: HashMap<&str, Vec<&str>> = HashMap::new();
+        for &folder in dirs.0.keys() {
+            let mut suffix = folder;
+            loop {
+                by_suffix.entry(suffix).or_default().push(folder);
+                match suffix.split_once('/') {
+                    Some((_, rest)) => suffix = rest,
+                    None => break,
+                }
+            }
+        }
+        Self { dirs, by_suffix }
+    }
+
+    /// The smallest first file among the folders of `project_dir` equal to `dir` or ending in
+    /// `/dir`.
+    fn find(&self, project_dir: &str, dir: &str) -> Option<usize> {
+        self.by_suffix
+            .get(dir)?
+            .iter()
+            .filter(|folder| {
+                project_dir.is_empty()
+                    || **folder == project_dir
+                    || folder
+                        .strip_prefix(project_dir)
+                        .is_some_and(|r| r.starts_with('/'))
+            })
+            .map(|folder| self.dirs.0[folder])
+            .min_by_key(|&(f, _)| f)
+            .map(|(_, i)| i)
+    }
+}
+
+pub fn resolve(spec: &str, ws: &Workspace, folders: &FolderIndex) -> super::Resolution {
     let first = spec.split('.').next().unwrap_or("");
     if first == "System"
         || (first == "Microsoft"
@@ -561,18 +605,8 @@ pub fn resolve(spec: &str, index: &HashMap<&str, usize>, ws: &Workspace) -> supe
             if dir.is_empty() {
                 continue;
             }
-            let found = index
-                .iter()
-                .filter(|(f, _)| {
-                    let folder = f.rsplit_once('/').map_or("", |(d, _)| d);
-                    (p.dir.is_empty()
-                        || folder == p.dir
-                        || folder.starts_with(&format!("{}/", p.dir)))
-                        && (folder == dir || folder.ends_with(&format!("/{dir}")))
-                })
-                .min_by_key(|(f, _)| **f);
-            if let Some((_, i)) = found {
-                return super::Resolution::File(*i);
+            if let Some(i) = folders.find(&p.dir, &dir) {
+                return super::Resolution::File(i);
             }
         }
     }
@@ -642,7 +676,10 @@ fn shape_members(node: Node, source: &str) -> Members {
         if node.kind() != "record_declaration" {
             return None;
         }
-        for p in named_children(*list) {
+        for p in named_children(*list)
+            .into_iter()
+            .filter(|p| p.kind() != "comment")
+        {
             let ty = p.child_by_field_name("type")?;
             let name = p.child_by_field_name("name")?;
             members.push((text(name, source).to_string(), text(ty, source).to_string()));
@@ -656,7 +693,7 @@ fn shape_members(node: Node, source: &str) -> Members {
                 "constructor_declaration" => {
                     let takes = m
                         .child_by_field_name("parameters")
-                        .is_some_and(|l| !named_children(l).is_empty());
+                        .is_some_and(|l| named_children(l).iter().any(|p| p.kind() != "comment"));
                     if takes {
                         return None;
                     }
@@ -1054,6 +1091,9 @@ fn method_export(
     let mut signature = Vec::new();
     if let Some(list) = method.child_by_field_name("parameters") {
         for p in named_children(list) {
+            if p.kind() == "comment" {
+                continue;
+            }
             if p.kind() != "parameter" {
                 blocker.get_or_insert_with(|| "is variadic (`params`)".into());
                 continue;
@@ -1086,7 +1126,7 @@ fn method_export(
                 .map_or(usize::MAX, |n| n.end_byte());
             let default_node = named_children(p)
                 .into_iter()
-                .find(|c| c.start_byte() >= after);
+                .find(|c| c.start_byte() >= after && c.kind() != "comment");
             if let Some(d) = default_node.filter(|d| !literal_default(*d)) {
                 // The wrapper is another class, so a name the default reads is not in scope there.
                 let d = text(d, source).trim();
@@ -1324,6 +1364,32 @@ mod tests {
     }
 
     #[test]
+    fn comments_inside_the_parameter_list_are_not_parameters() {
+        let src = "namespace Demo;\npublic static class Calc\n{\n    public static int Clamp(\n        int v, // value to clamp\n        int lo, int hi /* inclusive bounds */) => System.Math.Min(System.Math.Max(v, lo), hi);\n}\n";
+        let fns = exports("src/Calc.cs", src);
+        assert_eq!(fns.len(), 1, "{fns:?}");
+        assert!(fns[0].blocker.is_none(), "{:?}", fns[0].blocker);
+        let params: Vec<(&str, &str)> = fns[0]
+            .params
+            .iter()
+            .map(|p| (p.name.as_str(), p.ts_type.as_str()))
+            .collect();
+        assert_eq!(params, [("v", "int"), ("lo", "int"), ("hi", "int")]);
+    }
+
+    #[test]
+    fn a_comment_before_a_default_is_not_the_default() {
+        // The comment sits inside the parameter node, between the name and `= 1`.
+        let src = "namespace Demo;\npublic static class Calc\n{\n    public static int Pad(int n /* width */ = 1, int m // after\n        = 2) => n + m;\n}\n";
+        let fns = exports("src/Calc.cs", src);
+        assert_eq!(fns.len(), 1, "{fns:?}");
+        assert!(fns[0].blocker.is_none(), "{:?}", fns[0].blocker);
+        let defaults: Vec<Option<&str>> =
+            fns[0].params.iter().map(|p| p.default.as_deref()).collect();
+        assert_eq!(defaults, [Some("1"), Some("2")]);
+    }
+
+    #[test]
     fn maps_types() {
         assert_eq!(csharp_to_ts("List<string>").unwrap(), "string[]");
         assert_eq!(
@@ -1548,6 +1614,22 @@ mod tests {
     }
 
     #[test]
+    fn comments_inside_record_and_constructor_parameters_are_not_parameters() {
+        let src = "namespace A;\n\
+                   public record Point(double X /* across */, double Y // up\n);\n\
+                   public class Box { public Box(/* nothing */) {} public int N { get; set; } }\n";
+        let tree = syntax::parse(&language(), src).unwrap();
+        let mut shapes = HashMap::new();
+        collect_shapes(tree.root_node(), src, &mut shapes);
+        SHAPES.with(|s| *s.borrow_mut() = shapes);
+        let point = csharp_to_ts("Point");
+        let boxed = csharp_to_ts("Box");
+        SHAPES.with(|s| s.borrow_mut().clear());
+        assert_eq!(point.unwrap(), "{ X: number; Y: number }");
+        assert_eq!(boxed.unwrap(), "{ N: int }");
+    }
+
+    #[test]
     fn reads_package_references() {
         let proj = r#"<Project Sdk="Microsoft.NET.Sdk"><ItemGroup>
             <PackageReference Include="Newtonsoft.Json" Version="13.0.3" />
@@ -1610,13 +1692,55 @@ mod tests {
         ]);
         // `Acme` must not strip the prefix from `AcmeTools` without a `.` boundary.
         assert!(matches!(
-            resolve("AcmeTools", &index, &ws),
+            resolve("AcmeTools", &ws, &FolderIndex::new(&index)),
             crate::lang::Resolution::File(1)
         ));
         // A source file sitting directly in `p.dir` (`folder == p.dir`) must resolve.
         assert!(matches!(
-            resolve("App.Core", &index, &ws),
+            resolve("App.Core", &ws, &FolderIndex::new(&index)),
             crate::lang::Resolution::File(2)
+        ));
+    }
+
+    #[test]
+    fn resolve_matches_folders_ending_in_the_namespace_dir_and_picks_the_smallest_file() {
+        let ws = Workspace {
+            packages: vec![Package {
+                name: "Acme".into(),
+                dir: "src/Acme".into(),
+                src_root: "src/Acme".into(),
+                deps: Vec::new(),
+                dev_deps: Vec::new(),
+                namespaces: Vec::new(),
+            }],
+            files: Vec::new(),
+        };
+        let index = HashMap::from([
+            // Outside the project but sorting before its files: must not win.
+            ("src/Acme.Old/Text/A.cs", 0usize),
+            ("src/Other/Text/A.cs", 6usize),
+            // Inside the project and sorting first, but not named `Text`: must not win.
+            ("src/Acme/MyText/A.cs", 5usize),
+            ("src/Acme/W/text/A.cs", 7usize),
+            ("src/Acme/Y/Text/Z.cs", 1usize),
+            ("src/Acme/X/Text/N.cs", 2usize),
+            ("src/Acme/X/Text/M.cs", 3usize),
+            ("src/Acme/Lib/Json/Only.cs", 4usize),
+        ]);
+        let folders = FolderIndex::new(&index);
+        // Several folders end in `Text`: the smallest file path among them wins.
+        assert!(matches!(
+            resolve("Acme.Text", &ws, &folders),
+            crate::lang::Resolution::File(3)
+        ));
+        // The folder path only has to end in the namespace folder, not equal it.
+        assert!(matches!(
+            resolve("Acme.Json", &ws, &folders),
+            crate::lang::Resolution::File(4)
+        ));
+        assert!(matches!(
+            resolve("Acme.Missing", &ws, &folders),
+            crate::lang::Resolution::External(_)
         ));
     }
 

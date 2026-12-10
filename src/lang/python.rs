@@ -393,9 +393,15 @@ const READ_BY_NAME: &[(&str, &str)] = &[
 
 /// Local names of imported modules and functions, to the dotted name they have in their module:
 /// `import re as regex` gives `regex` -> `re`; `from re import sub as s` gives `s` -> `re.sub`.
-fn import_aliases(root: Node, source: &str) -> HashMap<String, String> {
+/// Only the imports `keep` accepts count; a later binding of a name replaces an earlier one.
+fn import_aliases(
+    root: Node,
+    source: &str,
+    keep: &dyn Fn(Node) -> bool,
+) -> HashMap<String, String> {
     let mut out = HashMap::new();
     syntax::walk(root, |node| match node.kind() {
+        "import_statement" | "import_from_statement" if !keep(node) => {}
         "import_statement" => {
             for child in named_children(node) {
                 if child.kind() == "aliased_import"
@@ -449,6 +455,11 @@ fn import_aliases(root: Node, source: &str) -> HashMap<String, String> {
         _ => {}
     });
     out
+}
+
+/// The function a node is written inside, if any.
+fn enclosing_function(node: Node) -> Option<Node> {
+    std::iter::successors(node.parent(), |n| n.parent()).find(|n| n.kind() == "function_definition")
 }
 
 /// `callee` with its first segment replaced by what that name was imported as.
@@ -525,7 +536,7 @@ pub fn scan_in(source: &str, tree: Option<&tree_sitter::Tree>) -> FileFacts {
             .or_default()
             .push(syntax::line(node));
     };
-    let aliases = import_aliases(root, source);
+    let aliases = import_aliases(root, source, &|_| true);
     syntax::walk(root, |node| match node.kind() {
         "import_statement" => {
             for child in named_children(node) {
@@ -1326,10 +1337,11 @@ pub fn exports_in(
         })
     };
     let entry = entry_calls(root, source, path.ends_with("__main__.py"));
+    let aliases = import_aliases(root, source, &|n| enclosing_function(n).is_none());
     let loggers: Vec<String> = named_children(root)
         .into_iter()
         .filter(|n| n.kind() == "expression_statement")
-        .flat_map(|n| super::effects::python_logger_names(text(n, source)))
+        .flat_map(|n| super::effects::python_logger_names(text(n, source), &aliases))
         .collect();
     let mut functions = Vec::new();
     let mut classes = Vec::new();
@@ -1340,11 +1352,7 @@ pub fn exports_in(
                 let Some(mut f) = function(path, definition, source, &decorators, false) else {
                     continue;
                 };
-                f.warnings = super::effects::port_warnings(
-                    super::Lang::Python,
-                    text(definition, source),
-                    &loggers,
-                );
+                f.warnings = function_warnings(definition, source, &loggers, &aliases);
                 let parser = definition
                     .child_by_field_name("return_type")
                     .is_some_and(|t| text(t, source).ends_with("ArgumentParser"));
@@ -1371,6 +1379,73 @@ pub fn exports_in(
         }
     }
     (functions, classes)
+}
+
+/// Port warnings for an exported function. Imports inside it shadow the module's, and a nested
+/// function's own imports apply to its body, so each scope that has imports gets the enclosing
+/// scope's aliases plus its own. Every call is read once, with the innermost such scope's
+/// aliases: a scope is analysed with the nested import-bearing scopes blanked out. One walk of
+/// this subtree, not the whole file.
+fn function_warnings(
+    definition: Node,
+    source: &str,
+    loggers: &[String],
+    module_aliases: &HashMap<String, String>,
+) -> Vec<String> {
+    let mut functions = Vec::new();
+    syntax::walk(definition, |n| {
+        if n.kind() == "function_definition" {
+            functions.push(n);
+        }
+    });
+    // Parents come before their children, so an enclosing scope's aliases are ready.
+    let mut visible: HashMap<usize, HashMap<String, String>> = HashMap::new();
+    let mut scopes = Vec::new();
+    for f in functions {
+        let own = import_aliases(f, source, &|n| enclosing_function(n) == Some(f));
+        let mut aliases = match enclosing_function(f).and_then(|p| visible.get(&p.id())) {
+            Some(outer) if f != definition => outer.clone(),
+            _ => module_aliases.clone(),
+        };
+        let bears = f == definition || !own.is_empty();
+        aliases.extend(own);
+        visible.insert(f.id(), aliases);
+        if bears {
+            scopes.push(f);
+        }
+    }
+    let mut found = [false; 2];
+    for &scope in &scopes {
+        let mut code = text(scope, source).as_bytes().to_vec();
+        for inner in scopes.iter().filter(|i| i.id() != scope.id()) {
+            let (from, to) = (inner.start_byte(), inner.end_byte());
+            if from >= scope.start_byte() && to <= scope.end_byte() {
+                for b in &mut code[from - scope.start_byte()..to - scope.start_byte()] {
+                    if *b != b'\n' {
+                        *b = b' ';
+                    }
+                }
+            }
+        }
+        let code = String::from_utf8(code).unwrap_or_default();
+        for w in super::effects::port_warnings(
+            super::Lang::Python,
+            &code,
+            loggers,
+            &visible[&scope.id()],
+        ) {
+            found[usize::from(w != super::effects::PYTHON_WARNS)] = true;
+        }
+    }
+    // The order `port_warnings` gives.
+    [
+        (found[0], super::effects::PYTHON_WARNS),
+        (found[1], super::effects::LOGS_THROUGH_LOGGING),
+    ]
+    .into_iter()
+    .filter(|(on, _)| *on)
+    .map(|(_, w)| w.to_string())
+    .collect()
 }
 
 /// Dataclasses declared at the top level of a file, as types `record` can build values of:
@@ -1435,6 +1510,14 @@ pub fn dataclass_types(source: &str) -> Vec<crate::ts::exports::LocalType> {
     out
 }
 
+pub(crate) fn is_main_guard(statement: Node, source: &str) -> bool {
+    statement.kind() == "if_statement"
+        && statement.child_by_field_name("condition").is_some_and(|c| {
+            let c = text(c, source).replace(' ', "").replace('\'', "\"");
+            c == "__name__==\"__main__\"" || c == "\"__main__\"==__name__"
+        })
+}
+
 /// Functions the file runs as a program: the calls inside `if __name__ == "__main__":`, or
 /// every top-level call in a package's `__main__.py`.
 fn entry_calls<'s>(root: Node, source: &'s str, main_module: bool) -> Vec<&'s str> {
@@ -1450,12 +1533,7 @@ fn entry_calls<'s>(root: Node, source: &'s str, main_module: bool) -> Vec<&'s st
         });
     };
     for statement in named_children(root) {
-        let guard = statement.kind() == "if_statement"
-            && statement.child_by_field_name("condition").is_some_and(|c| {
-                let c = text(c, source).replace(' ', "").replace('\'', "\"");
-                c == "__name__==\"__main__\"" || c == "\"__main__\"==__name__"
-            });
-        if guard {
+        if is_main_guard(statement, source) {
             if let Some(body) = statement.child_by_field_name("consequence") {
                 collect(body);
             }
@@ -2011,6 +2089,9 @@ fn parameters(node: Node, source: &str, method: bool) -> (Vec<Param>, Option<Str
                     _ => Param {
                         name: name(inner),
                         ts_type: ty,
+                        native_type: p
+                            .child_by_field_name("type")
+                            .and_then(|t| literal_native(text(t, source))),
                         ..Default::default()
                     },
                 }
@@ -2027,6 +2108,9 @@ fn parameters(node: Node, source: &str, method: bool) -> (Vec<Param>, Option<Str
                     ts_type: ty,
                     optional: true,
                     default,
+                    native_type: p
+                        .child_by_field_name("type")
+                        .and_then(|t| literal_native(text(t, source))),
                     ..Default::default()
                 }
             }
@@ -2142,6 +2226,51 @@ fn class(path: &str, node: Node, source: &str, decorators: &[String]) -> Option<
     })
 }
 
+/// The integer values of a `Literal[...]` hint, also under `Annotated[...]`, so `record` can
+/// draw them: the hint maps to `int`, which says nothing about which ints the function takes.
+/// `None` among the values is skipped (the type already says `undefined`); any other value that
+/// is not an integer gives `None`.
+pub fn literal_ints(hint: &str) -> Option<Vec<i64>> {
+    let hint = hint.trim().trim_matches(['"', '\'']).trim();
+    let hint = hint.strip_prefix("typing.").unwrap_or(hint);
+    let members = split_top(hint, '|');
+    if members.len() > 1 {
+        return union_ints(&members);
+    }
+    let i = hint.find('[')?;
+    let args = split_top(hint[i + 1..].strip_suffix(']')?, ',');
+    match hint[..i].trim() {
+        "Annotated" | "Optional" => literal_ints(args.first()?),
+        "Union" => union_ints(&args),
+        "Literal" => {
+            let ints = args
+                .iter()
+                .map(|a| a.trim())
+                .filter(|a| *a != "None")
+                .map(|a| a.parse::<i64>().ok())
+                .collect::<Option<Vec<_>>>()?;
+            (!ints.is_empty()).then_some(ints)
+        }
+        _ => None,
+    }
+}
+
+fn union_ints(members: &[String]) -> Option<Vec<i64>> {
+    let mut ints = Vec::new();
+    for m in members.iter().map(|m| m.trim()).filter(|m| *m != "None") {
+        ints.extend(literal_ints(m)?);
+    }
+    (!ints.is_empty()).then_some(ints)
+}
+
+/// The `native_type` of a parameter with this hint: the integer values of a `Literal`, written
+/// `Literal[1, 2, 3]`, which `record` draws from (`harness::args_for`).
+fn literal_native(hint: &str) -> Option<String> {
+    let ints = literal_ints(hint)?;
+    let ints: Vec<String> = ints.iter().map(i64::to_string).collect();
+    Some(format!("Literal[{}]", ints.join(", ")))
+}
+
 /// A Python type hint in the TS-like dialect: `list[str]` -> `string[]`, `Optional[int]` ->
 /// `int | undefined`, `Callable[...]` -> a function type (which keeps the export in Python).
 pub fn to_ts_type(hint: &str) -> String {
@@ -2191,11 +2320,28 @@ pub fn to_ts_type(hint: &str) -> String {
         "dict" | "Dict" | "Mapping" | "MutableMapping" if arg(0) == "string" => {
             format!("Record<string, {}>", arg(1))
         }
-        "Literal" => args
-            .iter()
-            .map(|a| a.trim().replace('"', "'"))
-            .collect::<Vec<_>>()
-            .join(" | "),
+        // `Annotated[T, metadata...]` is `T`; the metadata is for tools that read it.
+        "Annotated" => arg(0),
+        "Literal" => {
+            let mut kinds: Vec<String> = Vec::new();
+            for a in &args {
+                let a = a.trim();
+                let digits = a.strip_prefix('-').unwrap_or(a);
+                let kind = if !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit()) {
+                    "int".to_string()
+                } else if a == "True" || a == "False" {
+                    "boolean".to_string()
+                } else if a == "None" {
+                    "undefined".to_string()
+                } else {
+                    a.replace('"', "'")
+                };
+                if !kinds.contains(&kind) {
+                    kinds.push(kind);
+                }
+            }
+            kinds.join(" | ")
+        }
         "Callable" => "(...args: unknown[]) => unknown".into(),
         "Any" | "object" => "unknown".into(),
         // Tuples, sets, other dicts and named classes cross as JSON.
@@ -2250,6 +2396,53 @@ mod tests {
         assert_eq!(to_ts_type("Literal['a', \"b\"]"), "'a' | 'b'");
         assert!(to_ts_type("Callable[[int], str]").contains("=>"));
         assert_eq!(to_ts_type("tuple[int, int]"), "tuple");
+    }
+
+    #[test]
+    fn literal_and_annotated_hints_map_to_the_type_of_their_values() {
+        assert_eq!(to_ts_type("Literal[1, 2, 3]"), "int");
+        assert_eq!(to_ts_type("Literal[-1, 0]"), "int");
+        assert_eq!(to_ts_type("Literal[True]"), "boolean");
+        assert_eq!(to_ts_type("Literal[True, False]"), "boolean");
+        assert_eq!(to_ts_type("Literal['a', 'b']"), "'a' | 'b'");
+        assert_eq!(to_ts_type("Literal[1, 'a', True]"), "int | 'a' | boolean");
+        assert_eq!(to_ts_type("Literal[1, None]"), "int | undefined");
+        assert_eq!(to_ts_type("Annotated[int, 'items per page']"), "int");
+        assert_eq!(
+            to_ts_type("typing.Annotated[int, \"items per page\"]"),
+            "int"
+        );
+        assert_eq!(to_ts_type("Annotated[list[str], 'tags']"), "string[]");
+        assert_eq!(to_ts_type("Annotated[Literal[1, 2], 'level']"), "int");
+    }
+
+    #[test]
+    fn an_int_literal_parameter_keeps_its_values_for_record() {
+        let src = "from typing import Annotated, Literal\n\n\n\
+                   def level_fee(level: Literal[1, 2, 3]) -> int:\n    return level * 10\n\n\n\
+                   def page(n: Annotated[Literal[10, 20], 'size'] = 10, s: str = '') -> int:\n    return n\n";
+        let (fns, _) = exports("levels.py", src);
+        let level = &fns[0].params[0];
+        assert_eq!(level.ts_type, "int");
+        assert_eq!(level.native_type.as_deref(), Some("Literal[1, 2, 3]"));
+        let n = &fns[1].params[0];
+        assert_eq!(n.native_type.as_deref(), Some("Literal[10, 20]"));
+        assert_eq!(fns[1].params[1].native_type, None);
+        assert_eq!(literal_ints("Literal[1, None]"), Some(vec![1]));
+        assert_eq!(literal_ints("Literal[1, 'a']"), None);
+        assert_eq!(literal_ints("Literal[True]"), None);
+        assert_eq!(literal_ints("int"), None);
+        assert_eq!(literal_ints("\"Literal[10, 20]\""), Some(vec![10, 20]));
+        assert_eq!(
+            literal_ints("Optional[Literal[10, 20]]"),
+            Some(vec![10, 20])
+        );
+        assert_eq!(literal_ints("Literal[10, 20] | None"), Some(vec![10, 20]));
+        assert_eq!(
+            literal_ints("typing.Union[Literal[1], Literal[2], None]"),
+            Some(vec![1, 2])
+        );
+        assert_eq!(literal_ints("Literal[1] | int"), None);
     }
 
     #[test]
@@ -3335,5 +3528,75 @@ mod tests {
                 .is_some_and(|b| b.starts_with("reads the environment"))
         );
         assert!(get("plain").warnings.is_empty());
+    }
+
+    #[test]
+    fn imported_logging_and_warnings_names_are_ported_with_warnings() {
+        use super::super::effects::{LOGS_THROUGH_LOGGING, PYTHON_WARNS};
+        let source = "import logging as lg\nimport warnings as w\n\
+            from logging import info, error as err\nfrom warnings import warn\n\
+            from other import warning\n\n\
+            log = lg.getLogger(__name__)\n\n\
+            def aliased(n: int) -> int:\n    lg.warning('n')\n    return n\n\n\
+            def via_logger(n: int) -> int:\n    log.debug('n')\n    return n\n\n\
+            def by_name(n: int) -> int:\n    info('n')\n    err('n')\n    return n\n\n\
+            def warns_aliased(n: int) -> int:\n    w.warn('old')\n    return n\n\n\
+            def warns_by_name(n: int) -> int:\n    warn('old')\n    return n\n\n\
+            def not_logging(n: int) -> int:\n    warning('n')\n    return n\n";
+        let (fns, _) = exports("conf.py", source);
+        let get = |name: &str| fns.iter().find(|f| f.name == name).unwrap();
+        for name in ["aliased", "via_logger", "by_name"] {
+            assert_eq!(get(name).blocker, None, "{name}");
+            assert_eq!(get(name).warnings, [LOGS_THROUGH_LOGGING], "{name}");
+        }
+        for name in ["warns_aliased", "warns_by_name"] {
+            assert_eq!(get(name).blocker, None, "{name}");
+            assert_eq!(get(name).warnings, [PYTHON_WARNS], "{name}");
+        }
+        assert!(get("not_logging").warnings.is_empty());
+    }
+
+    #[test]
+    fn a_function_local_import_only_renames_names_inside_that_function() {
+        use super::super::effects::{LOGS_THROUGH_LOGGING, PYTHON_WARNS};
+        let source = "from warnings import warn\n\n\
+            def module_level(n: int) -> int:\n    warn('old')\n    return n\n\n\
+            def local_import(n: int) -> int:\n    from logging import warning as warn\n    warn('n')\n\
+            \n    def inner() -> None:\n        warn('n')\n    return n\n\n\
+            def after(n: int) -> int:\n    warn('old')\n    return n\n";
+        let (fns, _) = exports("conf.py", source);
+        let get = |name: &str| fns.iter().find(|f| f.name == name).unwrap();
+        assert_eq!(get("module_level").warnings, [PYTHON_WARNS]);
+        assert_eq!(get("local_import").warnings, [LOGS_THROUGH_LOGGING]);
+        assert_eq!(get("after").warnings, [PYTHON_WARNS]);
+        let nested = "def outer(n: int) -> int:\n    def inner() -> None:\n        \
+            import warnings as w\n        w.warn('old')\n    inner()\n    return n\n";
+        let (fns, _) = exports("conf.py", nested);
+        assert_eq!(fns[0].warnings, [PYTHON_WARNS]);
+    }
+
+    #[test]
+    fn a_nested_import_replaces_the_outer_name_only_inside_the_nested_function() {
+        use super::super::effects::{LOGS_THROUGH_LOGGING, PYTHON_WARNS};
+        let source = "from warnings import warn\nimport warnings as w\n\n\
+            def a(n: int) -> int:\n    def inner() -> None:\n        \
+            from logging import warn\n        warn('x')\n    inner()\n    return n\n\n\
+            def b(n: int) -> int:\n    def inner() -> None:\n        import foo as w\n        \
+            w.warn()\n    inner()\n    return n\n\n\
+            def c(n: int) -> int:\n    warn('old')\n    def inner() -> None:\n        \
+            from logging import warn\n        warn('x')\n    return n\n";
+        let (fns, _) = exports("conf.py", source);
+        let get = |name: &str| fns.iter().find(|f| f.name == name).unwrap();
+        assert_eq!(get("a").warnings, [LOGS_THROUGH_LOGGING]);
+        assert!(get("b").warnings.is_empty());
+        assert_eq!(get("c").warnings, [PYTHON_WARNS, LOGS_THROUGH_LOGGING]);
+    }
+
+    #[test]
+    fn a_commented_out_logging_import_does_not_count() {
+        let source = "# import logging as lg\n'''\nimport warnings as w\n'''\n\n\
+            def f(n: int) -> int:\n    lg.warning('n')\n    w.warn('n')\n    return n\n";
+        let (fns, _) = exports("conf.py", source);
+        assert!(fns[0].warnings.is_empty());
     }
 }

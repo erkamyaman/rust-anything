@@ -572,7 +572,7 @@ fn last_block_owner(text: &str) -> Option<String> {
 }
 
 /// FNV-1a over the first `n` lines of `cases.jsonl`, each with its line end.
-fn cases_hash(text: &str, n: usize) -> String {
+pub(crate) fn cases_hash(text: &str, n: usize) -> String {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for line in text.lines().take(n) {
         for b in line.bytes().chain(*b"\n") {
@@ -592,9 +592,19 @@ pub fn runtime_identity(lang: crate::lang::Lang) -> Option<Value> {
     {
         return Some(node);
     }
-    let (program, args) = runtime_program(lang);
+    let (program, args) = runtime_program(lang)?;
     let banner = crate::doctor::probe(&program, args)?;
-    (!banner.is_empty()).then(|| json!({ "program": program, "version": banner }))
+    (!banner.is_empty()).then(|| {
+        let name = if lang == crate::lang::Lang::Python {
+            std::path::Path::new(&program)
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_else(|| program.to_string_lossy().into_owned())
+        } else {
+            program.to_string_lossy().into_owned()
+        };
+        json!({ "program": name, "version": banner })
+    })
 }
 
 const NODE_IDENTITY: &str = "const v = process.versions; let l = null; try { l = \
@@ -639,11 +649,13 @@ fn locale_of(var: impl Fn(&str) -> Option<String>) -> Value {
 }
 
 /// The program each harness runs the original with, and the arguments that print its version.
-fn runtime_program(lang: crate::lang::Lang) -> (String, &'static [&'static str]) {
+fn runtime_program(
+    lang: crate::lang::Lang,
+) -> Option<(std::ffi::OsString, &'static [&'static str])> {
     use crate::lang::Lang;
-    match lang {
+    Some(match lang {
         Lang::Ts => ("node".into(), &["--version"]),
-        Lang::Python => (crate::harness_py::python().into(), &["--version"]),
+        Lang::Python => (crate::harness_py::python().ok()?, &["--version"]),
         Lang::C => (crate::harness_c::compiler().into(), &["--version"]),
         Lang::Go => ("go".into(), &["version"]),
         Lang::Ruby => ("ruby".into(), &["--version"]),
@@ -651,8 +663,8 @@ fn runtime_program(lang: crate::lang::Lang) -> (String, &'static [&'static str])
         Lang::Php => ("php".into(), &["--version"]),
         Lang::Csharp => ("dotnet".into(), &["--version"]),
         Lang::Powershell => ("pwsh".into(), &["--version"]),
-        Lang::Swift => (crate::harness_swift::swiftc(), &["--version"]),
-    }
+        Lang::Swift => (crate::harness_swift::swiftc().into(), &["--version"]),
+    })
 }
 
 /// The note for a recording made under another runtime than `now`, or `None` when they agree or
@@ -1385,11 +1397,65 @@ pub struct Verification {
     /// The recording is marked as one made before fingerprints, so the stale and edit checks did
     /// not run.
     pub legacy: bool,
+    #[serde(skip)]
+    pub(crate) minimized: Option<Minimization>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Minimization {
+    pub(crate) from: usize,
+    pub(crate) dropped: usize,
+    pub(crate) recorded_cases: usize,
+}
+
+#[derive(serde::Deserialize)]
+struct MinimizedReceipt {
+    from: usize,
+    dropped: usize,
+    from_hash: String,
+    to_hash: String,
+}
+
+impl MinimizedReceipt {
+    fn matches_current_hash(&self, current_hash: &str) -> bool {
+        !current_hash.is_empty()
+            && self.to_hash == current_hash
+            && self.from_hash.len() == current_hash.len()
+            && !self.from_hash.eq_ignore_ascii_case(current_hash)
+            && self.from_hash.as_bytes().iter().all(u8::is_ascii_hexdigit)
+    }
+}
+
+fn parse_minimized(saved: &serde_json::Value, current_hash: &str) -> Option<Minimization> {
+    let receipt: MinimizedReceipt = serde_json::from_value(saved.get("minimized")?.clone()).ok()?;
+    let recorded_cases = saved
+        .get("cases")
+        .and_then(serde_json::Value::as_u64)
+        .and_then(|n| usize::try_from(n).ok())?;
+    receipt
+        .matches_current_hash(current_hash)
+        .then_some(Minimization {
+            from: receipt.from,
+            dropped: receipt.dropped,
+            recorded_cases,
+        })
 }
 
 impl Verification {
     pub fn ok(&self) -> bool {
         self.problems.is_empty()
+    }
+
+    pub(crate) fn minimized_from(&self, before: usize) -> Option<Minimization> {
+        if !self.ok() || self.legacy {
+            return None;
+        }
+        let min = self.minimized?;
+        if min.from != before || min.dropped == 0 {
+            return None;
+        }
+        let retained = min.from.checked_sub(min.dropped)?;
+        (retained == self.cases && min.recorded_cases == self.cases).then_some(min)
     }
 
     /// The problems as one error text for a command that refuses to go on.
@@ -1617,6 +1683,8 @@ pub fn verify(crate_dir: &Path, m: &Manifest, opts: VerifyOptions) -> Verificati
                          recording",
                         crate::harness::CASES
                     ));
+                } else {
+                    v.minimized = parse_minimized(saved, hash);
                 }
             }
             if let Some(was) = saved["loosened"].as_object() {
@@ -2163,11 +2231,18 @@ pub fn with_from(line: &str, from: &Value) -> String {
 /// the input each one recorded. A driver leaves some inputs out (timed out, not encodable), so
 /// each line is matched to the next input with the same call, or to the next input of the same
 /// function. `None` when no input has a `from`.
-pub(crate) fn stamp_sources(text: &str, inputs: &[Value]) -> Option<String> {
+pub(crate) fn stamp_sources(
+    text: &str,
+    inputs: &[Value],
+    language: crate::lang::Lang,
+) -> Option<String> {
     if !inputs.iter().any(|c| c.get(FROM).is_some()) {
         return None;
     }
-    let ids: Vec<String> = inputs.iter().map(crate::fuzz::case_id).collect();
+    let ids: Vec<String> = inputs
+        .iter()
+        .map(|case| crate::fuzz::case_id_for_language(case, language))
+        .collect();
     let name = |c: &Value| {
         c["fn"]
             .as_str()
@@ -2179,7 +2254,7 @@ pub(crate) fn stamp_sources(text: &str, inputs: &[Value]) -> Option<String> {
     for line in text.lines() {
         let mut stamped = None;
         if let Ok(case) = crate::harness::parse_deep(line) {
-            let id = crate::fuzz::case_id(&case);
+            let id = crate::fuzz::case_id_for_language(&case, language);
             let end = (next + 256).min(inputs.len());
             let at = (next..end).find(|&j| ids[j] == id).or_else(|| {
                 (next < inputs.len() && name(&inputs[next]) == name(&case)).then_some(next)
@@ -2196,10 +2271,14 @@ pub(crate) fn stamp_sources(text: &str, inputs: &[Value]) -> Option<String> {
 }
 
 /// Puts the `from` of each input on the lines of the recording at `out`, in place.
-pub(crate) fn stamp_recording(out: &Path, inputs: &[Value]) -> Result<()> {
+pub(crate) fn stamp_recording(
+    out: &Path,
+    inputs: &[Value],
+    language: crate::lang::Lang,
+) -> Result<()> {
     let text =
         std::fs::read_to_string(out).with_context(|| format!("reading {}", out.display()))?;
-    if let Some(stamped) = stamp_sources(&text, inputs) {
+    if let Some(stamped) = stamp_sources(&text, inputs, language) {
         std::fs::write(out, stamped).with_context(|| format!("writing {}", out.display()))?;
     }
     Ok(())
@@ -2258,10 +2337,45 @@ pub fn redact_from(from: &Value) -> Value {
     out
 }
 
+fn verified_prior_lines(saved: &Value, prior: &str) -> Option<usize> {
+    let prior_n = prior.lines().count();
+    let recorded = saved
+        .get("cases")
+        .and_then(Value::as_u64)
+        .and_then(|n| usize::try_from(n).ok())?;
+    let stored_hash = saved.get("cases_hash").and_then(Value::as_str)?;
+    (prior_n >= recorded && cases_hash(prior, recorded) == stored_hash).then_some(prior_n)
+}
+
+fn valid_minimize_counts(prior: &str, after_n: usize, note: &Value) -> bool {
+    let before_n = prior.lines().filter(|line| !line.trim().is_empty()).count();
+    let (Some(from), Some(dropped), Ok(before), Ok(after)) = (
+        note.get("from").and_then(Value::as_u64),
+        note.get("dropped").and_then(Value::as_u64),
+        u64::try_from(before_n),
+        u64::try_from(after_n),
+    ) else {
+        return false;
+    };
+    from == before && dropped > 0 && after.checked_add(dropped) == Some(before)
+}
+
+fn verified_minimize_hashes(
+    saved: &Value,
+    prior: &str,
+    cases: &str,
+    after_n: usize,
+    note: &Value,
+) -> Option<(String, String)> {
+    let prior_n = verified_prior_lines(saved, prior)?;
+    valid_minimize_counts(prior, after_n, note)
+        .then(|| (cases_hash(prior, prior_n), cases_hash(cases, after_n)))
+}
+
 /// Saves the hash of `cases.jsonl` as it is now in `recorded-from.json`, with `note` under
 /// `minimized`, after `cases --minimize --write` rewrote it. A recording made before cases were
 /// hashed stays without a hash.
-pub(crate) fn rehash_cases(crate_dir: &Path, note: Value) -> Result<()> {
+pub(crate) fn rehash_cases(crate_dir: &Path, prior: &str, mut note: Value) -> Result<()> {
     let path = crate_dir.join(RECORDED_FROM);
     let Ok(text) = std::fs::read_to_string(&path) else {
         return Ok(());
@@ -2271,8 +2385,14 @@ pub(crate) fn rehash_cases(crate_dir: &Path, note: Value) -> Result<()> {
     if saved.get("cases_hash").is_some() {
         let cases = std::fs::read_to_string(crate_dir.join(crate::harness::CASES))?;
         let n = cases.lines().count();
-        saved["cases"] = json!(n);
-        saved["cases_hash"] = json!(cases_hash(&cases, n));
+        if let Some((from_hash, to_hash)) =
+            verified_minimize_hashes(&saved, prior, &cases, n, &note)
+        {
+            saved["cases"] = json!(n);
+            saved["cases_hash"] = json!(&to_hash);
+            note["from_hash"] = json!(from_hash);
+            note["to_hash"] = json!(to_hash);
+        }
     }
     saved["minimized"] = note;
     let tmp = crate_dir.join(format!(".{RECORDED_FROM}.{}.tmp", std::process::id()));
@@ -3897,7 +4017,7 @@ mod source_tests {
         ];
         // The driver left out input 2 and wrote the arguments of input 3 as floats.
         let text = "{\"fn\":\"f\",\"args\":[1],\"ok\":1}\n{\"fn\":\"f\",\"args\":[2],\"ok\":2}\n{\"fn\":\"f\",\"args\":[4.0],\"ok\":4}\n";
-        let stamped = stamp_sources(text, &inputs).unwrap();
+        let stamped = stamp_sources(text, &inputs, crate::lang::Lang::Ts).unwrap();
         let lines: Vec<&str> = stamped.lines().collect();
         assert_eq!(lines[0], r#"{"fn":"f","args":[1],"ok":1}"#);
         assert!(
@@ -3910,7 +4030,28 @@ mod source_tests {
             "{}",
             lines[2]
         );
-        assert_eq!(stamp_sources(text, &inputs[..1]), None);
+        assert_eq!(
+            stamp_sources(text, &inputs[..1], crate::lang::Lang::Ts),
+            None
+        );
+    }
+
+    #[test]
+    fn python_recording_keeps_the_source_of_integer_and_float_inputs_separate() {
+        let inputs = vec![
+            json!({ "fn": "is_odd", "args": [3], "from": { "source": "inputs", "line": 1 } }),
+            json!({ "fn": "is_odd", "args": [3.0], "from": { "source": "inputs", "line": 2 } }),
+        ];
+        let text = concat!(
+            r#"{"fn":"is_odd","args":[3],"ok":true}"#,
+            "\n",
+            r#"{"fn":"is_odd","args":[3.0],"error":"TypeError"}"#,
+            "\n",
+        );
+        let stamped = stamp_sources(text, &inputs, crate::lang::Lang::Python).unwrap();
+        let lines: Vec<&str> = stamped.lines().collect();
+        assert!(lines[0].ends_with(r#""line":1}}"#), "{}", lines[0]);
+        assert!(lines[1].ends_with(r#""line":2}}"#), "{}", lines[1]);
     }
 
     #[test]
@@ -3956,7 +4097,7 @@ mod source_tests {
         assert!(sources_kept(&dir));
         std::fs::write(&cases, "{\"fn\":\"f\",\"args\":[1],\"ok\":1}\n").unwrap();
         let edited = cases_tampered(&dir);
-        rehash_cases(&dir, json!({ "dropped": 1 })).unwrap();
+        rehash_cases(&dir, &text, json!({ "dropped": 1, "from": 2 })).unwrap();
         let after = cases_tampered(&dir);
         let saved: Value =
             serde_json::from_str(&std::fs::read_to_string(dir.join(RECORDED_FROM)).unwrap())
