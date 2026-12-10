@@ -393,9 +393,15 @@ const READ_BY_NAME: &[(&str, &str)] = &[
 
 /// Local names of imported modules and functions, to the dotted name they have in their module:
 /// `import re as regex` gives `regex` -> `re`; `from re import sub as s` gives `s` -> `re.sub`.
-fn import_aliases(root: Node, source: &str) -> HashMap<String, String> {
+/// Only the imports `keep` accepts count; a later binding of a name replaces an earlier one.
+fn import_aliases(
+    root: Node,
+    source: &str,
+    keep: &dyn Fn(Node) -> bool,
+) -> HashMap<String, String> {
     let mut out = HashMap::new();
     syntax::walk(root, |node| match node.kind() {
+        "import_statement" | "import_from_statement" if !keep(node) => {}
         "import_statement" => {
             for child in named_children(node) {
                 if child.kind() == "aliased_import"
@@ -449,6 +455,11 @@ fn import_aliases(root: Node, source: &str) -> HashMap<String, String> {
         _ => {}
     });
     out
+}
+
+/// The function a node is written inside, if any.
+fn enclosing_function(node: Node) -> Option<Node> {
+    std::iter::successors(node.parent(), |n| n.parent()).find(|n| n.kind() == "function_definition")
 }
 
 /// `callee` with its first segment replaced by what that name was imported as.
@@ -525,7 +536,7 @@ pub fn scan_in(source: &str, tree: Option<&tree_sitter::Tree>) -> FileFacts {
             .or_default()
             .push(syntax::line(node));
     };
-    let aliases = import_aliases(root, source);
+    let aliases = import_aliases(root, source, &|_| true);
     syntax::walk(root, |node| match node.kind() {
         "import_statement" => {
             for child in named_children(node) {
@@ -1320,7 +1331,7 @@ pub fn exports_in(
         })
     };
     let entry = entry_calls(root, source, path.ends_with("__main__.py"));
-    let aliases = import_aliases(root, source);
+    let aliases = import_aliases(root, source, &|n| enclosing_function(n).is_none());
     let loggers: Vec<String> = named_children(root)
         .into_iter()
         .filter(|n| n.kind() == "expression_statement")
@@ -1335,11 +1346,19 @@ pub fn exports_in(
                 let Some(mut f) = function(path, definition, source, &decorators, false) else {
                     continue;
                 };
+                // Imports inside this function, or one it is nested in, shadow the module's.
+                let mut visible = aliases.clone();
+                visible.extend(import_aliases(root, source, &|n| {
+                    enclosing_function(n).is_some_and(|owner| {
+                        owner.start_byte() <= definition.start_byte()
+                            && definition.end_byte() <= owner.end_byte()
+                    })
+                }));
                 f.warnings = super::effects::port_warnings(
                     super::Lang::Python,
                     text(definition, source),
                     &loggers,
-                    &aliases,
+                    &visible,
                 );
                 let parser = definition
                     .child_by_field_name("return_type")
