@@ -1668,14 +1668,16 @@ mod tests {
             files: Vec::new(),
         };
         let index = HashMap::from([
-            // Outside the project: its folder ends in `Text` but it must not win.
-            ("src/Other/Text/A.cs", 0usize),
-            ("src/Acme/B/Text/Z.cs", 1usize),
-            ("src/Acme/A/Text/N.cs", 2usize),
-            ("src/Acme/A/Text/M.cs", 3usize),
+            // Outside the project but sorting before its files: must not win.
+            ("src/Acme.Old/Text/A.cs", 0usize),
+            ("src/Other/Text/A.cs", 6usize),
+            // Inside the project and sorting first, but not named `Text`: must not win.
+            ("src/Acme/MyText/A.cs", 5usize),
+            ("src/Acme/W/text/A.cs", 7usize),
+            ("src/Acme/Y/Text/Z.cs", 1usize),
+            ("src/Acme/X/Text/N.cs", 2usize),
+            ("src/Acme/X/Text/M.cs", 3usize),
             ("src/Acme/Lib/Json/Only.cs", 4usize),
-            // `Context` ends in `text` but not in `/Text`.
-            ("src/Acme/Context/A.cs", 5usize),
         ]);
         let folders = FolderIndex::new(&index);
         // Several folders end in `Text`: the smallest file path among them wins.
