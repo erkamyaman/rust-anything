@@ -186,13 +186,18 @@ impl DiffOutcome {
         self.total + self.left_out.iter().map(|l| l.cases).sum::<usize>()
     }
 
-    /// `229/229 cases match`, and when cases were left out, how many of the recorded were
+    /// `229/229 cases match` (`1/1 case matches` for one case), and when cases were left out, how many of the recorded were
     /// compared and each group left out with why.
     pub fn verdict(&self) -> String {
         let head = if self.accepted > 0 {
             crate::recording::accepted_line(self.passed, self.total, self.accepted)
         } else {
-            format!("{}/{} cases match", self.passed, self.total)
+            format!(
+                "{}/{} {}",
+                self.passed,
+                crate::report::count(self.total, "case"),
+                if self.total == 1 { "matches" } else { "match" }
+            )
         };
         format!(
             "{head}{}",
@@ -866,7 +871,7 @@ pub fn record_exploring(
         );
     }
     refuse_recorded_secrets(&out, previous, unicode_env())?;
-    crate::recording::stamp_recording(&out, &cases)?;
+    crate::recording::stamp_recording(&out, &cases, manifest.language)?;
     let explored = crate::explore::recorded_summaries(
         &graphs,
         &std::fs::read_to_string(&out).unwrap_or_default(),
@@ -1081,7 +1086,7 @@ pub fn record_android(opts: &RecordOptions, device: Option<&str>) -> Result<Reco
     } = generate_cases(opts, &manifest)?;
     let _ = std::fs::remove_file(opts.crate_dir.join(WORK_DIR).join(TIMED_OUT));
     let out = crate::android_device::record(opts.crate_dir, &manifest, &cases, device)?;
-    crate::recording::stamp_recording(&out, &cases)?;
+    crate::recording::stamp_recording(&out, &cases, manifest.language)?;
     if let Some(fingerprint) = &fingerprint {
         // The original ran in the device's zone, which this machine's says nothing about.
         crate::recording::save_recorded_from(
@@ -3439,6 +3444,15 @@ fn args_for(
         {
             literal.push(args.len());
             args.push(shaped(&literals, types, rng, 0));
+        } else if let Some(ints) = p
+            .native_type
+            .as_deref()
+            .and_then(crate::lang::python::literal_ints)
+            && rng.below(100) >= 15
+        {
+            // A Python `Literal[1, 2, 3]` is `int`: draw its own values, as for string literals.
+            literal.push(args.len());
+            args.push(json!(ints[rng.below(ints.len())]));
         } else {
             args.push(value(&t, rng));
         }
@@ -5701,6 +5715,25 @@ name = \"x\"
         assert!(fraction, "a library with a fraction is compared exactly");
     }
 
+    /// A recording of one case read "1/1 cases match" in the line `diff` and `gate` print.
+    #[test]
+    fn a_one_case_verdict_is_singular() {
+        let one = |passed| super::DiffOutcome {
+            passed,
+            failed: 1 - passed,
+            total: 1,
+            ..Default::default()
+        };
+        assert_eq!(one(1).verdict(), "1/1 case matches");
+        assert_eq!(one(0).verdict(), "0/1 case matches");
+        let two = super::DiffOutcome {
+            passed: 2,
+            total: 2,
+            ..Default::default()
+        };
+        assert_eq!(two.verdict(), "2/2 cases match");
+    }
+
     #[test]
     fn a_diff_is_stamped_with_the_port_it_started_on() {
         let dir = crate::app::temp_dir("diff-stamp-start").unwrap();
@@ -6048,6 +6081,29 @@ assert(enc(o).count === 1 && reads === 4, 'answers still read getters')
             })
             .count();
         assert!((70..100).contains(&hits), "{hits}");
+    }
+
+    #[test]
+    fn generates_the_values_of_a_python_int_literal() {
+        let params = vec![crate::ts::exports::Param {
+            name: "level".into(),
+            ts_type: "int".into(),
+            native_type: Some("Literal[1, 2, 3]".into()),
+            ..Default::default()
+        }];
+        let mut rng = Rng::new(7);
+        let drawn: Vec<Value> = (0..100)
+            .map(|_| args_for(&params, &[], &mut rng)[0].clone())
+            .collect();
+        for v in [1, 2, 3] {
+            assert!(drawn.contains(&json!(v)), "{v} never drawn: {drawn:?}");
+        }
+        let hits = drawn
+            .iter()
+            .filter(|v| [json!(1), json!(2), json!(3)].contains(v))
+            .count();
+        assert!((70..=100).contains(&hits), "{hits}");
+        assert!(drawn.iter().all(|v| v.is_i64()), "{drawn:?}");
     }
 
     #[test]

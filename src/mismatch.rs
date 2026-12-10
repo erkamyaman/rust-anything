@@ -163,15 +163,26 @@ fn string_cause(expected: &str, actual: &str) -> Option<&'static str> {
     differs_outside_ascii.then_some("unicode")
 }
 
+/// A number written as a wire marker: `{"$float": "21.0"}`, `{"$int": "..."}` past 2^53, and
+/// `{"$num": "NaN"}` for NaN, the infinities and -0, which JSON cannot hold. A `$num` is a float.
 fn number_marker(value: &Value) -> Option<(&'static str, f64)> {
     let map = value.as_object().filter(|m| m.len() == 1)?;
     let (key, text) = map.iter().next()?;
     let kind = match key.as_str() {
-        "$float" => "float",
+        "$float" | "$num" => "float",
         "$int" => "int",
         _ => return None,
     };
     Some((kind, text.as_str()?.parse().ok()?))
+}
+
+/// `{"$num": ...}`: NaN, an infinity or -0. Against another number it differs in value, never by
+/// int against float or by rounding, since its integer twin does not exist (`-0` and `0` are equal
+/// as numbers but are not the same value).
+fn non_finite_or_negative_zero(value: &Value) -> bool {
+    value
+        .as_object()
+        .is_some_and(|m| m.len() == 1 && m.contains_key("$num"))
 }
 
 fn number_of(value: &Value) -> Option<(&'static str, f64)> {
@@ -202,6 +213,9 @@ fn float_rounding(x: f64, y: f64) -> Option<&'static str> {
 /// an integer against the same float, a number against its text, or null against undefined.
 fn value_cause(expected: &Value, actual: &Value) -> Option<&'static str> {
     if number_marker(expected).is_some() || number_marker(actual).is_some() {
+        if non_finite_or_negative_zero(expected) || non_finite_or_negative_zero(actual) {
+            return None;
+        }
         let ((expected_kind, x), (actual_kind, y)) = (number_of(expected)?, number_of(actual)?);
         if x == y {
             return (expected_kind != actual_kind).then_some("int vs float");
@@ -390,7 +404,9 @@ fn walk(expected: &Value, actual: &Value, path: &str) -> Option<At> {
         && let (Some((expected_kind, _)), Some((actual_kind, _))) =
             (number_of(expected), number_of(actual))
     {
-        let same_kind = expected_kind == actual_kind;
+        let same_kind = expected_kind == actual_kind
+            || non_finite_or_negative_zero(expected)
+            || non_finite_or_negative_zero(actual);
         return Some(At {
             expected_type: Some(expected_kind.into()),
             actual_type: Some(actual_kind.into()),
@@ -402,16 +418,18 @@ fn walk(expected: &Value, actual: &Value, path: &str) -> Option<At> {
             ..at(if same_kind { "value" } else { "type" })
         });
     }
+    // Before the number-against-object check: `{"$num": "NaN"}` against the escaped
+    // `{"$object": {"$num": "NaN"}}` is a marker the glue passed on, not a type difference.
+    if expected != actual
+        && let Some(found) = marker_mixup(expected, actual, path)
+    {
+        return Some(found);
+    }
     if expected != actual
         && ((number_marker(expected).is_some() && actual.is_object())
             || (number_marker(actual).is_some() && expected.is_object()))
     {
         return Some(at("type"));
-    }
-    if expected != actual
-        && let Some(found) = marker_mixup(expected, actual, path)
-    {
-        return Some(found);
     }
     match (expected, actual) {
         (Value::String(e), Value::String(a)) => {
@@ -720,24 +738,38 @@ pub fn attach_sources(mismatches: &mut [Value], crate_dir: &std::path::Path) {
     let Ok(text) = std::fs::read_to_string(crate_dir.join(crate::harness::CASES)) else {
         return;
     };
+    let language =
+        crate::bridge::Manifest::load(crate_dir).map_or(crate::lang::Lang::Ts, |m| m.language);
     let kept = crate::recording::sources_kept(crate_dir);
     let mut sources: std::collections::HashMap<String, Option<Value>> = Default::default();
+    let mut loose_sources: std::collections::HashMap<String, Option<Value>> = Default::default();
+
     for line in text.lines().filter(|l| !l.trim().is_empty()) {
         let Ok(case) = crate::harness::parse_deep(line) else {
             continue;
         };
+        let from = case.get(crate::recording::FROM).cloned();
+
+        for key in crate::fuzz::case_keys_for_language(&case, language) {
+            sources.entry(key).or_insert_with(|| from.clone());
+        }
         for key in crate::fuzz::case_keys(&case) {
-            sources
-                .entry(key)
-                .or_insert_with(|| case.get(crate::recording::FROM).cloned());
+            loose_sources.entry(key).or_insert_with(|| from.clone());
         }
     }
+
     for m in mismatches {
-        let key = crate::fuzz::key(&m["fn"], &m["args"]);
-        let from = match sources.get(&key) {
-            Some(Some(from)) => from.clone(),
-            Some(None) if kept => json!({ "source": "generated" }),
-            _ => continue,
+        let exact = crate::fuzz::key_for_language(&m["fn"], &m["args"], language);
+        let loose = crate::fuzz::key(&m["fn"], &m["args"]);
+
+        let Some(from) = sources.get(&exact).or_else(|| loose_sources.get(&loose)) else {
+            continue;
+        };
+
+        let from = match from {
+            Some(from) => from.clone(),
+            None if kept => json!({ "source": "generated" }),
+            None => continue,
         };
         if let Value::Object(map) = m {
             map.insert(crate::recording::FROM.into(), from);
@@ -1651,6 +1683,49 @@ mod tests {
     }
 
     #[test]
+    fn nan_infinity_and_negative_zero_are_numbers_not_objects() {
+        // `{"$num": ...}` is how a recording holds NaN, the infinities and -0. It used to be read
+        // as an object: "expected object, got float", or a walk into the marker (`$.$num`).
+        let infinity_vs_float = locate_value(
+            &json!({ "ok": { "$num": "Infinity" } }),
+            &json!({ "ok": { "$float": "1.0" } }),
+        );
+        assert_eq!(infinity_vs_float.label(), "return $ (value)");
+        assert_eq!(infinity_vs_float.expected_type.as_deref(), Some("float"));
+        assert_eq!(infinity_vs_float.actual_type.as_deref(), Some("float"));
+        let nan_vs_int = locate_value(&json!({ "ok": { "$num": "NaN" } }), &json!({ "ok": 5 }));
+        assert_eq!(nan_vs_int.label(), "return $ (value)");
+        assert_eq!(nan_vs_int.expected_type.as_deref(), Some("float"));
+        assert_eq!(nan_vs_int.actual_type.as_deref(), Some("int"));
+        let both_markers = locate_value(
+            &json!({ "ok": { "$num": "Infinity" } }),
+            &json!({ "ok": { "$num": "-Infinity" } }),
+        );
+        assert_eq!(both_markers.label(), "return $ (value)");
+        // -0 and 0 compare equal as numbers, but the original returned -0: no int-vs-float cause.
+        let negative_zero = locate_value(&json!({ "ok": { "$num": "-0" } }), &json!({ "ok": 0 }));
+        assert_eq!(negative_zero.label(), "return $ (value)");
+        assert_eq!(cause(json!({ "$num": "-0" }), json!(0)), None);
+        // A `$num` the glue passed on as an object keeps its own diagnosis.
+        let not_revived = locate_value(
+            &json!({ "ok": { "$num": "NaN" } }),
+            &json!({ "ok": { "$object": { "$num": "NaN" } } }),
+        );
+        assert_eq!(not_revived.label(), "return $ (marker not revived)");
+        let read_as_marker = locate_value(
+            &json!({ "ok": { "$object": { "$num": "NaN" } } }),
+            &json!({ "ok": { "$num": "NaN" } }),
+        );
+        assert_eq!(read_as_marker.label(), "return $ (object read as a marker)");
+        let nan_vs_object = locate_value(
+            &json!({ "ok": { "$num": "NaN" } }),
+            &json!({ "ok": { "x": 1 } }),
+        );
+        assert_eq!(nan_vs_object.label(), "return $ (type)");
+        assert_eq!(nan_vs_object.expected_type.as_deref(), Some("float"));
+        assert_eq!(nan_vs_object.actual_type.as_deref(), Some("object"));
+    }
+    #[test]
     fn groups_split_by_cause_and_keep_the_old_id_without_one() {
         let m = |args: Value, e: Value, a: Value| json!({ "fn": "f", "args": args, "expected": { "ok": e }, "actual": { "ok": a } });
         let groups = group_mismatches(&[
@@ -1711,6 +1786,20 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(
+            dir.join(crate::bridge::MANIFEST),
+            json!({
+                "schema": crate::bridge::SCHEMA,
+                "root": ".",
+                "unit": "ts",
+                "language": "ts",
+                "kind": "napi",
+                "crate_name": "a_rs",
+                "exports": []
+            })
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::write(
             dir.join(crate::harness::CASES),
             concat!(
                 r#"{"fn":"f","args":[1],"ok":1}"#,
@@ -1745,5 +1834,48 @@ mod tests {
         );
         assert_eq!(mismatches[2]["from"]["source"], "inputs");
         assert_eq!(mismatches[3].get("from"), None);
+    }
+
+    #[test]
+    fn python_mismatch_uses_the_float_case_source() {
+        let dir =
+            std::env::temp_dir().join(format!("ra-mismatch-python-numbers-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join(crate::bridge::MANIFEST),
+            json!({
+                "schema": crate::bridge::SCHEMA,
+                "root": ".",
+                "unit": "python",
+                "language": "python",
+                "kind": "pyo3",
+                "crate_name": "a_rs",
+                "exports": []
+            })
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join(crate::harness::CASES),
+            concat!(
+                r#"{"fn":"is_odd","args":[3],"ok":true,"from":{"source":"inputs","file":"inputs.jsonl","line":1}}"#,
+                "\n",
+                r#"{"fn":"is_odd","args":[3.0],"error":"TypeError","from":{"source":"inputs","file":"inputs.jsonl","line":2}}"#,
+                "\n",
+            ),
+        )
+        .unwrap();
+        let mut mismatches = vec![json!({ "fn": "is_odd", "args": [3.0] })];
+        attach_sources(&mut mismatches, &dir);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(
+            mismatches[0]["from"],
+            json!({
+                "source": "inputs",
+                "file": "inputs.jsonl",
+                "line": 2
+            })
+        );
     }
 }

@@ -98,6 +98,10 @@ Types are read from the hints. `typing.` and quotes around a forward reference a
 | `tuple[int, int]`, `set[str]`, `frozenset[str]` | `serde_json::Value` | |
 | `int \| str`, `Union[int, str]` | `serde_json::Value` | |
 | `Literal['a', 'b']` | `String` | |
+| `Literal[1, 2, 3]`, `Literal[-1, 0]` | `i64` | |
+| `Literal[True]` | `bool` | |
+| `Literal[1, None]` | `Option<i64>` | |
+| `Annotated[int, 'items per page']`, `typing.Annotated[int, "n"]` | `i64` | the type is the first argument; the rest is metadata |
 | `Any`, `object` | `serde_json::Value` | |
 | `Callable[[int], int]` | refused | takes or returns a function |
 | `Iterator[int]`, `Generator[int, None, None]` | refused | a lazy iterator |
@@ -148,6 +152,9 @@ parameter gets the dict without the escape, and a map it returns with a marker k
 A trailing `error` result is dropped from the port type: the Rust function returns `Err` where the
 Go one returns an error. Two or more other results cross as one `serde_json::Value` array. An
 `error` parameter, a generic function and a variadic one are refused.
+
+A struct with an unexported field or a `json:"-"` field is refused as well, and the reason names the
+field: the wrapper writes only the visible fields, so the port would never see its value.
 
 ## C
 
