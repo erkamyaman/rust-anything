@@ -29,6 +29,11 @@
   `~/.cursor/mcp.json`, so `doctor` had no skill to check. `setup --remove` deletes the installed
   skill files and removes the directory only when it is empty. `setup` does not install the skill
   for Gemini (#2108).
+- `app lift`: the trycmd test it writes for an app recorded with `--fresh` starts each case from the
+  snapshot in `app-cases/files`, as `app replay` does. The test copies the cases into the build's
+  temporary folder and gives each case the snapshot, less what its `fs.remove` names, with the
+  case's own files over it. Before, trycmd ran every case in an empty folder, so each case that
+  read the snapshot failed in the lift stage while `app replay` passed it (#2123).
 
 ## 5.3.1 (2026-12-10)
 

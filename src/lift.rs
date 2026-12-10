@@ -551,13 +551,18 @@ fn update_cases_test(
         Some((skips, body)) => (skips, *body),
         None => (previous_skips, before.as_str()),
     };
-    let skip = Regex::new(&format!(r#"(?:(?P<manual>{})\s*)?\.\s*skip\s*\(\s*"\.\./app-cases/(?P<name>[\w .-]+)\.toml"\s*,?\s*\)"#, regex::escape(MANUAL_SKIP)))
+    // `.skip("../app-cases/x.toml")`, or `.skip(cases.join("x.toml"))` in a test that runs the
+    // cases from a copy holding the `--fresh` snapshot.
+    let skip = Regex::new(&format!(r#"(?:(?P<manual>{})\s*)?\.\s*skip\s*\(\s*(?:"\.\./app-cases/(?P<name>[\w .-]+)\.toml"|cases\s*\.\s*join\s*\(\s*"(?P<joined>[\w .-]+)\.toml"\s*,?\s*\))\s*,?\s*\)"#, regex::escape(MANUAL_SKIP)))
         .expect("valid skip pattern");
     let mut marked = BTreeSet::new();
     let old: Vec<String> = skip
         .captures_iter(body)
         .map(|c| {
-            let name = c["name"].to_owned();
+            let name = c
+                .name("name")
+                .or_else(|| c.name("joined"))
+                .map_or_else(String::new, |m| m.as_str().to_owned());
             if c.name("manual").is_some() {
                 marked.insert(name.clone());
             }
@@ -577,9 +582,12 @@ fn update_cases_test(
     let old_refs: Vec<_> = old.iter().collect();
     let old_name = previous.map_or(config.name.as_str(), |p| &p.name);
     let old_reset = previous.and_then(|p| p.effects.as_ref()?.db_reset.as_deref());
+    // Either shape counts as generated: one lifted before the `--fresh` copy existed has none.
     let matches_before = |reset| {
-        let expected = cases_test_body(old_name, binary, &old_refs, reset, &marked);
-        cases_test_tokens(body).eq(cases_test_tokens(&expected))
+        [false, true].into_iter().any(|fresh| {
+            let expected = cases_test_body(old_name, binary, &old_refs, reset, &marked, fresh);
+            cases_test_tokens(body).eq(cases_test_tokens(&expected))
+        })
     };
     let generated = old.len() == existing.len()
         && (matches_before(old_reset) || (previous.is_none() && matches_before(Some(""))));
@@ -616,7 +624,8 @@ fn update_cases_test(
     } else {
         needed.union(&manual).collect()
     };
-    let after = cases_test_rs_with_manual(&config.name, binary, &skipped, reset, &manual);
+    let fresh = !config.fresh.is_empty();
+    let after = cases_test_rs_with_manual(&config.name, binary, &skipped, reset, &manual, fresh);
     if !cases_test_tokens(&before).eq(cases_test_tokens(&after)) {
         crate::setup::write(&test, &after)?;
         front_door::rustfmt(&test);
@@ -647,8 +656,9 @@ fn cases_test_rs(
     binary: &str,
     unordered: &[&String],
     reset: Option<&str>,
+    fresh: bool,
 ) -> String {
-    cases_test_rs_with_manual(case_bin, binary, unordered, reset, &BTreeSet::new())
+    cases_test_rs_with_manual(case_bin, binary, unordered, reset, &BTreeSet::new(), fresh)
 }
 
 fn cases_test_rs_with_manual(
@@ -657,13 +667,14 @@ fn cases_test_rs_with_manual(
     unordered: &[&String],
     reset: Option<&str>,
     manual: &BTreeSet<String>,
+    fresh: bool,
 ) -> String {
     let recorded: Vec<_> = unordered
         .iter()
         .filter(|case| !manual.contains(**case))
         .collect();
     let names = serde_json::to_string(&recorded).expect("case names serialize to JSON");
-    let body = cases_test_body(case_bin, binary, unordered, reset, manual);
+    let body = cases_test_body(case_bin, binary, unordered, reset, manual, fresh);
     format!("{RECORDED_SKIPS}{names}\n{body}")
 }
 
@@ -673,6 +684,7 @@ fn cases_test_body(
     unordered: &[&String],
     reset: Option<&str>,
     manual: &BTreeSet<String>,
+    fresh: bool,
 ) -> String {
     let ignore = if reset.is_some() {
         "#[ignore = \"the recording runs a --db-reset command before each case, which trycmd cannot: run `rust-anything app replay <repo> --build <the binary>`\"]\n"
@@ -690,25 +702,56 @@ fn cases_test_body(
             } else {
                 String::new()
             };
-            format!(
-                "{marker}\n        .skip({:?})",
-                format!("../app-cases/{case}.toml")
-            )
+            if fresh {
+                format!(
+                    "{marker}\n        .skip(cases.join({:?}))",
+                    format!("{case}.toml")
+                )
+            } else {
+                format!(
+                    "{marker}\n        .skip({:?})",
+                    format!("../app-cases/{case}.toml")
+                )
+            }
         })
         .collect();
     let bin_env = format!("CARGO_BIN_EXE_{binary}");
+    let (prepare, glob, helper) = if fresh {
+        (
+            "    let cases = fresh_cases();\n",
+            "cases.join(\"*.toml\")",
+            format!("\n{FRESH_CASES_FN}\n{FRESH_CASES}"),
+        )
+    } else {
+        ("", "\"../app-cases/*.toml\"", String::new())
+    };
     format!(
         "#[test]\n{ignore}\
-         fn recorded_cases() {{\n    \
+         fn recorded_cases() {{\n\
+             {prepare}    \
              trycmd::TestCases::new()\n        \
                  .register_bin(\n            \
                      {case_bin:?},\n            \
                      std::path::Path::new(env!({bin_env:?})),\n        \
                  )\n        \
-                 .case(\"../app-cases/*.toml\"){skips};\n\
-         }}\n"
+                 .case({glob}){skips};\n\
+         }}\n{helper}"
     )
 }
+
+/// A recording made with `--fresh` starts every case from a snapshot, which trycmd does not: the
+/// lifted test runs the cases from a copy that gives each case the snapshot (issue #2123).
+const FRESH_CASES_FN: &str = "/// `app record --fresh` starts every case from the snapshot in `app-cases/files`, as `app\n\
+/// replay` does: trycmd runs a copy of the cases in which each case's files hold it.\n\
+fn fresh_cases() -> std::path::PathBuf {\n    \
+    let cases = std::path::Path::new(env!(\"CARGO_TARGET_TMPDIR\")).join(\"app-cases\");\n    \
+    stage_fresh_cases(std::path::Path::new(\"../app-cases\"), &cases)\n        \
+        .expect(\"copying ../app-cases with its --fresh snapshot\");\n    \
+    cases\n\
+}\n";
+
+/// What [`FRESH_CASES_FN`] calls, written into the lifted test and tested here.
+const FRESH_CASES: &str = include_str!("lift_fresh_cases.rs.in");
 
 fn same_code(a: &str, b: &str) -> bool {
     let squash = |s: &str| s.split_whitespace().collect::<String>();
@@ -779,6 +822,7 @@ fn lift_app(
     case_bin: &str,
     unordered: &[&String],
     reset: Option<&str>,
+    fresh: bool,
 ) -> Result<()> {
     if state.kind == AppKind::Library {
         return lift_library(stage_app, state);
@@ -874,7 +918,7 @@ fn lift_app(
     std::fs::create_dir_all(stage_app.join("tests"))?;
     let test = stage_app.join("tests/app_cases.rs");
     let skips = if reset.is_some() { &[][..] } else { unordered };
-    std::fs::write(&test, cases_test_rs(case_bin, &binary, skips, reset))?;
+    std::fs::write(&test, cases_test_rs(case_bin, &binary, skips, reset, fresh))?;
     front_door::rustfmt(&test);
     front_door::rustfmt(&main);
     Ok(())
@@ -1917,12 +1961,15 @@ fn lift_app_dir(opts: &LiftOptions) -> Result<LiftOutcome> {
         staged_deps.push((dir, staged));
     }
     let stage_app = stage_rust.join("app");
+    // `app replay` starts each case from the `--fresh` snapshot; the trycmd test has to as well.
+    let fresh = config.as_ref().is_some_and(|c| !c.fresh.is_empty());
     lift_app(
         &stage_app,
         &mut state,
         &case_bin,
         &skipped,
         reset.as_deref(),
+        fresh,
     )?;
 
     let mut checklist = Vec::new();
@@ -2174,7 +2221,7 @@ mod tests {
             )
         };
         let test = app_dir.join("tests/app_cases.rs");
-        let stale = cases_test_rs("tool", "tool-app", &[], None);
+        let stale = cases_test_rs("tool", "tool-app", &[], None, false);
         std::fs::write(&test, &stale).unwrap();
         // A case the new recording found unordered, which the test written at lift time runs.
         std::fs::write(
@@ -2269,7 +2316,8 @@ mod tests {
         let refreshed = std::fs::read_to_string(&test).unwrap();
         assert!(!refreshed.contains("manual.toml"), "{refreshed}");
 
-        let legacy_reset = cases_test_body("tool", "tool-app", &[], Some(""), &BTreeSet::new());
+        let legacy_reset =
+            cases_test_body("tool", "tool-app", &[], Some(""), &BTreeSet::new(), false);
         std::fs::write(&test, legacy_reset).unwrap();
         assert_eq!(refresh_cases_test(&repo).unwrap(), Some(1));
         let restored = std::fs::read_to_string(&test).unwrap();
@@ -2331,6 +2379,7 @@ mod tests {
             &[&automatic, &manual],
             None,
             &BTreeSet::new(),
+            false,
         );
         std::fs::write(&test, &original).unwrap();
         let mut meta = app::CaseMeta::default();
@@ -2391,7 +2440,7 @@ mod tests {
         let manual = ".skip(\"../app-cases/manual.toml\")";
         let automatic = ".skip(\"../app-cases/automatic.toml\")";
         let copied = ".skip(\"../app-cases/copied.toml\")";
-        let original = cases_test_rs("tool", "tool-app", &[], None);
+        let original = cases_test_rs("tool", "tool-app", &[], None, false);
         let glob = ".case(\"../app-cases/*.toml\")";
         std::fs::write(&test, original.replace(glob, &format!("{glob}{manual}"))).unwrap();
         let mut config = app::Config::new("tool");
@@ -2452,7 +2501,7 @@ mod tests {
     #[test]
     fn a_recording_that_resets_state_gets_an_ignored_cases_test() {
         let slow = "slow".to_string();
-        let plain = cases_test_rs("tool", "tool-app", &[&slow], None);
+        let plain = cases_test_rs("tool", "tool-app", &[&slow], None, false);
         assert!(plain.contains("trycmd::TestCases::new()"), "{plain}");
         assert!(
             plain.contains(".skip(\"../app-cases/slow.toml\")"),
@@ -2461,7 +2510,7 @@ mod tests {
         assert!(!plain.contains("#[ignore"), "{plain}");
         // trycmd has no hook to run the reset command, so no case could pass: the test stays,
         // ignored, and names where the cases run.
-        let reset = cases_test_rs("tool", "tool-app", &[], Some("sh fixtures/setup.sh"));
+        let reset = cases_test_rs("tool", "tool-app", &[], Some("sh fixtures/setup.sh"), false);
         assert!(reset.contains("#[ignore ="), "{reset}");
         assert!(reset.contains("rust-anything app replay"), "{reset}");
         assert!(!reset.contains("trycmd::TestCases"), "{reset}");
@@ -2491,7 +2540,7 @@ mod tests {
         std::fs::remove_dir_all(&repo).unwrap();
         let slow = "slow".to_string();
         let skipped = super::trycmd_skips(&[&slow], &[], &across);
-        let test = cases_test_rs("tool", "tool-app", &skipped, None);
+        let test = cases_test_rs("tool", "tool-app", &skipped, None, false);
         assert!(
             test.contains(".skip(\"../app-cases/crash.toml\")"),
             "{test}"
@@ -3032,7 +3081,7 @@ mod tests {
             "src/units/mod.rs",
             "//! Written by `rust-anything app wire`.\n\nmod wordcount;\nmod helpers;\n",
         );
-        lift_app(&stage, &mut state, "tcli", &[], None).unwrap();
+        lift_app(&stage, &mut state, "tcli", &[], None, false).unwrap();
         let lifted = std::fs::read_to_string(&mod_rs).unwrap();
         let declared: Vec<&str> = lifted
             .lines()
@@ -3049,7 +3098,7 @@ mod tests {
         let handwritten =
             b"mod wordcount;\nmod helpers;\n\n// latin-1 caf\xe9 in a comment\n".to_vec();
         std::fs::write(&mod_rs, &handwritten).unwrap();
-        let err = lift_app(&stage, &mut state, "tcli", &[], None).unwrap_err();
+        let err = lift_app(&stage, &mut state, "tcli", &[], None, false).unwrap_err();
         let msg = format!("{err:#}");
         assert!(msg.contains("mod.rs"), "{msg}");
         assert!(msg.contains("rust-anything app lift"), "{msg}");
@@ -3265,5 +3314,173 @@ mod tests {
             })
             .contains("turn the cases that matter into Rust tests")
         );
+    }
+}
+
+#[cfg(test)]
+mod fresh_cases_tests {
+    //! Issue #2123: a recording made with `--fresh` starts every case from `app-cases/files`, and
+    //! the lifted trycmd test has to start them from it too.
+    use super::*;
+
+    mod helper {
+        include!("lift_fresh_cases.rs.in");
+    }
+
+    fn write(path: &Path, text: &str) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+
+    #[test]
+    fn each_case_starts_from_the_snapshot_less_its_removes_with_its_own_files_over_it() {
+        let root = crate::app::temp_dir("lift-fresh-stage").unwrap();
+        let from = root.join("app-cases");
+        write(&from.join("files/config.txt"), "name = demo\n");
+        write(&from.join("files/keep.txt"), "same\n");
+        write(&from.join("files/stale/old.txt"), "old\n");
+        // As `app record` writes them: no `fs.base`, and `fs.base` with `fs.remove`.
+        write(
+            &from.join("build.toml"),
+            "bin.name = \"tool\"\nargs = []\nstatus.code = 0\nfs.sandbox = true\n",
+        );
+        write(&from.join("build.stdout"), "name = demo\n");
+        write(
+            &from.join("no-config.toml"),
+            "bin.name = \"tool\"\r\nargs = [\"x\"]\r\nfs.sandbox = true\r\nfs.base = \"no-config.in\"\r\nfs.remove = [\"config.txt\", 'stale']\r\n",
+        );
+        write(&from.join("no-config.in/extra.txt"), "x\n");
+        write(&from.join("no-config.in/keep.txt"), "the case's own\n");
+        // Written by hand: an `[fs]` table naming a folder other cases may share.
+        write(
+            &from.join("shared.toml"),
+            "bin.name = \"tool\"\n\n[fs]\nsandbox = true\nbase = \"common\" # by hand\n",
+        );
+        write(&from.join("common/input.txt"), "shared\n");
+
+        let to = root.join("staged");
+        helper::stage_fresh_cases(&from, &to).unwrap();
+        let read = |p: &str| std::fs::read_to_string(to.join(p)).ok();
+
+        assert_eq!(
+            read("build.in/config.txt").as_deref(),
+            Some("name = demo\n")
+        );
+        assert_eq!(read("build.in/stale/old.txt").as_deref(), Some("old\n"));
+        assert_eq!(read("build.toml"), read("../app-cases/build.toml"));
+
+        assert_eq!(
+            read("no-config.in/config.txt"),
+            None,
+            "removed before the case runs"
+        );
+        assert!(!to.join("no-config.in/stale").exists(), "a removed folder");
+        assert_eq!(read("no-config.in/extra.txt").as_deref(), Some("x\n"));
+        assert_eq!(
+            read("no-config.in/keep.txt").as_deref(),
+            Some("the case's own\n"),
+            "the case's own files go over the snapshot"
+        );
+
+        assert_eq!(
+            read("shared.in/config.txt").as_deref(),
+            Some("name = demo\n")
+        );
+        assert_eq!(read("shared.in/input.txt").as_deref(), Some("shared\n"));
+        let shared = read("shared.toml").unwrap();
+        assert!(shared.contains("\nbase = \"shared.in\"\n"), "{shared}");
+        assert!(!shared.contains("common"), "{shared}");
+
+        // The recording itself is left as it was.
+        assert!(!from.join("build.in").exists());
+        assert_eq!(
+            std::fs::read_to_string(from.join("shared.toml")).unwrap(),
+            "bin.name = \"tool\"\n\n[fs]\nsandbox = true\nbase = \"common\" # by hand\n"
+        );
+        // A second run starts again from the recording, not from what the first one staged.
+        helper::stage_fresh_cases(&from, &to).unwrap();
+        assert_eq!(read("no-config.in/config.txt"), None);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_lifted_test_of_a_fresh_recording_runs_the_staged_copy() {
+        let slow = "listing".to_string();
+        let test = cases_test_rs("tool", "tool-app", &[&slow], None, true);
+        assert!(test.contains("let cases = fresh_cases();"), "{test}");
+        assert!(test.contains(".case(cases.join(\"*.toml\"))"), "{test}");
+        assert!(
+            test.contains(".skip(cases.join(\"listing.toml\"))"),
+            "{test}"
+        );
+        assert!(
+            test.contains("fn fresh_cases() -> std::path::PathBuf"),
+            "{test}"
+        );
+        assert!(test.contains("pub fn stage_fresh_cases("), "{test}");
+        assert!(!test.contains("../app-cases/*.toml"), "{test}");
+        // Without `--fresh` the test is the one it always was.
+        let plain = cases_test_rs("tool", "tool-app", &[&slow], None, false);
+        assert!(plain.contains(".case(\"../app-cases/*.toml\")"), "{plain}");
+        assert!(!plain.contains("fresh_cases"), "{plain}");
+    }
+
+    #[test]
+    fn re_recording_with_fresh_moves_the_lifted_test_to_the_staged_copy_and_keeps_skips() {
+        let repo = crate::app::temp_dir("lift-refresh-fresh").unwrap();
+        let app_dir = repo.join(APP_DIR);
+        let cases = repo.join(crate::app::CASES_DIR);
+        std::fs::create_dir_all(app_dir.join("tests")).unwrap();
+        std::fs::create_dir_all(&cases).unwrap();
+        std::fs::write(
+            app_dir.join("Cargo.toml"),
+            "[package]\nname = \"tool-app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            app_dir.join(STATE_FILE),
+            "{\"schema\":\"rust-anything/front-door@1\",\"name\":\"tool\",\"commands\":[],\"units\":[],\"lifted\":true,\"kind\":\"cli\"}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            cases.join(crate::app::CONFIG_FILE),
+            r#"{"schema":"s","name":"tool","run":["x"],"fresh":["fixtures/"],"unordered":{"listing":["stdout"]}}"#,
+        )
+        .unwrap();
+        std::fs::write(cases.join("manual.toml"), "bin.name = \"tool\"\n").unwrap();
+        // Lifted before this change: the cases straight from `../app-cases`, a skip added by hand.
+        let manual = "manual".to_string();
+        let marked: BTreeSet<String> = [manual.clone()].into();
+        let test = app_dir.join(CASES_TEST);
+        std::fs::write(
+            &test,
+            cases_test_rs_with_manual("tool", "tool-app", &[&manual], None, &marked, false),
+        )
+        .unwrap();
+
+        assert_eq!(refresh_cases_test(&repo).unwrap(), Some(2));
+        let refreshed = std::fs::read_to_string(&test).unwrap();
+        assert!(
+            refreshed.contains("let cases = fresh_cases();"),
+            "{refreshed}"
+        );
+        assert!(
+            refreshed.contains(".skip(cases.join(\"listing.toml\"))"),
+            "{refreshed}"
+        );
+        let manual_at = refreshed
+            .find(MANUAL_SKIP)
+            .expect("the hand-added skip stays marked");
+        assert!(
+            refreshed[manual_at..]
+                .trim_start_matches(MANUAL_SKIP)
+                .trim_start()
+                .starts_with(".skip(cases.join(\"manual.toml\"))"),
+            "{refreshed}"
+        );
+        // The new shape reads as generated: a second refresh keeps it and both skips.
+        assert_eq!(refresh_cases_test(&repo).unwrap(), Some(2));
+        assert_eq!(std::fs::read_to_string(&test).unwrap(), refreshed);
+        std::fs::remove_dir_all(&repo).unwrap();
     }
 }
