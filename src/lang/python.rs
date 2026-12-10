@@ -1346,15 +1346,7 @@ pub fn exports_in(
                 let Some(mut f) = function(path, definition, source, &decorators, false) else {
                     continue;
                 };
-                // Imports inside this function shadow the module's.
-                let mut visible = aliases.clone();
-                visible.extend(import_aliases(definition, source, &|_| true));
-                f.warnings = super::effects::port_warnings(
-                    super::Lang::Python,
-                    text(definition, source),
-                    &loggers,
-                    &visible,
-                );
+                f.warnings = function_warnings(definition, source, &loggers, &aliases);
                 let parser = definition
                     .child_by_field_name("return_type")
                     .is_some_and(|t| text(t, source).ends_with("ArgumentParser"));
@@ -1381,6 +1373,72 @@ pub fn exports_in(
         }
     }
     (functions, classes)
+}
+
+/// Port warnings for an exported function. Imports inside it shadow the module's, and a nested
+/// function's own imports apply to its body, so each scope that has imports gets the enclosing
+/// scope's aliases plus its own. Every call is read once, with the innermost such scope's
+/// aliases: a scope is analysed with the nested import-bearing scopes blanked out. One walk of
+/// this subtree, not the whole file.
+fn function_warnings(
+    definition: Node,
+    source: &str,
+    loggers: &[String],
+    module_aliases: &HashMap<String, String>,
+) -> Vec<String> {
+    let mut functions = Vec::new();
+    syntax::walk(definition, |n| {
+        if n.kind() == "function_definition" {
+            functions.push(n);
+        }
+    });
+    // Parents come before their children, so an enclosing scope's aliases are ready.
+    let mut visible: HashMap<usize, HashMap<String, String>> = HashMap::new();
+    let mut scopes = Vec::new();
+    for f in functions {
+        let own = import_aliases(f, source, &|n| enclosing_function(n) == Some(f));
+        let mut aliases = match enclosing_function(f).and_then(|p| visible.get(&p.id())) {
+            Some(outer) if f != definition => outer.clone(),
+            _ => module_aliases.clone(),
+        };
+        let bears = f == definition || !own.is_empty();
+        aliases.extend(own);
+        visible.insert(f.id(), aliases);
+        if bears {
+            scopes.push(f);
+        }
+    }
+    let mut found = [false; 2];
+    for &scope in &scopes {
+        let mut code = text(scope, source).as_bytes().to_vec();
+        for inner in scopes.iter().filter(|i| i.id() != scope.id()) {
+            let (from, to) = (inner.start_byte(), inner.end_byte());
+            if from >= scope.start_byte() && to <= scope.end_byte() {
+                for b in &mut code[from - scope.start_byte()..to - scope.start_byte()] {
+                    if *b != b'\n' {
+                        *b = b' ';
+                    }
+                }
+            }
+        }
+        let code = String::from_utf8(code).unwrap_or_default();
+        for w in super::effects::port_warnings(
+            super::Lang::Python,
+            &code,
+            loggers,
+            &visible[&scope.id()],
+        ) {
+            found[usize::from(w != super::effects::PYTHON_WARNS)] = true;
+        }
+    }
+    // The order `port_warnings` gives.
+    [
+        (found[0], super::effects::PYTHON_WARNS),
+        (found[1], super::effects::LOGS_THROUGH_LOGGING),
+    ]
+    .into_iter()
+    .filter_map(|(on, w)| on.then(|| w.to_string()))
+    .collect()
 }
 
 /// Dataclasses declared at the top level of a file, as types `record` can build values of:
