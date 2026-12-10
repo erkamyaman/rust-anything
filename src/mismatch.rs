@@ -720,9 +720,8 @@ pub fn attach_sources(mismatches: &mut [Value], crate_dir: &std::path::Path) {
     let Ok(text) = std::fs::read_to_string(crate_dir.join(crate::harness::CASES)) else {
         return;
     };
-    let Ok(manifest) = crate::bridge::Manifest::load(crate_dir) else {
-        return;
-    };
+    let language =
+        crate::bridge::Manifest::load(crate_dir).map_or(crate::lang::Lang::Ts, |m| m.language);
     let kept = crate::recording::sources_kept(crate_dir);
     let mut sources: std::collections::HashMap<String, Option<Value>> = Default::default();
     let mut loose_sources: std::collections::HashMap<String, Option<Value>> = Default::default();
@@ -733,7 +732,7 @@ pub fn attach_sources(mismatches: &mut [Value], crate_dir: &std::path::Path) {
         };
         let from = case.get(crate::recording::FROM).cloned();
 
-        for key in crate::fuzz::case_keys_for_language(&case, manifest.language) {
+        for key in crate::fuzz::case_keys_for_language(&case, language) {
             sources.entry(key).or_insert_with(|| from.clone());
         }
         for key in crate::fuzz::case_keys(&case) {
@@ -742,7 +741,7 @@ pub fn attach_sources(mismatches: &mut [Value], crate_dir: &std::path::Path) {
     }
 
     for m in mismatches {
-        let exact = crate::fuzz::key_for_language(&m["fn"], &m["args"], manifest.language);
+        let exact = crate::fuzz::key_for_language(&m["fn"], &m["args"], language);
         let loose = crate::fuzz::key(&m["fn"], &m["args"]);
 
         let Some(from) = sources.get(&exact).or_else(|| loose_sources.get(&loose)) else {

@@ -560,9 +560,6 @@ fn signature(case: &Value, language: crate::lang::Lang) -> Option<String> {
     ))
 }
 
-/// The lines of a recording to drop: duplicate generated or unknown lines, and generated cases
-/// whose argument shapes and outcome a kept line already has. Source-tagged cases and any case a
-/// `known-diffs.jsonl` entry names stay. Returns the dropped lines and the number of recorded lines.
 /// The lines of a recording to drop: exact duplicates of an earlier line (any source), and
 /// generated cases whose argument shapes and outcome a kept line already has. Cases from tests,
 /// inputs files, fuzz finds and journals stay, and so does any case a `known-diffs.jsonl` or
