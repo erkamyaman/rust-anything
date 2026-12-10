@@ -1437,7 +1437,8 @@ fn function_warnings(
         (found[1], super::effects::LOGS_THROUGH_LOGGING),
     ]
     .into_iter()
-    .filter_map(|(on, w)| on.then(|| w.to_string()))
+    .filter(|(on, _)| *on)
+    .map(|(_, w)| w.to_string())
     .collect()
 }
 
