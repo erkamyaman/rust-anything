@@ -3439,6 +3439,23 @@ mod tests {
     }
 
     #[test]
+    fn a_nested_import_replaces_the_outer_name_only_inside_the_nested_function() {
+        use super::super::effects::{LOGS_THROUGH_LOGGING, PYTHON_WARNS};
+        let source = "from warnings import warn\nimport warnings as w\n\n\
+            def a(n: int) -> int:\n    def inner() -> None:\n        \
+            from logging import warn\n        warn('x')\n    inner()\n    return n\n\n\
+            def b(n: int) -> int:\n    def inner() -> None:\n        import foo as w\n        \
+            w.warn()\n    inner()\n    return n\n\n\
+            def c(n: int) -> int:\n    warn('old')\n    def inner() -> None:\n        \
+            from logging import warn\n        warn('x')\n    return n\n";
+        let (fns, _) = exports("conf.py", source);
+        let get = |name: &str| fns.iter().find(|f| f.name == name).unwrap();
+        assert_eq!(get("a").warnings, [LOGS_THROUGH_LOGGING]);
+        assert!(get("b").warnings.is_empty());
+        assert_eq!(get("c").warnings, [PYTHON_WARNS, LOGS_THROUGH_LOGGING]);
+    }
+
+    #[test]
     fn a_commented_out_logging_import_does_not_count() {
         let source = "# import logging as lg\n'''\nimport warnings as w\n'''\n\n\
             def f(n: int) -> int:\n    lg.warning('n')\n    w.warn('n')\n    return n\n";
