@@ -1388,27 +1388,35 @@ fn bindings(root: Node<'_>, source: &str, out: &mut Vec<String>) {
 
 fn strip_quoted_once(target: &str) -> String {
     let target = target.trim();
-    if target.len() >= 2
-        && ((target.starts_with('\'') && target.ends_with('\''))
-            || (target.starts_with('"') && target.ends_with('"')))
-    {
-        return target[1..target.len() - 1].into();
+    for delimiter in ["'''", "\"\"\"", "'", "\""] {
+        if target.len() >= delimiter.len() * 2
+            && target.starts_with(delimiter)
+            && target.ends_with(delimiter)
+        {
+            return target[delimiter.len()..target.len() - delimiter.len()].into();
+        }
     }
     target.into()
 }
 
-fn normalize_alias_target(node: Node<'_>, source: &str) -> String {
-    let mut node = node;
+fn alias_target_node(mut node: Node<'_>) -> Node<'_> {
     loop {
         if !matches!(node.kind(), "type" | "parenthesized_expression") {
-            break;
+            return node;
         }
-        let children = named_children(node);
+        let children: Vec<_> = named_children(node)
+            .into_iter()
+            .filter(|child| child.kind() != "comment")
+            .collect();
         if children.len() != 1 {
-            break;
+            return node;
         }
         node = children[0];
     }
+}
+
+fn normalize_alias_target(node: Node<'_>, source: &str) -> String {
+    let node = alias_target_node(node);
     let written = text(node, source);
     let mut target = if node.kind() == "string" {
         strip_quoted_once(written)
@@ -1588,6 +1596,17 @@ fn python_aliases(root: Node<'_>, source: &str) -> Vec<super::TypeAlias> {
             let mut depth_limited = false;
             let target = protect_hint(&alias.target, &mut replacements, &mut depth_limited);
             alias.generic |= has_word(&target, &type_vars);
+            if depth_limited {
+                let type_var_aliases: Vec<_> = type_vars
+                    .iter()
+                    .map(|name| super::TypeAlias {
+                        name: name.clone(),
+                        target: String::new(),
+                        generic: false,
+                    })
+                    .collect();
+                alias.generic |= alias_used_by_hint(&alias.target, &type_var_aliases).is_some();
+            }
             alias
         })
         .collect()
@@ -1723,6 +1742,30 @@ fn protect_hint(
     protect_hint_at_depth(text, replacements, 0, depth_limited)
 }
 
+fn restore_protected(
+    mut text: String,
+    replacements: &[(String, String)],
+) -> Result<String, String> {
+    const MAX_RESTORED_TYPE_LEN: usize = 16 * 1024;
+
+    for (key, original) in replacements {
+        let occurrences = text.match_indices(key).count();
+        let removed = occurrences
+            .checked_mul(key.len())
+            .and_then(|bytes| text.len().checked_sub(bytes));
+        let restored = occurrences
+            .checked_mul(original.len())
+            .and_then(|bytes| removed.and_then(|len| len.checked_add(bytes)));
+        if restored.is_none_or(|len| len > MAX_RESTORED_TYPE_LEN) {
+            return Err(format!(
+                "type alias restoration exceeds the maximum length of {MAX_RESTORED_TYPE_LEN} bytes"
+            ));
+        }
+        text = text.replace(key, original);
+    }
+    Ok(text)
+}
+
 fn mapped_hint(
     hint: &str,
     visible_aliases: &[super::TypeAlias],
@@ -1772,21 +1815,46 @@ fn mapped_hint(
             return (to_ts_type(hint), literal_native(hint), Some(reason), true);
         }
     };
-    for (_, target) in &mut resolved.expansions {
-        for (key, original) in &replacements {
-            *target = target.replace(key, original);
+    for (name, target) in &mut resolved.expansions {
+        match restore_protected(std::mem::take(target), &replacements) {
+            Ok(restored) => *target = restored,
+            Err(reason) => {
+                return (
+                    to_ts_type(hint),
+                    literal_native(hint),
+                    Some(format!("type alias `{name}`: {reason}")),
+                    true,
+                );
+            }
         }
     }
-    let mut value = resolved.text.clone();
-    for (key, original) in &replacements {
-        value = value.replace(key, original);
-    }
+    let value = match restore_protected(resolved.text.clone(), &replacements) {
+        Ok(value) => value,
+        Err(reason) => {
+            return (to_ts_type(hint), literal_native(hint), Some(reason), true);
+        }
+    };
     let expansion_depth_limited = resolved
         .expansions
         .iter()
         .any(|(name, _)| depth_limited_aliases.contains(name));
     if hint_depth_limited || expansion_depth_limited {
-        if let Some(name) = alias_used_by_hint(&value, visible_aliases) {
+        let hidden_alias = expansion_depth_limited
+            .then(|| {
+                resolved.expansions.iter().find_map(|(alias, target)| {
+                    depth_limited_aliases
+                        .contains(alias)
+                        .then(|| alias_used_by_hint(target, file_aliases))
+                        .flatten()
+                })
+            })
+            .flatten()
+            .or_else(|| {
+                hint_depth_limited
+                    .then(|| alias_used_by_hint(&value, visible_aliases))
+                    .flatten()
+            });
+        if let Some(name) = hidden_alias {
             return (
                 to_ts_type(hint),
                 literal_native(hint),
@@ -1917,10 +1985,45 @@ fn class_var_text(hint: &str) -> bool {
     hint == "ClassVar" || hint.starts_with("ClassVar[")
 }
 
+fn postponed_annotations(root: Node<'_>, source: &str) -> bool {
+    named_children(root).into_iter().any(|node| {
+        if node.kind() != "future_import_statement" {
+            return false;
+        }
+        let mut cursor = node.walk();
+        node.children_by_field_name("name", &mut cursor)
+            .any(|name| text(name, source) == "annotations")
+    })
+}
+
+fn eager_type_aliases(root: Node<'_>, source: &str, before: usize) -> BTreeSet<String> {
+    let imports = import_aliases(root, source, &|node| at_module_level(node, root));
+    named_children(root)
+        .into_iter()
+        .filter_map(assignment)
+        .filter(|assignment| assignment.start_byte() < before)
+        .filter_map(|assignment| {
+            let (left, ty, right) = (
+                assignment.child_by_field_name("left")?,
+                assignment.child_by_field_name("type")?,
+                assignment.child_by_field_name("right")?,
+            );
+            (left.kind() == "identifier"
+                && matches!(
+                    resolve_alias(text(ty, source), &imports).as_str(),
+                    "typing.TypeAlias" | "typing_extensions.TypeAlias"
+                )
+                && alias_target_node(right).kind() != "string")
+                .then(|| text(left, source).to_string())
+        })
+        .collect()
+}
+
 fn is_class_var_hint(
     hint: &str,
     visible_aliases: &[super::TypeAlias],
     file_aliases: &[super::TypeAlias],
+    eager_aliases: Option<&BTreeSet<String>>,
 ) -> bool {
     if class_var_text(hint) {
         return true;
@@ -1930,6 +2033,12 @@ fn is_class_var_hint(
         return false;
     };
     class_var_text(&resolved.text)
+        && eager_aliases.is_none_or(|eager| {
+            resolved
+                .expansions
+                .iter()
+                .all(|(name, _)| eager.contains(name))
+        })
 }
 
 /// Public module-level functions and classes, honoring `__all__`.
@@ -2085,6 +2194,7 @@ pub fn dataclass_types(source: &str) -> Vec<crate::ts::exports::LocalType> {
         return Vec::new();
     };
     let file_aliases = python_aliases(tree.root_node(), source);
+    let postponed = postponed_annotations(tree.root_node(), source);
     let mut out = Vec::new();
     for item in named_children(tree.root_node()) {
         let (decorators, definition) = unwrap_decorated(item, source);
@@ -2098,6 +2208,8 @@ pub fn dataclass_types(source: &str) -> Vec<crate::ts::exports::LocalType> {
         };
         let visible_aliases = without_type_parameter_aliases(definition, source, &file_aliases);
         let visible_aliases = class_aliases(definition, source, &visible_aliases);
+        let eager_aliases = postponed
+            .then(|| eager_type_aliases(tree.root_node(), source, definition.start_byte()));
         let mut fields = Vec::new();
         if let Some(body) = definition.child_by_field_name("body") {
             for statement in named_children(body) {
@@ -2114,7 +2226,12 @@ pub fn dataclass_types(source: &str) -> Vec<crate::ts::exports::LocalType> {
                     continue;
                 };
                 let hint = text(ty, source);
-                if is_class_var_hint(hint, &visible_aliases, &file_aliases) {
+                if is_class_var_hint(
+                    hint,
+                    &visible_aliases,
+                    &file_aliases,
+                    eager_aliases.as_ref(),
+                ) {
                     continue;
                 }
                 let optional = if assignment.child_by_field_name("right").is_some() {
@@ -3438,6 +3555,27 @@ def total(grouped: Grouped, pep: Pep) -> int: pass
     }
 
     #[test]
+    fn triple_quoted_alias_target_maps_like_one_string() {
+        let src = r#"from typing import TypeAlias
+Row: TypeAlias = """(list[int])"""
+def total(row: Row) -> int: pass
+"#;
+        let (fns, _) = exports("triple_quoted_target.py", src);
+        assert_eq!(fns[0].params[0].ts_type, "int[]");
+    }
+
+    #[test]
+    fn grouped_quoted_alias_target_ignores_comments() {
+        let src = r#"from typing import TypeAlias
+Row: TypeAlias = ("(list[int])" # keep the grouping readable
+)
+def total(row: Row) -> int: pass
+"#;
+        let (fns, _) = exports("commented_quoted_target.py", src);
+        assert_eq!(fns[0].params[0].ts_type, "int[]");
+    }
+
+    #[test]
     fn class_import_does_not_replace_the_module_type_alias_marker() {
         let src = r#"from typing import TypeAlias as TA
 Row: TA = list[int]
@@ -3756,6 +3894,27 @@ class Payload:
     }
 
     #[test]
+    fn postponed_classvar_alias_requires_prior_eager_assignment() {
+        let src = r#"from __future__ import annotations
+from dataclasses import dataclass
+from typing import ClassVar, TypeAlias
+Quoted: TypeAlias = "ClassVar[int]"
+Eager: TypeAlias = ClassVar[int]
+@dataclass
+class Payload:
+    quoted: Quoted
+    late: Late
+    eager: Eager = 1
+    value: int = 2
+Late: TypeAlias = ClassVar[int]
+"#;
+        assert_eq!(
+            dataclass_types(src)[0].text,
+            r#"{ $object: "Payload"; attrs: { quoted: ClassVar; late: ClassVar; value?: int } }"#
+        );
+    }
+
+    #[test]
     fn direct_classvars_survive_alias_resolution_errors() {
         let src = r#"from dataclasses import dataclass
 import typing
@@ -3789,6 +3948,40 @@ class Payload:
         );
         assert_eq!(fns[1].params[0].ts_type, "int");
         assert_eq!(fns[1].blocker, None);
+    }
+
+    #[test]
+    fn depth_limited_alias_still_detects_a_typevar() {
+        let deep = format!("{}list[T]{}", "Annotated[".repeat(65), ", tag]".repeat(65));
+        let src = format!(
+            "from typing import Annotated, TypeAlias, TypeVar\nT = TypeVar('T')\nDeep: TypeAlias = {deep}\ndef accept(value: Deep) -> int: pass\n"
+        );
+        let (fns, _) = exports("deep_generic.py", &src);
+        let reason = fns[0].blocker.as_deref().unwrap();
+        assert!(reason.contains("generic type alias `Deep`"), "{reason}");
+    }
+
+    #[test]
+    fn depth_limited_alias_target_uses_module_alias_scope() {
+        let deep = format!("{}_Rows{}", "Annotated[".repeat(65), ", tag]".repeat(65));
+        let src = format!(
+            "from typing import Annotated, TypeAlias\n_Rows: TypeAlias = list[int]\nDeep: TypeAlias = {deep}\nclass Reader:\n    _Rows = str\n    def __init__(self, value: Deep): pass\n"
+        );
+        let (_, classes) = exports("deep_module_scope.py", &src);
+        let reason = classes[0].blocker.as_deref().unwrap();
+        assert!(reason.contains("type alias `_Rows`"), "{reason}");
+        assert!(reason.contains("protection limit"), "{reason}");
+    }
+
+    #[test]
+    fn restored_alias_target_respects_the_expansion_limit() {
+        let metadata = "x".repeat(17 * 1024);
+        let src = format!(
+            "from typing import Annotated, TypeAlias\nLarge: TypeAlias = Annotated[int, '{metadata}']\ndef accept(value: Large) -> int: pass\n"
+        );
+        let (fns, _) = exports("large_restoration.py", &src);
+        let reason = fns[0].blocker.as_deref().unwrap();
+        assert!(reason.contains("maximum length"), "{reason}");
     }
 
     #[test]

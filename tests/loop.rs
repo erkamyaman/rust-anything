@@ -2313,6 +2313,33 @@ fn python_alias_probe_skips_spawn_errors() {
     assert_eq!(python_type_alias_support(missing.as_os_str()), None);
 }
 
+#[test]
+fn python_required_alias_probe_fails_spawn_errors() {
+    let missing = std::env::temp_dir().join(format!(
+        "rust-anything-required-missing-python-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&missing);
+    for required in ["python", "python3"] {
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "python_same_file_alias_bridges_and_records",
+                "--nocapture",
+            ])
+            .env("RUST_ANYTHING_REQUIRE", required)
+            .env("RUST_ANYTHING_PYTHON", &missing)
+            .output()
+            .unwrap();
+        assert!(!output.status.success(), "{required}: {output:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains(&format!("{required} is required (RUST_ANYTHING_REQUIRE)")),
+            "{stderr}"
+        );
+    }
+}
+
 fn python_type_alias_support(python: &std::ffi::OsStr) -> Option<bool> {
     match process::output(
         Command::new(python).args(["-c", "from typing import TypeAlias"]),
@@ -2379,8 +2406,8 @@ fn python_same_file_alias_bridges_and_records() {
                 "skipping Python alias recording: {} cannot import typing.TypeAlias",
                 Path::new(&python).display()
             ),
-            Some(true) => assert!(
-                harness::record(&RecordOptions {
+            Some(true) => {
+                let outcome = harness::record(&RecordOptions {
                     crate_dir: &dir,
                     count: 12,
                     inputs: None,
@@ -2389,11 +2416,55 @@ fn python_same_file_alias_bridges_and_records() {
                     node_args: &[],
                     sandbox: false,
                 })
-                .unwrap()
-                .cases
-                    > 0
-            ),
-            None => {}
+                .unwrap();
+                assert!(outcome.cases > 0);
+                let cases = std::fs::read_to_string(&outcome.path).unwrap();
+                let valid = cases.lines().any(|line| {
+                    let Ok(case) = serde_json::from_str::<serde_json::Value>(line) else {
+                        return false;
+                    };
+                    if case["fn"] != "row_sum"
+                        || case.get("error").is_some()
+                        || case.get("panic").is_some()
+                    {
+                        return false;
+                    }
+                    let Some(row) = case["args"][0].as_array() else {
+                        return false;
+                    };
+                    let Some(expected) = row
+                        .iter()
+                        .map(serde_json::Value::as_i64)
+                        .sum::<Option<i64>>()
+                    else {
+                        return false;
+                    };
+                    case["ok"].as_i64() == Some(expected)
+                });
+                assert!(
+                    valid,
+                    "no successful row_sum case matched its input: {cases}"
+                );
+            }
+            None => {
+                let required = std::env::var("RUST_ANYTHING_REQUIRE")
+                    .ok()
+                    .and_then(|list| {
+                        list.split(',')
+                            .map(str::trim)
+                            .find(|runtime| {
+                                runtime.eq_ignore_ascii_case("python")
+                                    || runtime.eq_ignore_ascii_case("python3")
+                            })
+                            .map(str::to_owned)
+                    });
+                assert!(
+                    required.is_none(),
+                    "{} is required (RUST_ANYTHING_REQUIRE) but {} could not start",
+                    required.as_deref().unwrap(),
+                    Path::new(&python).display()
+                );
+            }
         }
     }
     std::fs::remove_dir_all(root).unwrap();
