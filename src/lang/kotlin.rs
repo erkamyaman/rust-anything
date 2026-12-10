@@ -1049,6 +1049,7 @@ struct CollectCtx<'a> {
     jvm_overloads: &'a JvmOverloadsResolver,
     aliases: &'a [super::TypeAlias],
     classifiers: &'a [(String, Option<usize>)],
+    package: Option<&'a str>,
 }
 
 fn enclosing_classifiers(function: Node<'_>) -> Vec<usize> {
@@ -1080,13 +1081,30 @@ fn leading_qualifier<'a>(
     ty: &str,
     names: &[(usize, usize, &'a str)],
     name_index: usize,
+    package: Option<&str>,
 ) -> Option<&'a str> {
     let mut leading_index = name_index;
     while leading_index > 0 && ty[names[leading_index - 1].1..names[leading_index].0].trim() == "."
     {
         leading_index -= 1;
     }
-    (leading_index < name_index).then(|| names[leading_index].2)
+    if leading_index == name_index {
+        return None;
+    }
+    let mut qualifier_index = leading_index;
+    if let Some(package) = package {
+        let package_len = package.split('.').count();
+        let matches_package = package.split('.').enumerate().all(|(offset, segment)| {
+            names
+                .get(leading_index + offset)
+                .is_some_and(|(_, _, name)| *name == segment)
+        });
+        let after_package = leading_index + package_len;
+        if matches_package && after_package <= name_index {
+            qualifier_index = after_package;
+        }
+    }
+    Some(names[qualifier_index].2)
 }
 
 fn shadowing_classifier(function: Node<'_>, ty: &str, ctx: &CollectCtx<'_>) -> Option<String> {
@@ -1108,11 +1126,17 @@ fn shadowing_classifier(function: Node<'_>, ty: &str, ctx: &CollectCtx<'_>) -> O
             let before = ty[..start].chars().rev().find(|ch| !ch.is_whitespace());
             let after = ty[end..].chars().find(|ch| !ch.is_whitespace());
             let qualified_project_type = before == Some('.')
-                && leading_qualifier(ty, &names, name_index).is_some_and(|qualifier| {
-                    ctx.classifiers.iter().any(|(name, owner)| {
-                        name == qualifier && owner.is_none_or(|owner| enclosing.contains(&owner))
-                    })
-                });
+                && leading_qualifier(ty, &names, name_index, ctx.package).is_some_and(
+                    |qualifier| {
+                        ctx.classifiers.iter().any(|(name, owner)| {
+                            name == qualifier
+                                && owner.is_none_or(|owner| enclosing.contains(&owner))
+                        })
+                    },
+                );
+            if qualified_project_type {
+                return Some(written.to_string());
+            }
             if (before == Some('.') || after == Some('.')) && !qualified_project_type {
                 return None;
             }
@@ -1150,11 +1174,13 @@ fn alias_target_shadowing_classifier(
                 let before = target[..start].chars().rev().find(|ch| !ch.is_whitespace());
                 let after = target[end..].chars().find(|ch| !ch.is_whitespace());
                 let qualified_project_type = before == Some('.')
-                    && leading_qualifier(target, &names, name_index).is_some_and(|qualifier| {
-                        ctx.classifiers
-                            .iter()
-                            .any(|(name, owner)| name == qualifier && owner.is_none())
-                    });
+                    && leading_qualifier(target, &names, name_index, ctx.package).is_some_and(
+                        |qualifier| {
+                            ctx.classifiers
+                                .iter()
+                                .any(|(name, owner)| name == qualifier && owner.is_none())
+                        },
+                    );
                 if qualified_project_type {
                     return Some(written.to_string());
                 }
@@ -1563,6 +1589,7 @@ pub fn exports(path: &str, source: &str) -> Vec<ExportedFn> {
         jvm_overloads: &jvm_overloads,
         aliases: &aliases,
         classifiers: &classifiers,
+        package: package.as_deref(),
     };
     for child in named_children(root) {
         match child.kind() {
@@ -1848,7 +1875,8 @@ mod tests {
 
     #[test]
     fn alias_targets_ignore_project_classifiers_in_package_paths() {
-        let source = "class collections\n\
+        let source = "package demo\n\n\
+                      class collections\n\
                       typealias Row = kotlin.collections.List<kotlin.Int>\n\n\
                       fun copy(row: Row): Row = row\n\
                       fun direct(row: kotlin.collections.List<kotlin.Int>): kotlin.collections.List<kotlin.Int> = row\n";
@@ -1864,6 +1892,55 @@ mod tests {
         assert_eq!(direct.blocker, None, "{direct:?}");
         assert_eq!(direct.params[0].ts_type, "int[]");
         assert_eq!(direct.returns, "int[]");
+    }
+
+    #[test]
+    fn package_qualified_project_classifiers_block_aliases_and_written_types() {
+        let source = r#"package demo
+
+object Box {
+    class Int
+    object Inner {
+        class Int
+    }
+}
+class Thing
+
+typealias Count = demo.Box.Int
+typealias Item = demo.Thing
+
+fun aliasNested(value: Count): Count = value
+fun aliasTop(value: Item): Item = value
+fun writtenBoxParam(value: Box.Int): kotlin.Int = 1
+fun writtenBoxResult(): Box.Int = Box.Int()
+fun writtenInnerParam(value: Box.Inner.Int): kotlin.Int = 1
+fun writtenInnerResult(): Box.Inner.Int = Box.Inner.Int()
+fun writtenNested(value: demo.Box.Int): demo.Box.Int = value
+fun writtenTop(value: demo.Thing): demo.Thing = value
+"#;
+        let out = exports("src/demo/Types.kt", source);
+        for (name, class) in [
+            ("aliasNested", "Int"),
+            ("aliasTop", "Thing"),
+            ("writtenBoxParam", "Int"),
+            ("writtenBoxResult", "Int"),
+            ("writtenInnerParam", "Int"),
+            ("writtenInnerResult", "Int"),
+            ("writtenNested", "Int"),
+            ("writtenTop", "Thing"),
+        ] {
+            let export = out
+                .iter()
+                .find(|f| f.name == name)
+                .unwrap_or_else(|| panic!("missing {name}: {out:?}"));
+            assert!(
+                export
+                    .blocker
+                    .as_deref()
+                    .is_some_and(|reason| reason.contains(&format!("class `{class}`"))),
+                "{name}: {out:?}"
+            );
+        }
     }
 
     #[test]

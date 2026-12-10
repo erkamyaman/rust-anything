@@ -554,6 +554,10 @@ rounds. A probe binds and never listens (`http::probe_bind`).
 
 ## Language plugins
 
+**Qualified Kotlin names have two resolution paths.** Preserve the whole qualifier chain, skip an
+exact file-package prefix, and test package-prefixed and unprefixed forms through both written-type
+and alias-target paths; otherwise a project class such as `Box.Int` can collapse to primitive `Int`.
+
 **A tree-sitter supertype never appears in the tree.** `tree-sitter-kotlin-ng` lists
 `class_member_declaration` as a child of `class_body`, but it is a hidden supertype: the tree
 holds the concrete `function_declaration` directly. Filter on the concrete kind you parse, and
