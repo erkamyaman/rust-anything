@@ -6,6 +6,11 @@
   unit that exports only classes no longer gets the `fuzz --journal` hint it could never use. The
   `shadow` output, the MCP `shadow` description, the generated modules' comments, the Shadow page,
   `docs/rollout.md` and `docs/whole-apps.md` state the limit (#2031).
+- Go, PHP and C: an export that calls `os.Getgroups()`, `posix_getgroups()` or `getgroups()`
+  stays in its language, and `analyze` lists it as reading shared state, as Node's
+  `process.getgroups()`, Python's `os.getgroups()` and Ruby's `Process.groups` already did.
+  Before, such an export came out ready and `bridge` scaffolded it, so the port would read the
+  deploying machine's group ids.
 - Batch checks decode Python's `{"$float": "1.0"}` marker. A unit whose recorded results are
   all whole-valued floats made `batch_check`'s `decode_f64` skip every case, so `go` and `gate`
   failed with "0 recorded cases matched" while `diff` matched them all (#2072).
