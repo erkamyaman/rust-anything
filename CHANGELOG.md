@@ -2,10 +2,20 @@
 
 ## Unreleased
 
+- Batch checks decode Python's `{"$float": "1.0"}` marker. A unit whose recorded results are
+  all whole-valued floats made `batch_check`'s `decode_f64` skip every case, so `go` and `gate`
+  failed with "0 recorded cases matched" while `diff` matched them all (#2072).
+- `diff` names a numeric mismatch as `float rounding` only when the values are within a few ULPs,
+  and never for two exact whole numbers below 2^53. Before, its relative `1e-9` threshold could
+  label an off-by-one timestamp, id or byte count as floating-point rounding (#2040).
 - `diff --redact` hides argument comments in fixed `known-failures.txt` entries in text,
   JSON and MCP output, and keeps the known-failure mark on remaining mismatches. Before,
   fixed entries could expose arguments and redacted mismatches lost their known-failure mark
   (#2028).
+- Ruby: an export that calls `Process.ppid`, `Process.euid`, `Process.gid`, `Process.egid` or
+  `Process.groups` stays in Ruby, and `analyze` lists it as reading shared state. Before, such an
+  export came out ready and `bridge` scaffolded it, so the port would read the deploying machine's
+  ids.
 - `analyze` and `bridge` warn about a ported function that logs or warns. A function whose only side
   effect is Python `logging` (including a module-level `logger = logging.getLogger(__name__)`),
   Python `warnings.warn` or TS/JS `process.emitWarning` is still ported, and its unit's notes now
@@ -17,6 +27,8 @@
   other reasons a function stays in the original are unchanged.
 - Python: an export that calls `os.getppid()`, `os.geteuid()`, `os.getegid()` or
   `os.getgroups()` stays in Python, and `analyze` lists it as reading shared state. Before, such an
+- Ruby: an export that calls `Process.ppid`, `Process.euid`, `Process.gid`, `Process.egid` or
+  `Process.groups` stays in Ruby, and `analyze` lists it as reading shared state. Before, such an
   export came out ready and `bridge` scaffolded it, so the port would read the deploying machine's
   ids.
 - `gate` runs [Anneal](https://github.com/google/anneal) on a crate that keeps `unsafe` (#2000).
@@ -28,6 +40,8 @@
   Without Anneal, gate notes that it exists. `RUST_ANYTHING_ANNEAL` names another program to run.
   The README and the FAQ say how the two differ: Anneal proves Rust code against a spec, Rust
   Anything checks that a port matches the original program.
+- Swift ports preserve call-site argument labels and compile their generated wrappers when a
+  parameter has no internal binding, such as `func pick(_: Int, _ value: Int)` (#2035).
 - New crate `crates/js-compat`: the JS semantics a TS port needs, gathered from the Maskito port
   with their tests. `jsre`, a regex engine that matches V8 (0 differences on 657,180 generated
   cases), and `regexp`, a cached `RegExp` object over it; `string` (UTF-16 `String.prototype`,
