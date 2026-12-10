@@ -79,7 +79,7 @@ pub enum Agent {
     Claude,
     /// OpenAI Codex CLI: `~/.codex/config.toml`, skill in `~/.codex/skills`.
     Codex,
-    /// Cursor: `~/.cursor/mcp.json`.
+    /// Cursor: `~/.cursor/mcp.json`, skill in `~/.cursor/skills`.
     Cursor,
     /// Gemini CLI: `~/.gemini/settings.json`.
     Gemini,
@@ -134,8 +134,9 @@ impl Agent {
         match self {
             Agent::Claude => Some(home.join(".claude/skills").join(NAME)),
             Agent::Codex => Some(home.join(".codex/skills").join(NAME)),
+            Agent::Cursor => Some(home.join(".cursor/skills").join(NAME)),
             Agent::OpenCode => Some(home.join(".config/opencode/skills").join(NAME)),
-            Agent::Cursor | Agent::Gemini => None,
+            Agent::Gemini => None,
         }
     }
 
@@ -933,6 +934,14 @@ mod tests {
             cursor["mcpServers"]["rust-anything"]["command"],
             "/opt/bin/rust-anything"
         );
+        assert_eq!(
+            std::fs::read_to_string(home.join(".cursor/skills/rust-anything/SKILL.md")).unwrap(),
+            SKILL
+        );
+        assert!(
+            home.join(".cursor/skills/rust-anything/whole-app.md")
+                .exists()
+        );
         assert!(home.join(".gemini/settings.json").exists());
 
         // Running again changes nothing.
@@ -959,6 +968,7 @@ mod tests {
         assert!(claude["mcpServers"].get("rust-anything").is_none());
         assert_eq!(claude["mcpServers"]["other"]["command"], "x");
         assert!(!home.join(".claude/skills/rust-anything").exists());
+        assert!(!home.join(".cursor/skills/rust-anything").exists());
         let codex = std::fs::read_to_string(home.join(".codex/config.toml")).unwrap();
         assert!(
             !codex.contains("rust-anything") && codex.contains("[mcp_servers.other]"),

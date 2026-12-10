@@ -17,7 +17,7 @@ O `setup` adiciona o servidor MCP a cada agente que encontrar e instala a skill 
 | --- | --- |
 | Claude Code | servidor MCP em `~/.claude.json`, skill em `~/.claude/skills/` |
 | Codex | servidor MCP em `~/.codex/config.toml`, skill em `~/.codex/skills/` |
-| Cursor | servidor MCP em `~/.cursor/mcp.json` |
+| Cursor | servidor MCP em `~/.cursor/mcp.json`, skill em `~/.cursor/skills/` |
 | Gemini CLI | servidor MCP em `~/.gemini/settings.json` |
 | Qualquer outro cliente MCP | adicione `rust-anything mcp` manualmente como servidor stdio (ver abaixo) |
 

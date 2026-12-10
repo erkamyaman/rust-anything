@@ -17,7 +17,7 @@ rust-anything setup
 | --- | --- |
 | Claude Code | `~/.claude.json` ішінде MCP сервер, `~/.claude/skills/` ішінде skill |
 | Codex | `~/.codex/config.toml` ішінде MCP сервер, `~/.codex/skills/` ішінде skill |
-| Cursor | `~/.cursor/mcp.json` ішінде MCP сервер |
+| Cursor | `~/.cursor/mcp.json` ішінде MCP сервер, `~/.cursor/skills/` ішінде skill |
 | Gemini CLI | `~/.gemini/settings.json` ішінде MCP сервер |
 | Кез келген басқа MCP клиент | `rust-anything mcp` командасын stdio сервер ретінде қолмен қосыңыз (төменде) |
 

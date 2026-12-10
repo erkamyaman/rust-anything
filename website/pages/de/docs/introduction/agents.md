@@ -17,7 +17,7 @@ rust-anything setup
 | --- | --- |
 | Claude Code | MCP-Server in `~/.claude.json`, Skill in `~/.claude/skills/` |
 | Codex | MCP-Server in `~/.codex/config.toml`, Skill in `~/.codex/skills/` |
-| Cursor | MCP-Server in `~/.cursor/mcp.json` |
+| Cursor | MCP-Server in `~/.cursor/mcp.json`, Skill in `~/.cursor/skills/` |
 | Gemini CLI | MCP-Server in `~/.gemini/settings.json` |
 | Jeder andere MCP-Client | `rust-anything mcp` von Hand als stdio-Server hinzufügen (siehe unten) |
 

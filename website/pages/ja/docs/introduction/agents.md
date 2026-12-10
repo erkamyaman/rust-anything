@@ -17,7 +17,7 @@ rust-anything setup
 | --- | --- |
 | Claude Code | `~/.claude.json` の MCP サーバー、`~/.claude/skills/` のスキル |
 | Codex | `~/.codex/config.toml` の MCP サーバー、`~/.codex/skills/` のスキル |
-| Cursor | `~/.cursor/mcp.json` の MCP サーバー |
+| Cursor | `~/.cursor/mcp.json` の MCP サーバー、`~/.cursor/skills/` のスキル |
 | Gemini CLI | `~/.gemini/settings.json` の MCP サーバー |
 | その他の MCP クライアント | 手動で `rust-anything mcp` を stdio サーバーとして追加（下記参照） |
 
