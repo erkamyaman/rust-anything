@@ -2303,6 +2303,64 @@ fn python_gate_uses_the_selected_pyo3_interpreter() {
 }
 
 #[test]
+fn python_same_file_alias_bridges_and_records() {
+    let root = std::env::temp_dir().join(format!(
+        "rust-anything-python-alias-source-{}",
+        std::process::id()
+    ));
+    let dir = std::env::temp_dir().join(format!(
+        "rust-anything-python-alias-crate-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(
+        root.join("app.py"),
+        "from typing import TypeAlias\n\nRow: TypeAlias = list[int]\n\ndef row_sum(row: Row) -> int:\n    return sum(row)\n",
+    )
+    .unwrap();
+    bridge::bridge(&bridge::Options {
+        root: &root,
+        unit: "app.py",
+        kind: None,
+        out: Some(dir.clone()),
+        name: Some("py-alias-rs".into()),
+        force: false,
+        keep: Vec::new(),
+        lang: None,
+        batch: Vec::new(),
+        as_json: Vec::new(),
+        allocator: Default::default(),
+    })
+    .unwrap();
+    let port = std::fs::read_to_string(dir.join("src/port.rs")).unwrap();
+    assert!(port.contains("pub fn row_sum(row: Vec<i64>)"), "{port}");
+    assert_eq!(
+        Manifest::load(&dir).unwrap().exports[0].params[0].ts_type,
+        "int[]"
+    );
+    if common::have("python3") {
+        assert!(
+            harness::record(&RecordOptions {
+                crate_dir: &dir,
+                count: 12,
+                inputs: None,
+                module: None,
+                resolve_from: None,
+                node_args: &[],
+                sandbox: false,
+            })
+            .unwrap()
+            .cases
+                > 0
+        );
+    }
+    std::fs::remove_dir_all(root).unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn python_modules_bridge_record_and_diff() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/python");
     let dir = std::env::temp_dir().join(format!("rust-anything-python-{}", std::process::id()));

@@ -15,7 +15,7 @@ use crate::analyze::{self, Bridge, Status};
 use crate::codegen;
 use crate::risks::Risk;
 use crate::ts::exports::{
-    ExportedClass, ExportedFn, LocalType, exported_classes, exported_functions, local_types,
+    ExportedClass, ExportedFn, LocalType, Param, exported_classes, exported_functions, local_types,
 };
 
 pub const MANIFEST: &str = "rust-anything.json";
@@ -691,6 +691,21 @@ fn signature_reason(f: &ExportedFn, local_types: &[LocalType]) -> Option<String>
         }
     }
     None
+}
+
+pub(crate) fn type_reason(ty: &str, file: &str) -> Option<String> {
+    signature_reason(
+        &ExportedFn {
+            file: file.into(),
+            params: vec![Param {
+                ts_type: ty.into(),
+                ..Default::default()
+            }],
+            returns: "unknown".into(),
+            ..Default::default()
+        },
+        &[],
+    )
 }
 
 fn after_name(rest: &str, end: usize) -> &str {
