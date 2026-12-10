@@ -1398,6 +1398,17 @@ fn strip_quoted_once(target: &str) -> String {
 }
 
 fn normalize_alias_target(node: Node<'_>, source: &str) -> String {
+    let mut node = node;
+    loop {
+        if !matches!(node.kind(), "type" | "parenthesized_expression") {
+            break;
+        }
+        let children = named_children(node);
+        if children.len() != 1 {
+            break;
+        }
+        node = children[0];
+    }
     let written = text(node, source);
     let mut target = if node.kind() == "string" {
         strip_quoted_once(written)
@@ -1447,24 +1458,36 @@ fn at_module_level(node: Node<'_>, root: Node<'_>) -> bool {
 }
 
 fn type_parameter_names(node: Node<'_>, source: &str) -> BTreeSet<String> {
+    fn declared_name(node: Node<'_>) -> Option<Node<'_>> {
+        if node.kind() == "identifier" {
+            return Some(node);
+        }
+        if let Some(name) = node.child_by_field_name("name")
+            && let Some(name) = declared_name(name)
+        {
+            return Some(name);
+        }
+        let children = named_children(node);
+        if let Some(identifier) = children
+            .iter()
+            .copied()
+            .find(|child| child.kind() == "identifier")
+        {
+            return Some(identifier);
+        }
+        children
+            .into_iter()
+            .filter(|child| child.kind() != "comment")
+            .find_map(declared_name)
+    }
+
     let Some(parameters) = node.child_by_field_name("type_parameters") else {
         return BTreeSet::new();
     };
     named_children(parameters)
         .into_iter()
-        .filter_map(|parameter| {
-            if parameter.kind() == "identifier" {
-                return Some(text(parameter, source).to_string());
-            }
-            parameter
-                .child_by_field_name("name")
-                .or_else(|| {
-                    named_children(parameter)
-                        .into_iter()
-                        .find(|child| child.kind() == "identifier")
-                })
-                .map(|name| text(name, source).to_string())
-        })
+        .filter_map(declared_name)
+        .map(|name| text(name, source).to_string())
         .collect()
 }
 
@@ -1711,12 +1734,14 @@ fn mapped_hint(
     }
     let mut replacements = Vec::new();
     let mut protected_file_aliases = Vec::new();
+    let mut depth_limited_aliases = BTreeSet::new();
     for mut alias in file_aliases.iter().cloned() {
         let mut alias_depth_limited = false;
         alias.target = protect_hint(&alias.target, &mut replacements, &mut alias_depth_limited);
-        if !alias_depth_limited {
-            protected_file_aliases.push(alias);
+        if alias_depth_limited {
+            depth_limited_aliases.insert(alias.name.clone());
         }
+        protected_file_aliases.push(alias);
     }
     let protected_visible_aliases: Vec<_> = visible_aliases
         .iter()
@@ -1729,7 +1754,7 @@ fn mapped_hint(
         .collect();
     let mut hint_depth_limited = false;
     let protected = protect_hint(hint, &mut replacements, &mut hint_depth_limited);
-    let resolved = match super::resolve_type_aliases_at_use(
+    let mut resolved = match super::resolve_type_aliases_at_use(
         &protected,
         &protected_visible_aliases,
         &protected_file_aliases,
@@ -1747,35 +1772,43 @@ fn mapped_hint(
             return (to_ts_type(hint), literal_native(hint), Some(reason), true);
         }
     };
-    let mut value = resolved.text.clone();
-    if hint_depth_limited {
+    for (_, target) in &mut resolved.expansions {
         for (key, original) in &replacements {
-            value = value.replace(key, original);
+            *target = target.replace(key, original);
+        }
+    }
+    let mut value = resolved.text.clone();
+    for (key, original) in &replacements {
+        value = value.replace(key, original);
+    }
+    let expansion_depth_limited = resolved
+        .expansions
+        .iter()
+        .any(|(name, _)| depth_limited_aliases.contains(name));
+    if hint_depth_limited || expansion_depth_limited {
+        if let Some(name) = alias_used_by_hint(&value, visible_aliases) {
+            return (
+                to_ts_type(hint),
+                literal_native(hint),
+                Some(format!(
+                    "type alias `{name}` occurs beyond the annotation protection limit"
+                )),
+                true,
+            );
         }
         let mapped = to_ts_type(&value);
         let reason = resolved.expansions.iter().rev().find_map(|(name, target)| {
-            let mut target = target.clone();
-            for (key, original) in &replacements {
-                target = target.replace(key, original);
-            }
-            crate::bridge::type_reason(&to_ts_type(&target), path)
+            crate::bridge::type_reason(&to_ts_type(target), path)
                 .map(|why| format!("type alias `{name}` resolves to `{target}`: {why}"))
         });
         return (mapped, literal_native(&value), reason, false);
-    }
-    for (key, original) in &replacements {
-        value = value.replace(key, original);
     }
     let reason = (!resolved.expansions.is_empty())
         .then(|| crate::bridge::type_reason(&to_ts_type(&value), path))
         .flatten()
         .map(|reason| {
             super::alias_mapping_reason(&resolved, reason, |target| {
-                let mut target = target.to_string();
-                for (key, original) in &replacements {
-                    target = target.replace(key, original);
-                }
-                crate::bridge::type_reason(&to_ts_type(&target), path)
+                crate::bridge::type_reason(&to_ts_type(target), path)
             })
         });
     let mapped = to_ts_type(&value);
@@ -1783,26 +1816,120 @@ fn mapped_hint(
 }
 
 fn alias_used_by_hint<'a>(hint: &str, aliases: &'a [super::TypeAlias]) -> Option<&'a str> {
-    let mut chars = hint.char_indices().peekable();
-    while let Some((start, ch)) = chars.next() {
-        if !(ch.is_alphabetic() || ch == '_') {
+    #[derive(Clone, Copy)]
+    enum Context {
+        Other,
+        Literal,
+        AnnotatedType,
+        AnnotatedMetadata,
+    }
+
+    let mut contexts: Vec<(char, Context)> = Vec::new();
+    let mut offset = 0;
+    let mut quote = None;
+    let mut escaped = false;
+    while offset < hint.len() {
+        let ch = hint[offset..].chars().next().unwrap();
+        let next = offset + ch.len_utf8();
+        if let Some(quoted) = quote {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == quoted {
+                quote = None;
+            }
+            offset = next;
             continue;
         }
-        let mut end = start + ch.len_utf8();
-        while let Some(&(at, next)) = chars.peek() {
-            if !(next.is_alphanumeric() || next == '_') {
+        if matches!(ch, '\'' | '"') {
+            quote = Some(ch);
+            offset = next;
+            continue;
+        }
+        if ch == ',' {
+            if let Some((_, context @ Context::AnnotatedType)) = contexts.last_mut() {
+                *context = Context::AnnotatedMetadata;
+            }
+            offset = next;
+            continue;
+        }
+        if matches!(ch, ']' | ')') {
+            if contexts.last().is_some_and(|(close, _)| *close == ch) {
+                contexts.pop();
+            }
+            offset = next;
+            continue;
+        }
+        if matches!(ch, '[' | '(') {
+            contexts.push((if ch == '[' { ']' } else { ')' }, Context::Other));
+            offset = next;
+            continue;
+        }
+        if !(ch.is_alphabetic() || ch == '_') {
+            offset = next;
+            continue;
+        }
+        let start = offset;
+        let mut end = next;
+        for (at, next_ch) in hint[next..].char_indices() {
+            if !(next_ch.is_alphanumeric() || next_ch == '_') {
                 break;
             }
-            chars.next();
-            end = at + next.len_utf8();
+            end = next + at + next_ch.len_utf8();
         }
-        if !hint[..start].ends_with('.')
+        let word = &hint[start..end];
+        let open = hint[end..]
+            .char_indices()
+            .find(|(_, ch)| !ch.is_whitespace())
+            .map(|(at, ch)| (end + at, ch));
+        if matches!(word, "Literal" | "Annotated")
+            && let Some((open, '[')) = open
+        {
+            contexts.push((
+                ']',
+                if word == "Literal" {
+                    Context::Literal
+                } else {
+                    Context::AnnotatedType
+                },
+            ));
+            offset = open + 1;
+            continue;
+        }
+        let in_type_position = !contexts
+            .iter()
+            .any(|(_, context)| matches!(context, Context::Literal | Context::AnnotatedMetadata));
+        if in_type_position
+            && !hint[..start].ends_with('.')
             && let Some(alias) = aliases.iter().find(|alias| alias.name == hint[start..end])
         {
             return Some(&alias.name);
         }
+        offset = end;
     }
     None
+}
+
+fn class_var_text(hint: &str) -> bool {
+    let hint = hint.trim();
+    let hint = hint.strip_prefix("typing.").unwrap_or(hint);
+    hint == "ClassVar" || hint.starts_with("ClassVar[")
+}
+
+fn is_class_var_hint(
+    hint: &str,
+    visible_aliases: &[super::TypeAlias],
+    file_aliases: &[super::TypeAlias],
+) -> bool {
+    if class_var_text(hint) {
+        return true;
+    }
+    let Ok(resolved) = super::resolve_type_aliases_at_use(hint, visible_aliases, file_aliases)
+    else {
+        return false;
+    };
+    class_var_text(&resolved.text)
 }
 
 /// Public module-level functions and classes, honoring `__all__`.
@@ -1987,7 +2114,7 @@ pub fn dataclass_types(source: &str) -> Vec<crate::ts::exports::LocalType> {
                     continue;
                 };
                 let hint = text(ty, source);
-                if hint.starts_with("ClassVar") || hint.starts_with("typing.ClassVar") {
+                if is_class_var_hint(hint, &visible_aliases, &file_aliases) {
                     continue;
                 }
                 let optional = if assignment.child_by_field_name("right").is_some() {
@@ -2901,7 +3028,9 @@ pub fn to_ts_type(hint: &str) -> String {
         let Some(i) = normalized.find('[') else {
             break;
         };
-        if !normalized.ends_with(']') || normalized[..i].trim() != "Annotated" {
+        let closes_at_end = delimiter(&normalized[i + 1..], ']')
+            .is_some_and(|close| i + 1 + close == normalized.len() - 1);
+        if !closes_at_end || normalized[..i].trim() != "Annotated" {
             break;
         }
         let args = split_top(&normalized[i + 1..normalized.len() - 1], ',');
@@ -3297,6 +3426,18 @@ def total(row: Row) -> int: pass
     }
 
     #[test]
+    fn quoted_alias_targets_unwrap_transparent_ast_nodes() {
+        let src = r#"from typing import TypeAlias
+Grouped: TypeAlias = ("(list[int])")
+type Pep = "(list[int])"
+def total(grouped: Grouped, pep: Pep) -> int: pass
+"#;
+        let (fns, _) = exports("quoted_targets.py", src);
+        assert_eq!(fns[0].params[0].ts_type, "int[]");
+        assert_eq!(fns[0].params[1].ts_type, "int[]");
+    }
+
+    #[test]
     fn class_import_does_not_replace_the_module_type_alias_marker() {
         let src = r#"from typing import TypeAlias as TA
 Row: TA = list[int]
@@ -3394,6 +3535,44 @@ class Reader[Row]:
     }
 
     #[test]
+    fn bounded_pep_695_type_parameters_shadow_module_aliases() {
+        let src = r#"from typing import TypeAlias
+Row: TypeAlias = list[int]
+Rows: TypeAlias = list[Row]
+def first[Row: str](row: Row, rows: Rows) -> Row: pass
+"#;
+        let (fns, _) = exports("bounded_type_params.py", src);
+        assert_eq!(fns[0].params[0].ts_type, "Row");
+        assert_eq!(fns[0].params[1].ts_type, "int[][]");
+        assert_eq!(fns[0].returns, "Row");
+    }
+
+    #[test]
+    fn declared_type_parameter_name_skips_comments_and_bounds() {
+        let src = r#"from typing import TypeAlias
+Row: TypeAlias = list[int]
+Rows: TypeAlias = list[Row]
+def first[
+    * # a comment is not the declared name
+    Rows,
+](rows: tuple[*Rows]) -> tuple[*Rows]: pass
+"#;
+        let tree = parse(src).unwrap();
+        let function = named_children(tree.root_node())
+            .into_iter()
+            .find(|node| node.kind() == "function_definition")
+            .unwrap();
+        assert_eq!(
+            type_parameter_names(function, src),
+            BTreeSet::from(["Rows".into()])
+        );
+        let (fns, _) = exports("commented_type_params.py", src);
+        assert_eq!(fns[0].params[0].ts_type, "tuple");
+        assert_eq!(fns[0].returns, "tuple");
+        assert_eq!(fns[0].blocker, None);
+    }
+
+    #[test]
     fn pep_695_class_type_parameters_shadow_aliases_in_constructors() {
         let src = r#"from typing import TypeAlias
 Row: TypeAlias = list[int]
@@ -3462,6 +3641,37 @@ def pair(value: Pair) -> int: pass
     }
 
     #[test]
+    fn depth_limited_hint_with_alias_is_refused() {
+        let nested = format!("{}Rows{}", "Annotated[".repeat(65), ", tag]".repeat(65));
+        let src = format!(
+            "from typing import Annotated, TypeAlias\nRows: TypeAlias = list[int]\ndef read(rows: {nested}) -> int: pass\n"
+        );
+        let (fns, _) = exports("deep_alias_hint.py", &src);
+        let reason = fns[0].blocker.as_deref().unwrap();
+        assert!(reason.contains("type alias `Rows`"), "{reason}");
+        assert!(reason.contains("protection limit"), "{reason}");
+    }
+
+    #[test]
+    fn depth_limited_hint_ignores_alias_names_in_values_and_metadata() {
+        let literal = format!(
+            "{}Literal['Rows']{}",
+            "Annotated[".repeat(65),
+            ", tag]".repeat(65)
+        );
+        let quoted_metadata = format!("{}int{}", "Annotated[".repeat(65), ", 'Rows']".repeat(65));
+        let bare_metadata = format!("{}int{}", "Annotated[".repeat(65), ", Rows]".repeat(65));
+        let src = format!(
+            "from typing import Annotated, Literal, TypeAlias\nRows: TypeAlias = list[int]\ndef values(a: {literal}, b: {quoted_metadata}, c: {bare_metadata}) -> int: pass\n"
+        );
+        let (fns, _) = exports("deep_values.py", &src);
+        assert_eq!(fns[0].blocker, None);
+        assert_eq!(fns[0].params[0].ts_type, "'Rows'");
+        assert_eq!(fns[0].params[1].ts_type, "int");
+        assert_eq!(fns[0].params[2].ts_type, "int");
+    }
+
+    #[test]
     fn quoted_union_alias_is_not_unwrapped_as_one_string() {
         let src = r#"from typing import TypeAlias
 Choice: TypeAlias = "A" | "B"
@@ -3517,6 +3727,55 @@ class Runner:
     }
 
     #[test]
+    fn qualified_callable_alias_reason_restores_target() {
+        let src = r#"import typing
+Callback: typing.TypeAlias = typing.Callable[[int], int]
+def run(callback: Callback) -> int: pass
+"#;
+        let (fns, _) = exports("qualified_reason.py", src);
+        let reason = fns[0].blocker.as_deref().unwrap();
+        assert!(reason.contains("typing.Callable[[int], int]"), "{reason:?}");
+        assert!(!reason.contains('\0'), "{reason:?}");
+    }
+
+    #[test]
+    fn classvar_alias_is_excluded_from_dataclass_shape() {
+        let src = r#"from dataclasses import dataclass
+from typing import ClassVar, TypeAlias
+Flags: TypeAlias = ClassVar[int]
+Rows: TypeAlias = list[int]
+@dataclass
+class Payload:
+    flags: Flags = 1
+    rows: Rows
+"#;
+        assert_eq!(
+            dataclass_types(src)[0].text,
+            r#"{ $object: "Payload"; attrs: { rows: int[] } }"#
+        );
+    }
+
+    #[test]
+    fn direct_classvars_survive_alias_resolution_errors() {
+        let src = r#"from dataclasses import dataclass
+import typing
+from typing import ClassVar, TypeAlias, TypeVar
+T = TypeVar("T")
+Loop: TypeAlias = list[Loop]
+Generic: TypeAlias = list[T]
+@dataclass
+class Payload:
+    loop: ClassVar[Loop]
+    generic: typing.ClassVar[Generic]
+    value: int
+"#;
+        assert_eq!(
+            dataclass_types(src)[0].text,
+            r#"{ $object: "Payload"; attrs: { value: int } }"#
+        );
+    }
+
+    #[test]
     fn unused_deep_alias_does_not_change_literal_mapping() {
         let deep = format!("{}int{}", "Annotated[".repeat(65), ", tag]".repeat(65));
         let src = format!(
@@ -3528,7 +3787,44 @@ class Runner:
             fns[0].params[0].native_type.as_deref(),
             Some("Literal[10, 20]")
         );
-        assert_eq!(fns[1].params[0].ts_type, "Deep");
+        assert_eq!(fns[1].params[0].ts_type, "int");
+        assert_eq!(fns[1].blocker, None);
+    }
+
+    #[test]
+    fn used_depth_limited_alias_is_refused() {
+        let deep = format!(
+            "{}Callable[[int], int]{}",
+            "Annotated[".repeat(65),
+            ", tag]".repeat(65)
+        );
+        let src = format!(
+            "from typing import Annotated, Callable, TypeAlias\nDeep: TypeAlias = {deep}\ndef accept(value: Deep) -> int: pass\n"
+        );
+        let (fns, _) = exports("used_deep.py", &src);
+        let reason = fns[0].blocker.as_deref().unwrap();
+        assert!(reason.contains("type alias `Deep`"), "{reason}");
+        assert!(reason.contains("Callable"), "{reason}");
+    }
+
+    #[test]
+    fn depth_limited_alias_refuses_unresolved_type_positions() {
+        let deep = format!("{}Rows{}", "Annotated[".repeat(65), ", tag]".repeat(65));
+        let src = format!(
+            "from typing import Annotated, TypeAlias\nRows: TypeAlias = list[int]\nDeep: TypeAlias = {deep}\ndef read(value: Deep) -> int: pass\n"
+        );
+        let (fns, _) = exports("deep_alias_target.py", &src);
+        let reason = fns[0].blocker.as_deref().unwrap();
+        assert!(reason.contains("type alias `Rows`"), "{reason}");
+        assert!(reason.contains("protection limit"), "{reason}");
+    }
+
+    #[test]
+    fn annotated_union_keeps_the_second_arm() {
+        assert_eq!(
+            to_ts_type("Annotated[int, 'tag'] | list[str]"),
+            "int | string[]"
+        );
     }
 
     #[test]

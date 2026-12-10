@@ -11,6 +11,7 @@ use std::process::Command;
 use rust_anything::bridge::{self, Kind, Manifest};
 use rust_anything::codegen_php;
 use rust_anything::harness::{self, DiffOptions, RecordOptions};
+use rust_anything::process;
 use rust_anything::shadow;
 use rust_anything::walk::Canonical;
 
@@ -2303,6 +2304,36 @@ fn python_gate_uses_the_selected_pyo3_interpreter() {
 }
 
 #[test]
+fn python_alias_probe_skips_spawn_errors() {
+    let missing = std::env::temp_dir().join(format!(
+        "rust-anything-missing-python-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&missing);
+    assert_eq!(python_type_alias_support(missing.as_os_str()), None);
+}
+
+fn python_type_alias_support(python: &std::ffi::OsStr) -> Option<bool> {
+    match process::output(
+        Command::new(python).args(["-c", "from typing import TypeAlias"]),
+        process::QUICK,
+    ) {
+        Ok(output) => Some(output.status.success()),
+        Err(error) if error.to_string().contains("was still running after") => panic!(
+            "Python alias capability probe for {} timed out: {error}",
+            Path::new(python).display()
+        ),
+        Err(error) => {
+            eprintln!(
+                "skipping Python alias recording: capability probe for {} failed: {error}",
+                Path::new(python).display()
+            );
+            None
+        }
+    }
+}
+
+#[test]
 fn python_same_file_alias_bridges_and_records() {
     let root = std::env::temp_dir().join(format!(
         "rust-anything-python-alias-source-{}",
@@ -2343,17 +2374,12 @@ fn python_same_file_alias_bridges_and_records() {
     let python = std::env::var_os("RUST_ANYTHING_PYTHON")
         .or_else(|| common::python().map(std::ffi::OsString::from));
     if let Some(python) = python {
-        let supports_type_alias = Command::new(&python)
-            .args(["-c", "from typing import TypeAlias"])
-            .output()
-            .is_ok_and(|output| output.status.success());
-        if !supports_type_alias {
-            eprintln!(
+        match python_type_alias_support(&python) {
+            Some(false) => eprintln!(
                 "skipping Python alias recording: {} cannot import typing.TypeAlias",
                 Path::new(&python).display()
-            );
-        } else {
-            assert!(
+            ),
+            Some(true) => assert!(
                 harness::record(&RecordOptions {
                     crate_dir: &dir,
                     count: 12,
@@ -2366,7 +2392,8 @@ fn python_same_file_alias_bridges_and_records() {
                 .unwrap()
                 .cases
                     > 0
-            );
+            ),
+            None => {}
         }
     }
     std::fs::remove_dir_all(root).unwrap();
