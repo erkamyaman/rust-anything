@@ -6,8 +6,9 @@
   import. `import logging as lg` (`lg.warning(...)`, `lg.getLogger(...)` loggers),
   `from logging import info, warning`, `import warnings as w` (`w.warn(...)`) and
   `from warnings import warn` are read like `logging.info` and `warnings.warn`. Before, a function
-  that used them was ported with no note. A logger imported from another module and a logger
-  used in a class method are still not recognised.
+  that used them was ported with no note. A logger imported from another module, a logger
+  used in a class method, and `from logging import *` (or `from warnings import *`) are still not
+  recognised.
 - Batch checks decode Python's `{"$float": "1.0"}` marker. A unit whose recorded results are
   all whole-valued floats made `batch_check`'s `decode_f64` skip every case, so `go` and `gate`
   failed with "0 recorded cases matched" while `diff` matched them all (#2072).
