@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- `analyze` stops on a C++ codebase instead of reading it as C. A folder with more C++ files
+  (`.cpp`, `.cc`, `.hpp`, `.mm` and the like) than `.c` files was detected as C because of its
+  `.h` headers, and the C adapter failed on almost every file and planned around the errors
+  (JavaScriptCore: 1,992 of 2,014 files). It now says there is no C++ adapter yet and points at
+  `app record`/`app replay`; `--lang c` still analyzes the `.c` and `.h` files, with that warning
+  (#2078).
+- `bridge` keeps a Go function in Go when it takes or returns a struct with an unexported field or a
+  `json:"-"` field, and the reason names the field. The wrapper writes only the visible fields, so
+  the port never saw the hidden value and a port that ignored it matched every recorded case (#2034).
 - Go, PHP and C: an export that calls `os.Getgroups()`, `posix_getgroups()` or `getgroups()`
   stays in its language, and `analyze` lists it as reading shared state, as Node's
   `process.getgroups()`, Python's `os.getgroups()` and Ruby's `Process.groups` already did.
@@ -13,6 +22,13 @@
 - Python reads a set or frozenset nested in a set, in a tuple inside a set, or used as a dict key
   back as a frozenset, so `record`, `diff` and `bench` no longer stop with `unhashable type: 'set'`
   (#2066). A top-level set keeps its type.
+- `gate`'s `literals` check recognizes a number the original writes in hexadecimal, octal,
+  binary or with digit separators as the same value written into the port, including uppercase
+  radix prefixes and operands after Python `//`, and preserves unary signs after keywords such
+  as `return` using short sets of reserved words that cannot be identifiers. It ignores hexadecimal
+  floating-point tokens instead of treating their mantissas or exponent digits as integers.
+  Integer literals are compared exactly instead of through floating-point values. Before, the
+  check searched only for the port literal's normalized decimal spelling (#2067).
 - `diff` names a numeric mismatch as `float rounding` only when the values are within a few ULPs,
   and never for two exact whole numbers below 2^53. Before, its relative `1e-9` threshold could
   label an off-by-one timestamp, id or byte count as floating-point rounding (#2040).
