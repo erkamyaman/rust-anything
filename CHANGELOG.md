@@ -8,6 +8,9 @@
   (JavaScriptCore: 1,992 of 2,014 files). It now says there is no C++ adapter yet and points at
   `app record`/`app replay`; `--lang c` still analyzes the `.c` and `.h` files, with that warning
   (#2078).
+- `bridge` keeps a Go function in Go when it takes or returns a struct with an unexported field or a
+  `json:"-"` field, and the reason names the field. The wrapper writes only the visible fields, so
+  the port never saw the hidden value and a port that ignored it matched every recorded case (#2034).
 - Go, PHP and C: an export that calls `os.Getgroups()`, `posix_getgroups()` or `getgroups()`
   stays in its language, and `analyze` lists it as reading shared state, as Node's
   `process.getgroups()`, Python's `os.getgroups()` and Ruby's `Process.groups` already did.
@@ -789,6 +792,8 @@
   `app lift` said "run `app record` first", with no folder, and `app wire` said to run
   `app front-door`, which then sent you back to `app record`. A folder that reads as a library
   still names `app front-door`, which builds a library's front door without a recording.
+- `gate-settings.json` accepts class names in performance budgets and checks the saved class
+  benchmark rows. The `*` budget covers functions and classes without their own budget (#2029).
 
 ## 5.2.0 (2026-12-06)
 
