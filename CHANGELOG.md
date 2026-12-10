@@ -588,7 +588,7 @@
   folder's first file; a table built once answers it. Guava (median of 3, busy macOS machine):
   `analyze --json` 19.4 s to 6.7 s, `obligations --json` 32.2 s to 6.4 s, `map --json` 40.7 s to
   4.9 s, byte-identical output (#1897 by @kolinabir).
-- `analyze`, `obligations` and `map` on a C# repository are 2 to 50x faster, with the same output:
+- `analyze`, `obligations` and `map` on a C# repository are about 2 to 50x faster, with the same output:
   a `using` no longer scans every path of the workspace for each project and candidate folder; a
   table built once answers it. Kotlin imports read the per-folder table Java builds, instead of
   scanning every path. jellyfin (one run each, busy macOS machine): `analyze --json` 276 s to
