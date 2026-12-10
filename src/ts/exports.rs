@@ -415,7 +415,12 @@ fn functions(path: &str, source: &str, declarations: bool) -> Vec<ExportedFn> {
         Some(ExportedFn {
             mutates,
             prints,
-            warnings: crate::lang::effects::port_warnings(crate::lang::Lang::Ts, &code, &[]),
+            warnings: crate::lang::effects::port_warnings(
+                crate::lang::Lang::Ts,
+                &code,
+                &[],
+                &Default::default(),
+            ),
             name: exported.unwrap_or_else(|| id.name.as_str().to_string()),
             file: path.to_string(),
             line: line(f.span.start),
@@ -468,7 +473,12 @@ fn functions(path: &str, source: &str, declarations: bool) -> Vec<ExportedFn> {
         Some(ExportedFn {
             mutates,
             prints,
-            warnings: crate::lang::effects::port_warnings(crate::lang::Lang::Ts, &code, &[]),
+            warnings: crate::lang::effects::port_warnings(
+                crate::lang::Lang::Ts,
+                &code,
+                &[],
+                &Default::default(),
+            ),
             name: exported.unwrap_or(name),
             file: path.to_string(),
             line: line(span.start),

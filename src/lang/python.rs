@@ -1320,10 +1320,11 @@ pub fn exports_in(
         })
     };
     let entry = entry_calls(root, source, path.ends_with("__main__.py"));
+    let aliases = import_aliases(root, source);
     let loggers: Vec<String> = named_children(root)
         .into_iter()
         .filter(|n| n.kind() == "expression_statement")
-        .flat_map(|n| super::effects::python_logger_names(text(n, source)))
+        .flat_map(|n| super::effects::python_logger_names(text(n, source), &aliases))
         .collect();
     let mut functions = Vec::new();
     let mut classes = Vec::new();
@@ -1338,6 +1339,7 @@ pub fn exports_in(
                     super::Lang::Python,
                     text(definition, source),
                     &loggers,
+                    &aliases,
                 );
                 let parser = definition
                     .child_by_field_name("return_type")
