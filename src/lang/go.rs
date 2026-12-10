@@ -626,7 +626,10 @@ pub fn exports(path: &str, source: &str) -> Vec<ExportedFn> {
                 results.push(text(r, source).to_string());
             }
         }
-        let fallible = results.last().is_some_and(|r| r == "error");
+        let fallible = results.last().is_some_and(|r| {
+            super::resolve_type_aliases(r, &aliases)
+                .is_ok_and(|resolved| resolved.text.trim() == "error")
+        });
         if fallible {
             results.pop();
         }
@@ -1197,6 +1200,18 @@ mod tests {
             defined.contains("not a struct of plain fields"),
             "{defined}"
         );
+    }
+
+    #[test]
+    fn a_trailing_error_alias_is_the_error_channel() {
+        let source = "package rows\n\n\
+                      type Err = error\n\n\
+                      func Value() (int, Err) { return 1, nil }\n";
+        let out = exports("rows.go", source);
+        let value = out.iter().find(|f| f.name == "Value").unwrap();
+        assert_eq!(value.blocker, None, "{value:?}");
+        assert_eq!(value.returns, "int");
+        assert_eq!(value.native_return.as_deref(), Some("(int, error)"));
     }
 
     #[test]

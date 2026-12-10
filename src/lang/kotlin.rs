@@ -498,6 +498,7 @@ fn kotlin_to_java_param(t: &str) -> Option<String> {
 
 fn kotlin_to_java_inner(t: &str, in_param: bool) -> Option<String> {
     let t = t.trim();
+    let t = super::strip_outer_parens(t).unwrap_or(t).trim();
     let boxed = |s: String| match s.as_str() {
         "int" => "Integer".into(),
         "long" => "Long".into(),
@@ -1047,6 +1048,28 @@ struct CollectCtx<'a> {
     state: &'a MutableState,
     jvm_overloads: &'a JvmOverloadsResolver,
     aliases: &'a [super::TypeAlias],
+    classifiers: &'a [(String, Option<usize>)],
+}
+
+fn visible_aliases(function: Node<'_>, ctx: &CollectCtx<'_>) -> Vec<super::TypeAlias> {
+    let enclosing: Vec<usize> = std::iter::successors(function.parent(), |node| node.parent())
+        .filter(|node| {
+            matches!(
+                node.kind(),
+                "class_declaration" | "object_declaration" | "companion_object"
+            )
+        })
+        .map(|node| node.id())
+        .collect();
+    ctx.aliases
+        .iter()
+        .filter(|alias| {
+            !ctx.classifiers.iter().any(|(name, owner)| {
+                name == &alias.name && owner.is_none_or(|owner| enclosing.contains(&owner))
+            })
+        })
+        .cloned()
+        .collect()
 }
 
 fn collect(
@@ -1085,6 +1108,7 @@ fn collect(
             .collect()
     };
     for function in candidates {
+        let aliases = visible_aliases(function, ctx);
         let mods = modifiers(function, source);
         let has = |word: &str| modifier_words(&mods).any(|w| w == word);
         if has("private") || has("protected") || has("internal") {
@@ -1153,7 +1177,7 @@ fn collect(
                     .iter()
                     .find(|n| is_type_node(n.kind()))
                     .map_or_else(|| "Any".to_string(), |n| type_text(*n, source));
-                let resolved = super::resolve_type_aliases(&ptype, ctx.aliases);
+                let resolved = super::resolve_type_aliases(&ptype, &aliases);
                 let resolved_type = match &resolved {
                     Ok(resolved) => resolved.text.as_str(),
                     Err(reason) => {
@@ -1211,7 +1235,7 @@ fn collect(
                 },
                 |n| type_text(*n, source),
             );
-        let resolved = super::resolve_type_aliases(&ret, ctx.aliases);
+        let resolved = super::resolve_type_aliases(&ret, &aliases);
         let resolved_type = match &resolved {
             Ok(resolved) => resolved.text.as_str(),
             Err(reason) => {
@@ -1351,6 +1375,31 @@ pub fn exports(path: &str, source: &str) -> Vec<ExportedFn> {
         return Vec::new();
     };
     let root = tree.root_node();
+    let mut classifiers = Vec::new();
+    syntax::walk(root, |node| {
+        if matches!(node.kind(), "class_declaration" | "object_declaration")
+            && let Some(name) = node.child_by_field_name("name")
+        {
+            let mut owner = None;
+            let mut local = false;
+            for parent in std::iter::successors(node.parent(), |parent| parent.parent()) {
+                if parent.kind() == "function_declaration" {
+                    local = true;
+                    break;
+                }
+                if matches!(
+                    parent.kind(),
+                    "class_declaration" | "object_declaration" | "companion_object"
+                ) {
+                    owner = Some(parent.id());
+                    break;
+                }
+            }
+            if !local {
+                classifiers.push((text(name, source).to_string(), owner));
+            }
+        }
+    });
     let aliases: Vec<super::TypeAlias> = named_children(root)
         .into_iter()
         .filter(|node| node.kind() == "type_alias")
@@ -1359,8 +1408,9 @@ pub fn exports(path: &str, source: &str) -> Vec<ExportedFn> {
             let target = named_children(node).into_iter().rev().find(|child| {
                 child.id() != name.id() && !matches!(child.kind(), "modifiers" | "type_parameters")
             })?;
+            let name = text(name, source).to_string();
             Some(super::TypeAlias {
-                name: text(name, source).to_string(),
+                name,
                 target: type_text(target, source),
                 generic: named_children(node)
                     .iter()
@@ -1396,6 +1446,7 @@ pub fn exports(path: &str, source: &str) -> Vec<ExportedFn> {
         state: &state,
         jvm_overloads: &jvm_overloads,
         aliases: &aliases,
+        classifiers: &classifiers,
     };
     for child in named_children(root) {
         match child.kind() {
@@ -1497,17 +1548,21 @@ mod tests {
     fn same_file_typealiases_resolve_or_name_the_alias() {
         let source = "typealias Row = List<Int>\n\
                       typealias Rows = List<Row>\n\
+                      typealias Maybe = Int?\n\
                       typealias Bad = Set<Int>\n\
                       typealias A = B\n\
                       typealias B = A\n\
                       typealias Fn = (Int) -> Int\n\
-                      typealias M<K> = Map<K, Int>\n\n\
+                      typealias M<K> = Map<K, Int>\n\
+                      typealias Done = Unit\n\n\
                       fun rowSum(row: Row): Int = row.sum()\n\
                       fun nested(rows: Rows, optional: Row?): Int = 0\n\
+                      fun nullable(value: Maybe?): Maybe? = value\n\
                       fun refused(value: Bad): Int = 0\n\
                       fun cyclic(value: A): Int = 0\n\
                       fun callback(value: Fn?): Int = 0\n\
-                      fun generic(value: M<String>): Int = 0\n";
+                      fun generic(value: M<String>): Int = 0\n\
+                      fun finish(): Done {}\n";
         let out = exports("src/Rows.kt", source);
         let find = |name: &str| out.iter().find(|f| f.name == name).unwrap();
         assert_eq!(find("rowSum").params[0].ts_type, "int[]");
@@ -1517,9 +1572,17 @@ mod tests {
         );
         assert_eq!(find("nested").params[0].ts_type, "int[][]");
         assert_eq!(find("nested").params[1].ts_type, "int[] | undefined");
-        for name in ["rowSum", "nested"] {
+        assert_eq!(
+            find("nullable").params[0].native_type.as_deref(),
+            Some("Integer")
+        );
+        assert_eq!(find("nullable").native_return.as_deref(), Some("Integer"));
+        for name in ["rowSum", "nested", "nullable"] {
             assert_eq!(find(name).blocker, None, "{name}: {out:?}");
         }
+        assert_eq!(find("finish").returns, "void");
+        assert_eq!(find("finish").native_return.as_deref(), Some("void"));
+        assert_eq!(find("finish").blocker, None, "{out:?}");
         assert_eq!(
             find("refused").blocker.as_deref(),
             Some("type alias `Bad` resolves to `Set<Int>`: uses `Set`, an unordered collection")
@@ -1535,6 +1598,53 @@ mod tests {
         assert_eq!(
             find("generic").blocker.as_deref(),
             Some("generic type alias `M` is not supported")
+        );
+    }
+
+    #[test]
+    fn a_nested_classifier_shadows_a_top_level_typealias() {
+        let source = "typealias Row = List<Int>\n\n\
+                      object Box {\n\
+                          class Row\n\
+                          @JvmStatic fun size(row: Row): Int = 1\n\
+                      }\n";
+        let out = exports("src/Box.kt", source);
+        let size = out.iter().find(|f| f.name == "size").unwrap();
+        assert!(
+            size.blocker
+                .as_deref()
+                .is_some_and(|reason| reason.contains("class `Row`")),
+            "{size:?}"
+        );
+    }
+
+    #[test]
+    fn a_top_level_classifier_shadows_a_top_level_typealias() {
+        let source = "typealias Row = List<Int>\n\n\
+                      class Row\n\n\
+                      fun size(row: Row): Int = 1\n";
+        let out = exports("src/Rows.kt", source);
+        let size = out.iter().find(|f| f.name == "size").unwrap();
+        assert!(
+            size.blocker
+                .as_deref()
+                .is_some_and(|reason| reason.contains("class `Row`")),
+            "{size:?}"
+        );
+    }
+
+    #[test]
+    fn an_unrelated_nested_classifier_does_not_shadow_a_top_level_typealias() {
+        let source = "typealias Row = List<Int>\n\n\
+                      object Other { class Row }\n\n\
+                      fun rowSum(row: Row): Int = row.sum()\n";
+        let out = exports("src/Rows.kt", source);
+        let row_sum = out.iter().find(|f| f.name == "rowSum").unwrap();
+        assert_eq!(row_sum.blocker, None, "{row_sum:?}");
+        assert_eq!(row_sum.params[0].ts_type, "int[]");
+        assert_eq!(
+            row_sum.params[0].native_type.as_deref(),
+            Some("List<Integer>")
         );
     }
 

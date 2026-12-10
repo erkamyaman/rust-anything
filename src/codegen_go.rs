@@ -2267,7 +2267,13 @@ pub fn shadow(m: &Manifest, original: &str) -> String {
         pkg = package_name(m),
         unit = m.unit,
     );
-    for t in used_types(m) {
+    let sources = unit_sources(m);
+    let functions: Vec<String> = m.exports.iter().map(|export| export.name.clone()).collect();
+    let mut shadow_types = used_types(m);
+    shadow_types.extend(crate::lang::go::used_exported_aliases(&sources, &functions));
+    shadow_types.sort();
+    shadow_types.dedup();
+    for t in shadow_types {
         let _ = write!(
             out,
             "\n// {t} is the original's type.\ntype {t} = orig.{t}\n"
@@ -2494,6 +2500,15 @@ mod tests {
         assert!(
             source.contains("func UnexportedSum(raArg0 []int) int"),
             "{source}"
+        );
+        let shadow_source = shadow(&manifest, "example.com/original/rows");
+        assert!(
+            shadow_source.contains("type Row = orig.Row"),
+            "{shadow_source}"
+        );
+        assert!(
+            shadow_source.contains("type Rows = orig.Rows"),
+            "{shadow_source}"
         );
         std::fs::write(generated.join("rows.go"), source).unwrap();
         std::fs::create_dir_all(generated.join("drv")).unwrap();

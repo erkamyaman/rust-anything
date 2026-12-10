@@ -844,9 +844,19 @@ fn type_aliases(root: Node<'_>, source: &str) -> Vec<super::TypeAlias> {
         .collect()
 }
 
-fn contains_type_name(ty: &str, name: &str) -> bool {
-    ty.split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
-        .any(|word| word == name)
+fn contains_unqualified_type_name(ty: &str, name: &str) -> bool {
+    ty.match_indices(name).any(|(start, matched)| {
+        let end = start + matched.len();
+        let identifier = |ch: char| ch.is_alphanumeric() || ch == '_';
+        let before = ty[..start].chars().next_back();
+        let after = ty[end..].chars().next();
+        if before.is_some_and(identifier) || after.is_some_and(identifier) {
+            return false;
+        }
+        let before = ty[..start].chars().rev().find(|ch| !ch.is_whitespace());
+        let after = ty[end..].chars().find(|ch| !ch.is_whitespace());
+        before != Some('.') && after != Some('.')
+    })
 }
 
 /// Top-level aliases used by bridged signatures, as written, for the wrapper that replaces the
@@ -869,7 +879,7 @@ pub(crate) fn type_alias_declarations(source: &str, signature_types: &[&str]) ->
         .filter(|(name, _, _)| {
             signature_types
                 .iter()
-                .any(|ty| contains_type_name(ty, name))
+                .any(|ty| contains_unqualified_type_name(ty, name))
         })
         .map(|(name, _, _)| name.clone())
         .collect();
@@ -880,7 +890,7 @@ pub(crate) fn type_alias_declarations(source: &str, signature_types: &[&str]) ->
                 continue;
             }
             if declarations.iter().any(|(parent, parent_target, _)| {
-                needed.contains(parent) && contains_type_name(parent_target, name)
+                needed.contains(parent) && contains_unqualified_type_name(parent_target, name)
             }) {
                 needed.push(name.clone());
             }
@@ -1093,6 +1103,7 @@ func nested(_ rows: Rows, optional: Row?) -> Int { 0 }
 func identity(_ value: ID) -> ID { value }
 func nestedOptional(_ value: OptionalID?) -> OptionalID? { value }
 func refused(_ value: Bad) -> Int { 0 }
+func containingAlias(_ rows: Set<Row>) -> Int { 0 }
 func cyclic(_ value: A) -> Int { 0 }
 func generic(_ value: Pair<Int>) -> Int { 0 }
 "#;
@@ -1130,6 +1141,22 @@ func generic(_ value: Pair<Int>) -> Int { 0 }
             Some(
                 "type alias `Bad` resolves to `Set<Int>`: uses a `Set`, whose order changes from run to run"
             )
+        );
+        assert_eq!(
+            find("containingAlias").blocker.as_deref(),
+            Some("uses a `Set`, whose order changes from run to run")
+        );
+    }
+
+    #[test]
+    fn wrapper_alias_selection_ignores_qualified_type_components() {
+        let source = "private typealias Int = Set<Swift.Int>\n\
+                      typealias Row = [Swift.Int]\n\
+                      typealias Rows = Array<Row>\n";
+        assert!(type_alias_declarations(source, &["Swift.Int"]).is_empty());
+        assert_eq!(
+            type_alias_declarations(source, &["Rows"]),
+            ["typealias Row = [Swift.Int]", "typealias Rows = Array<Row>"]
         );
     }
 

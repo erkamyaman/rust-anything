@@ -2557,7 +2557,10 @@ mod tests {
             Kind::Ffi,
             crate::lang::swift::exports(
                 "ID.swift",
-                "typealias ID = UInt64\nfunc identity(_ value: ID) -> ID { value }\n",
+                "typealias ID = UInt64\n\
+                 typealias IDs = Array<UInt64>\n\
+                 func identity(_ value: ID) -> ID { value }\n\
+                 func identities(_ value: IDs) -> IDs { value }\n",
             ),
             Vec::new(),
         );
@@ -2565,6 +2568,10 @@ mod tests {
         let swift_port = port_rs(&swift);
         assert!(
             swift_port.contains("pub fn identity(value: u64) -> Result<u64, String>"),
+            "{swift_port}"
+        );
+        assert!(
+            swift_port.contains("pub fn identities(value: Vec<u64>) -> Result<Vec<u64>, String>"),
             "{swift_port}"
         );
     }

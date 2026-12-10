@@ -27,6 +27,30 @@ pub fn unsigned_port_type(swift_type: &str) -> Option<String> {
     if let Some(inner) = name.strip_suffix('?') {
         return unsigned_port_type(inner).map(|t| format!("Option<{t}>"));
     }
+    for container in ["Optional", "Array", "ContiguousArray"] {
+        if let Some(inner) = name
+            .strip_prefix(container)
+            .and_then(|rest| rest.strip_prefix('<'))
+            .and_then(|rest| rest.strip_suffix('>'))
+        {
+            let inner = unsigned_port_type(inner)?;
+            return Some(if container == "Optional" {
+                format!("Option<{inner}>")
+            } else {
+                format!("Vec<{inner}>")
+            });
+        }
+    }
+    if let Some(inner) = name
+        .strip_prefix("Dictionary")
+        .and_then(|rest| rest.strip_prefix('<'))
+        .and_then(|rest| rest.strip_suffix('>'))
+        && let Some((key, value)) = inner.split_once(',')
+        && matches!(key.trim(), "String" | "Swift.String")
+    {
+        return unsigned_port_type(value)
+            .map(|value| format!("std::collections::HashMap<String, {value}>"));
+    }
     // `[UInt64]` loses the upper half of the range as `Vec<i64>` too, and so does `[[UInt64]]`.
     let inner = name.strip_prefix('[')?.strip_suffix(']')?;
     unsigned_port_type(inner).map(|t| format!("Vec<{t}>"))
@@ -434,6 +458,10 @@ fn is_void(ret: &str) -> bool {
     matches!(ret.trim(), "Void" | "()" | "Swift.Void")
 }
 
+fn export_is_void(f: &crate::ts::exports::ExportedFn, sig: &SwiftSig) -> bool {
+    is_void(f.native_return.as_deref().unwrap_or(&sig.ret))
+}
+
 /// `name(a0, to: a1)`: the call with the original argument labels.
 fn call(sig: &SwiftSig, args: &[String]) -> String {
     let parts: Vec<String> = sig
@@ -531,7 +559,7 @@ pub fn wrapper(m: &Manifest) -> String {
         let names = sig.parameter_names();
         let args: Vec<String> = names.iter().map(|name| format!("{name}.raJSON")).collect();
         let invoke = format!("raCall(\"{}\", [{}])", f.name, args.join(", "));
-        let void = is_void(&sig.ret);
+        let void = export_is_void(f, &sig);
         let body = match (sig.throws, void) {
             (true, true) => format!("    _ = try {invoke}.get()"),
             (true, false) => format!(
@@ -632,7 +660,7 @@ pub fn driver(m: &Manifest, rust: bool) -> String {
             );
         }
         let invoke = call(&sig, &names);
-        let line = match (sig.throws, is_void(&sig.ret)) {
+        let line = match (sig.throws, export_is_void(f, &sig)) {
             (true, true) => {
                 format!(
                     "do {{ try {invoke}; return .ok(.null) }} catch {{ return .thrown(error) }}"
@@ -791,6 +819,18 @@ mod tests {
         );
         assert_eq!(unsigned_port_type("[Int64]"), None);
         assert_eq!(unsigned_port_type("[String]"), None);
+        assert_eq!(
+            unsigned_port_type("Array<UInt64>").as_deref(),
+            Some("Vec<u64>")
+        );
+        assert_eq!(
+            unsigned_port_type("Optional<Array<UInt64>>").as_deref(),
+            Some("Option<Vec<u64>>")
+        );
+        assert_eq!(
+            unsigned_port_type("Dictionary<String, UInt64>").as_deref(),
+            Some("std::collections::HashMap<String, u64>")
+        );
     }
 
     #[test]
@@ -931,7 +971,7 @@ mod tests {
             std::env::temp_dir().join(format!("rust-anything-swift-alias-{}", std::process::id()));
         let source_dir = dir.join("Sources/Rows");
         std::fs::create_dir_all(&source_dir).unwrap();
-        let source = "public typealias Values = [Int]\npublic typealias Row = Values\nprivate typealias Unused = Missing\npublic func rowSum(_ row: Row) -> Int { row.reduce(0, +) }\n";
+        let source = "public typealias Values = [Int]\npublic typealias Row = Values\npublic typealias Done = Void\nprivate typealias Unused = Missing\npublic func rowSum(_ row: Row) -> Int { row.reduce(0, +) }\npublic func finish() -> Done {}\n";
         std::fs::write(source_dir.join("Rows.swift"), source).unwrap();
         let mut m = manifest(&[]);
         m.root = dir.clone();
@@ -946,7 +986,21 @@ mod tests {
             generated.contains("public typealias Row = Values"),
             "{generated}"
         );
+        assert!(
+            generated.contains("public typealias Done = Void"),
+            "{generated}"
+        );
+        assert!(
+            generated.contains(
+                "public func finish() -> Done {\n    _ = raTrap { try raCall(\"finish\", []).get() }\n}"
+            ),
+            "{generated}"
+        );
         assert!(!generated.contains("Unused"), "{generated}");
+
+        let driver = driver(&m, false);
+        assert!(driver.contains("finish(); return .ok(.null)"), "{driver}");
+        assert!(!driver.contains("finish().raJSON"), "{driver}");
 
         if std::process::Command::new("swiftc")
             .arg("--version")

@@ -150,13 +150,7 @@ pub(super) fn alias_mapping_reason(
         .expansions
         .iter()
         .rev()
-        .find_map(|(name, target)| mapping_reason(target).map(|why| (name, target, why)))
-        .or_else(|| {
-            resolved
-                .expansions
-                .first()
-                .map(|(name, target)| (name, target, reason.clone()))
-        });
+        .find_map(|(name, target)| mapping_reason(target).map(|why| (name, target, why)));
     failed.map_or(reason, |(name, target, why)| {
         format!("type alias `{name}` resolves to `{target}`: {why}")
     })
@@ -232,6 +226,17 @@ mod alias_tests {
             reason,
             "type alias `Bad` resolves to `chan int`: takes or returns a channel"
         );
+    }
+
+    #[test]
+    fn mapping_reason_stays_plain_when_no_alias_target_is_refused() {
+        let resolved = resolve_type_aliases("Set<Row>", &[alias("Row", "[Int]")]).unwrap();
+        let reason = alias_mapping_reason(
+            &resolved,
+            "uses `Set`, an unordered collection".into(),
+            |ty| ty.starts_with("Set<").then(|| "refused set".to_string()),
+        );
+        assert_eq!(reason, "uses `Set`, an unordered collection");
     }
 }
 
