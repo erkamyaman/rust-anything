@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- TS/JS: `analyze` and `bridge` also warn about a function that calls `process.emitWarning`
+  through an import. `import { emitWarning } from 'node:process'` (or `'process'`),
+  `import proc from 'process'`, `import * as proc from 'node:process'`,
+  `const { emitWarning } = process`, `const { emitWarning } = require('process')` and
+  `const proc = require('process')` are read like a literal
+  `process.emitWarning(...)`. Before, a function that used them was ported with no note. A
+  destructuring inside the function body is not recognised.
+
 ## 5.3.0 (2026-12-10)
 
 - Python: an export that calls `os.getcwdb()` or `os.path.realpath()` stays in Python, and
