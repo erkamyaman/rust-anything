@@ -387,7 +387,12 @@ fn files_of(counts: &[(Lang, usize)]) -> String {
 /// languages use them.
 fn cpp_and_c_sources(root: &Path) -> (usize, usize) {
     let (mut cpp, mut c) = (0, 0);
-    for entry in crate::walk::builder(root).build().flatten() {
+    for entry in crate::walk::builder(root)
+        .hidden(true)
+        .require_git(false)
+        .build()
+        .flatten()
+    {
         if !entry.file_type().is_some_and(|t| t.is_file()) {
             continue;
         }
