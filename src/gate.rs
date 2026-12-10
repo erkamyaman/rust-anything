@@ -1248,6 +1248,17 @@ impl Recorded {
         if Self::is_num_marker(map) {
             return;
         }
+        // The Python driver records a whole float as `{"$float": "3.0"}`: its value is a recorded
+        // number too, which a port can spell as a float literal.
+        if map.len() == 1
+            && let Some(f) = map
+                .get("$float")
+                .and_then(serde_json::Value::as_str)
+                .and_then(|s| s.parse::<f64>().ok())
+                .filter(|f| f.is_finite())
+        {
+            self.numbers.insert((f + 0.0).to_bits());
+        }
         let entries = Self::escaped_object(map).unwrap_or(map);
         entries
             .iter()
@@ -4883,6 +4894,47 @@ mod tests {
         let check = super::literals_check(&dir, &manifest).unwrap();
         assert!(check.passed, "{check:?}");
         assert_eq!(check.detail, "no recorded values written into the port");
+    }
+
+    #[test]
+    fn literals_find_recorded_python_floats_written_as_numbers() {
+        // The Python driver records a whole float as `{"$float": "1234567.0"}`, so 1.0 and 1
+        // stay apart; a port that writes those results as float literals has memorised them.
+        let dir = crate::app::temp_dir("gate-literal-float-marker").unwrap();
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(dir.join("scale.py"), "def scale(x):\n    return x * 1.5\n").unwrap();
+        std::fs::write(
+            dir.join("src/port.rs"),
+            "pub fn scale(x: f64) -> f64 {\n    match x as i64 {\n        822978 => 1234467.0,\n        5231750 => 7847625.0,\n        _ => 49382715.0,\n    }\n}\n",
+        )
+        .unwrap();
+        let cases: String = [
+            (822978, "1234467.0"),
+            (5231750, "7847625.0"),
+            (32921810, "49382715.0"),
+        ]
+        .iter()
+        .map(|(x, ok)| {
+            format!(
+                "{}\n",
+                serde_json::json!({"fn": "scale", "args": [x], "ok": {"$float": ok}})
+            )
+        })
+        .collect();
+        std::fs::write(dir.join(CASES), cases).unwrap();
+        let manifest: crate::bridge::Manifest = serde_json::from_value(serde_json::json!({
+            "schema": crate::bridge::SCHEMA,
+            "root": dir,
+            "unit": "scale.py",
+            "crate_name": "demo",
+            "kind": "pyo3",
+            "exports": [],
+        }))
+        .unwrap();
+        let check = super::literals_check(&dir, &manifest).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(!check.passed, "{check:?}");
+        assert!(check.detail.contains("7847625.0"), "{check:?}");
     }
 
     #[test]

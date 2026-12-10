@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `gate`'s `literals` check counts a whole float the Python driver records as
+  `{"$float": "1234567.0"}` as a recorded number. Before, it kept only the text, so a Python
+  port that wrote recorded results as float literals (`1234567.0`) passed the check.
+
 ## 5.3.0 (2026-12-10)
 
 - Python: an export that calls `os.getcwdb()` or `os.path.realpath()` stays in Python, and
