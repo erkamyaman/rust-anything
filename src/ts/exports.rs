@@ -1219,4 +1219,67 @@ mod tests {
         );
         assert!(get("plain").warnings.is_empty());
     }
+
+    #[test]
+    fn imported_process_names_are_ported_with_a_warning() {
+        use crate::lang::effects::NODE_EMITS_WARNING;
+        for (imports, call) in [
+            (
+                "import { emitWarning } from 'node:process';",
+                "emitWarning('old')",
+            ),
+            (
+                "import { emitWarning } from 'process';",
+                "emitWarning('old')",
+            ),
+            (
+                "import { emitWarning as warn } from 'process';",
+                "warn('old')",
+            ),
+            ("import proc from 'process';", "proc.emitWarning('old')"),
+            (
+                "import * as proc from 'node:process';",
+                "proc.emitWarning('old')",
+            ),
+            (
+                "import { default as proc } from 'process';",
+                "proc.emitWarning('old')",
+            ),
+            ("const { emitWarning } = process;", "emitWarning('old')"),
+            ("const { emitWarning: warn } = process;", "warn('old')"),
+            (
+                "export const { emitWarning } = process;",
+                "emitWarning('old')",
+            ),
+            (
+                "const { emitWarning } = require('process');",
+                "emitWarning('old')",
+            ),
+            (
+                "const proc = require('node:process');",
+                "proc.emitWarning('old')",
+            ),
+        ] {
+            let source = format!(
+                "{imports}\nexport function old(n: number): number {{\n  {call};\n  return n;\n}}\n\
+                 export const plain = (n: number): number => n;\n"
+            );
+            let found = exported_functions("a.ts", &source);
+            let get = |name: &str| found.iter().find(|f| f.name == name).unwrap();
+            assert_eq!(get("old").blocker, None, "{source}");
+            assert_eq!(get("old").warnings, [NODE_EMITS_WARNING], "{source}");
+            assert!(get("plain").warnings.is_empty());
+        }
+        // not from `process`, or not imported at all
+        for source in [
+            "import { emitWarning } from './mine';\nexport function f(n: number): number {\n  emitWarning('x');\n  return n;\n}\n",
+            "const { emitWarning } = require('./mine');\nexport function f(n: number): number {\n  emitWarning('x');\n  return n;\n}\n",
+            "export function f(n: number): number {\n  emitWarning('x');\n  return n;\n}\n",
+            "// import { emitWarning } from 'process';\nexport function f(n: number): number {\n  emitWarning('x');\n  return n;\n}\n",
+            "import type { emitWarning } from 'process';\nexport function f(n: number): number {\n  emitWarning('x');\n  return n;\n}\n",
+        ] {
+            let found = exported_functions("a.ts", source);
+            assert!(found[0].warnings.is_empty(), "{source}");
+        }
+    }
 }

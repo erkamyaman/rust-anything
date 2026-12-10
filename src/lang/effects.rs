@@ -5258,6 +5258,40 @@ end
     }
 
     #[test]
+    fn imported_process_names_are_emit_warning_calls() {
+        let imports = imports(&[("emitWarning", "process.emitWarning"), ("proc", "process")]);
+        for call in [
+            "emitWarning('old')",
+            "proc.emitWarning('old')",
+            "process.emitWarning('old')",
+        ] {
+            let code = format!("function f(a: number): number {{\n  {call};\n  return a;\n}}");
+            assert_eq!(function_reason(Lang::Ts, &["a"], &code), None, "{code}");
+            assert_eq!(
+                port_warnings(Lang::Ts, &code, &[], &imports),
+                [NODE_EMITS_WARNING],
+                "{code}"
+            );
+        }
+        for code in [
+            "function f() { x.emitWarning('a') }",
+            "function f() { return myemitWarning('a') }",
+            "function f() { return other.emitWarning('a') }",
+            "function f() { // proc.emitWarning('a')\n }",
+            "function f() { return 'emitWarning(a)' }",
+            "function f() { return proc.emitWarningX('a') }",
+        ] {
+            assert!(
+                port_warnings(Lang::Ts, code, &[], &imports).is_empty(),
+                "{code}"
+            );
+        }
+        // the same names, with no import that gives them the meaning
+        let code = "function f() { emitWarning('a'); proc.emitWarning('a') }";
+        assert!(port_warnings(Lang::Ts, code, &[], &HashMap::new()).is_empty());
+    }
+
+    #[test]
     fn logging_does_not_hide_a_real_effect() {
         for (code, effect) in [
             (
