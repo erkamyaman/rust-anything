@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Go: an export that calls `filepath.Abs()` stays in Go, as one that calls `os.Getwd()` already
+  did. A relative path is joined to the working directory, so before, `bridge` scaffolded such an
+  export, the recording held this machine's directory and a port that returns it matched every
+  case.
 - Python: an export that calls `os.getcwdb()` or `os.path.realpath()` stays in Python, and
   `analyze` lists it as reading shared state, as `os.getcwd()` and `os.path.abspath()` already
   did. Before, such an export came out ready and `bridge` scaffolded it, so the recording held
