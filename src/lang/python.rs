@@ -381,6 +381,7 @@ const READ_BY_NAME: &[(&str, &str)] = &[
     ("os", "getegid"),
     ("os", "getgroups"),
     ("os", "cpu_count"),
+    ("os", "getcwdb"),
     ("os.path", "expanduser"),
     ("os.path", "abspath"),
     ("os.path", "realpath"),
@@ -1322,6 +1323,7 @@ pub fn exports_in(
             names.iter().any(|n| n == name)
         })
     };
+    let aliases = import_aliases(root, source);
     let entry = entry_calls(root, source, path.ends_with("__main__.py"));
     let loggers: Vec<String> = named_children(root)
         .into_iter()
@@ -1337,6 +1339,9 @@ pub fn exports_in(
                 let Some(mut f) = function(path, definition, source, &decorators, false) else {
                     continue;
                 };
+                if f.blocker.is_none() {
+                    f.blocker = imported_environment_read(definition, source, &aliases);
+                }
                 f.warnings = super::effects::port_warnings(
                     super::Lang::Python,
                     text(definition, source),
@@ -1430,6 +1435,31 @@ pub fn dataclass_types(source: &str) -> Vec<crate::ts::exports::LocalType> {
         });
     }
     out
+}
+
+/// The first call in `definition` of a name imported from a module that reads the environment
+/// (`from os import getcwdb`, `from os.path import *` then `realpath(p)`), which the text check of
+/// [`super::effects::function_reason`] cannot see: it reads the qualified spellings only.
+fn imported_environment_read(
+    definition: Node,
+    source: &str,
+    aliases: &HashMap<String, String>,
+) -> Option<String> {
+    let mut found = None;
+    syntax::walk(definition, |n| {
+        if found.is_none()
+            && n.kind() == "call"
+            && let Some(f) = n.child_by_field_name("function")
+            && matches!(f.kind(), "identifier" | "attribute")
+        {
+            let callee = text(f, source);
+            let resolved = resolve_alias(callee, aliases);
+            if resolved != callee {
+                found = super::effects::environment_call_reason(super::Lang::Python, &resolved);
+            }
+        }
+    });
+    found
 }
 
 /// Functions the file runs as a program: the calls inside `if __name__ == "__main__":`, or
@@ -3107,6 +3137,7 @@ mod tests {
             "from os import *\ndef f():\n    return geteuid()\n",
             "from os import *\ndef f():\n    return getgroups()\n",
             "from os.path import *\ndef f(p):\n    return realpath(p)\n",
+            "from os import *\ndef f():\n    return getcwdb()\n",
         ] {
             let facts = scan(code);
             assert!(

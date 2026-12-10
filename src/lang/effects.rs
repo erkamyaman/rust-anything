@@ -1910,6 +1910,16 @@ fn squeeze_static_members(s: &str) -> String {
     out
 }
 
+/// The reason [`function_reason`] gives for a call of `callee`, a qualified name a plugin resolved
+/// through the file's imports (`from os.path import realpath` makes `realpath(p)` a call of
+/// `os.path.realpath`): the function's own text holds only the local name.
+pub fn environment_call_reason(lang: Lang, callee: &str) -> Option<String> {
+    let call = format!("{callee}(");
+    environment(lang).contains(&call.as_str()).then(|| {
+        format!("reads the environment (`{callee}`): the recording would hold this machine's value")
+    })
+}
+
 pub fn function_reason(lang: Lang, params: &[&str], code: &str) -> Option<String> {
     reason_with(lang, params, code, observes(lang))
 }

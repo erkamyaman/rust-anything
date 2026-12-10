@@ -192,6 +192,38 @@ fn python_keeps_working_directory_reads() {
     assert_eq!(exports, ["twice"], "kept {kept:?}");
 }
 
+/// The same reads through an imported name: the function's text holds only `realpath(p)` or
+/// `getcwdb()`, so the bridge resolves it through the file's imports, as `analyze` does.
+#[test]
+fn python_keeps_working_directory_reads_through_imported_names() {
+    for (file, source) in [
+        (
+            "star.py",
+            "from os.path import *\nfrom os import *\n\n\
+             def real(p: str) -> str:\n    return realpath(p)\n\n\
+             def cwd_bytes() -> bytes:\n    return getcwdb()\n\n\
+             def twice(n: int) -> int:\n    return n * 2\n",
+        ),
+        (
+            "named.py",
+            "from os.path import realpath as rp\nfrom os import getcwdb\nimport os.path as osp\n\n\
+             def real(p: str) -> str:\n    return rp(p)\n\n\
+             def cwd_bytes() -> bytes:\n    return getcwdb()\n\n\
+             def real2(p: str) -> str:\n    return osp.realpath(p)\n\n\
+             def twice(n: int) -> int:\n    return n * 2\n",
+        ),
+    ] {
+        let (exports, kept) = bridge_one(Lang::Python, file, source);
+        assert_eq!(exports, ["twice"], "{file}: kept {kept:?}");
+        assert!(
+            kept.iter()
+                .filter(|k| !k.starts_with("twice"))
+                .all(|k| k.contains("reads the environment")),
+            "{file}: {kept:?}"
+        );
+    }
+}
+
 #[test]
 fn a_method_that_changes_an_argument_or_prints_stays_with_its_class() {
     // The recording follows the arguments of functions, not of methods.
