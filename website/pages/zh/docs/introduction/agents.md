@@ -17,7 +17,7 @@ rust-anything setup
 | --- | --- |
 | Claude Code | `~/.claude.json` 中的 MCP 服务器，`~/.claude/skills/` 中的技能 |
 | Codex | `~/.codex/config.toml` 中的 MCP 服务器，`~/.codex/skills/` 中的技能 |
-| Cursor | `~/.cursor/mcp.json` 中的 MCP 服务器 |
+| Cursor | `~/.cursor/mcp.json` 中的 MCP 服务器，`~/.cursor/skills/` 中的技能 |
 | Gemini CLI | `~/.gemini/settings.json` 中的 MCP 服务器 |
 | 其他任意 MCP 客户端 | 手动将 `rust-anything mcp` 添加为 stdio 服务器（见下文） |
 

@@ -17,7 +17,7 @@ rust-anything setup
 | --- | --- |
 | Claude Code | `~/.claude.json`의 MCP 서버, `~/.claude/skills/`의 스킬 |
 | Codex | `~/.codex/config.toml`의 MCP 서버, `~/.codex/skills/`의 스킬 |
-| Cursor | `~/.cursor/mcp.json`의 MCP 서버 |
+| Cursor | `~/.cursor/mcp.json`의 MCP 서버, `~/.cursor/skills/`의 스킬 |
 | Gemini CLI | `~/.gemini/settings.json`의 MCP 서버 |
 | 기타 MCP 클라이언트 | `rust-anything mcp`를 stdio 서버로 직접 추가 (아래 참고) |
 

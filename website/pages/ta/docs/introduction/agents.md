@@ -17,7 +17,7 @@ rust-anything setup
 | --- | --- |
 | Claude Code | `~/.claude.json`-ல MCP server, `~/.claude/skills/`-ல skill |
 | Codex | `~/.codex/config.toml`-ல MCP server, `~/.codex/skills/`-ல skill |
-| Cursor | `~/.cursor/mcp.json`-ல MCP server |
+| Cursor | `~/.cursor/mcp.json`-ல MCP server, `~/.cursor/skills/`-ல skill |
 | Gemini CLI | `~/.gemini/settings.json`-ல MCP server |
 | வேறு எந்த MCP client-உம் | `rust-anything mcp`-ஐ ஒரு stdio server-ஆ நீங்களே manually சேருங்க (கீழே) |
 

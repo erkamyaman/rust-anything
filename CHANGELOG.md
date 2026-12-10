@@ -24,6 +24,11 @@
   (`Row: TypeAlias = list[int]`, `type Row = list[int]`) is bridged with the alias's type, as
   TypeScript, Swift, Kotlin and Go already are. Generic aliases, cycles and aliases to a type
   that cannot cross stay in Python with a reason that names the alias.
+- `setup` installs the workflow skill for Cursor in `~/.cursor/skills/rust-anything` (`SKILL.md`
+  and `whole-app.md`). Before, `setup --agent cursor` wrote only the MCP server to
+  `~/.cursor/mcp.json`, so `doctor` had no skill to check. `setup --remove` deletes the installed
+  skill files and removes the directory only when it is empty. `setup` does not install the skill
+  for Gemini (#2108).
 
 ## 5.3.1 (2026-12-10)
 

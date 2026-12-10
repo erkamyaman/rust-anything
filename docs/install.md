@@ -84,8 +84,9 @@ installed.
 ### `rust-anything setup`
 
 `rust-anything setup` registers the MCP server with Claude Code, Codex, Cursor, Gemini CLI and
-OpenCode, and copies the skill to `~/.claude/skills/`, `~/.codex/skills/` and
-`~/.config/opencode/skills/`. To try it without installing, `npx rust-anything@latest setup` sets
+OpenCode, and copies the skill to `~/.claude/skills/`, `~/.codex/skills/`, `~/.cursor/skills/`
+and `~/.config/opencode/skills/`. `setup` does not install the skill for Gemini. To try it
+without installing, `npx rust-anything@latest setup` sets
 each agent to start `npx -y rust-anything@<version> mcp`, because npm may clear the copy npx ran.
 
 ### Plugins
