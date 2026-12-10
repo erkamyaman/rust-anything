@@ -844,6 +844,60 @@ fn type_aliases(root: Node<'_>, source: &str) -> Vec<super::TypeAlias> {
         .collect()
 }
 
+// These names are declared or referenced as Swift types or modules by the generated wrapper,
+// codec, or driver. Copying a selected alias with one of these names into the wrapper can either
+// redeclare a generated type or change which standard type or module a generated helper refers to.
+const GENERATED_TYPE_NAMES: &[&str] = &[
+    "Array",
+    "Bool",
+    "Character",
+    "CommandLine",
+    "ContiguousArray",
+    "CustomStringConvertible",
+    "Data",
+    "Date",
+    "Dictionary",
+    "Double",
+    "Error",
+    "FileHandle",
+    "FileManager",
+    "Float",
+    "Foundation",
+    "Int",
+    "Int8",
+    "Int16",
+    "Int32",
+    "Int64",
+    "Optional",
+    "ProcessInfo",
+    "RACodable",
+    "RAJSON",
+    "RAJSONError",
+    "RAOutcome",
+    "RAParser",
+    "Result",
+    "String",
+    "Swift",
+    "UInt",
+    "UInt8",
+    "UInt16",
+    "UInt32",
+    "UInt64",
+    "Unicode",
+    "URL",
+    "UTF8",
+];
+
+fn generated_type_shadowing_alias(resolved: &super::ResolvedAlias) -> Option<String> {
+    resolved
+        .expansions
+        .iter()
+        .find(|(name, _)| GENERATED_TYPE_NAMES.contains(&name.as_str()))
+        .map(|(name, _)| {
+            format!("type alias `{name}` shadows a type used by the generated Swift code")
+        })
+}
+
 fn contains_unqualified_type_name(ty: &str, name: &str) -> bool {
     ty.match_indices(name).any(|(start, matched)| {
         let end = start + matched.len();
@@ -861,9 +915,13 @@ fn contains_unqualified_type_name(ty: &str, name: &str) -> bool {
 
 /// Top-level aliases used by bridged signatures, as written, for the wrapper that replaces the
 /// source file. Dependencies of an alias chain are retained too.
-pub(crate) fn type_alias_declarations(source: &str, signature_types: &[&str]) -> Vec<String> {
+pub(crate) fn type_alias_declarations(
+    source: &str,
+    signature_types: &[&str],
+    additional_generated_type_names: &[&str],
+) -> Result<Vec<String>, String> {
     let Some(tree) = syntax::parse(&language(), source) else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
     let declarations: Vec<_> = named_children(tree.root_node())
         .into_iter()
@@ -899,11 +957,19 @@ pub(crate) fn type_alias_declarations(source: &str, signature_types: &[&str]) ->
             break;
         }
     }
-    declarations
+    if let Some(name) = needed
+        .iter()
+        .find(|name| additional_generated_type_names.contains(&name.as_str()))
+    {
+        return Err(format!(
+            "type alias `{name}` shadows a type used by the generated Swift code"
+        ));
+    }
+    Ok(declarations
         .into_iter()
         .filter(|(name, _, _)| needed.contains(name))
         .map(|(_, _, declaration)| declaration)
-        .collect()
+        .collect())
 }
 
 fn function_export(
@@ -953,6 +1019,11 @@ fn function_export(
             blocker.get_or_insert_with(|| format!("takes a variadic parameter `{}`", p.name));
         }
         let resolved = super::resolve_type_aliases(&p.ty, aliases);
+        if let Ok(resolved) = &resolved
+            && let Some(reason) = generated_type_shadowing_alias(resolved)
+        {
+            blocker.get_or_insert(reason);
+        }
         let native_type = resolved
             .as_ref()
             .map_or_else(|_| p.ty.clone(), |resolved| resolved.text.clone());
@@ -991,6 +1062,11 @@ fn function_export(
         });
     }
     let resolved_return = super::resolve_type_aliases(&sig.ret, aliases);
+    if let Ok(resolved) = &resolved_return
+        && let Some(reason) = generated_type_shadowing_alias(resolved)
+    {
+        blocker.get_or_insert(reason);
+    }
     let native_return = resolved_return
         .as_ref()
         .map_or_else(|_| sig.ret.clone(), |resolved| resolved.text.clone());
@@ -1153,10 +1229,51 @@ func generic(_ value: Pair<Int>) -> Int { 0 }
         let source = "private typealias Int = Set<Swift.Int>\n\
                       typealias Row = [Swift.Int]\n\
                       typealias Rows = Array<Row>\n";
-        assert!(type_alias_declarations(source, &["Swift.Int"]).is_empty());
+        assert!(
+            type_alias_declarations(source, &["Swift.Int"], &[])
+                .unwrap()
+                .is_empty()
+        );
         assert_eq!(
-            type_alias_declarations(source, &["Rows"]),
+            type_alias_declarations(source, &["Rows"], &[]).unwrap(),
             ["typealias Row = [Swift.Int]", "typealias Rows = Array<Row>"]
+        );
+    }
+
+    #[test]
+    fn a_signature_alias_cannot_shadow_a_generated_codec_type() {
+        let source = "typealias Int = Swift.Int64\n\
+                      typealias Row = [Int]\n\
+                      func echo(_ xs: Row) -> Row { xs }\n";
+        let out = exports("Rows.swift", source);
+        let echo = out.iter().find(|f| f.name == "echo").unwrap();
+        assert_eq!(
+            echo.blocker.as_deref(),
+            Some("type alias `Int` shadows a type used by the generated Swift code")
+        );
+    }
+
+    #[test]
+    fn a_signature_alias_cannot_shadow_the_swift_module_used_by_the_driver() {
+        let source = "typealias Swift = Int\n\
+                      func echo(_ value: Swift) -> Swift { value }\n";
+        let out = exports("Echo.swift", source);
+        let echo = out.iter().find(|f| f.name == "echo").unwrap();
+        assert_eq!(
+            echo.blocker.as_deref(),
+            Some("type alias `Swift` shadows a type used by the generated Swift code")
+        );
+    }
+
+    #[test]
+    fn a_result_alias_cannot_shadow_the_generated_wrapper_result() {
+        let source = "typealias Result = Swift.Int\n\
+                      func echo(_ value: Result) -> Result { value }\n";
+        let out = exports("Result.swift", source);
+        let echo = out.iter().find(|f| f.name == "echo").unwrap();
+        assert_eq!(
+            echo.blocker.as_deref(),
+            Some("type alias `Result` shadows a type used by the generated Swift code")
         );
     }
 

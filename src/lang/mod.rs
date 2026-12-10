@@ -47,9 +47,20 @@ pub(super) fn resolve_type_aliases(
     ty: &str,
     aliases: &[TypeAlias],
 ) -> Result<ResolvedAlias, String> {
+    resolve_type_aliases_at_use(ty, aliases, aliases)
+}
+
+/// Expands aliases visible where `ty` is written, then expands their targets in the file scope
+/// where the aliases were declared.
+pub(super) fn resolve_type_aliases_at_use(
+    ty: &str,
+    visible_aliases: &[TypeAlias],
+    file_aliases: &[TypeAlias],
+) -> Result<ResolvedAlias, String> {
     fn expand(
         ty: &str,
-        aliases: &[TypeAlias],
+        visible_aliases: &[TypeAlias],
+        file_aliases: &[TypeAlias],
         stack: &mut Vec<String>,
         memo: &mut HashMap<String, String>,
         expansions: &mut Vec<(String, String)>,
@@ -74,7 +85,7 @@ pub(super) fn resolve_type_aliases(
                 out.push_str(word);
                 continue;
             }
-            let Some(alias) = aliases.iter().find(|alias| alias.name == word) else {
+            let Some(alias) = visible_aliases.iter().find(|alias| alias.name == word) else {
                 out.push_str(word);
                 continue;
             };
@@ -105,7 +116,14 @@ pub(super) fn resolve_type_aliases(
                 target.clone()
             } else {
                 stack.push(alias.name.clone());
-                let target = expand(&alias.target, aliases, stack, memo, expansions)?;
+                let target = expand(
+                    &alias.target,
+                    file_aliases,
+                    file_aliases,
+                    stack,
+                    memo,
+                    expansions,
+                )?;
                 stack.pop();
                 memo.insert(alias.name.clone(), target.clone());
                 target
@@ -133,7 +151,8 @@ pub(super) fn resolve_type_aliases(
     let mut expansions = Vec::new();
     let text = expand(
         ty,
-        aliases,
+        visible_aliases,
+        file_aliases,
         &mut Vec::new(),
         &mut HashMap::new(),
         &mut expansions,

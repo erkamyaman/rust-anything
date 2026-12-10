@@ -1051,8 +1051,8 @@ struct CollectCtx<'a> {
     classifiers: &'a [(String, Option<usize>)],
 }
 
-fn visible_aliases(function: Node<'_>, ctx: &CollectCtx<'_>) -> Vec<super::TypeAlias> {
-    let enclosing: Vec<usize> = std::iter::successors(function.parent(), |node| node.parent())
+fn enclosing_classifiers(function: Node<'_>) -> Vec<usize> {
+    std::iter::successors(function.parent(), |node| node.parent())
         .filter(|node| {
             matches!(
                 node.kind(),
@@ -1060,7 +1060,11 @@ fn visible_aliases(function: Node<'_>, ctx: &CollectCtx<'_>) -> Vec<super::TypeA
             )
         })
         .map(|node| node.id())
-        .collect();
+        .collect()
+}
+
+fn visible_aliases(function: Node<'_>, ctx: &CollectCtx<'_>) -> Vec<super::TypeAlias> {
+    let enclosing = enclosing_classifiers(function);
     ctx.aliases
         .iter()
         .filter(|alias| {
@@ -1070,6 +1074,42 @@ fn visible_aliases(function: Node<'_>, ctx: &CollectCtx<'_>) -> Vec<super::TypeA
         })
         .cloned()
         .collect()
+}
+
+fn shadowing_classifier(function: Node<'_>, ty: &str, ctx: &CollectCtx<'_>) -> Option<String> {
+    let enclosing = enclosing_classifiers(function);
+    let mut names = Vec::new();
+    let mut start = None;
+    for (offset, ch) in ty.char_indices().chain(std::iter::once((ty.len(), ' '))) {
+        if ch.is_alphanumeric() || ch == '_' {
+            start.get_or_insert(offset);
+        } else if let Some(start) = start.take() {
+            names.push((start, offset, &ty[start..offset]));
+        }
+    }
+    names.iter().rev().find_map(|&(start, end, written)| {
+        let before = ty[..start].chars().rev().find(|ch| !ch.is_whitespace());
+        let after = ty[end..].chars().find(|ch| !ch.is_whitespace());
+        let qualified_project_type = before == Some('.')
+            && names
+                .iter()
+                .rev()
+                .find(|(_, qualifier_end, _)| *qualifier_end <= start)
+                .is_some_and(|&(_, _, qualifier)| {
+                    ctx.classifiers.iter().any(|(name, owner)| {
+                        name == qualifier && owner.is_none_or(|owner| enclosing.contains(&owner))
+                    })
+                });
+        if (before == Some('.') || after == Some('.')) && !qualified_project_type {
+            return None;
+        }
+        ctx.classifiers
+            .iter()
+            .find(|(name, owner)| {
+                name == written && owner.is_none_or(|owner| enclosing.contains(&owner))
+            })
+            .map(|(name, _)| name.clone())
+    })
 }
 
 fn collect(
@@ -1177,7 +1217,10 @@ fn collect(
                     .iter()
                     .find(|n| is_type_node(n.kind()))
                     .map_or_else(|| "Any".to_string(), |n| type_text(*n, source));
-                let resolved = super::resolve_type_aliases(&ptype, &aliases);
+                if let Some(class) = shadowing_classifier(function, &ptype, ctx) {
+                    blocker.get_or_insert_with(|| super::uses_class(&class));
+                }
+                let resolved = super::resolve_type_aliases_at_use(&ptype, &aliases, ctx.aliases);
                 let resolved_type = match &resolved {
                     Ok(resolved) => resolved.text.as_str(),
                     Err(reason) => {
@@ -1235,7 +1278,10 @@ fn collect(
                 },
                 |n| type_text(*n, source),
             );
-        let resolved = super::resolve_type_aliases(&ret, &aliases);
+        if let Some(class) = shadowing_classifier(function, &ret, ctx) {
+            blocker.get_or_insert_with(|| super::uses_class(&class));
+        }
+        let resolved = super::resolve_type_aliases_at_use(&ret, &aliases, ctx.aliases);
         let resolved_type = match &resolved {
             Ok(resolved) => resolved.text.as_str(),
             Err(reason) => {
@@ -1646,6 +1692,47 @@ mod tests {
             row_sum.params[0].native_type.as_deref(),
             Some("List<Integer>")
         );
+    }
+
+    #[test]
+    fn use_site_shadowing_does_not_change_an_alias_target() {
+        let source = "typealias String = List<Int>\n\
+                      typealias Rows = List<String>\n\n\
+                      object Box {\n\
+                          class String\n\
+                          @JvmStatic fun size(rows: Rows): Int = 1\n\
+                          @JvmStatic fun direct(value: Box.String): Int = 1\n\
+                      }\n";
+        let out = exports("src/Box.kt", source);
+        let size = out.iter().find(|f| f.name == "size").unwrap();
+        assert_eq!(size.blocker, None, "{size:?}");
+        assert_eq!(size.params[0].ts_type, "int[][]");
+        assert_eq!(
+            size.params[0].native_type.as_deref(),
+            Some("List<List<Integer>>")
+        );
+
+        let direct = out.iter().find(|f| f.name == "direct").unwrap();
+        assert!(
+            direct
+                .blocker
+                .as_deref()
+                .is_some_and(|reason| reason.contains("class `String`")),
+            "{direct:?}"
+        );
+    }
+
+    #[test]
+    fn qualified_kotlin_type_is_not_shadowed_by_a_project_classifier() {
+        let source = "object Box {\n\
+                          class String\n\
+                          @JvmStatic fun len(s: kotlin.String): Int = s.length\n\
+                      }\n";
+        let out = exports("src/Box.kt", source);
+        let len = out.iter().find(|f| f.name == "len").unwrap();
+        assert_eq!(len.blocker, None, "{len:?}");
+        assert_eq!(len.params[0].ts_type, "string");
+        assert_eq!(len.params[0].native_type.as_deref(), Some("String"));
     }
 
     #[test]
