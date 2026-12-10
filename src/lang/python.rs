@@ -1346,13 +1346,10 @@ pub fn exports_in(
                 let Some(mut f) = function(path, definition, source, &decorators, false) else {
                     continue;
                 };
-                // Imports inside this function, or one it is nested in, shadow the module's.
+                // Imports inside this function shadow the module's.
                 let mut visible = aliases.clone();
-                visible.extend(import_aliases(root, source, &|n| {
-                    enclosing_function(n).is_some_and(|owner| {
-                        owner.start_byte() <= definition.start_byte()
-                            && definition.end_byte() <= owner.end_byte()
-                    })
+                visible.extend(import_aliases(definition, source, &|n| {
+                    enclosing_function(n) == Some(definition)
                 }));
                 f.warnings = super::effects::port_warnings(
                     super::Lang::Python,
