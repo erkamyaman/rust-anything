@@ -1076,6 +1076,19 @@ fn visible_aliases(function: Node<'_>, ctx: &CollectCtx<'_>) -> Vec<super::TypeA
         .collect()
 }
 
+fn leading_qualifier<'a>(
+    ty: &str,
+    names: &[(usize, usize, &'a str)],
+    name_index: usize,
+) -> Option<&'a str> {
+    let mut leading_index = name_index;
+    while leading_index > 0 && ty[names[leading_index - 1].1..names[leading_index].0].trim() == "."
+    {
+        leading_index -= 1;
+    }
+    (leading_index < name_index).then(|| names[leading_index].2)
+}
+
 fn shadowing_classifier(function: Node<'_>, ty: &str, ctx: &CollectCtx<'_>) -> Option<String> {
     let enclosing = enclosing_classifiers(function);
     let mut names = Vec::new();
@@ -1087,29 +1100,29 @@ fn shadowing_classifier(function: Node<'_>, ty: &str, ctx: &CollectCtx<'_>) -> O
             names.push((start, offset, &ty[start..offset]));
         }
     }
-    names.iter().rev().find_map(|&(start, end, written)| {
-        let before = ty[..start].chars().rev().find(|ch| !ch.is_whitespace());
-        let after = ty[end..].chars().find(|ch| !ch.is_whitespace());
-        let qualified_project_type = before == Some('.')
-            && names
-                .iter()
-                .rev()
-                .find(|(_, qualifier_end, _)| *qualifier_end <= start)
-                .is_some_and(|&(_, _, qualifier)| {
+    names
+        .iter()
+        .enumerate()
+        .rev()
+        .find_map(|(name_index, &(start, end, written))| {
+            let before = ty[..start].chars().rev().find(|ch| !ch.is_whitespace());
+            let after = ty[end..].chars().find(|ch| !ch.is_whitespace());
+            let qualified_project_type = before == Some('.')
+                && leading_qualifier(ty, &names, name_index).is_some_and(|qualifier| {
                     ctx.classifiers.iter().any(|(name, owner)| {
                         name == qualifier && owner.is_none_or(|owner| enclosing.contains(&owner))
                     })
                 });
-        if (before == Some('.') || after == Some('.')) && !qualified_project_type {
-            return None;
-        }
-        ctx.classifiers
-            .iter()
-            .find(|(name, owner)| {
-                name == written && owner.is_none_or(|owner| enclosing.contains(&owner))
-            })
-            .map(|(name, _)| name.clone())
-    })
+            if (before == Some('.') || after == Some('.')) && !qualified_project_type {
+                return None;
+            }
+            ctx.classifiers
+                .iter()
+                .find(|(name, owner)| {
+                    name == written && owner.is_none_or(|owner| enclosing.contains(&owner))
+                })
+                .map(|(name, _)| name.clone())
+        })
 }
 
 fn alias_target_shadowing_classifier(
@@ -1129,30 +1142,30 @@ fn alias_target_shadowing_classifier(
                 names.push((start, offset, &target[start..offset]));
             }
         }
-        names.iter().rev().find_map(|&(start, end, written)| {
-            let before = target[..start].chars().rev().find(|ch| !ch.is_whitespace());
-            let after = target[end..].chars().find(|ch| !ch.is_whitespace());
-            let qualified_project_type = before == Some('.')
-                && names
-                    .iter()
-                    .rev()
-                    .find(|(_, qualifier_end, _)| *qualifier_end <= start)
-                    .is_some_and(|&(_, _, qualifier)| {
+        names
+            .iter()
+            .enumerate()
+            .rev()
+            .find_map(|(name_index, &(start, end, written))| {
+                let before = target[..start].chars().rev().find(|ch| !ch.is_whitespace());
+                let after = target[end..].chars().find(|ch| !ch.is_whitespace());
+                let qualified_project_type = before == Some('.')
+                    && leading_qualifier(target, &names, name_index).is_some_and(|qualifier| {
                         ctx.classifiers
                             .iter()
                             .any(|(name, owner)| name == qualifier && owner.is_none())
                     });
-            if qualified_project_type {
-                return Some(written.to_string());
-            }
-            if before == Some('.') || after == Some('.') {
-                return None;
-            }
-            ctx.classifiers
-                .iter()
-                .find(|(name, owner)| name == written && owner.is_none())
-                .map(|(name, _)| name.clone())
-        })
+                if qualified_project_type {
+                    return Some(written.to_string());
+                }
+                if before == Some('.') || after == Some('.') {
+                    return None;
+                }
+                ctx.classifiers
+                    .iter()
+                    .find(|(name, owner)| name == written && owner.is_none())
+                    .map(|(name, _)| name.clone())
+            })
     })
 }
 
@@ -1782,20 +1795,31 @@ mod tests {
     #[test]
     fn alias_targets_use_file_scope_classifiers() {
         let source = "class Int\n\
-                      object Box { class Int }\n\
+                      object Box { class Int; object Inner { class Int } }\n\
                       typealias Row = List<Int>\n\
                       typealias Count = Int\n\n\
                       typealias NestedRow = List<Box.Int>\n\
                       typealias NestedCount = Box.Int\n\
+                      typealias DeepNestedRow = List<Box.Inner.Int>\n\
+                      typealias DeepNestedCount = Box.Inner.Int\n\
                       typealias KotlinRow = kotlin.collections.List<kotlin.Int>\n\n\
                       fun size(row: Row): kotlin.Int = row.size\n\
                       fun count(): Count = Int()\n\
                       fun nestedSize(row: NestedRow): kotlin.Int = row.size\n\
                       fun nestedCount(): NestedCount = Box.Int()\n\
+                      fun deepNestedSize(row: DeepNestedRow): kotlin.Int = row.size\n\
+                      fun deepNestedCount(): DeepNestedCount = Box.Inner.Int()\n\
                       fun kotlinSize(row: KotlinRow): kotlin.Int = row.size\n\
                       fun kotlinCount(): kotlin.Int = 1\n";
         let out = exports("src/Rows.kt", source);
-        for name in ["size", "count", "nestedSize", "nestedCount"] {
+        for name in [
+            "size",
+            "count",
+            "nestedSize",
+            "nestedCount",
+            "deepNestedSize",
+            "deepNestedCount",
+        ] {
             let export = out.iter().find(|f| f.name == name).unwrap();
             assert!(
                 export
@@ -1820,6 +1844,26 @@ mod tests {
         assert_eq!(size.blocker, None, "{out:?}");
         assert_eq!(size.params[0].ts_type, "int[]");
         assert_eq!(size.params[0].native_type.as_deref(), Some("List<Integer>"));
+    }
+
+    #[test]
+    fn alias_targets_ignore_project_classifiers_in_package_paths() {
+        let source = "class collections\n\
+                      typealias Row = kotlin.collections.List<kotlin.Int>\n\n\
+                      fun copy(row: Row): Row = row\n\
+                      fun direct(row: kotlin.collections.List<kotlin.Int>): kotlin.collections.List<kotlin.Int> = row\n";
+        let out = exports("src/Rows.kt", source);
+        let copy = out.iter().find(|f| f.name == "copy").unwrap();
+        assert_eq!(copy.blocker, None, "{copy:?}");
+        assert_eq!(copy.params[0].ts_type, "int[]");
+        assert_eq!(copy.params[0].native_type.as_deref(), Some("List<Integer>"));
+        assert_eq!(copy.returns, "int[]");
+        assert_eq!(copy.native_return.as_deref(), Some("List<Integer>"));
+
+        let direct = out.iter().find(|f| f.name == "direct").unwrap();
+        assert_eq!(direct.blocker, None, "{direct:?}");
+        assert_eq!(direct.params[0].ts_type, "int[]");
+        assert_eq!(direct.returns, "int[]");
     }
 
     #[test]
