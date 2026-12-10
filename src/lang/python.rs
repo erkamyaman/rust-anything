@@ -3367,6 +3367,21 @@ mod tests {
     }
 
     #[test]
+    fn a_function_local_import_only_renames_names_inside_that_function() {
+        use super::super::effects::{LOGS_THROUGH_LOGGING, PYTHON_WARNS};
+        let source = "from warnings import warn\n\n\
+            def module_level(n: int) -> int:\n    warn('old')\n    return n\n\n\
+            def local_import(n: int) -> int:\n    from logging import warning as warn\n    warn('n')\n\
+            \n    def inner() -> None:\n        warn('n')\n    return n\n\n\
+            def after(n: int) -> int:\n    warn('old')\n    return n\n";
+        let (fns, _) = exports("conf.py", source);
+        let get = |name: &str| fns.iter().find(|f| f.name == name).unwrap();
+        assert_eq!(get("module_level").warnings, [PYTHON_WARNS]);
+        assert_eq!(get("local_import").warnings, [LOGS_THROUGH_LOGGING]);
+        assert_eq!(get("after").warnings, [PYTHON_WARNS]);
+    }
+
+    #[test]
     fn a_commented_out_logging_import_does_not_count() {
         let source = "# import logging as lg\n'''\nimport warnings as w\n'''\n\n\
             def f(n: int) -> int:\n    lg.warning('n')\n    w.warn('n')\n    return n\n";
