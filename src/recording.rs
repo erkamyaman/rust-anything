@@ -2314,9 +2314,6 @@ pub fn redact_from(from: &Value) -> Value {
     out
 }
 
-/// Saves the hash of `cases.jsonl` as it is now in `recorded-from.json`, with `note` under
-/// `minimized`, after `cases --minimize --write` rewrote it. A recording made before cases were
-/// hashed stays without a hash.
 fn verified_prior_lines(saved: &Value, prior: &str) -> Option<usize> {
     let prior_n = prior.lines().count();
     let recorded = saved
@@ -2352,6 +2349,9 @@ fn verified_minimize_hashes(
         .then(|| (cases_hash(prior, prior_n), cases_hash(cases, after_n)))
 }
 
+/// Saves the hash of `cases.jsonl` as it is now in `recorded-from.json`, with `note` under
+/// `minimized`, after `cases --minimize --write` rewrote it. A recording made before cases were
+/// hashed stays without a hash.
 pub(crate) fn rehash_cases(crate_dir: &Path, prior: &str, mut note: Value) -> Result<()> {
     let path = crate_dir.join(RECORDED_FROM);
     let Ok(text) = std::fs::read_to_string(&path) else {

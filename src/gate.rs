@@ -2312,8 +2312,6 @@ pub fn known_diffs_problem(crate_dir: &Path, accepted: usize, total: usize) -> O
         .map(|c| c.detail)
 }
 
-/// The recording's own check: it can be trusted (`recording::verify`), and it did not shrink
-/// since the last passing gate.
 fn recording_shrink_outcome(
     crate_dir: &Path,
     verified: &crate::recording::Verification,
@@ -2356,6 +2354,8 @@ fn recording_shrink_outcome(
     )
 }
 
+/// The recording's own check: it can be trusted (`recording::verify`), and it did not shrink
+/// since the last passing gate.
 fn recording_check(
     crate_dir: &Path,
     manifest: &Manifest,
