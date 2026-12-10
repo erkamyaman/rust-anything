@@ -1328,7 +1328,11 @@ fn assignment(node: Node<'_>) -> Option<Node<'_>> {
 fn target_names(node: Node<'_>, source: &str, out: &mut Vec<String>) {
     let mut stack = vec![node];
     while let Some(node) = stack.pop() {
-        if node.kind() == "identifier" {
+        if node.kind() == "aliased_import" {
+            if let Some(alias) = node.child_by_field_name("alias") {
+                out.push(text(alias, source).into());
+            }
+        } else if node.kind() == "identifier" {
             out.push(text(node, source).into());
         } else {
             stack.extend(named_children(node));
@@ -1393,26 +1397,105 @@ fn strip_quoted_once(target: &str) -> String {
     target.into()
 }
 
+fn normalize_alias_target(node: Node<'_>, source: &str) -> String {
+    let written = text(node, source);
+    let mut target = if node.kind() == "string" {
+        strip_quoted_once(written)
+    } else {
+        written.into()
+    };
+    loop {
+        let trimmed = target.trim();
+        let Some(inner) = trimmed.strip_prefix('(') else {
+            return trimmed.into();
+        };
+        let Some(last) = inner.len().checked_sub(1) else {
+            return trimmed.into();
+        };
+        if delimiter(inner, ')') != Some(last) {
+            return trimmed.into();
+        }
+        target = inner[..last].trim().into();
+    }
+}
+
 fn has_word(text: &str, wanted: &BTreeSet<String>) -> bool {
-    text.split(|c: char| !(c.is_alphanumeric() || c == '_'))
-        .any(|word| wanted.contains(word))
+    let mut chars = text.char_indices().peekable();
+    while let Some((start, ch)) = chars.next() {
+        if !(ch.is_alphabetic() || ch == '_') {
+            continue;
+        }
+        let mut end = start + ch.len_utf8();
+        while let Some(&(at, next)) = chars.peek() {
+            if !(next.is_alphanumeric() || next == '_') {
+                break;
+            }
+            chars.next();
+            end = at + next.len_utf8();
+        }
+        if !text[..start].ends_with('.') && wanted.contains(&text[start..end]) {
+            return true;
+        }
+    }
+    false
+}
+
+fn at_module_level(node: Node<'_>, root: Node<'_>) -> bool {
+    std::iter::successors(node.parent(), |n| n.parent())
+        .take_while(|n| n.id() != root.id())
+        .all(|n| !matches!(n.kind(), "function_definition" | "class_definition"))
+}
+
+fn type_parameter_names(node: Node<'_>, source: &str) -> BTreeSet<String> {
+    let Some(parameters) = node.child_by_field_name("type_parameters") else {
+        return BTreeSet::new();
+    };
+    named_children(parameters)
+        .into_iter()
+        .filter_map(|parameter| {
+            if parameter.kind() == "identifier" {
+                return Some(text(parameter, source).to_string());
+            }
+            parameter
+                .child_by_field_name("name")
+                .or_else(|| {
+                    named_children(parameter)
+                        .into_iter()
+                        .find(|child| child.kind() == "identifier")
+                })
+                .map(|name| text(name, source).to_string())
+        })
+        .collect()
+}
+
+fn without_type_parameter_aliases(
+    node: Node<'_>,
+    source: &str,
+    aliases: &[super::TypeAlias],
+) -> Vec<super::TypeAlias> {
+    let parameters = type_parameter_names(node, source);
+    aliases
+        .iter()
+        .filter(|alias| !parameters.contains(&alias.name))
+        .cloned()
+        .collect()
 }
 
 fn python_aliases(root: Node<'_>, source: &str) -> Vec<super::TypeAlias> {
-    let imports = import_aliases(root, source, &|node| enclosing_function(node).is_none());
+    let imports = import_aliases(root, source, &|node| at_module_level(node, root));
     let mut type_vars = BTreeSet::new();
-    for statement in named_children(root) {
-        let Some(a) = assignment(statement) else {
-            continue;
-        };
+    syntax::walk(root, |a| {
+        if a.kind() != "assignment" || !at_module_level(a, root) {
+            return;
+        }
         let (Some(left), Some(right)) = (
             a.child_by_field_name("left"),
             a.child_by_field_name("right"),
         ) else {
-            continue;
+            return;
         };
         if left.kind() != "identifier" {
-            continue;
+            return;
         }
         let callee = text(right, source)
             .split_once('(')
@@ -1425,7 +1508,7 @@ fn python_aliases(root: Node<'_>, source: &str) -> Vec<super::TypeAlias> {
         }) {
             type_vars.insert(text(left, source).into());
         }
-    }
+    });
     let mut found = Vec::new();
     for statement in named_children(root) {
         if statement.kind() == "type_alias_statement" {
@@ -1438,7 +1521,7 @@ fn python_aliases(root: Node<'_>, source: &str) -> Vec<super::TypeAlias> {
             let written = text(left, source);
             found.push(super::TypeAlias {
                 name: written.split('[').next().unwrap_or("").trim().into(),
-                target: strip_quoted_once(text(right, source)),
+                target: normalize_alias_target(right, source),
                 generic: written.contains('['),
             });
         } else if let Some(a) = assignment(statement) {
@@ -1457,7 +1540,7 @@ fn python_aliases(root: Node<'_>, source: &str) -> Vec<super::TypeAlias> {
             {
                 found.push(super::TypeAlias {
                     name: text(left, source).into(),
-                    target: strip_quoted_once(text(right, source)),
+                    target: normalize_alias_target(right, source),
                     generic: false,
                 });
             }
@@ -1478,7 +1561,10 @@ fn python_aliases(root: Node<'_>, source: &str) -> Vec<super::TypeAlias> {
         .into_iter()
         .filter(|alias| bound.iter().filter(|name| **name == alias.name).count() == 1)
         .map(|mut alias| {
-            alias.generic |= has_word(&alias.target, &type_vars);
+            let mut replacements = Vec::new();
+            let mut depth_limited = false;
+            let target = protect_hint(&alias.target, &mut replacements, &mut depth_limited);
+            alias.generic |= has_word(&target, &type_vars);
             alias
         })
         .collect()
@@ -1496,7 +1582,8 @@ fn class_aliases(
             bindings(statement, source, &mut bound);
         }
     }
-    aliases.retain(|alias| !bound.contains(&alias.name));
+    let blocked: BTreeSet<String> = bound.into_iter().collect();
+    aliases.retain(|alias| !blocked.contains(&alias.name));
     aliases
 }
 
@@ -1615,44 +1702,107 @@ fn protect_hint(
 
 fn mapped_hint(
     hint: &str,
-    aliases: &[super::TypeAlias],
+    visible_aliases: &[super::TypeAlias],
+    file_aliases: &[super::TypeAlias],
     path: &str,
-) -> (String, Option<String>, Option<String>) {
-    if aliases.is_empty() {
-        return (to_ts_type(hint), literal_native(hint), None);
+) -> (String, Option<String>, Option<String>, bool) {
+    if visible_aliases.is_empty() {
+        return (to_ts_type(hint), literal_native(hint), None, false);
     }
     let mut replacements = Vec::new();
-    let mut depth_limited = false;
-    let mut protected_aliases = aliases.to_vec();
-    for alias in &mut protected_aliases {
-        alias.target = protect_hint(&alias.target, &mut replacements, &mut depth_limited);
+    let mut protected_file_aliases = Vec::new();
+    for mut alias in file_aliases.iter().cloned() {
+        let mut alias_depth_limited = false;
+        alias.target = protect_hint(&alias.target, &mut replacements, &mut alias_depth_limited);
+        if !alias_depth_limited {
+            protected_file_aliases.push(alias);
+        }
     }
-    let protected = protect_hint(hint, &mut replacements, &mut depth_limited);
-    let resolved = match super::resolve_type_aliases(&protected, &protected_aliases) {
+    let protected_visible_aliases: Vec<_> = visible_aliases
+        .iter()
+        .filter_map(|visible| {
+            protected_file_aliases
+                .iter()
+                .find(|alias| alias.name == visible.name)
+                .cloned()
+        })
+        .collect();
+    let mut hint_depth_limited = false;
+    let protected = protect_hint(hint, &mut replacements, &mut hint_depth_limited);
+    let resolved = match super::resolve_type_aliases_at_use(
+        &protected,
+        &protected_visible_aliases,
+        &protected_file_aliases,
+    ) {
         Ok(value) => value,
-        Err(reason) => return (to_ts_type(hint), literal_native(hint), Some(reason)),
+        Err(reason) => {
+            let reason = if reason.starts_with("type alias expansion exceeds") {
+                alias_used_by_hint(&protected, &protected_visible_aliases)
+                    .map_or(reason.clone(), |name| {
+                        format!("type alias `{name}`: {reason}")
+                    })
+            } else {
+                reason
+            };
+            return (to_ts_type(hint), literal_native(hint), Some(reason), true);
+        }
     };
+    let mut value = resolved.text.clone();
+    if hint_depth_limited {
+        for (key, original) in &replacements {
+            value = value.replace(key, original);
+        }
+        let mapped = to_ts_type(&value);
+        let reason = resolved.expansions.iter().rev().find_map(|(name, target)| {
+            let mut target = target.clone();
+            for (key, original) in &replacements {
+                target = target.replace(key, original);
+            }
+            crate::bridge::type_reason(&to_ts_type(&target), path)
+                .map(|why| format!("type alias `{name}` resolves to `{target}`: {why}"))
+        });
+        return (mapped, literal_native(&value), reason, false);
+    }
+    for (key, original) in &replacements {
+        value = value.replace(key, original);
+    }
     let reason = (!resolved.expansions.is_empty())
-        .then(|| crate::bridge::type_reason(&to_ts_type(&resolved.text), path))
+        .then(|| crate::bridge::type_reason(&to_ts_type(&value), path))
         .flatten()
         .map(|reason| {
             super::alias_mapping_reason(&resolved, reason, |target| {
-                crate::bridge::type_reason(&to_ts_type(target), path)
+                let mut target = target.to_string();
+                for (key, original) in &replacements {
+                    target = target.replace(key, original);
+                }
+                crate::bridge::type_reason(&to_ts_type(&target), path)
             })
         });
-    let mut value = resolved.text;
-    if depth_limited {
-        let mut mapped = to_ts_type(&value);
-        for (key, original) in replacements {
-            mapped = mapped.replace(&key, &original);
-        }
-        return (mapped, None, reason);
-    }
-    for (key, original) in replacements {
-        value = value.replace(&key, &original);
-    }
     let mapped = to_ts_type(&value);
-    (mapped, literal_native(&value), reason)
+    (mapped, literal_native(&value), reason, false)
+}
+
+fn alias_used_by_hint<'a>(hint: &str, aliases: &'a [super::TypeAlias]) -> Option<&'a str> {
+    let mut chars = hint.char_indices().peekable();
+    while let Some((start, ch)) = chars.next() {
+        if !(ch.is_alphabetic() || ch == '_') {
+            continue;
+        }
+        let mut end = start + ch.len_utf8();
+        while let Some(&(at, next)) = chars.peek() {
+            if !(next.is_alphanumeric() || next == '_') {
+                break;
+            }
+            chars.next();
+            end = at + next.len_utf8();
+        }
+        if !hint[..start].ends_with('.')
+            && let Some(alias) = aliases.iter().find(|alias| alias.name == hint[start..end])
+        {
+            return Some(&alias.name);
+        }
+    }
+    None
 }
 
 /// Public module-level functions and classes, honoring `__all__`.
@@ -1690,9 +1840,15 @@ pub fn exports_in(
         let (decorators, definition) = unwrap_decorated(item, source);
         match definition.kind() {
             "function_definition" => {
-                let Some(mut f) =
-                    function(path, definition, source, &decorators, false, &type_aliases)
-                else {
+                let Some(mut f) = function(
+                    path,
+                    definition,
+                    source,
+                    &decorators,
+                    false,
+                    &type_aliases,
+                    &type_aliases,
+                ) else {
                     continue;
                 };
                 if f.blocker.is_none() {
@@ -1801,7 +1957,7 @@ pub fn dataclass_types(source: &str) -> Vec<crate::ts::exports::LocalType> {
     let Some(tree) = syntax::parse(&language(), source) else {
         return Vec::new();
     };
-    let aliases = python_aliases(tree.root_node(), source);
+    let file_aliases = python_aliases(tree.root_node(), source);
     let mut out = Vec::new();
     for item in named_children(tree.root_node()) {
         let (decorators, definition) = unwrap_decorated(item, source);
@@ -1813,7 +1969,8 @@ pub fn dataclass_types(source: &str) -> Vec<crate::ts::exports::LocalType> {
         let Some(name) = definition.child_by_field_name("name") else {
             continue;
         };
-        let class_aliases = class_aliases(definition, source, &aliases);
+        let visible_aliases = without_type_parameter_aliases(definition, source, &file_aliases);
+        let visible_aliases = class_aliases(definition, source, &visible_aliases);
         let mut fields = Vec::new();
         if let Some(body) = definition.child_by_field_name("body") {
             for statement in named_children(body) {
@@ -1838,11 +1995,16 @@ pub fn dataclass_types(source: &str) -> Vec<crate::ts::exports::LocalType> {
                 } else {
                     ""
                 };
-                let (mapped, _, problem) = mapped_hint(hint, &class_aliases, "dataclass.py");
+                let (mapped, _, problem, resolution_failed) =
+                    mapped_hint(hint, &visible_aliases, &file_aliases, "dataclass.py");
                 fields.push(format!(
                     "{}{optional}: {}",
                     text(left, source),
-                    problem.map_or_else(|| mapped, |_| to_ts_type(hint))
+                    if problem.is_some() && resolution_failed {
+                        to_ts_type(hint)
+                    } else {
+                        mapped
+                    }
                 ));
             }
         }
@@ -2161,8 +2323,10 @@ fn function(
     source: &str,
     decorators: &[String],
     method: bool,
-    aliases: &[super::TypeAlias],
+    visible_aliases: &[super::TypeAlias],
+    file_aliases: &[super::TypeAlias],
 ) -> Option<ExportedFn> {
+    let visible_aliases = without_type_parameter_aliases(node, source, visible_aliases);
     let name = text(node.child_by_field_name("name")?, source).to_string();
     let is_async = text(node, source).starts_with("async");
     let (mut params, mut blocker) = parameters(
@@ -2170,7 +2334,8 @@ fn function(
         source,
         method,
         path,
-        aliases,
+        &visible_aliases,
+        file_aliases,
     );
     let body = node.child_by_field_name("body");
     if let Some(body) = body {
@@ -2220,7 +2385,8 @@ fn function(
     let mut returns: String = node.child_by_field_name("return_type").map_or_else(
         || "unknown".into(),
         |r| {
-            let (mapped, _, problem) = mapped_hint(text(r, source), aliases, path);
+            let (mapped, _, problem, _) =
+                mapped_hint(text(r, source), &visible_aliases, file_aliases, path);
             if let Some(problem) = problem {
                 blocker.get_or_insert(problem);
             }
@@ -2461,13 +2627,30 @@ fn parameters(
     source: &str,
     method: bool,
     path: &str,
-    aliases: &[super::TypeAlias],
+    visible_aliases: &[super::TypeAlias],
+    file_aliases: &[super::TypeAlias],
 ) -> (Vec<Param>, Option<String>) {
     let mut params = Vec::new();
     let mut blocker = None;
     let mut keyword_only = false;
     for (i, p) in named_children(node).into_iter().enumerate() {
         let name = |n: Option<Node>| n.map(|n| text(n, source).to_string()).unwrap_or_default();
+        if method && i == 0 {
+            let receiver = match p.kind() {
+                "identifier" => text(p, source),
+                "typed_parameter" => named_children(p)
+                    .into_iter()
+                    .next()
+                    .map_or("", |n| text(n, source)),
+                "default_parameter" | "typed_default_parameter" => p
+                    .child_by_field_name("name")
+                    .map_or("", |n| text(n, source)),
+                _ => "",
+            };
+            if matches!(receiver, "self" | "cls") {
+                continue;
+            }
+        }
         let param = match p.kind() {
             "identifier" => Param {
                 name: text(p, source).into(),
@@ -2478,7 +2661,11 @@ fn parameters(
                 let inner = named_children(p).into_iter().next();
                 let (ty, native_type, problem) = p.child_by_field_name("type").map_or_else(
                     || ("unknown".into(), None, None),
-                    |t| mapped_hint(text(t, source), aliases, path),
+                    |t| {
+                        let (mapped, native, problem, _) =
+                            mapped_hint(text(t, source), visible_aliases, file_aliases, path);
+                        (mapped, native, problem)
+                    },
                 );
                 if let Some(problem) = problem {
                     blocker.get_or_insert(problem);
@@ -2505,7 +2692,8 @@ fn parameters(
                 let default = value.map(|v| text(v, source).to_string());
                 let (ty, native_type) = match p.child_by_field_name("type") {
                     Some(t) => {
-                        let (ty, native, problem) = mapped_hint(text(t, source), aliases, path);
+                        let (ty, native, problem, _) =
+                            mapped_hint(text(t, source), visible_aliases, file_aliases, path);
                         if let Some(problem) = problem {
                             blocker.get_or_insert(problem);
                         }
@@ -2536,9 +2724,6 @@ fn parameters(
             }
             _ => continue,
         };
-        if method && i == 0 && (param.name == "self" || param.name == "cls") {
-            continue;
-        }
         params.push(Param {
             keyword_only,
             ..param
@@ -2552,9 +2737,10 @@ fn class(
     node: Node,
     source: &str,
     decorators: &[String],
-    aliases: &[super::TypeAlias],
+    file_aliases: &[super::TypeAlias],
 ) -> Option<ExportedClass> {
-    let aliases = class_aliases(node, source, aliases);
+    let visible_aliases = without_type_parameter_aliases(node, source, file_aliases);
+    let visible_aliases = class_aliases(node, source, &visible_aliases);
     let name = text(node.child_by_field_name("name")?, source).to_string();
     let mut blockers = Vec::new();
     if let Some(bases) = node.child_by_field_name("superclasses") {
@@ -2580,12 +2766,15 @@ fn class(
                     .child_by_field_name("name")
                     .map_or("", |n| text(n, source));
                 if method_name == "__init__" {
+                    let constructor_aliases =
+                        without_type_parameter_aliases(definition, source, &visible_aliases);
                     let (params, blocker) = parameters(
                         definition.child_by_field_name("parameters")?,
                         source,
                         true,
                         path,
-                        &aliases,
+                        &constructor_aliases,
+                        file_aliases,
                     );
                     constructor = params;
                     blockers.extend(blocker);
@@ -2607,7 +2796,15 @@ fn class(
                 } else if method_name.starts_with('_') {
                 } else if let Some(d) = decorators.first() {
                     blockers.push(format!("`@{d}` method `{method_name}`"));
-                } else if let Some(f) = function(path, definition, source, &[], true, &aliases) {
+                } else if let Some(f) = function(
+                    path,
+                    definition,
+                    source,
+                    &[],
+                    true,
+                    &visible_aliases,
+                    file_aliases,
+                ) {
                     if f.is_async || f.is_generator {
                         blockers.push(format!("async or generator method `{}`", f.name));
                     }
@@ -2651,27 +2848,30 @@ fn class(
 /// `None` among the values is skipped (the type already says `undefined`); any other value that
 /// is not an integer gives `None`.
 pub fn literal_ints(hint: &str) -> Option<Vec<i64>> {
-    let hint = hint.trim().trim_matches(['"', '\'']).trim();
-    let hint = hint.strip_prefix("typing.").unwrap_or(hint);
-    let members = split_top(hint, '|');
-    if members.len() > 1 {
-        return union_ints(&members);
-    }
-    let i = hint.find('[')?;
-    let args = split_top(hint[i + 1..].strip_suffix(']')?, ',');
-    match hint[..i].trim() {
-        "Annotated" | "Optional" => literal_ints(args.first()?),
-        "Union" => union_ints(&args),
-        "Literal" => {
-            let ints = args
-                .iter()
-                .map(|a| a.trim())
-                .filter(|a| *a != "None")
-                .map(|a| a.parse::<i64>().ok())
-                .collect::<Option<Vec<_>>>()?;
-            (!ints.is_empty()).then_some(ints)
+    let mut hint = hint.to_string();
+    loop {
+        let normalized = hint.trim().trim_matches(['"', '\'']).trim();
+        let normalized = normalized.strip_prefix("typing.").unwrap_or(normalized);
+        let members = split_top(normalized, '|');
+        if members.len() > 1 {
+            return union_ints(&members);
         }
-        _ => None,
+        let i = normalized.find('[')?;
+        let args = split_top(normalized[i + 1..].strip_suffix(']')?, ',');
+        match normalized[..i].trim() {
+            "Annotated" | "Optional" => hint = args.first()?.clone(),
+            "Union" => return union_ints(&args),
+            "Literal" => {
+                let ints = args
+                    .iter()
+                    .map(|a| a.trim())
+                    .filter(|a| *a != "None")
+                    .map(|a| a.parse::<i64>().ok())
+                    .collect::<Option<Vec<_>>>()?;
+                return (!ints.is_empty()).then_some(ints);
+            }
+            _ => return None,
+        }
     }
 }
 
@@ -2694,6 +2894,22 @@ fn literal_native(hint: &str) -> Option<String> {
 /// A Python type hint in the TS-like dialect: `list[str]` -> `string[]`, `Optional[int]` ->
 /// `int | undefined`, `Callable[...]` -> a function type (which keeps the export in Python).
 pub fn to_ts_type(hint: &str) -> String {
+    let mut hint = hint.to_string();
+    loop {
+        let normalized = hint.trim().trim_matches(|c| c == '"' || c == '\'');
+        let normalized = normalized.strip_prefix("typing.").unwrap_or(normalized);
+        let Some(i) = normalized.find('[') else {
+            break;
+        };
+        if !normalized.ends_with(']') || normalized[..i].trim() != "Annotated" {
+            break;
+        }
+        let args = split_top(&normalized[i + 1..normalized.len() - 1], ',');
+        let Some(inner) = args.first() else {
+            break;
+        };
+        hint.clone_from(inner);
+    }
     let hint = hint.trim().trim_matches(|c| c == '"' || c == '\'');
     let hint = hint.strip_prefix("typing.").unwrap_or(hint);
     let top = split_top(hint, '|');
@@ -2935,7 +3151,7 @@ def annotated(x: Annotated[Row, Meta]) -> Row: pass
         assert_eq!(fns[1].params[0].ts_type, "int[]");
         assert_eq!(fns[1].blocker, None);
         for hint in ["Literal[\"café\"]", "éclair", r#"Literal["\\é"]"#] {
-            assert_eq!(mapped_hint(hint, &[], "x.py").0, to_ts_type(hint));
+            assert_eq!(mapped_hint(hint, &[], &[], "x.py").0, to_ts_type(hint));
         }
     }
 
@@ -2950,6 +3166,27 @@ class Payload:
     value: A
 "#;
         assert!(dataclass_types(src)[0].text.contains("value: A"));
+    }
+
+    #[test]
+    fn dataclass_callable_alias_matches_the_inline_field_type() {
+        let inline = r#"from dataclasses import dataclass
+from typing import Callable
+@dataclass
+class Payload:
+    callback: Callable[[int], int]
+"#;
+        let alias = r#"from dataclasses import dataclass
+from typing import Callable, TypeAlias
+Callback: TypeAlias = Callable[[int], int]
+@dataclass
+class Payload:
+    callback: Callback
+"#;
+        assert_eq!(
+            dataclass_types(alias)[0].text,
+            dataclass_types(inline)[0].text
+        );
     }
 
     #[test]
@@ -3035,6 +3272,281 @@ def compare(alias: Pair, inline: tuple[T, T]) -> int: pass
         let (fns, _) = exports("imported.py", src);
         assert_eq!(fns[0].params[0].ts_type, fns[0].params[1].ts_type);
         assert_eq!(fns[0].blocker, None);
+    }
+
+    #[test]
+    fn renamed_import_does_not_rebind_the_original_name() {
+        let src = r#"from typing import TypeAlias
+Row: TypeAlias = list[int]
+from other import Row as OtherRow
+import Row as ImportedRow
+def total(row: Row) -> int: pass
+"#;
+        let (fns, _) = exports("renamed.py", src);
+        assert_eq!(fns[0].params[0].ts_type, "int[]");
+    }
+
+    #[test]
+    fn parenthesized_alias_target_maps_like_the_inner_type() {
+        let src = r#"from typing import TypeAlias
+Row: TypeAlias = ((list[int]))
+def total(row: Row) -> int: pass
+"#;
+        let (fns, _) = exports("parenthesized.py", src);
+        assert_eq!(fns[0].params[0].ts_type, "int[]");
+    }
+
+    #[test]
+    fn class_import_does_not_replace_the_module_type_alias_marker() {
+        let src = r#"from typing import TypeAlias as TA
+Row: TA = list[int]
+class Reader:
+    from typing import Any as TA
+    def total(self, row: Row) -> int: pass
+"#;
+        let (_, classes) = exports("class_import.py", src);
+        assert_eq!(classes[0].methods[0].params[0].ts_type, "int[]");
+    }
+
+    #[test]
+    fn typevars_in_literal_values_and_annotated_metadata_do_not_make_aliases_generic() {
+        let src = r#"from typing import Annotated, Literal, TypeAlias, TypeVar
+T = TypeVar("T")
+Label: TypeAlias = Literal["T"]
+Count: TypeAlias = Annotated[int, "T"]
+Pair: TypeAlias = list[T]
+QuotedPair: TypeAlias = "list[T]"
+def label(value: Label) -> int: pass
+def count(value: Count) -> int: pass
+def pair(value: Pair) -> int: pass
+def quoted(value: QuotedPair) -> int: pass
+"#;
+        let (fns, _) = exports("generic_positions.py", src);
+        let find = |name| fns.iter().find(|f| f.name == name).unwrap();
+        assert_eq!(find("label").blocker, None);
+        assert_eq!(find("label").params[0].ts_type, "'T'");
+        assert_eq!(find("count").blocker, None);
+        assert_eq!(find("count").params[0].ts_type, "int");
+        assert!(find("pair").blocker.as_deref().unwrap().contains("generic"));
+        assert!(
+            find("quoted")
+                .blocker
+                .as_deref()
+                .unwrap()
+                .contains("generic")
+        );
+    }
+
+    #[test]
+    fn alias_targets_resolve_in_module_scope_despite_class_shadowing() {
+        let src = r#"from typing import TypeAlias
+Row: TypeAlias = list[int]
+Rows: TypeAlias = list[Row]
+class Reader:
+    Row = str
+    def read(self, row: Row, rows: Rows) -> int: pass
+"#;
+        let (_, classes) = exports("class_chain.py", src);
+        assert_eq!(classes[0].methods[0].params[0].ts_type, "Row");
+        assert_eq!(classes[0].methods[0].params[1].ts_type, "int[][]");
+    }
+
+    #[test]
+    fn alias_targets_resolve_in_module_scope_despite_pep_695_shadowing() {
+        let src = r#"from typing import TypeAlias
+Row: TypeAlias = list[int]
+Rows: TypeAlias = list[Row]
+def read[Row](row: Row, rows: Rows) -> int: pass
+"#;
+        let (fns, _) = exports("function_chain.py", src);
+        assert_eq!(fns[0].params[0].ts_type, "Row");
+        assert_eq!(fns[0].params[1].ts_type, "int[][]");
+    }
+
+    #[test]
+    fn class_bindings_ignore_literal_alias_values() {
+        let src = r#"from typing import Literal, TypeAlias
+Mode: TypeAlias = Literal["get", "set"]
+Getter: TypeAlias = client.get
+class Reader:
+    def get(self, mode: Mode, getter: Getter) -> int: pass
+"#;
+        let (_, classes) = exports("literal_class.py", src);
+        assert_eq!(classes[0].methods[0].params[0].ts_type, "'get' | 'set'");
+        assert_eq!(classes[0].methods[0].params[1].ts_type, "client.get");
+    }
+
+    #[test]
+    fn pep_695_type_parameters_shadow_module_aliases() {
+        let src = r#"from typing import TypeAlias
+Row: TypeAlias = list[int]
+Item: TypeAlias = set[int]
+def first[Row](xs: list[Row]) -> Row: pass
+class Reader[Row]:
+    def first[Item](self, xs: list[Row], item: Item) -> Row: pass
+"#;
+        let (fns, classes) = exports("type_params.py", src);
+        assert_eq!(fns[0].params[0].ts_type, "Row[]");
+        assert_eq!(fns[0].returns, "Row");
+        assert_eq!(classes[0].methods[0].params[0].ts_type, "Row[]");
+        assert_eq!(classes[0].methods[0].params[1].ts_type, "Item");
+        assert_eq!(classes[0].methods[0].returns, "Row");
+    }
+
+    #[test]
+    fn pep_695_class_type_parameters_shadow_aliases_in_constructors() {
+        let src = r#"from typing import TypeAlias
+Row: TypeAlias = list[int]
+class Reader[Row]:
+    def __init__(self, row: Row): pass
+"#;
+        let (_, classes) = exports("generic_constructor.py", src);
+        assert_eq!(classes[0].constructor[0].ts_type, "Row");
+    }
+
+    #[test]
+    fn pep_695_class_type_parameters_shadow_aliases_in_dataclass_fields() {
+        let src = r#"from dataclasses import dataclass
+from typing import TypeAlias
+Row: TypeAlias = list[int]
+@dataclass
+class Reader[Row]:
+    row: Row
+"#;
+        let types = dataclass_types(src);
+        assert_eq!(
+            types[0].text,
+            r#"{ $object: "Reader"; attrs: { row: Row } }"#
+        );
+    }
+
+    #[test]
+    fn module_control_flow_imports_and_typevars_define_aliases() {
+        let src = r#"try:
+    from typing import TypeAlias
+except ImportError:
+    from typing_extensions import TypeAlias
+if TYPE_CHECKING:
+    from typing import TypeVar
+    T = TypeVar("T")
+Pair: TypeAlias = tuple[T, T]
+def pair(value: Pair) -> int: pass
+"#;
+        let (fns, _) = exports("conditional_aliases.py", src);
+        assert!(
+            fns[0]
+                .blocker
+                .as_deref()
+                .is_some_and(|reason| reason.contains("generic type alias `Pair`")),
+            "{:?}",
+            fns[0].blocker
+        );
+    }
+
+    #[test]
+    fn deeply_nested_hint_restores_literal_before_mapping() {
+        let nested = format!(
+            "{}Literal[10, 20]{}",
+            "Annotated[".repeat(65),
+            ", tag]".repeat(65)
+        );
+        let src = format!(
+            "from typing import Annotated, Literal, TypeAlias\nRows: TypeAlias = list[int]\ndef choose(value: {nested}) -> int: pass\n"
+        );
+        let (fns, _) = exports("deep_literal.py", &src);
+        assert_eq!(fns[0].params[0].ts_type, "int");
+        assert_eq!(
+            fns[0].params[0].native_type.as_deref(),
+            Some("Literal[10, 20]")
+        );
+    }
+
+    #[test]
+    fn quoted_union_alias_is_not_unwrapped_as_one_string() {
+        let src = r#"from typing import TypeAlias
+Choice: TypeAlias = "A" | "B"
+def choose(alias: Choice, inline: "A" | "B") -> int: pass
+"#;
+        let (fns, _) = exports("quoted_union.py", src);
+        assert_eq!(fns[0].params[0].ts_type, fns[0].params[1].ts_type);
+    }
+
+    #[test]
+    fn alias_expansion_limits_name_the_alias_at_the_use_site() {
+        let mut depth = String::from("from typing import TypeAlias\nA0: TypeAlias = int\n");
+        for i in 1..=65 {
+            depth.push_str(&format!("A{i}: TypeAlias = A{}\n", i - 1));
+        }
+        depth.push_str("def deep(value: A65) -> int: pass\n");
+        let (fns, _) = exports("depth_alias.py", &depth);
+        let reason = fns[0].blocker.as_deref().unwrap();
+        assert!(reason.contains("type alias `A65`"), "{reason}");
+        assert!(reason.contains("maximum depth"), "{reason}");
+
+        let mut length = String::from("from typing import TypeAlias\nA0: TypeAlias = int\n");
+        for i in 1..=14 {
+            length.push_str(&format!(
+                "A{i}: TypeAlias = tuple[A{}, A{}]\n",
+                i - 1,
+                i - 1
+            ));
+        }
+        length.push_str("def long(value: A14) -> int: pass\n");
+        let (fns, _) = exports("length_alias.py", &length);
+        let reason = fns[0].blocker.as_deref().unwrap();
+        assert!(reason.contains("type alias `A14`"), "{reason}");
+        assert!(reason.contains("maximum length"), "{reason}");
+    }
+
+    #[test]
+    fn qualified_callable_alias_refuses_a_constructor() {
+        let src = r#"import typing
+Callback: typing.TypeAlias = typing.Callable[[int], int]
+class Runner:
+    def __init__(self, callback: Callback): pass
+"#;
+        let (_, classes) = exports("qualified.py", src);
+        assert!(
+            classes[0]
+                .blocker
+                .as_deref()
+                .is_some_and(|reason| reason.contains("type alias `Callback`")),
+            "{:?}",
+            classes[0].blocker
+        );
+    }
+
+    #[test]
+    fn unused_deep_alias_does_not_change_literal_mapping() {
+        let deep = format!("{}int{}", "Annotated[".repeat(65), ", tag]".repeat(65));
+        let src = format!(
+            "from typing import Annotated, Literal, TypeAlias\nDeep: TypeAlias = {deep}\ndef choose(value: typing.Literal[10, 20]) -> int: pass\ndef use_deep(value: Deep) -> int: pass\n"
+        );
+        let (fns, _) = exports("unused_deep.py", &src);
+        assert_eq!(fns[0].params[0].ts_type, "int");
+        assert_eq!(
+            fns[0].params[0].native_type.as_deref(),
+            Some("Literal[10, 20]")
+        );
+        assert_eq!(fns[1].params[0].ts_type, "Deep");
+    }
+
+    #[test]
+    fn dropped_receiver_alias_does_not_block_a_method() {
+        let src = r#"type Receiver[T] = T
+class Reader:
+    def get(self: Receiver[int]) -> int: return 1
+    def make(cls: Receiver[int]) -> int: return 1
+"#;
+        let (_, classes) = exports("receiver.py", src);
+        assert_eq!(classes[0].blocker, None);
+        assert_eq!(classes[0].methods.len(), 2);
+        assert!(
+            classes[0]
+                .methods
+                .iter()
+                .all(|method| method.blocker.is_none())
+        );
     }
 
     #[test]

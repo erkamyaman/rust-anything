@@ -2340,21 +2340,34 @@ fn python_same_file_alias_bridges_and_records() {
         Manifest::load(&dir).unwrap().exports[0].params[0].ts_type,
         "int[]"
     );
-    if common::have("python3") {
-        assert!(
-            harness::record(&RecordOptions {
-                crate_dir: &dir,
-                count: 12,
-                inputs: None,
-                module: None,
-                resolve_from: None,
-                node_args: &[],
-                sandbox: false,
-            })
-            .unwrap()
-            .cases
-                > 0
-        );
+    let python = std::env::var_os("RUST_ANYTHING_PYTHON")
+        .or_else(|| common::python().map(std::ffi::OsString::from));
+    if let Some(python) = python {
+        let supports_type_alias = Command::new(&python)
+            .args(["-c", "from typing import TypeAlias"])
+            .output()
+            .is_ok_and(|output| output.status.success());
+        if !supports_type_alias {
+            eprintln!(
+                "skipping Python alias recording: {} cannot import typing.TypeAlias",
+                Path::new(&python).display()
+            );
+        } else {
+            assert!(
+                harness::record(&RecordOptions {
+                    crate_dir: &dir,
+                    count: 12,
+                    inputs: None,
+                    module: None,
+                    resolve_from: None,
+                    node_args: &[],
+                    sandbox: false,
+                })
+                .unwrap()
+                .cases
+                    > 0
+            );
+        }
     }
     std::fs::remove_dir_all(root).unwrap();
     std::fs::remove_dir_all(dir).unwrap();
