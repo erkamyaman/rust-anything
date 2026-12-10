@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `setup` installs the workflow skill for Cursor in `~/.cursor/skills/rust-anything` (`SKILL.md`
+  and `whole-app.md`). Before, `setup --agent cursor` wrote only the MCP server to
+  `~/.cursor/mcp.json`, so `doctor` had no skill to check. `setup --remove` deletes the installed
+  skill files and removes the directory only when it is empty. `setup` does not install the skill
+  for Gemini (#2108).
+
 ## 5.3.0 (2026-12-10)
 
 - Python: an export that calls `os.getcwdb()` or `os.path.realpath()` stays in Python, and
