@@ -396,8 +396,18 @@ const READ_BY_NAME: &[(&str, &str)] = &[
 /// Local names of imported modules and functions, to the dotted name they have in their module:
 /// `import re as regex` gives `regex` -> `re`; `from re import sub as s` gives `s` -> `re.sub`.
 fn import_aliases(root: Node, source: &str) -> HashMap<String, String> {
+    import_aliases_where(root, source, |_| true)
+}
+
+/// [`import_aliases`] of the import statements under `root` that `keep` accepts.
+fn import_aliases_where(
+    root: Node,
+    source: &str,
+    keep: impl Fn(Node) -> bool,
+) -> HashMap<String, String> {
     let mut out = HashMap::new();
     syntax::walk(root, |node| match node.kind() {
+        "import_statement" | "import_from_statement" if !keep(node) => {}
         "import_statement" => {
             for child in named_children(node) {
                 if child.kind() == "aliased_import"
@@ -1323,7 +1333,8 @@ pub fn exports_in(
             names.iter().any(|n| n == name)
         })
     };
-    let aliases = import_aliases(root, source);
+    // An import inside a function or class binds its name there only.
+    let aliases = import_aliases_where(root, source, |n| !in_def_or_class(n));
     let entry = entry_calls(root, source, path.ends_with("__main__.py"));
     let loggers: Vec<String> = named_children(root)
         .into_iter()
@@ -1443,8 +1454,17 @@ pub fn dataclass_types(source: &str) -> Vec<crate::ts::exports::LocalType> {
 fn imported_environment_read(
     definition: Node,
     source: &str,
-    aliases: &HashMap<String, String>,
+    module_aliases: &HashMap<String, String>,
 ) -> Option<String> {
+    // The function's own imports, over the module's.
+    let local = import_aliases(definition, source);
+    let merged;
+    let aliases = if local.is_empty() {
+        module_aliases
+    } else {
+        merged = module_aliases.clone().into_iter().chain(local).collect();
+        &merged
+    };
     let mut found = None;
     syntax::walk(definition, |n| {
         if found.is_none()
@@ -1460,6 +1480,13 @@ fn imported_environment_read(
         }
     });
     found
+}
+
+/// Whether `node` sits inside a `def` or a `class`, where an import binds a name for that scope
+/// only.
+fn in_def_or_class(node: Node) -> bool {
+    std::iter::successors(node.parent(), Node::parent)
+        .any(|p| matches!(p.kind(), "function_definition" | "class_definition"))
 }
 
 /// Functions the file runs as a program: the calls inside `if __name__ == "__main__":`, or

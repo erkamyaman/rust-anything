@@ -224,6 +224,27 @@ fn python_keeps_working_directory_reads_through_imported_names() {
     }
 }
 
+/// An import inside one function binds its name in that function only: `pure` calls the
+/// module's own `normalize`, not the `realpath` that `_unrelated` imports under that name. An
+/// import in the function's own body still counts.
+#[test]
+fn python_reads_a_function_local_import_only_in_its_function() {
+    let (exports, kept) = bridge_one(
+        Lang::Python,
+        "scoped.py",
+        "def _unrelated():\n    from os.path import realpath as normalize\n\n\
+         def normalize(p: str) -> str:\n    return p\n\n\
+         def pure(p: str) -> str:\n    return normalize(p)\n\n\
+         def real(p: str) -> str:\n    from os.path import realpath\n    return realpath(p)\n",
+    );
+    assert_eq!(exports, ["normalize", "pure"], "kept {kept:?}");
+    assert!(
+        kept.iter()
+            .any(|k| k.starts_with("real: ") && k.contains("reads the environment")),
+        "{kept:?}"
+    );
+}
+
 #[test]
 fn a_method_that_changes_an_argument_or_prints_stays_with_its_class() {
     // The recording follows the arguments of functions, not of methods.
