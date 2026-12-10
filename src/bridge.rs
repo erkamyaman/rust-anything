@@ -15,7 +15,7 @@ use crate::analyze::{self, Bridge, Status};
 use crate::codegen;
 use crate::risks::Risk;
 use crate::ts::exports::{
-    ExportedClass, ExportedFn, LocalType, exported_classes, exported_functions, local_types,
+    ExportedClass, ExportedFn, LocalType, Param, exported_classes, exported_functions, local_types,
 };
 
 pub const MANIFEST: &str = "rust-anything.json";
@@ -587,6 +587,13 @@ fn unobserved_reason(f: &ExportedFn) -> Option<String> {
 /// The part of [`js_only_reason`] that judges the signature, which holds for a class's methods
 /// as well: a method that returns nothing is seen through the calls that follow it.
 fn signature_reason(f: &ExportedFn, local_types: &[LocalType]) -> Option<String> {
+    if (f.file.ends_with(".py") || f.file.ends_with(".pyi"))
+        && f.blocker
+            .as_deref()
+            .is_some_and(|reason| reason.starts_with("type alias `"))
+    {
+        return f.blocker.clone();
+    }
     // A function type is the plainest reason, and the one a `.d.ts` or JSDoc gives an untyped
     // function whose body only calls its parameter.
     if f.params
@@ -697,6 +704,21 @@ fn signature_reason(f: &ExportedFn, local_types: &[LocalType]) -> Option<String>
         }
     }
     None
+}
+
+pub(crate) fn type_reason(ty: &str, file: &str) -> Option<String> {
+    signature_reason(
+        &ExportedFn {
+            file: file.into(),
+            params: vec![Param {
+                ts_type: ty.into(),
+                ..Default::default()
+            }],
+            returns: "unknown".into(),
+            ..Default::default()
+        },
+        &[],
+    )
 }
 
 fn after_name(rest: &str, end: usize) -> &str {
@@ -4049,6 +4071,89 @@ mod tests {
         );
         assert!(!out.exists());
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn python_bridge_publishes_the_alias_specific_refusal_reason() {
+        let dir = crate::app::temp_dir("bridge-python-alias-reason").unwrap();
+        std::fs::write(
+            dir.join("app.py"),
+            "from typing import Callable, TypeAlias\nCallback: TypeAlias = Callable[[int], int]\ndef run(callback: Callback) -> int: return callback(1)\n",
+        )
+        .unwrap();
+        let err = bridge(&Options {
+            root: &dir,
+            unit: "app.py",
+            kind: None,
+            out: Some(dir.join("out")),
+            name: Some("alias-reason-rs".into()),
+            force: false,
+            lang: None,
+            keep: vec![],
+            batch: vec![],
+            allocator: Allocator::default(),
+            as_json: vec![],
+        })
+        .unwrap_err();
+        let message = format!("{err:#}");
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(message.contains("type alias `Callback`"), "{message}");
+    }
+
+    #[test]
+    fn non_python_signatures_keep_function_reason_ahead_of_alias_blockers() {
+        for file in ["app.go", "app.swift"] {
+            let f = ExportedFn {
+                file: file.into(),
+                params: vec![Param {
+                    ts_type: "(...args: unknown[]) => unknown".into(),
+                    ..Default::default()
+                }],
+                blocker: Some("type alias `Callback` is unsupported".into()),
+                ..Default::default()
+            };
+            assert_eq!(
+                signature_reason(&f, &[]).as_deref(),
+                Some("takes or returns a function"),
+                "{file}"
+            );
+        }
+    }
+
+    #[test]
+    fn python_dataclass_callable_field_matches_inline_bridge_behavior() {
+        let cases = [
+            (
+                "direct",
+                "from dataclasses import dataclass\nfrom typing import Callable\n@dataclass\nclass Payload:\n    callback: Callable[[int], int]\ndef run(p: Payload) -> int: return p.callback(1)\n",
+            ),
+            (
+                "alias",
+                "from dataclasses import dataclass\nfrom typing import Callable, TypeAlias\nCallback: TypeAlias = Callable[[int], int]\n@dataclass\nclass Payload:\n    callback: Callback\ndef run(p: Payload) -> int: return p.callback(1)\n",
+            ),
+        ];
+        for (name, source) in cases {
+            let dir = crate::app::temp_dir(&format!("bridge-python-dataclass-{name}")).unwrap();
+            std::fs::write(dir.join("app.py"), source).unwrap();
+            let outcome = bridge(&Options {
+                root: &dir,
+                unit: "app.py",
+                kind: None,
+                out: Some(dir.join("out")),
+                name: Some(format!("dataclass-{name}-rs")),
+                force: false,
+                lang: None,
+                keep: vec![],
+                batch: vec![],
+                allocator: Allocator::default(),
+                as_json: vec![],
+            })
+            .unwrap();
+            assert_eq!(outcome.exports, ["run"], "{name}");
+            assert_eq!(outcome.kept.len(), 1, "{name}: {:?}", outcome.kept);
+            assert_eq!(outcome.kept[0].name, "Payload", "{name}");
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
     }
 
     #[test]

@@ -11,6 +11,7 @@ use std::process::Command;
 use rust_anything::bridge::{self, Kind, Manifest};
 use rust_anything::codegen_php;
 use rust_anything::harness::{self, DiffOptions, RecordOptions};
+use rust_anything::process;
 use rust_anything::shadow;
 use rust_anything::walk::Canonical;
 
@@ -2300,6 +2301,174 @@ fn python_gate_uses_the_selected_pyo3_interpreter() {
             );
         }
     }
+}
+
+#[test]
+fn python_alias_probe_skips_spawn_errors() {
+    let missing = std::env::temp_dir().join(format!(
+        "rust-anything-missing-python-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&missing);
+    assert_eq!(python_type_alias_support(missing.as_os_str()), None);
+}
+
+#[test]
+fn python_required_alias_probe_fails_spawn_errors() {
+    let missing = std::env::temp_dir().join(format!(
+        "rust-anything-required-missing-python-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&missing);
+    for required in ["python", "python3"] {
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "python_same_file_alias_bridges_and_records",
+                "--nocapture",
+            ])
+            .env("RUST_ANYTHING_REQUIRE", required)
+            .env("RUST_ANYTHING_PYTHON", &missing)
+            .output()
+            .unwrap();
+        assert!(!output.status.success(), "{required}: {output:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains(&format!("{required} is required (RUST_ANYTHING_REQUIRE)")),
+            "{stderr}"
+        );
+    }
+}
+
+fn python_type_alias_support(python: &std::ffi::OsStr) -> Option<bool> {
+    match process::output(
+        Command::new(python).args(["-c", "from typing import TypeAlias"]),
+        process::QUICK,
+    ) {
+        Ok(output) => Some(output.status.success()),
+        Err(error) if error.to_string().contains("was still running after") => panic!(
+            "Python alias capability probe for {} timed out: {error}",
+            Path::new(python).display()
+        ),
+        Err(error) => {
+            eprintln!(
+                "skipping Python alias recording: capability probe for {} failed: {error}",
+                Path::new(python).display()
+            );
+            None
+        }
+    }
+}
+
+#[test]
+fn python_same_file_alias_bridges_and_records() {
+    let root = std::env::temp_dir().join(format!(
+        "rust-anything-python-alias-source-{}",
+        std::process::id()
+    ));
+    let dir = std::env::temp_dir().join(format!(
+        "rust-anything-python-alias-crate-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(
+        root.join("app.py"),
+        "from typing import TypeAlias\n\nRow: TypeAlias = list[int]\n\ndef row_sum(row: Row) -> int:\n    return sum(row)\n",
+    )
+    .unwrap();
+    bridge::bridge(&bridge::Options {
+        root: &root,
+        unit: "app.py",
+        kind: None,
+        out: Some(dir.clone()),
+        name: Some("py-alias-rs".into()),
+        force: false,
+        keep: Vec::new(),
+        lang: None,
+        batch: Vec::new(),
+        as_json: Vec::new(),
+        allocator: Default::default(),
+    })
+    .unwrap();
+    let port = std::fs::read_to_string(dir.join("src/port.rs")).unwrap();
+    assert!(port.contains("pub fn row_sum(row: Vec<i64>)"), "{port}");
+    assert_eq!(
+        Manifest::load(&dir).unwrap().exports[0].params[0].ts_type,
+        "int[]"
+    );
+    let python = std::env::var_os("RUST_ANYTHING_PYTHON")
+        .or_else(|| common::python().map(std::ffi::OsString::from));
+    if let Some(python) = python {
+        match python_type_alias_support(&python) {
+            Some(false) => eprintln!(
+                "skipping Python alias recording: {} cannot import typing.TypeAlias",
+                Path::new(&python).display()
+            ),
+            Some(true) => {
+                let outcome = harness::record(&RecordOptions {
+                    crate_dir: &dir,
+                    count: 12,
+                    inputs: None,
+                    module: None,
+                    resolve_from: None,
+                    node_args: &[],
+                    sandbox: false,
+                })
+                .unwrap();
+                assert!(outcome.cases > 0);
+                let cases = std::fs::read_to_string(&outcome.path).unwrap();
+                let valid = cases.lines().any(|line| {
+                    let Ok(case) = serde_json::from_str::<serde_json::Value>(line) else {
+                        return false;
+                    };
+                    if case["fn"] != "row_sum"
+                        || case.get("error").is_some()
+                        || case.get("panic").is_some()
+                    {
+                        return false;
+                    }
+                    let Some(row) = case["args"][0].as_array() else {
+                        return false;
+                    };
+                    let Some(expected) = row
+                        .iter()
+                        .map(serde_json::Value::as_i64)
+                        .sum::<Option<i64>>()
+                    else {
+                        return false;
+                    };
+                    case["ok"].as_i64() == Some(expected)
+                });
+                assert!(
+                    valid,
+                    "no successful row_sum case matched its input: {cases}"
+                );
+            }
+            None => {
+                let required = std::env::var("RUST_ANYTHING_REQUIRE")
+                    .ok()
+                    .and_then(|list| {
+                        list.split(',')
+                            .map(str::trim)
+                            .find(|runtime| {
+                                runtime.eq_ignore_ascii_case("python")
+                                    || runtime.eq_ignore_ascii_case("python3")
+                            })
+                            .map(str::to_owned)
+                    });
+                assert!(
+                    required.is_none(),
+                    "{} is required (RUST_ANYTHING_REQUIRE) but {} could not start",
+                    required.as_deref().unwrap(),
+                    Path::new(&python).display()
+                );
+            }
+        }
+    }
+    std::fs::remove_dir_all(root).unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]

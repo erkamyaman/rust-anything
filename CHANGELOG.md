@@ -20,6 +20,10 @@
   `const proc = require('process')` are read like a literal
   `process.emitWarning(...)`. Before, a function that used them was ported with no note. A
   destructuring inside the function body is not recognised.
+- Python: a function whose signature uses a type alias declared in the same file
+  (`Row: TypeAlias = list[int]`, `type Row = list[int]`) is bridged with the alias's type, as
+  TypeScript, Swift, Kotlin and Go already are. Generic aliases, cycles and aliases to a type
+  that cannot cross stay in Python with a reason that names the alias.
 
 ## 5.3.1 (2026-12-10)
 
