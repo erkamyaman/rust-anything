@@ -628,6 +628,36 @@ pub(crate) struct SwiftParamSpan {
     pub has_explicit_label: bool,
 }
 
+fn strip_comments(node: Node, source: &str, range: std::ops::Range<usize>) -> String {
+    let Some(full) = source.get(range.clone()) else {
+        return String::new();
+    };
+    let mut found = Vec::new();
+    syntax::walk(node, |c| {
+        if matches!(c.kind(), "comment" | "multiline_comment")
+            && c.start_byte() >= range.start
+            && c.end_byte() <= range.end
+        {
+            found.push(c.byte_range());
+        }
+    });
+    if found.is_empty() {
+        return full.to_string();
+    }
+    let mut out = String::with_capacity(full.len());
+    let mut at = range.start;
+    for span in found {
+        if span.start < at {
+            continue;
+        }
+        out.push_str(&source[at..span.start]);
+        out.push(' ');
+        at = span.end;
+    }
+    out.push_str(&source[at..range.end]);
+    out
+}
+
 fn read_signature(function: Node, source: &str) -> Option<(SwiftSig, Vec<SwiftParamSpan>)> {
     let name = text(function.child_by_field_name("name")?, source).to_string();
     let mut params = Vec::new();
@@ -669,7 +699,10 @@ fn read_signature(function: Node, source: &str) -> Option<(SwiftSig, Vec<SwiftPa
                             modifiers = format!("{} ", text(n, source));
                         }
                         (_, "...") => variadic = true,
-                        (Some("name"), _) => ty = Some(format!("{modifiers}{}", text(n, source))),
+                        (Some("name"), _) => {
+                            let raw = strip_comments(n, source, n.byte_range());
+                            ty = Some(format!("{modifiers}{}", raw.trim()));
+                        }
                         _ => {}
                     }
                 }
@@ -712,7 +745,7 @@ fn read_signature(function: Node, source: &str) -> Option<(SwiftSig, Vec<SwiftPa
                 let ty = child
                     .child_by_field_name("type")
                     .map(|t| {
-                        text(t, source)
+                        strip_comments(t, source, t.byte_range())
                             .split_whitespace()
                             .collect::<Vec<_>>()
                             .join(" ")
@@ -725,7 +758,11 @@ fn read_signature(function: Node, source: &str) -> Option<(SwiftSig, Vec<SwiftPa
             "->" => after_arrow = true,
             "type_constraints" => generic = true,
             _ if after_arrow && ret.is_none() && field == Some("name") => {
-                ret = Some(text(child, source).to_string());
+                ret = Some(
+                    strip_comments(child, source, child.byte_range())
+                        .trim()
+                        .to_string(),
+                );
             }
             _ => {}
         }
@@ -1090,9 +1127,7 @@ fn function_export(
     let end = function
         .child_by_field_name("body")
         .map_or(function.end_byte(), |b| b.start_byte());
-    let declared: String = source
-        .get(start..end)
-        .unwrap_or_default()
+    let declared: String = strip_comments(function, source, start..end)
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ");
@@ -1672,5 +1707,49 @@ func greet(_ name: String, note: String = "hi \(defaultWidth)") -> String { note
 
         assert_eq!(ws.packages[0].deps, ["Local"]);
         assert_eq!(ws.files[0].kind, FileKind::Ui);
+    }
+
+    #[test]
+    fn comments_inside_signatures_do_not_corrupt_prototypes_or_types() {
+        let src = "public func clamp(\n\
+                       _ value: Int, // value to clamp\n\
+                       min lo: Int, /* inclusive lower bound */\n\
+                       max hi: Int /* outer /* nested */ note */\n\
+                   ) -> Int // clamped result\n\
+                   { return value }\n\
+                   public func mirror(_ table: [String /* key */ : Int]) -> [String /* out */ : Int] { table }\n\
+                   public func endpoint(_ url: String = \"https://example.com/*ok*/\") -> String { url }\n";
+        let fns = exports("Sources/Lib/Calc.swift", src);
+        assert_eq!(fns.len(), 3, "{fns:?}");
+
+        let clamp = &fns[0];
+        assert!(clamp.blocker.is_none(), "{:?}", clamp.blocker);
+        let proto = clamp.prototype.as_deref().unwrap();
+        assert!(!proto.contains("//") && !proto.contains("/*"), "{proto}");
+        let sig = signature(proto).expect("prototype must parse back");
+        let names: Vec<&str> = sig.params.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["value", "lo", "hi"]);
+        assert_eq!(sig.ret, "Int");
+
+        let mirror = &fns[1];
+        assert!(mirror.blocker.is_none(), "{:?}", mirror.blocker);
+        assert_eq!(mirror.params[0].ts_type, "Record<string, int>");
+        assert_eq!(mirror.returns, "Record<string, int>");
+        let mirror_proto = mirror.prototype.as_deref().unwrap();
+        assert!(!mirror_proto.contains("/*"), "{mirror_proto}");
+        assert!(signature(mirror_proto).is_some(), "{mirror_proto}");
+
+        let endpoint = &fns[2];
+        assert!(endpoint.blocker.is_none(), "{:?}", endpoint.blocker);
+        let endpoint_proto = endpoint.prototype.as_deref().unwrap();
+        assert!(
+            endpoint_proto.contains("\"https://example.com/*ok*/\""),
+            "{endpoint_proto}"
+        );
+        let endpoint_sig = signature(endpoint_proto).expect("endpoint prototype must parse");
+        assert_eq!(
+            endpoint_sig.params[0].default.as_deref(),
+            Some("\"https://example.com/*ok*/\"")
+        );
     }
 }
