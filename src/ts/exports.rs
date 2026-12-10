@@ -321,6 +321,7 @@ fn functions(path: &str, source: &str, declarations: bool) -> Vec<ExportedFn> {
     let source_type = SourceType::from_path(path).unwrap_or_else(|_| SourceType::ts());
     let allocator = Allocator::default();
     let ret = Parser::new(&allocator, source, source_type).parse();
+    let process_aliases = process_aliases(&ret.program.body);
     let text = |span: oxc_span::Span| source[span.start as usize..span.end as usize].to_string();
     let annotation = |ann: Option<&TSTypeAnnotation>| {
         ann.map_or_else(|| "unknown".to_string(), |a| text(a.type_annotation.span()))
@@ -423,7 +424,7 @@ fn functions(path: &str, source: &str, declarations: bool) -> Vec<ExportedFn> {
                 crate::lang::Lang::Ts,
                 &code,
                 &[],
-                &Default::default(),
+                &process_aliases,
             ),
             name,
             file: path.to_string(),
@@ -479,7 +480,7 @@ fn functions(path: &str, source: &str, declarations: bool) -> Vec<ExportedFn> {
                     crate::lang::Lang::Ts,
                     &code,
                     &[],
-                    &Default::default(),
+                    &process_aliases,
                 ),
                 name: exported.unwrap_or(name),
                 file: path.to_string(),
@@ -823,6 +824,98 @@ pub fn local_types(path: &str, source: &str) -> Vec<LocalType> {
     out
 }
 
+/// The module's names for Node's `process` and its `emitWarning`: `import proc from 'process'`,
+/// `import * as proc from 'node:process'` and `const proc = require('process')` give
+/// `proc` -> `process`; `import { emitWarning } from 'node:process'`, `const { emitWarning } =
+/// process` and `const { emitWarning } = require('process')` give `emitWarning` ->
+/// `process.emitWarning`. Only module-level statements are read.
+fn process_aliases(body: &[Statement]) -> std::collections::HashMap<String, String> {
+    use oxc_ast::ast::ImportDeclarationSpecifier;
+    fn is_process(name: &str) -> bool {
+        matches!(name, "process" | "node:process")
+    }
+    fn declare(
+        declaration: &oxc_ast::ast::VariableDeclaration,
+        out: &mut std::collections::HashMap<String, String>,
+    ) {
+        for d in &declaration.declarations {
+            let from_process = match &d.init {
+                Some(Expression::Identifier(id)) => id.name.as_str() == "process",
+                Some(Expression::CallExpression(call)) => {
+                    matches!(&call.callee, Expression::Identifier(f) if f.name.as_str() == "require")
+                        && matches!(
+                            call.arguments.first().and_then(|a| a.as_expression()),
+                            Some(Expression::StringLiteral(l)) if l.value.as_str().is_some_and(is_process)
+                        )
+                }
+                _ => false,
+            };
+            if !from_process {
+                continue;
+            }
+            match &d.id {
+                BindingPattern::BindingIdentifier(id)
+                    if matches!(&d.init, Some(Expression::CallExpression(_))) =>
+                {
+                    out.insert(id.name.to_string(), "process".into());
+                }
+                BindingPattern::ObjectPattern(pattern) => {
+                    for property in &pattern.properties {
+                        if property
+                            .key
+                            .static_name()
+                            .is_some_and(|k| k == "emitWarning")
+                            && let Some(local) = binding_name(&property.value)
+                        {
+                            out.insert(local, "process.emitWarning".into());
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut out = std::collections::HashMap::new();
+    for statement in body {
+        match statement {
+            Statement::ImportDeclaration(import)
+                if !import.import_kind.is_type()
+                    && import.source.value.as_str().is_some_and(is_process) =>
+            {
+                for spec in import.specifiers.iter().flatten() {
+                    match spec {
+                        ImportDeclarationSpecifier::ImportSpecifier(s)
+                            if !s.import_kind.is_type() =>
+                        {
+                            let local = s.local.name.to_string();
+                            match s.imported.name().as_str() {
+                                "emitWarning" => out.insert(local, "process.emitWarning".into()),
+                                "default" => out.insert(local, "process".into()),
+                                _ => None,
+                            };
+                        }
+                        ImportDeclarationSpecifier::ImportDefaultSpecifier(s) => {
+                            out.insert(s.local.name.to_string(), "process".into());
+                        }
+                        ImportDeclarationSpecifier::ImportNamespaceSpecifier(s) => {
+                            out.insert(s.local.name.to_string(), "process".into());
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            Statement::VariableDeclaration(declaration) => declare(declaration, &mut out),
+            Statement::ExportDeclaration(export) => {
+                if let Declaration::VariableDeclaration(declaration) = &export.declaration {
+                    declare(declaration, &mut out);
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
 fn binding_name(pattern: &BindingPattern) -> Option<String> {
     match pattern {
         BindingPattern::BindingIdentifier(id) => Some(id.name.as_str().to_string()),
@@ -1125,5 +1218,68 @@ mod tests {
                 .is_some_and(|b| b.starts_with("prints (`console.warn`)"))
         );
         assert!(get("plain").warnings.is_empty());
+    }
+
+    #[test]
+    fn imported_process_names_are_ported_with_a_warning() {
+        use crate::lang::effects::NODE_EMITS_WARNING;
+        for (imports, call) in [
+            (
+                "import { emitWarning } from 'node:process';",
+                "emitWarning('old')",
+            ),
+            (
+                "import { emitWarning } from 'process';",
+                "emitWarning('old')",
+            ),
+            (
+                "import { emitWarning as warn } from 'process';",
+                "warn('old')",
+            ),
+            ("import proc from 'process';", "proc.emitWarning('old')"),
+            (
+                "import * as proc from 'node:process';",
+                "proc.emitWarning('old')",
+            ),
+            (
+                "import { default as proc } from 'process';",
+                "proc.emitWarning('old')",
+            ),
+            ("const { emitWarning } = process;", "emitWarning('old')"),
+            ("const { emitWarning: warn } = process;", "warn('old')"),
+            (
+                "export const { emitWarning } = process;",
+                "emitWarning('old')",
+            ),
+            (
+                "const { emitWarning } = require('process');",
+                "emitWarning('old')",
+            ),
+            (
+                "const proc = require('node:process');",
+                "proc.emitWarning('old')",
+            ),
+        ] {
+            let source = format!(
+                "{imports}\nexport function old(n: number): number {{\n  {call};\n  return n;\n}}\n\
+                 export const plain = (n: number): number => n;\n"
+            );
+            let found = exported_functions("a.ts", &source);
+            let get = |name: &str| found.iter().find(|f| f.name == name).unwrap();
+            assert_eq!(get("old").blocker, None, "{source}");
+            assert_eq!(get("old").warnings, [NODE_EMITS_WARNING], "{source}");
+            assert!(get("plain").warnings.is_empty());
+        }
+        // not from `process`, or not imported at all
+        for source in [
+            "import { emitWarning } from './mine';\nexport function f(n: number): number {\n  emitWarning('x');\n  return n;\n}\n",
+            "const { emitWarning } = require('./mine');\nexport function f(n: number): number {\n  emitWarning('x');\n  return n;\n}\n",
+            "export function f(n: number): number {\n  emitWarning('x');\n  return n;\n}\n",
+            "// import { emitWarning } from 'process';\nexport function f(n: number): number {\n  emitWarning('x');\n  return n;\n}\n",
+            "import type { emitWarning } from 'process';\nexport function f(n: number): number {\n  emitWarning('x');\n  return n;\n}\n",
+        ] {
+            let found = exported_functions("a.ts", source);
+            assert!(found[0].warnings.is_empty(), "{source}");
+        }
     }
 }

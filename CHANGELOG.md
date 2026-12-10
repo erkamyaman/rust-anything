@@ -13,6 +13,13 @@
 - `gate`'s `literals` check counts a whole float the Python driver records as
   `{"$float": "1234567.0"}` as a recorded number. Before, it kept only the text, so a Python
   port that wrote recorded results as float literals (`1234567.0`) passed the check.
+- TS/JS: `analyze` and `bridge` also warn about a function that calls `process.emitWarning`
+  through an import. `import { emitWarning } from 'node:process'` (or `'process'`),
+  `import proc from 'process'`, `import * as proc from 'node:process'`,
+  `const { emitWarning } = process`, `const { emitWarning } = require('process')` and
+  `const proc = require('process')` are read like a literal
+  `process.emitWarning(...)`. Before, a function that used them was ported with no note. A
+  destructuring inside the function body is not recognised.
 
 ## 5.3.1 (2026-12-10)
 

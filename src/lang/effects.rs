@@ -2180,7 +2180,8 @@ const PYTHON_LOG_METHODS: &[&str] = &[
 ];
 
 /// `aliases` maps the module's imported names to what they are in their module (`lg` ->
-/// `logging`, `warn` -> `warnings.warn`); the callers without Python imports pass none.
+/// `logging`, `warn` -> `warnings.warn`, `proc` -> `process`); a caller with no imports to
+/// read passes an empty map.
 pub fn port_warnings(
     lang: Lang,
     code: &str,
@@ -2200,7 +2201,13 @@ pub fn port_warnings(
                 out.push(LOGS_THROUGH_LOGGING.to_string());
             }
         }
-        Lang::Ts if calls("process.emitWarning(") => out.push(NODE_EMITS_WARNING.to_string()),
+        Lang::Ts
+            if names_of(aliases, "process", &["emitWarning"])
+                .iter()
+                .any(|n| calls(n)) =>
+        {
+            out.push(NODE_EMITS_WARNING.to_string());
+        }
         _ => {}
     }
     out
@@ -5261,6 +5268,40 @@ end
             )
             .is_empty()
         );
+    }
+
+    #[test]
+    fn imported_process_names_are_emit_warning_calls() {
+        let imports = imports(&[("emitWarning", "process.emitWarning"), ("proc", "process")]);
+        for call in [
+            "emitWarning('old')",
+            "proc.emitWarning('old')",
+            "process.emitWarning('old')",
+        ] {
+            let code = format!("function f(a: number): number {{\n  {call};\n  return a;\n}}");
+            assert_eq!(function_reason(Lang::Ts, &["a"], &code), None, "{code}");
+            assert_eq!(
+                port_warnings(Lang::Ts, &code, &[], &imports),
+                [NODE_EMITS_WARNING],
+                "{code}"
+            );
+        }
+        for code in [
+            "function f() { x.emitWarning('a') }",
+            "function f() { return myemitWarning('a') }",
+            "function f() { return other.emitWarning('a') }",
+            "function f() { // proc.emitWarning('a')\n }",
+            "function f() { return 'emitWarning(a)' }",
+            "function f() { return proc.emitWarningX('a') }",
+        ] {
+            assert!(
+                port_warnings(Lang::Ts, code, &[], &imports).is_empty(),
+                "{code}"
+            );
+        }
+        // the same names, with no import that gives them the meaning
+        let code = "function f() { emitWarning('a'); proc.emitWarning('a') }";
+        assert!(port_warnings(Lang::Ts, code, &[], &HashMap::new()).is_empty());
     }
 
     #[test]
