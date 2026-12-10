@@ -138,6 +138,35 @@ fn python_bridges_mutators_and_printers_and_keeps_what_it_cannot_see() {
     );
 }
 
+/// Python's parent, effective and group id calls read the same process as `getpid` and
+/// `getuid`, so an export that uses one stays in Python while its pure neighbour is bridged.
+#[test]
+fn python_keeps_process_identity_reads() {
+    let (exports, kept) = bridge_one(
+        Lang::Python,
+        "ids.py",
+        "import os\n\n\
+         def ppid() -> int:\n    return os.getppid()\n\n\
+         def euid() -> int:\n    return os.geteuid()\n\n\
+         def egid() -> int:\n    return os.getegid()\n\n\
+         def groups() -> list[int]:\n    return os.getgroups()\n\n\
+         def pid() -> int:\n    return os.getpid()\n\n\
+         def uid() -> int:\n    return os.getuid()\n\n\
+         def gid() -> int:\n    return os.getgid()\n\n\
+         def join(a: str, b: str) -> str:\n    return os.path.join(a, b)\n\n\
+         def twice(n: int) -> int:\n    return n * 2\n",
+    );
+    for name in ["ppid", "euid", "egid", "groups", "pid", "uid", "gid"] {
+        assert!(
+            kept.iter().any(|k| {
+                k.starts_with(&format!("{name}: ")) && k.contains("reads the environment")
+            }),
+            "{name}: {kept:?}"
+        );
+    }
+    assert_eq!(exports, ["join", "twice"], "kept {kept:?}");
+}
+
 #[test]
 fn a_method_that_changes_an_argument_or_prints_stays_with_its_class() {
     // The recording follows the arguments of functions, not of methods.
@@ -174,6 +203,43 @@ fn go_bridges_slice_mutators_and_printers_and_keeps_what_it_cannot_see() {
             .any(|k| k.starts_with("Warn: ") && k.contains("prints")),
         "{kept:?}"
     );
+}
+
+/// Ruby's parent, effective and group id calls read the same process as `Process.pid` and
+/// `Process.uid`, so an export that uses one stays in Ruby while its pure neighbour is bridged.
+#[test]
+fn ruby_keeps_process_identity_reads() {
+    let (exports, kept) = bridge_one(
+        Lang::Ruby,
+        "ids.rb",
+        "module Ids\n\
+         # @return [Integer]\n\
+         def self.ppid\n    Process.ppid\nend\n\n\
+         # @return [Integer]\n\
+         def self.gid\n    Process.gid\nend\n\n\
+         # @return [Integer]\n\
+         def self.euid\n    Process.euid\nend\n\n\
+         # @return [Integer]\n\
+         def self.egid\n    Process.egid\nend\n\n\
+         # @return [Array<Integer>]\n\
+         def self.groups\n    Process.groups\nend\n\n\
+         # @return [Integer]\n\
+         def self.pid\n    Process.pid\nend\n\n\
+         # @return [Integer]\n\
+         def self.uid\n    Process.uid\nend\n\n\
+         # @param n [Integer]\n\
+         # @return [Integer]\n\
+         def self.twice(n)\n    n * 2\nend\nend\n",
+    );
+    for name in ["ppid", "gid", "euid", "egid", "groups", "pid", "uid"] {
+        assert!(
+            kept.iter().any(|k| {
+                k.starts_with(&format!("{name}: ")) && k.contains("reads the environment")
+            }),
+            "{name}: {kept:?}"
+        );
+    }
+    assert_eq!(exports, ["twice"], "kept {kept:?}");
 }
 
 /// Every identity call of Go's `os` package reads the machine, and `go doc os` lists six:
