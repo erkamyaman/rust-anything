@@ -488,7 +488,12 @@ pub fn resolve_cached<'a>(
             ws,
             cache.java.get_or_init(|| java::DirIndex::new(index)),
         ),
-        Lang::Kotlin => kotlin::resolve(spec, index, ws),
+        Lang::Kotlin => kotlin::resolve(
+            spec,
+            index,
+            ws,
+            cache.java.get_or_init(|| java::DirIndex::new(index)),
+        ),
         Lang::Php => php::resolve(from, spec, index, ws),
         Lang::Csharp => csharp::resolve(
             spec,
