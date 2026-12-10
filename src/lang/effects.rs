@@ -4974,6 +4974,119 @@ end
         }
     }
 
+    fn imports(pairs: &[(&str, &str)]) -> HashMap<String, String> {
+        pairs
+            .iter()
+            .map(|(local, full)| (local.to_string(), full.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn imported_logging_names_are_logging_calls() {
+        let logs = [LOGS_THROUGH_LOGGING];
+        for (code, aliases) in [
+            ("lg.warning('x')", imports(&[("lg", "logging")])),
+            (
+                "lg.getLogger(__name__).info('x')",
+                imports(&[("lg", "logging")]),
+            ),
+            (
+                "log = lg.getLogger(__name__)\n    log.error('x')",
+                imports(&[("lg", "logging")]),
+            ),
+            ("warning('x')", imports(&[("warning", "logging.warning")])),
+            ("w('x')", imports(&[("w", "logging.info")])),
+            (
+                "gl(__name__).debug('x')",
+                imports(&[("gl", "logging.getLogger")]),
+            ),
+        ] {
+            let code = format!("def f(x):\n    {code}\n    return x\n");
+            assert_eq!(function_reason(Lang::Python, &["x"], &code), None, "{code}");
+            assert_eq!(
+                port_warnings(Lang::Python, &code, &[], &aliases),
+                logs,
+                "{code}"
+            );
+        }
+    }
+
+    #[test]
+    fn imported_warnings_names_are_warnings_calls() {
+        for (call, aliases) in [
+            ("w.warn('old')", imports(&[("w", "warnings")])),
+            (
+                "w.warn_explicit('old', X, 'f', 1)",
+                imports(&[("w", "warnings")]),
+            ),
+            ("warn('old')", imports(&[("warn", "warnings.warn")])),
+            ("emit('old')", imports(&[("emit", "warnings.warn")])),
+        ] {
+            let code = format!("def f(x):\n    {call}\n    return x\n");
+            assert_eq!(function_reason(Lang::Python, &["x"], &code), None, "{code}");
+            assert_eq!(
+                port_warnings(Lang::Python, &code, &[], &aliases),
+                [PYTHON_WARNS],
+                "{code}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_name_that_is_not_the_logging_import_is_not_a_logging_call() {
+        let logging = imports(&[
+            ("lg", "logging"),
+            ("info", "logging.info"),
+            ("w", "warnings"),
+        ]);
+        for code in [
+            // not imported from logging or warnings
+            "def f(x):\n    other.warning('x')\n    return x\n",
+            "def f(x):\n    warn('x')\n    return x\n",
+            // a method of something else, or a longer name
+            "def f(x):\n    self.lg.warning('x')\n    return x\n",
+            "def f(x):\n    self.info('x')\n    return x\n",
+            "def f(x):\n    my_info('x')\n    return x\n",
+            "def f(x):\n    w.catch_warnings()\n    return x\n",
+            // commented out or quoted
+            "def f(x):\n    # lg.warning('x')\n    return x\n",
+            "def f(x):\n    return 'info(x) w.warn(x)'\n",
+        ] {
+            assert!(
+                port_warnings(Lang::Python, code, &[], &logging).is_empty(),
+                "{code}"
+            );
+        }
+        // the same names, with no import that gives them the meaning
+        let code = "def f(x):\n    lg.warning('x')\n    info('x')\n    w.warn('x')\n    return x\n";
+        assert!(port_warnings(Lang::Python, code, &[], &HashMap::new()).is_empty());
+    }
+
+    #[test]
+    fn a_logger_made_through_an_imported_name_is_a_module_logger() {
+        let aliases = imports(&[("lg", "logging"), ("gl", "logging.getLogger")]);
+        let sorted = |code: &str, aliases| {
+            let mut names = python_logger_names(code, aliases);
+            names.sort();
+            names
+        };
+        assert_eq!(
+            sorted(
+                "a = lg.getLogger(__name__)\nb: Logger = gl('b')\nc = other.getLogger('c')\n",
+                &aliases
+            ),
+            ["a", "b"]
+        );
+        // one without the imports is not found, but a plain `getLogger(` is
+        assert_eq!(
+            sorted(
+                "a = lg.getLogger('a')\nb = getLogger('b')\n",
+                &HashMap::new()
+            ),
+            ["b"]
+        );
+    }
+
     #[test]
     fn a_module_logger_is_a_logging_call() {
         let code = "def via_logger(n):\n    logger.debug('n=%d', n)\n    return n * 2\n";

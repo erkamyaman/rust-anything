@@ -3320,4 +3320,38 @@ mod tests {
         );
         assert!(get("plain").warnings.is_empty());
     }
+
+    #[test]
+    fn imported_logging_and_warnings_names_are_ported_with_warnings() {
+        use super::super::effects::{LOGS_THROUGH_LOGGING, PYTHON_WARNS};
+        let source = "import logging as lg\nimport warnings as w\n\
+            from logging import info, error as err\nfrom warnings import warn\n\
+            from other import warning\n\n\
+            log = lg.getLogger(__name__)\n\n\
+            def aliased(n: int) -> int:\n    lg.warning('n')\n    return n\n\n\
+            def via_logger(n: int) -> int:\n    log.debug('n')\n    return n\n\n\
+            def by_name(n: int) -> int:\n    info('n')\n    err('n')\n    return n\n\n\
+            def warns_aliased(n: int) -> int:\n    w.warn('old')\n    return n\n\n\
+            def warns_by_name(n: int) -> int:\n    warn('old')\n    return n\n\n\
+            def not_logging(n: int) -> int:\n    warning('n')\n    return n\n";
+        let (fns, _) = exports("conf.py", source);
+        let get = |name: &str| fns.iter().find(|f| f.name == name).unwrap();
+        for name in ["aliased", "via_logger", "by_name"] {
+            assert_eq!(get(name).blocker, None, "{name}");
+            assert_eq!(get(name).warnings, [LOGS_THROUGH_LOGGING], "{name}");
+        }
+        for name in ["warns_aliased", "warns_by_name"] {
+            assert_eq!(get(name).blocker, None, "{name}");
+            assert_eq!(get(name).warnings, [PYTHON_WARNS], "{name}");
+        }
+        assert!(get("not_logging").warnings.is_empty());
+    }
+
+    #[test]
+    fn a_commented_out_logging_import_does_not_count() {
+        let source = "# import logging as lg\n'''\nimport warnings as w\n'''\n\n\
+            def f(n: int) -> int:\n    lg.warning('n')\n    w.warn('n')\n    return n\n";
+        let (fns, _) = exports("conf.py", source);
+        assert!(fns[0].warnings.is_empty());
+    }
 }
