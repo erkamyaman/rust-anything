@@ -593,7 +593,7 @@
   table built once answers it. Kotlin imports read the per-folder table Java builds, instead of
   scanning every path. jellyfin (one run each, busy macOS machine): `analyze --json` 276 s to
   15.6 s, `obligations --json` 357 s to 22.2 s, `map --json` 295 s to 6.0 s; Newtonsoft.Json
-  8.7 s to 3.2 s, 10.4 s to 5.6 s, 7.4 s to 3.2 s; byte-identical output.
+  8.7 s to 3.2 s, 10.4 s to 5.6 s, 7.4 s to 3.2 s; byte-identical output (#2101 by @kolinabir).
 - `refresh --no-batch <function>` drops a crate's batches and regenerates its bindings without
   them, where a refused batch needed a hand edit of `rust-anything.json`. The refusal "batch results
   must be numbers, booleans or strings" now says how to drop the batch. The MCP `refresh` tool drops
