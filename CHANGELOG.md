@@ -10,6 +10,9 @@
   did. A relative path is joined to the working directory, so before, `bridge` scaffolded such an
   export, the recording held this machine's directory and a port that returns it matched every
   case.
+- `gate`'s `literals` check counts a whole float the Python driver records as
+  `{"$float": "1234567.0"}` as a recorded number. Before, it kept only the text, so a Python
+  port that wrote recorded results as float literals (`1234567.0`) passed the check.
 
 ## 5.3.1 (2026-12-10)
 

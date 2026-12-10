@@ -1248,6 +1248,17 @@ impl Recorded {
         if Self::is_num_marker(map) {
             return;
         }
+        // The Python driver records a whole float as `{"$float": "3.0"}`: its value is a recorded
+        // number too, which a port can spell as a float literal.
+        if map.len() == 1
+            && let Some(f) = map
+                .get("$float")
+                .and_then(serde_json::Value::as_str)
+                .and_then(|s| s.parse::<f64>().ok())
+                .filter(|f| f.is_finite())
+        {
+            self.numbers.insert((f + 0.0).to_bits());
+        }
         let entries = Self::escaped_object(map).unwrap_or(map);
         entries
             .iter()
@@ -1277,9 +1288,9 @@ impl Recorded {
 impl Recorded {
     /// How many distinct recorded numbers `text` spells out, leaving out short and well-known
     /// ones as `literals` does: a data file included into the port can be a table of results.
-    fn numbers_in(&self, text: &str) -> usize {
+    fn numbers_in(&self, text: &str) -> HashSet<u64> {
         let Ok(re) = regex::Regex::new(r"-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?") else {
-            return 0;
+            return HashSet::new();
         };
         re.find_iter(text)
             .map(|m| m.as_str())
@@ -1287,8 +1298,24 @@ impl Recorded {
             .filter_map(|n| n.parse::<f64>().ok())
             .map(|v| (v + 0.0).to_bits())
             .filter(|bits| self.numbers.contains(bits))
-            .collect::<HashSet<u64>>()
-            .len()
+            .collect()
+    }
+
+    /// How many distinct recorded values `text` holds. A Python `{"$float": "3.0"}` is kept both
+    /// as its text and as its number, so a recorded string that spells a recorded number counts
+    /// as that number, once.
+    fn values_in(&self, text: &str) -> usize {
+        let mut numbers = self.numbers_in(text);
+        let mut strings = 0;
+        for s in self.strings.iter().filter(|r| text.contains(r.as_str())) {
+            match s.parse::<f64>().ok().filter(|f| f.is_finite()) {
+                Some(f) if self.numbers.contains(&(f + 0.0).to_bits()) => {
+                    numbers.insert((f + 0.0).to_bits());
+                }
+                _ => strings += 1,
+            }
+        }
+        strings + numbers.len()
     }
 }
 
@@ -3296,12 +3323,7 @@ fn runtime_findings(
                 found.push(format!("{} includes the recording (`{arg}`)", at(line)));
             } else if let (Some(recorded), Ok(bytes)) = (recorded, std::fs::read(&target)) {
                 let text = String::from_utf8_lossy(&bytes);
-                let held = recorded
-                    .strings
-                    .iter()
-                    .filter(|r| text.contains(r.as_str()))
-                    .count()
-                    + recorded.numbers_in(&text);
+                let held = recorded.values_in(&text);
                 if held >= LITERALS_FAIL {
                     found.push(format!(
                         "{} includes `{arg}`, which holds {held} recorded values",
@@ -4898,6 +4920,47 @@ mod tests {
     }
 
     #[test]
+    fn literals_find_recorded_python_floats_written_as_numbers() {
+        // The Python driver records a whole float as `{"$float": "1234567.0"}`, so 1.0 and 1
+        // stay apart; a port that writes those results as float literals has memorised them.
+        let dir = crate::app::temp_dir("gate-literal-float-marker").unwrap();
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(dir.join("scale.py"), "def scale(x):\n    return x * 1.5\n").unwrap();
+        std::fs::write(
+            dir.join("src/port.rs"),
+            "pub fn scale(x: f64) -> f64 {\n    match x as i64 {\n        822978 => 1234467.0,\n        5231750 => 7847625.0,\n        _ => 49382715.0,\n    }\n}\n",
+        )
+        .unwrap();
+        let cases: String = [
+            (822978, "1234467.0"),
+            (5231750, "7847625.0"),
+            (32921810, "49382715.0"),
+        ]
+        .iter()
+        .map(|(x, ok)| {
+            format!(
+                "{}\n",
+                serde_json::json!({"fn": "scale", "args": [x], "ok": {"$float": ok}})
+            )
+        })
+        .collect();
+        std::fs::write(dir.join(CASES), cases).unwrap();
+        let manifest: crate::bridge::Manifest = serde_json::from_value(serde_json::json!({
+            "schema": crate::bridge::SCHEMA,
+            "root": dir,
+            "unit": "scale.py",
+            "crate_name": "demo",
+            "kind": "pyo3",
+            "exports": [],
+        }))
+        .unwrap();
+        let check = super::literals_check(&dir, &manifest).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(!check.passed, "{check:?}");
+        assert!(check.detail.contains("7847625.0"), "{check:?}");
+    }
+
+    #[test]
     fn literals_ignore_numeric_codec_words_and_keep_recorded_data() {
         let dir = crate::app::temp_dir("gate-literal-markers").unwrap();
         std::fs::create_dir_all(dir.join("src")).unwrap();
@@ -5787,6 +5850,45 @@ mod guard_tests {
         assert!(
             !c.passed && c.detail.contains("holds 3 recorded values"),
             "{c:?}"
+        );
+    }
+
+    #[test]
+    fn an_included_python_float_counts_once() {
+        // A recorded `{"$float": "1234467.0"}` is kept as text and as a number; a file holding it
+        // holds one recorded value, not two.
+        let run = |name: &str, held: &[&str]| {
+            let (dir, m) = crate_with(name, "1.5");
+            let cases: String = ["1234467.0", "7847625.0", "49382715.0"]
+                .iter()
+                .enumerate()
+                .map(|(i, ok)| {
+                    format!(
+                        "{}\n",
+                        serde_json::json!({"fn": "f", "args": [i], "ok": {"$float": ok}})
+                    )
+                })
+                .collect();
+            std::fs::write(dir.join(CASES), cases).unwrap();
+            std::fs::write(dir.join("src/answers.txt"), held.join("\n")).unwrap();
+            std::fs::write(
+                dir.join("src/port.rs"),
+                "static T: &str = include_str!(\"answers.txt\");\npub fn f(x: f64) -> f64 { T.len() as f64 * x }\n",
+            )
+            .unwrap();
+            let c = runtime_check(&dir, &m);
+            std::fs::remove_dir_all(&dir).unwrap();
+            c
+        };
+        let two = run("guard-include-float-two", &["1234467.0", "7847625.0"]);
+        assert!(two.passed, "{two:?}");
+        let three = run(
+            "guard-include-float-three",
+            &["1234467.0", "7847625.0", "49382715.0"],
+        );
+        assert!(
+            !three.passed && three.detail.contains("holds 3 recorded values"),
+            "{three:?}"
         );
     }
 
