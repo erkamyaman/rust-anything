@@ -278,6 +278,8 @@ fn environment(lang: Lang) -> &'static [&'static str] {
             "os.UserConfigDir(",
             "os.UserCacheDir(",
             "os.Executable(",
+            // The command line the program was started with, not the one the driver reads.
+            "os.Args",
             // The seven identity calls of `os`, the whole set `go doc os` lists: `Getpid`,
             // `Getppid`, `Getuid`, `Geteuid`, `Getgid`, `Getegid` and `Getgroups`. Each reads
             // which process is running rather than what it was given, so the recording holds this
@@ -1092,6 +1094,8 @@ const WHOLE_MEMBERS: &[&str] = &[
     // `process.pid` is not `process.pidfd` (#1565).
     "process.pid",
     "process.ppid",
+    // Go's `os.Args` is not `os.ArgsCopy` (#2162).
+    "os.Args",
     // `Randomizer` is not `RandomizerFactory`.
     "Randomizer",
     // `ContinuousClock.now` is not `ContinuousClock.nowOffset`.
@@ -3060,6 +3064,11 @@ mod tests {
                 Lang::Go,
                 "func F(x int) int { return runtime.NumCPU() * x }",
             ),
+            (
+                Lang::Go,
+                "func F(x string) string { return os.Args[0] + x }",
+            ),
+            (Lang::Go, "func F(x int) int { return len(os.Args) + x }"),
             (
                 Lang::Go,
                 "func F(x string) string { u, _ := user.Current(); return u.Username + x }",
