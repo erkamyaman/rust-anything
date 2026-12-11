@@ -874,13 +874,7 @@ fn run_in(
             }
         }
         if start.elapsed() > timeout || crate::mcp::cancelled() {
-            #[cfg(unix)]
-            {
-                let _ = Command::new("/bin/kill")
-                    .args(["-KILL", "--", &format!("-{}", child.id())])
-                    .stderr(Stdio::null())
-                    .status();
-            }
+            crate::process::kill_group(child.id());
             let _ = child.kill();
             let _ = child.wait();
             break Status::Timeout;
