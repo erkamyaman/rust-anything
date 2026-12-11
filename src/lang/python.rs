@@ -392,7 +392,14 @@ const READ_BY_NAME: &[(&str, &str)] = &[
     ("tempfile", "gettempdir"),
     ("multiprocessing", "cpu_count"),
     ("platform", "node"),
+    ("sys", "argv"),
+    ("sys", "orig_argv"),
+    ("sys", "executable"),
 ];
+
+/// Attributes that read the running process however they are used, not only when called: the
+/// environment, and the command line and interpreter it was started with.
+const READ_AS_VALUE: &[&str] = &["os.environ", "sys.argv", "sys.orig_argv", "sys.executable"];
 
 /// Local names of imported modules and functions, to the dotted name they have in their module:
 /// `import re as regex` gives `regex` -> `re`; `from re import sub as s` gives `s` -> `re.sub`.
@@ -475,11 +482,11 @@ fn resolve_alias(callee: &str, aliases: &HashMap<String, String>) -> String {
     }
 }
 
-/// A use of `os.environ`: written out, or by the name it was imported as. The import itself, an
-/// attribute that is only called `environ` (`request.environ`) and a keyword's label, in a call or a
-/// `case` pattern, are not uses.
-fn is_environ(node: Node, source: &str, aliases: &HashMap<String, String>) -> bool {
-    if resolve_alias(text(node, source), aliases) != "os.environ" {
+/// A use of `os.environ`, `sys.argv` or another of [`READ_AS_VALUE`]: written out, or by the name
+/// it was imported as. The import itself, an attribute that is only called `environ`
+/// (`request.environ`) and a keyword's label, in a call or a `case` pattern, are not uses.
+fn reads_process_value(node: Node, source: &str, aliases: &HashMap<String, String>) -> bool {
+    if !READ_AS_VALUE.contains(&resolve_alias(text(node, source), aliases).as_str()) {
         return false;
     }
     node.parent().is_none_or(|p| match p.kind() {
@@ -653,7 +660,7 @@ pub fn scan_in(source: &str, tree: Option<&tree_sitter::Tree>) -> FileFacts {
                         None => add(&mut facts, Risk::DynamicRegex, node),
                     }
                 }
-                // `os.environ` itself is read below, however it is used.
+                // `os.environ` and `sys.argv` themselves are read below, however they are used.
                 "os.getenv"
                 | "os.getcwd"
                 | "os.getcwdb"
@@ -722,7 +729,7 @@ pub fn scan_in(source: &str, tree: Option<&tree_sitter::Tree>) -> FileFacts {
             add(&mut facts, Risk::ArrayParameters, node)
         }
         "global_statement" => add(&mut facts, Risk::SharedState, node),
-        "attribute" | "identifier" if is_environ(node, source, &aliases) => {
+        "attribute" | "identifier" if reads_process_value(node, source, &aliases) => {
             add(&mut facts, Risk::SharedState, node)
         }
         "raise_statement" | "try_statement" => add(&mut facts, Risk::Exceptions, node),
@@ -4857,6 +4864,26 @@ class Reader:
             ),
             (
                 "from os import *\ndef f():\n    return environ['HOME']\n",
+                Risk::SharedState,
+            ),
+            (
+                "import sys\ndef f():\n    return sys.argv[0]\n",
+                Risk::SharedState,
+            ),
+            (
+                "import sys\ndef f(sep):\n    return sep.join(sys.argv[1:])\n",
+                Risk::SharedState,
+            ),
+            (
+                "from sys import argv\ndef f():\n    return len(argv)\n",
+                Risk::SharedState,
+            ),
+            (
+                "from sys import *\ndef f():\n    return orig_argv[0]\n",
+                Risk::SharedState,
+            ),
+            (
+                "import sys\ndef f():\n    return sys.executable\n",
                 Risk::SharedState,
             ),
             (

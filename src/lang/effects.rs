@@ -262,6 +262,11 @@ fn environment(lang: Lang) -> &'static [&'static str] {
             "os.cpu_count(",
             "multiprocessing.cpu_count(",
             "platform.node(",
+            // The command line and the interpreter the process was started with: in a recording,
+            // the path of `record`'s driver and of this machine's `python3`.
+            "sys.argv",
+            "sys.orig_argv",
+            "sys.executable",
         ],
         Lang::Go => &[
             "os.Getenv(",
@@ -1092,6 +1097,10 @@ const WHOLE_MEMBERS: &[&str] = &[
     // `process.pid` is not `process.pidfd` (#1565).
     "process.pid",
     "process.ppid",
+    // `sys.argv` is not `sys.argvx`.
+    "sys.argv",
+    "sys.orig_argv",
+    "sys.executable",
     // `Randomizer` is not `RandomizerFactory`.
     "Randomizer",
     // `ContinuousClock.now` is not `ContinuousClock.nowOffset`.
@@ -3024,6 +3033,10 @@ mod tests {
             (Lang::Python, "def f(x):\n    return os.path.abspath(x)"),
             (Lang::Python, "def f(x):\n    return os.getlogin() + x"),
             (Lang::Python, "def f(x):\n    return platform.node() + x"),
+            (Lang::Python, "def f(x):\n    return sys.argv[0] + x"),
+            (Lang::Python, "def f(x):\n    return x.join(sys.argv[1:])"),
+            (Lang::Python, "def f(x):\n    return len(sys.orig_argv) + x"),
+            (Lang::Python, "def f(x):\n    return sys.executable + x"),
             (Lang::Python, "def f(x):\n    return os.cpu_count() * x"),
             (Lang::Ts, "function f(x){ return process.env.HOME + x }"),
             (Lang::Ts, "function f(x){ return os.tmpdir() + x }"),
@@ -3741,6 +3754,14 @@ function f(): string {
             None
         );
         assert!(reason(Lang::Ruby, &[], "def self.bump\n  @count += 1\nend").is_some());
+        // A longer name, or an attribute of another object, is not the command line.
+        for code in [
+            "def f(x):\n    return sys.argvs + x",
+            "def f(x):\n    return parser.sys.argv[0] + x",
+            "def f(x):\n    return sys.executables + x",
+        ] {
+            assert_eq!(reason(Lang::Python, &["x"], code), None, "{code}");
+        }
         // Comments and strings mention the words without reading anything.
         assert_eq!(
             reason(
