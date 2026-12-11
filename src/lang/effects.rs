@@ -305,6 +305,14 @@ fn environment(lang: Lang) -> &'static [&'static str] {
             "Charset.defaultCharset(",
             "Runtime.getRuntime(",
             "ProcessHandle.current(",
+            // Kotlin's `File` properties and `Path` members for the same. `.absolutePath` does not
+            // match `.absolutePathString(`, so both are listed.
+            ".absolutePath",
+            ".canonicalPath",
+            ".absoluteFile",
+            ".canonicalFile",
+            ".absolutePathString(",
+            ".absolute(",
             // A path made absolute or canonical is joined to the working directory.
             ".toAbsolutePath(",
             ".toRealPath(",
@@ -3092,6 +3100,30 @@ mod tests {
                 "long f(long x){ return ProcessHandle.current().pid() + x; }",
             ),
             (
+                Lang::Kotlin,
+                "fun f(x: String): String = File(x).absolutePath",
+            ),
+            (
+                Lang::Kotlin,
+                "fun f(x: String): String = File(x).canonicalPath",
+            ),
+            (
+                Lang::Kotlin,
+                "fun f(x: String): String = File(x).absoluteFile.name",
+            ),
+            (
+                Lang::Kotlin,
+                "fun f(x: String): String = File(x).canonicalFile.name",
+            ),
+            (
+                Lang::Kotlin,
+                "fun f(x: String): String = Path(x).absolutePathString()",
+            ),
+            (
+                Lang::Kotlin,
+                "fun f(x: String): String = Path(x).absolute().toString()",
+            ),
+            (
                 Lang::Java,
                 "String f(String x){ return Paths.get(x).toAbsolutePath().toString(); }",
             ),
@@ -3304,6 +3336,16 @@ mod tests {
                 why.as_deref().is_some_and(|w| w.contains("environment")),
                 "{lang:?}: {why:?}"
             );
+        }
+        // A longer name a project gives itself is not an absolute-path read.
+        for body in [
+            "return x.absoluteValue",
+            "return x.absolutePathLength",
+            "return x.absoluteFileCount",
+            "return abs(x)",
+        ] {
+            let code = format!("fun f(x: String): Int {{ {body} }}");
+            assert_eq!(reason(Lang::Kotlin, &["x"], &code), None, "{body}");
         }
         // The Swift clock: now plus an offset, the reference-date property, the Swift 5.7
         // clocks and the C `time(nil)` (#1578).
