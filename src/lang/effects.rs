@@ -326,6 +326,9 @@ fn environment(lang: Lang) -> &'static [&'static str] {
             "Gem.user_home",
             "File.expand_path(",
             "File.absolute_path(",
+            "File.realpath(",
+            "Pathname.pwd",
+            "Pathname.getwd",
             "$$",
         ],
         Lang::Php => &[
@@ -3135,6 +3138,8 @@ mod tests {
             (Lang::Ruby, "def self.f(x)\n  ENV.fetch('HOME') + x\nend"),
             (Lang::Ruby, "def self.f(x)\n  File.join(Dir.tmpdir, x)\nend"),
             (Lang::Ruby, "def self.f(x)\n  File.join(Dir.getwd, x)\nend"),
+            (Lang::Ruby, "def self.f(x)\n  File.realpath(x)\nend"),
+            (Lang::Ruby, "def self.f(x)\n  Pathname.pwd + x\nend"),
             (
                 Lang::Ruby,
                 "def self.f(x)\n  File.expand_path(\"~/\" + x)\nend",
