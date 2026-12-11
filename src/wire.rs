@@ -695,12 +695,23 @@ pub fn read_value(r: &mut Reader, schema: &Schema) -> Result<Value, String> {
 }
 
 /// A JS number as JSON, as the JSON bridge reads it: integers as integers, markers for the rest.
+///
+/// `JSON.stringify` writes an integral number below `1e21` as its shortest round-trip digits, and
+/// `serde_json` reads those digits back as an `i64`, a `u64` above that, or a float past
+/// `u64::MAX`. Rust's `Display` for `f64` writes the same shortest digits without an exponent, so
+/// parsing them gives the port the `Value` the JSON bridge gives it, digit for digit: the nearest
+/// `f64` to `1000000000000000100` reads as `1000000000000000100`, not the `…128` a cast gives.
 fn js_number(x: f64) -> Value {
-    if x.is_finite() && !(x == 0.0 && x.is_sign_negative()) && x.fract() == 0.0 && x.abs() < 9_007_199_254_740_992.0 {
-        json!(x as i64)
-    } else {
-        float_value(x)
+    if x.is_finite() && !(x == 0.0 && x.is_sign_negative()) && x.fract() == 0.0 {
+        let digits = x.to_string();
+        if let Ok(n) = digits.parse::<i64>() {
+            return json!(n);
+        }
+        if let Ok(n) = digits.parse::<u64>() {
+            return json!(n);
+        }
     }
+    float_value(x)
 }
 
 /// A JS string as JSON: lone surrogates as `{"$utf16": [...]}`.

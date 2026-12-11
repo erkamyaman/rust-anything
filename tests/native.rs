@@ -4335,3 +4335,90 @@ fn bench_times_the_port_alone_and_blames_a_slow_port_not_the_crossing() {
     assert!(!dir.join(rust_anything::bench::TEST_FILE).exists());
     assert!(!dir.join("tests").exists());
 }
+
+/// Review of a port of a JS function that takes an `unknown`: a JS number of `2^53` or more read
+/// as a float through the wire, where the JSON bridge reads `JSON.stringify`'s digits back as an
+/// integer, so an `i64` port refused IDs and nanosecond timestamps the JSON bridge accepted. The
+/// port here reports the `Value` it gets; each must be the one `serde_json` reads from the text
+/// `JSON.stringify` writes for that number, digit for digit.
+#[test]
+fn napi_wire_reads_an_integral_number_as_the_json_bridge_does() {
+    if !common::have("node") {
+        return;
+    }
+    let root = project(
+        "wire-integers",
+        &[
+            ("package.json", r#"{"name":"ints","version":"0.1.0"}"#),
+            (
+                "src/ints.ts",
+                "export function seen(v: unknown): string {\n  return JSON.stringify(v);\n}\n",
+            ),
+        ],
+    );
+    let dir = root.join("port");
+    bridge::bridge(&bridge::Options {
+        root: &root,
+        unit: "src/ints.ts",
+        kind: Some(Kind::Napi),
+        out: Some(dir.clone()),
+        name: None,
+        force: false,
+        keep: Vec::new(),
+        lang: None,
+        batch: Vec::new(),
+        as_json: Vec::new(),
+        allocator: Default::default(),
+    })
+    .unwrap();
+    let port = std::fs::read_to_string(dir.join("src/port.rs")).unwrap();
+    let port = port.replacen(
+        "unimplemented!(\"port `seen` from src/ints.ts\")",
+        "let kind = if v.is_i64() { \"i64\" } else if v.is_u64() { \"u64\" } else { \"f64\" };\n    Ok(format!(\"{kind} {v}\"))",
+        1,
+    );
+    std::fs::write(dir.join("src/port.rs"), &port).unwrap();
+    harness::build(&dir).unwrap();
+    // `2^53`, `1e18`, a number whose nearest double is `…128`, the `i64` floor, `2^63` (a `u64`
+    // to serde), `2^64` and `1e21` (floats to serde), and two plain ones.
+    let numbers = [
+        "9007199254740992",
+        "1e18",
+        "1000000000000000100",
+        "-1000000000000000100",
+        "-9223372036854775808",
+        "9223372036854775808",
+        "18446744073709551616",
+        "1e21",
+        "-42",
+        "7.5",
+    ];
+    let script = format!(
+        "const {{ seen }} = require(process.argv[1])\nconst xs = [{}]\nconsole.log(JSON.stringify(xs.map(x => [JSON.stringify(x), seen(x)])))",
+        numbers.join(", ")
+    );
+    let output = Command::new("node")
+        .args(["-e", &script])
+        .arg(dir.join("index.cjs"))
+        .output()
+        .unwrap();
+    std::fs::remove_dir_all(&root).unwrap();
+    let seen: Vec<(String, String)> = serde_json::from_slice(&output.stdout)
+        .unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&output.stderr)));
+    assert_eq!(seen.len(), numbers.len());
+    for (stringified, got) in seen {
+        let bridge: serde_json::Value = serde_json::from_str(&stringified).unwrap();
+        let kind = if bridge.is_i64() {
+            "i64"
+        } else if bridge.is_u64() {
+            "u64"
+        } else {
+            "f64"
+        };
+        assert_eq!(
+            got,
+            format!("{kind} {bridge}"),
+            "JSON.stringify: {stringified}"
+        );
+    }
+}
