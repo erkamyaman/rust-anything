@@ -427,6 +427,7 @@ fn environment(lang: Lang) -> &'static [&'static str] {
         Lang::C => &[
             "getenv(",
             "getcwd(",
+            "realpath(",
             "secure_getenv(",
             "gethostname(",
             "getlogin(",
@@ -439,6 +440,7 @@ fn environment(lang: Lang) -> &'static [&'static str] {
             "getegid(",
             "getgroups(",
             "uname(",
+            "sysconf(",
         ],
     }
 }
@@ -3234,6 +3236,14 @@ mod tests {
             ),
             (Lang::C, "int f(int x) {\n    return (int)getppid() + x;\n}"),
             (Lang::C, "int f(int x) {\n    return (int)geteuid() + x;\n}"),
+            (
+                Lang::C,
+                "int f(int x) {\n    char buf[PATH_MAX];\n    return realpath(x, buf) ? (int)strlen(buf) : -1;\n}",
+            ),
+            (
+                Lang::C,
+                "long f(int x) {\n    return sysconf(_SC_NPROCESSORS_ONLN) * x;\n}",
+            ),
         ];
         for (lang, code) in env {
             let why = reason(*lang, &["x"], code);
