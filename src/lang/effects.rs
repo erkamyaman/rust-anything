@@ -262,6 +262,8 @@ fn environment(lang: Lang) -> &'static [&'static str] {
             "os.cpu_count(",
             "multiprocessing.cpu_count(",
             "platform.node(",
+            "os.uname(",
+            "platform.uname(",
         ],
         Lang::Go => &[
             "os.Getenv(",
@@ -3024,6 +3026,8 @@ mod tests {
             (Lang::Python, "def f(x):\n    return os.path.abspath(x)"),
             (Lang::Python, "def f(x):\n    return os.getlogin() + x"),
             (Lang::Python, "def f(x):\n    return platform.node() + x"),
+            (Lang::Python, "def f(x):\n    return os.uname().nodename + x"),
+            (Lang::Python, "def f(x):\n    return platform.uname().node + x"),
             (Lang::Python, "def f(x):\n    return os.cpu_count() * x"),
             (Lang::Ts, "function f(x){ return process.env.HOME + x }"),
             (Lang::Ts, "function f(x){ return os.tmpdir() + x }"),
