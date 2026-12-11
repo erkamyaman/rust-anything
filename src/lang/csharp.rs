@@ -572,9 +572,9 @@ fn alias_from_directive(directive: &str) -> Option<super::TypeAlias> {
     })
 }
 
-/// The alias name declared by a `using` directive, if it declares one.
-pub fn using_alias_name(directive: &str) -> Option<String> {
-    alias_from_directive(directive).map(|alias| alias.name)
+/// The parsed name and target declared by a `using` alias directive.
+pub fn using_alias_identity(directive: &str) -> Option<(String, String)> {
+    alias_from_directive(directive).map(|alias| (alias.name, alias.target))
 }
 
 fn compilation_unit_aliases(root: Node<'_>, source: &str) -> Vec<super::TypeAlias> {
@@ -595,7 +595,8 @@ fn compilation_unit_aliases(root: Node<'_>, source: &str) -> Vec<super::TypeAlia
     aliases
 }
 
-/// Alias names whose compilation-unit declarations have different targets across `files`.
+/// Alias names whose non-global declarations have different targets across `files`.
+/// The wrapper hoists every such directive to compilation-unit scope, wherever it was written.
 pub fn unit_alias_collisions(root: &Path, files: &[String]) -> std::collections::HashSet<String> {
     let mut targets = std::collections::HashMap::<String, String>::new();
     let mut collisions = std::collections::HashSet::new();
@@ -603,17 +604,19 @@ pub fn unit_alias_collisions(root: &Path, files: &[String]) -> std::collections:
         let Ok(source) = std::fs::read_to_string(root.join(file)) else {
             continue;
         };
-        let Some(tree) = syntax::parse(&language(), &source) else {
-            continue;
-        };
-        for alias in compilation_unit_aliases(tree.root_node(), &source) {
-            match targets.get(&alias.name) {
-                Some(target) if target != &alias.target => {
-                    collisions.insert(alias.name);
-                }
-                Some(_) => {}
-                None => {
-                    targets.insert(alias.name, alias.target);
+        for directive in using_directives(&source) {
+            if directive.starts_with("global ") {
+                continue;
+            }
+            if let Some((name, target)) = using_alias_identity(&directive) {
+                match targets.get(&name) {
+                    Some(previous) if previous != &target => {
+                        collisions.insert(name);
+                    }
+                    Some(_) => {}
+                    None => {
+                        targets.insert(name, target);
+                    }
                 }
             }
         }
@@ -2254,6 +2257,57 @@ mod tests {
     }
 
     #[test]
+    fn csharp_bridge_refuses_alias_conflicting_with_namespace_alias_in_another_file() {
+        let root = crate::app::temp_dir("csharp-conflicting-namespace-aliases").unwrap();
+        std::fs::write(
+            root.join("Aliases.csproj"),
+            "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup></Project>\n",
+        )
+        .unwrap();
+        std::fs::create_dir(root.join("Api")).unwrap();
+        std::fs::write(
+            root.join("Api/A.cs"),
+            "using Row = System.Collections.Generic.List<int>;\n\
+             public static class A { public static Row Echo(Row row) => row; }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("Api/B.cs"),
+            "namespace Demo {\n\
+             using Row = System.Collections.Generic.List<string>;\n\
+             public static class B { public static int One(int value) => value; }\n\
+             }\n",
+        )
+        .unwrap();
+
+        let report = crate::analyze::analyze_lang(&root, super::super::Lang::Csharp).unwrap();
+        let unit = report
+            .units
+            .iter()
+            .find(|unit| unit.files.iter().any(|file| file == "Api/A.cs"))
+            .unwrap();
+        assert_eq!((unit.exports, unit.bridgeable), (2, 1), "{unit:?}");
+
+        let out = root.join("out");
+        let outcome = crate::bridge::bridge(&crate::bridge::Options {
+            root: &root,
+            unit: &unit.id,
+            kind: None,
+            out: Some(out),
+            name: Some("csharp-aliases-rs".into()),
+            force: false,
+            keep: Vec::new(),
+            lang: None,
+            batch: Vec::new(),
+            as_json: Vec::new(),
+            allocator: crate::bridge::Allocator::default(),
+        })
+        .unwrap();
+        assert_eq!(outcome.exports, ["One"]);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn csharp_bridge_accepts_identical_aliases_across_unit_files() {
         let root = crate::app::temp_dir("csharp-identical-unit-aliases").unwrap();
         std::fs::write(
@@ -2262,11 +2316,24 @@ mod tests {
         )
         .unwrap();
         std::fs::create_dir(root.join("Api")).unwrap();
-        for (file, class, method) in [("A.cs", "A", "EchoA"), ("B.cs", "B", "EchoB")] {
+        for (file, class, method, alias) in [
+            (
+                "A.cs",
+                "A",
+                "EchoA",
+                "using Row = System.Collections.Generic.List<int>;",
+            ),
+            (
+                "B.cs",
+                "B",
+                "EchoB",
+                "using Row=System.Collections.Generic.List<int>;",
+            ),
+        ] {
             std::fs::write(
                 root.join("Api").join(file),
                 format!(
-                    "using Row = System.Collections.Generic.List<int>;\n\
+                    "{alias}\n\
                      public static class {class} {{ public static Row {method}(Row row) => row; }}\n"
                 ),
             )
@@ -2301,7 +2368,14 @@ mod tests {
         let wrapper =
             std::fs::read_to_string(out.join(crate::codegen_csharp::wrapper_path(&manifest)))
                 .unwrap();
-        assert_eq!(wrapper.matches("using Row =").count(), 1, "{wrapper}");
+        assert_eq!(
+            wrapper
+                .lines()
+                .filter(|line| line.starts_with("using Row"))
+                .count(),
+            1,
+            "{wrapper}"
+        );
         std::fs::remove_dir_all(root).unwrap();
     }
 
