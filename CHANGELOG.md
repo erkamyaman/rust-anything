@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- TypeScript/JavaScript: `bridge` keeps a function that reads `process.argv`, `process.argv0`,
+  `process.execArgv` or `process.execPath` in the original, and `analyze` lists each as shared
+  state. Before, such a function was bridged, and its recording held the path of `record`'s
+  driver and of this machine's `node`.
 - `doctor` checks for the rustfmt and clippy components and fails without them, with
   `rustup component add rustfmt clippy` as the fix. Before, a minimal rustup install passed
   `doctor`, then `gate` and `selftest` failed on `cargo fmt` and `cargo clippy`.

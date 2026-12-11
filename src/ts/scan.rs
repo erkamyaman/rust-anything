@@ -734,11 +734,23 @@ impl<'a> Visit<'a> for Collector {
     fn visit_static_member_expression(&mut self, it: &StaticMemberExpression<'a>) {
         // The identity calls of `process` (`getuid`, `geteuid`, `getgid`, `getegid`, `getgroups`)
         // read the running process as `pid` and `ppid` do: `bridge` keeps such an export for the
-        // same reason (`lang::effects`), so `analyze` must list the risk beside it.
+        // same reason (`lang::effects`), so `analyze` must list the risk beside it. So do the
+        // command line (`argv`, `argv0`, `execArgv`) and the runtime's path (`execPath`).
         if identifier(&it.object) == Some("process")
             && matches!(
                 it.property.name.as_str(),
-                "env" | "pid" | "ppid" | "getuid" | "geteuid" | "getgid" | "getegid" | "getgroups"
+                "env"
+                    | "pid"
+                    | "ppid"
+                    | "getuid"
+                    | "geteuid"
+                    | "getgid"
+                    | "getegid"
+                    | "getgroups"
+                    | "argv"
+                    | "argv0"
+                    | "execArgv"
+                    | "execPath"
             )
         {
             self.add(Risk::SharedState, it.span);
@@ -1038,6 +1050,8 @@ mod tests {
                 Risk::NumberSemantics,
             ),
             ("export const a = () => process.env.HOME", Risk::SharedState),
+            ("export const a = () => process.argv[1]", Risk::SharedState),
+            ("export const a = () => process.execPath", Risk::SharedState),
             ("export const a = () => os.homedir()", Risk::SharedState),
             ("export const a = () => os.tmpdir()", Risk::SharedState),
             ("export const a = () => os.cpus().length", Risk::SharedState),
