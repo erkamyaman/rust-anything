@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Java and Kotlin: a function that calls `File.createTempFile()`, `Files.createTempFile()`,
+  `Files.createTempDirectory()`, Kotlin's `kotlin.io.path.createTempFile()`, `createTempDir()` or
+  `createTempDirectory()`, or makes a path absolute or canonical (`toAbsolutePath()`,
+  `toRealPath()`, `getAbsolutePath()`, `getCanonicalPath()`, `getAbsoluteFile()`,
+  `getCanonicalFile()`, Kotlin's `absolutePath`, `canonicalPath`, `absoluteFile`, `canonicalFile`,
+  `absolutePathString()` and `absolute()`) stays in the original, and `analyze` lists it as
+  reading shared state, as `System.getenv()` already did. Before, `bridge` scaffolded such a
+  function, so the recording held this machine's temp folder, random file name or working
+  directory.
+
 - TS/JS: a whole JS number of `2^53` or more reaches an `unknown` (`serde_json::Value`) parameter
   through the native bridge's wire as the integer the JSON bridge gives, read from the digits
   `JSON.stringify` writes: an `i64` up to `2^63`, a `u64` above that, and a float past
