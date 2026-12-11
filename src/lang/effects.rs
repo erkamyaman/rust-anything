@@ -607,6 +607,11 @@ fn clock_and_random(lang: Lang) -> &'static [&'static str] {
             "RandomNumberGenerator.",
             "RandomNumberGenerator ",
             "Guid.NewGuid",
+            // Each returns a fresh name on every call, so one recorded case is one name;
+            // `GetTempFileName` also creates the file. The `System.IO.` spelling matches too,
+            // as `System.Diagnostics.Stopwatch.GetTimestamp()` does.
+            "Path.GetRandomFileName(",
+            "Path.GetTempFileName(",
             // Also `Environment.TickCount64`.
             "Environment.TickCount",
             "Stopwatch.GetTimestamp(",
@@ -3387,6 +3392,8 @@ mod tests {
             "public static long Stamp() => System.Diagnostics.Stopwatch.GetTimestamp();",
             "public static long Now() => TimeProvider.System.GetUtcNow().ToUnixTimeSeconds();",
             "public static long Now() => System.TimeProvider.System.GetUtcNow().ToUnixTimeSeconds();",
+            "public static string Scratch() => Path.GetRandomFileName();",
+            "public static string Temp() => System.IO.Path.GetTempFileName();",
         ] {
             assert!(reason(Lang::Csharp, &[], code).is_some(), "{code}");
         }
