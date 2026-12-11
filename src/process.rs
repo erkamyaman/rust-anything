@@ -787,19 +787,20 @@ mod tests {
     #[cfg(unix)]
     impl Drop for KillOnDrop {
         fn drop(&mut self) {
-            let _ = std::process::Command::new("kill")
-                .args(["-9", &self.0.to_string()])
-                .status();
+            use rustix::process::{Pid, Signal, kill_process};
+
+            if let Some(pid) = Pid::from_raw(self.0 as rustix::process::RawPid) {
+                let _ = kill_process(pid, Signal::KILL);
+            }
         }
     }
 
     #[cfg(unix)]
     fn pid_alive(pid: u32) -> bool {
-        std::process::Command::new("kill")
-            .args(["-0", &pid.to_string()])
-            .status()
-            .map(|status| status.success())
-            .unwrap_or(false)
+        use rustix::process::{Pid, test_kill_process};
+
+        Pid::from_raw(pid as rustix::process::RawPid)
+            .is_some_and(|pid| test_kill_process(pid).is_ok())
     }
 
     #[cfg(unix)]
