@@ -1,9 +1,5 @@
 const FAQ = [
   {
-    q: 'What counts as a lookup?',
-    a: 'One call your agent makes to the server: a crate lookup, a recipe search or fetching a skill. The free quota resets on the 1st of each month. When it runs out, the tools answer with a note until the next month; nothing is charged.',
-  },
-  {
     q: 'What does the server see?',
     a: 'Package names and short search terms your agent sends, and your key. The tools do not take files, so your code stays on your machine.',
   },
@@ -13,7 +9,7 @@ const FAQ = [
   },
   {
     q: 'Is VAT included?',
-    a: 'Prices are before tax. VAT or sales tax for your country is added at checkout. Payments are handled by Polar, which sends the invoice.',
+    a: 'Yes. The price you see includes VAT or sales tax for your country. Payments are handled by Polar, which sends the invoice.',
   },
   {
     q: 'I maintain an open-source project. Is Pro free?',

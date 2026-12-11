@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { CHECKOUT_URL } from '../../lib/pro'
 
 type Billing = 'monthly' | 'yearly'
 
@@ -71,26 +72,9 @@ export default function Pricing() {
         </div>
       </div>
 
-      <div className="mt-6 grid gap-4 md:grid-cols-[1fr_1.25fr_1fr] md:items-stretch">
-        <div className="flex flex-col rounded-xl border border-line bg-card p-6">
-          <h3 className="text-lg font-semibold">Free</h3>
-          <p className="mt-1 text-sm text-muted">Try it on your next port.</p>
-          <Price amount={0} unit="no card needed" />
-          <p className="mt-1 h-5" />
-          <Features items={['750 lookups a month', 'Crate lookup for npm and PyPI packages', 'Porting recipes']} />
-          <div className="mt-auto pt-7" />
-          <a href="#pro" className={secondaryButton}>
-            Join the waitlist
-          </a>
-        </div>
-
-        <div className="relative order-first flex flex-col rounded-xl border border-rust bg-card p-6 shadow-[0_0_0_1px_var(--rust)] md:order-none md:-my-3 md:py-9">
-          <div className="flex items-center justify-between gap-3">
-            <h3 className="text-lg font-semibold">Pro</h3>
-            <span className="rounded-md border border-rust/60 bg-rust/10 px-2 py-0.5 text-xs font-medium text-rust">
-              Most popular
-            </span>
-          </div>
+      <div className="mt-6 grid gap-4 md:grid-cols-[1.25fr_1fr] md:items-stretch">
+        <div className="relative flex flex-col rounded-xl border border-rust bg-card p-6 shadow-[0_0_0_1px_var(--rust)]">
+          <h3 className="text-lg font-semibold">Pro</h3>
           <p className="mt-1 text-sm text-muted">Everything, for one developer.</p>
           <Price amount={yearly ? PRO.yearly : PRO.monthly} unit={yearly ? 'a year' : 'a month'} big />
           <p className="mt-1 h-5 text-sm text-muted">{yearly ? `$${(PRO.yearly / 12).toFixed(2)} a month, billed yearly` : ''}</p>
@@ -105,14 +89,14 @@ export default function Pricing() {
           />
           <div className="mt-auto pt-7">
             <a
-              href="#pro"
+              href={CHECKOUT_URL}
               className="block rounded-[3px] bg-rust px-4 py-2.5 text-center text-sm font-semibold text-white hover:bg-rust/85 dark:text-[#160a04]"
             >
-              Join the Pro waitlist
+              Get Pro
             </a>
             <p className="mt-3 text-center text-xs text-muted">
               Waitlist price: <s>${PRO.monthly}</s> <span className="font-semibold text-fg">${EARLY} a month</span> for as
-              long as you stay subscribed.
+              long as you stay subscribed. Use the code from your waitlist email.
             </p>
           </div>
         </div>
