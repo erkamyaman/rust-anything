@@ -77,7 +77,9 @@ fn fs_entry(text: &str, key: &str) -> Option<(usize, Vec<String>)> {
         offset += line.len();
         let trimmed = line.trim();
         if let Some(header) = trimmed.strip_prefix('[') {
-            table = header.trim_end_matches(']').trim().to_string();
+            // `[fs]`, `[ fs ] # a comment`: the name ends at the first `]`.
+            let name = header.split(']').next().unwrap_or_default();
+            table = name.trim_start_matches('[').trim().to_string();
             continue;
         }
         let Some((name, _)) = trimmed.split_once('=') else {

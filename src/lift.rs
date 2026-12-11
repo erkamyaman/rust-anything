@@ -716,14 +716,15 @@ fn cases_test_body(
         })
         .collect();
     let bin_env = format!("CARGO_BIN_EXE_{binary}");
-    let (prepare, glob, helper) = if fresh {
+    let (prepare, glob, finish, helper) = if fresh {
         (
             "    let cases = fresh_cases();\n",
             "cases.join(\"*.toml\")",
+            "    let _ = std::fs::remove_dir_all(&cases);\n",
             format!("\n{FRESH_CASES_FN}\n{FRESH_CASES}"),
         )
     } else {
-        ("", "\"../app-cases/*.toml\"", String::new())
+        ("", "\"../app-cases/*.toml\"", "", String::new())
     };
     format!(
         "#[test]\n{ignore}\
@@ -735,6 +736,7 @@ fn cases_test_body(
                      std::path::Path::new(env!({bin_env:?})),\n        \
                  )\n        \
                  .case({glob}){skips};\n\
+             {finish}\
          }}\n{helper}"
     )
 }
@@ -742,9 +744,11 @@ fn cases_test_body(
 /// A recording made with `--fresh` starts every case from a snapshot, which trycmd does not: the
 /// lifted test runs the cases from a copy that gives each case the snapshot (issue #2123).
 const FRESH_CASES_FN: &str = "/// `app record --fresh` starts every case from the snapshot in `app-cases/files`, as `app\n\
-/// replay` does: trycmd runs a copy of the cases in which each case's files hold it.\n\
+/// replay` does: trycmd runs a copy of the cases in which each case's files hold it. The copy is\n\
+/// this run's own, so two runs at once do not delete each other's files.\n\
 fn fresh_cases() -> std::path::PathBuf {\n    \
-    let cases = std::path::Path::new(env!(\"CARGO_TARGET_TMPDIR\")).join(\"app-cases\");\n    \
+    let cases = std::path::Path::new(env!(\"CARGO_TARGET_TMPDIR\"))\n        \
+        .join(format!(\"app-cases-{}\", std::process::id()));\n    \
     stage_fresh_cases(std::path::Path::new(\"../app-cases\"), &cases)\n        \
         .expect(\"copying ../app-cases with its --fresh snapshot\");\n    \
     cases\n\
@@ -3351,6 +3355,11 @@ mod fresh_cases_tests {
         );
         write(&from.join("no-config.in/extra.txt"), "x\n");
         write(&from.join("no-config.in/keep.txt"), "the case's own\n");
+        // A comment after the table header still names the `fs` table.
+        write(
+            &from.join("commented.toml"),
+            "bin.name = \"tool\"\n[fs] # filesystem\nsandbox = true\nremove = [\"config.txt\"]\n",
+        );
         // Written by hand: an `[fs]` table naming a folder other cases may share.
         write(
             &from.join("shared.toml"),
@@ -3382,6 +3391,13 @@ mod fresh_cases_tests {
             "the case's own files go over the snapshot"
         );
 
+        assert_eq!(
+            read("commented.in/config.txt"),
+            None,
+            "{:?}",
+            read("commented.toml")
+        );
+        assert_eq!(read("commented.in/keep.txt").as_deref(), Some("same\n"));
         assert_eq!(
             read("shared.in/config.txt").as_deref(),
             Some("name = demo\n")
@@ -3415,6 +3431,12 @@ mod fresh_cases_tests {
         );
         assert!(
             test.contains("fn fresh_cases() -> std::path::PathBuf"),
+            "{test}"
+        );
+        // Each run stages its own copy and removes it once trycmd is done.
+        assert!(test.contains("std::process::id()"), "{test}");
+        assert!(
+            test.contains("let _ = std::fs::remove_dir_all(&cases);"),
             "{test}"
         );
         assert!(test.contains("pub fn stage_fresh_cases("), "{test}");
