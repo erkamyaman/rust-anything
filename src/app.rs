@@ -7134,7 +7134,7 @@ mod tests {
         .unwrap();
         let recorded = record(&RecordOptions {
             repo: &repo,
-            run: &["/bin/echo".into()],
+            run: &["echo".into()],
             inputs: Some(&inputs),
             normalize: &[],
             name: None,
