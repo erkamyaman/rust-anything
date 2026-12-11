@@ -305,6 +305,11 @@ fn environment(lang: Lang) -> &'static [&'static str] {
             "Charset.defaultCharset(",
             "Runtime.getRuntime(",
             "ProcessHandle.current(",
+            // Bare, these are Kotlin's: `createTempFile(` is `kotlin.io.path.createTempFile` (the
+            // `kotlin.io` one is deprecated), and `createTempDir(` is the older `kotlin.io` one.
+            "createTempFile(",
+            "createTempDir(",
+            "createTempDirectory(",
             // A temp file or folder is made in the machine's temp folder under a random name.
             ".createTempFile(",
             ".createTempDirectory(",
@@ -3078,6 +3083,18 @@ mod tests {
             (
                 Lang::Java,
                 "long f(long x){ return ProcessHandle.current().pid() + x; }",
+            ),
+            (
+                Lang::Kotlin,
+                "fun f(x: String): String = createTempFile(x, \".tmp\").toString()",
+            ),
+            (
+                Lang::Kotlin,
+                "fun f(x: String): String = createTempDir(x).name",
+            ),
+            (
+                Lang::Kotlin,
+                "fun f(x: String): String = createTempDirectory(x).toString()",
             ),
             (
                 Lang::Java,
