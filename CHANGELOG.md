@@ -29,6 +29,11 @@
   (`Row: TypeAlias = list[int]`, `type Row = list[int]`) is bridged with the alias's type, as
   TypeScript, Swift, Kotlin and Go already are. Generic aliases, cycles and aliases to a type
   that cannot cross stay in Python with a reason that names the alias.
+- C#: a public static method whose parameter or return type uses a compilation-unit `using` alias
+  is bridged as if the alias target were written in place. Nullable, array and nested uses are
+  resolved; ambiguous aliases, generic aliases and aliases to types that cannot cross keep the
+  method in C# with a reason that names the alias where applicable. Record and POCO member types
+  are not covered.
 - `setup` installs the workflow skill for Cursor in `~/.cursor/skills/rust-anything` (`SKILL.md`
   and `whole-app.md`). Before, `setup --agent cursor` wrote only the MCP server to
   `~/.cursor/mcp.json`, so `doctor` had no skill to check. `setup --remove` deletes the installed
