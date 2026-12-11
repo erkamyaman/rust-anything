@@ -750,11 +750,14 @@ const FRESH_CASES_FN: &str = "/// `app record --fresh` starts every case from th
 /// this run's own, so two runs at once do not delete each other's files, and it is removed when\n\
 /// the test ends, whether its cases pass or fail.\n\
 fn fresh_cases() -> StagedCases {\n    \
-    let cases = std::path::Path::new(env!(\"CARGO_TARGET_TMPDIR\"))\n        \
-        .join(format!(\"app-cases-{}\", std::process::id()));\n    \
+    // The guard comes first, so a copy that fails halfway is removed too.\n    \
+    let cases = StagedCases(\n        \
+        std::path::Path::new(env!(\"CARGO_TARGET_TMPDIR\"))\n            \
+            .join(format!(\"app-cases-{}\", std::process::id())),\n    \
+    );\n    \
     stage_fresh_cases(std::path::Path::new(\"../app-cases\"), &cases)\n        \
         .expect(\"copying ../app-cases with its --fresh snapshot\");\n    \
-    StagedCases(cases)\n\
+    cases\n\
 }\n\
 \n\
 struct StagedCases(std::path::PathBuf);\n\
