@@ -6,9 +6,10 @@ type Props = {
   notePlaceholder: string
   button: string
   done: string
+  secondary?: boolean
 }
 
-export default function WaitlistForm({ list, noteLabel, notePlaceholder, button, done }: Props) {
+export default function WaitlistForm({ list, noteLabel, notePlaceholder, button, done, secondary }: Props) {
   const [state, setState] = useState<'idle' | 'sending' | 'done' | 'error'>('idle')
   const [error, setError] = useState('')
 
@@ -74,7 +75,11 @@ export default function WaitlistForm({ list, noteLabel, notePlaceholder, button,
       <button
         type="submit"
         disabled={state === 'sending'}
-        className="mt-1 rounded-[3px] bg-rust px-4 py-2.5 text-[15px] font-semibold text-white hover:bg-rust/85 disabled:opacity-60 dark:text-[#160a04]"
+        className={
+          secondary
+            ? 'mt-1 rounded-[3px] border border-line px-4 py-2.5 text-[15px] font-medium hover:bg-brand-soft disabled:opacity-60'
+            : 'mt-1 rounded-[3px] bg-rust px-4 py-2.5 text-[15px] font-semibold text-white hover:bg-rust/85 disabled:opacity-60 dark:text-[#160a04]'
+        }
       >
         {state === 'sending' ? 'Joining…' : button}
       </button>
