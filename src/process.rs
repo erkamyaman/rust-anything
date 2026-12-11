@@ -528,12 +528,15 @@ fn kill(child: &mut Child) {
 /// the process `pgid` and its descendants.
 pub(crate) fn kill_group(pgid: u32) {
     #[cfg(unix)]
-    let _ = Command::new("/bin/kill")
-        .args(["-KILL", "--", &format!("-{pgid}")])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
+    {
+        use rustix::process::{Pid, Signal, kill_process_group};
+
+        if let Ok(raw_pgid) = i32::try_from(pgid)
+            && let Some(pgid) = Pid::from_raw(raw_pgid)
+        {
+            let _ = kill_process_group(pgid, Signal::KILL);
+        }
+    }
     #[cfg(windows)]
     let _ = Command::new("taskkill")
         .args(["/T", "/F", "/PID", &pgid.to_string()])
