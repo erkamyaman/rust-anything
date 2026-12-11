@@ -1338,8 +1338,33 @@ fn method_export(method: Node, scope: &ExportScope<'_>, out: &mut Vec<ExportedFn
         blocker =
             super::effects::function_reason(super::Lang::Csharp, &names, text(method, source));
     }
-    let (mutates, prints) =
-        crate::ts::exports::observed_effects(super::Lang::Csharp, &params, text(method, source));
+    // Effect classification needs the type the alias denotes, while the manifest and generated
+    // wrapper must retain the spelling from the source signature.
+    let mut effect_params = params.clone();
+    for param in &mut effect_params {
+        if let Some(native) = param.native_type.as_deref()
+            && let Ok(resolved) = resolved_type(native, &aliases)
+            && !resolved.expansions.is_empty()
+        {
+            let resolved_text = resolved.text.trim_start();
+            if !resolved_text
+                .chars()
+                .next()
+                .is_some_and(|c| c == '@' || c == '_' || c.is_alphabetic())
+            {
+                continue;
+            }
+            let generic = resolved_text.find('<').unwrap_or(resolved_text.len());
+            let base = &resolved_text[..generic];
+            let short = base.rsplit('.').next().unwrap_or(base);
+            param.native_type = Some(format!("{short}{}", &resolved_text[generic..]));
+        }
+    }
+    let (mutates, prints) = crate::ts::exports::observed_effects(
+        super::Lang::Csharp,
+        &effect_params,
+        text(method, source),
+    );
     out.push(ExportedFn {
         mutates,
         prints,
@@ -1364,6 +1389,13 @@ fn mapped_type(t: &str, aliases: &[super::TypeAlias]) -> Result<String, String> 
     if aliases.is_empty() {
         return csharp_to_ts(t);
     }
+    let resolved = resolved_type(t, aliases)?;
+    csharp_to_ts(&resolved.text).map_err(|reason| {
+        super::alias_mapping_reason(&resolved, reason, |target| csharp_to_ts(target).err())
+    })
+}
+
+fn resolved_type(t: &str, aliases: &[super::TypeAlias]) -> Result<super::ResolvedAlias, String> {
     let (protected, replacements) = protect_non_type_identifiers(t, aliases);
     // A C# using-alias target is bound where it is declared. Other aliases from the same
     // compilation unit are not in scope there, although all aliases are visible at the use site.
@@ -1371,9 +1403,7 @@ fn mapped_type(t: &str, aliases: &[super::TypeAlias]) -> Result<String, String> 
     for (placeholder, original) in replacements {
         resolved.text = resolved.text.replace(&placeholder, &original);
     }
-    csharp_to_ts(&resolved.text).map_err(|reason| {
-        super::alias_mapping_reason(&resolved, reason, |target| csharp_to_ts(target).err())
-    })
+    Ok(resolved)
 }
 
 fn mapped_type_in_scope(
@@ -1405,6 +1435,7 @@ fn tuple_element_name(t: &str, start: usize, end: usize) -> bool {
         match ch {
             '>' => angle += 1,
             '<' if angle > 0 => angle -= 1,
+            '<' => return false,
             ')' => paren += 1,
             '(' if paren > 0 => paren -= 1,
             ']' => bracket += 1,
@@ -1504,7 +1535,11 @@ fn protect_non_type_identifiers(
             let placeholder = loop {
                 let candidate = format!("__rust_anything_csharp_protected_{next_placeholder}__");
                 next_placeholder += 1;
-                if !t.contains(&candidate) && !aliases.iter().any(|alias| alias.name == candidate) {
+                if !t.contains(&candidate)
+                    && !aliases
+                        .iter()
+                        .any(|alias| alias.name == candidate || alias.target.contains(&candidate))
+                {
                     break candidate;
                 }
             };
@@ -1805,6 +1840,41 @@ mod tests {
     }
 
     #[test]
+    fn alias_after_spaced_generic_open_is_not_a_tuple_label() {
+        let alias = super::super::TypeAlias {
+            name: "Key".into(),
+            target: "System.String".into(),
+            generic: false,
+        };
+        assert_eq!(
+            mapped_type("Dictionary< Key, int>", std::slice::from_ref(&alias)),
+            mapped_type("Dictionary<Key, int>", std::slice::from_ref(&alias))
+        );
+        assert_eq!(
+            mapped_type("(int Key, int Width)", std::slice::from_ref(&alias)),
+            csharp_to_ts("(int Key, int Width)")
+        );
+    }
+
+    #[test]
+    fn protected_placeholders_do_not_collide_with_alias_targets() {
+        let aliases = [
+            super::super::TypeAlias {
+                name: "Label".into(),
+                target: "int".into(),
+                generic: false,
+            },
+            super::super::TypeAlias {
+                name: "Value".into(),
+                target: "__rust_anything_csharp_protected_0__".into(),
+                generic: false,
+            },
+        ];
+        let (_, replacements) = protect_non_type_identifiers("(int Label, Value)", &aliases);
+        assert_eq!(replacements[0].0, "__rust_anything_csharp_protected_1__");
+    }
+
+    #[test]
     fn alias_targets_do_not_see_same_scope_aliases() {
         let src = "using A = int;\nusing B = A;\n\
                    public static class Api { public static B Echo(B value) => value; }";
@@ -1996,6 +2066,19 @@ mod tests {
 
     #[test]
     fn csharp_bridge_resolves_a_same_file_using_alias() {
+        let tuple_exports = exports(
+            "TupleDemo.cs",
+            "using System.Collections.Generic;\nusing Row = System.Collections.Generic.List<int>;\n\
+             public static class Tuples {\n\
+             public static void Alias((Row Items, int Count) t) { t.Count = 1; }\n\
+             public static void Direct((List<int> Items, int Count) t) { t.Count = 1; }\n\
+             }",
+        );
+        let alias = tuple_exports.iter().find(|f| f.name == "Alias").unwrap();
+        let direct = tuple_exports.iter().find(|f| f.name == "Direct").unwrap();
+        assert_eq!(alias.mutates, direct.mutates);
+        assert!(alias.mutates.is_empty());
+
         let root = crate::app::temp_dir("csharp-using-alias").unwrap();
         std::fs::write(
             root.join("AliasDemo.csproj"),
@@ -2004,7 +2087,7 @@ mod tests {
         .unwrap();
         std::fs::write(
             root.join("AliasDemo.cs"),
-            "using Row = System.Collections.Generic.List<int>;\n\nnamespace AliasDemo;\n\npublic static class Rows\n{\n    public static Row Echo(Row row) => row;\n}\n",
+            "using System.Collections.Generic;\nusing Row = System.Collections.Generic.List<int>;\n\nnamespace AliasDemo;\n\npublic static class Rows\n{\n    public static Row Echo(Row row) => row;\n    public static int Add(Row row) { row.Add(1); return row.Count; }\n    public static int DirectAdd(List<int> row) { row.Add(1); return row.Count; }\n}\n",
         )
         .unwrap();
 
@@ -2014,7 +2097,7 @@ mod tests {
             .iter()
             .find(|unit| unit.files.iter().any(|file| file == "AliasDemo.cs"))
             .unwrap();
-        assert_eq!((unit.exports, unit.bridgeable), (1, 1), "{unit:?}");
+        assert_eq!((unit.exports, unit.bridgeable), (3, 3), "{unit:?}");
         assert_eq!(unit.status, crate::analyze::Status::Ready, "{unit:?}");
 
         let out = root.join("out");
@@ -2032,24 +2115,34 @@ mod tests {
             allocator: crate::bridge::Allocator::default(),
         })
         .unwrap();
-        assert_eq!(outcome.exports, ["Echo"]);
+        assert_eq!(outcome.exports, ["Echo", "Add", "DirectAdd"]);
         let manifest = crate::bridge::Manifest::load(&out).unwrap();
-        let echo = &manifest.exports[0];
+        let echo = manifest.exports.iter().find(|f| f.name == "Echo").unwrap();
         assert_eq!(echo.params[0].ts_type, "int[]");
         assert_eq!(echo.params[0].native_type.as_deref(), Some("Row"));
         assert_eq!(echo.returns, "int[]");
         assert_eq!(echo.native_return.as_deref(), Some("Row"));
+        let add = manifest.exports.iter().find(|f| f.name == "Add").unwrap();
+        let direct = manifest
+            .exports
+            .iter()
+            .find(|f| f.name == "DirectAdd")
+            .unwrap();
+        assert_eq!(add.mutates, direct.mutates);
+        assert_eq!(add.mutates, ["row"]);
         let port = std::fs::read_to_string(out.join("src/port.rs")).unwrap();
         assert!(
             port.contains("pub fn echo(row: Vec<i64>) -> Result<Vec<i64>, String>"),
             "{port}"
         );
+        assert!(port.contains("pub fn add(row: &mut Vec<i64>)"), "{port}");
         let wrapper =
             std::fs::read_to_string(out.join(crate::codegen_csharp::wrapper_path(&manifest)))
                 .unwrap();
         assert!(
             wrapper.contains("using Row = System.Collections.Generic.List<int>;")
-                && wrapper.contains("public static Row Echo(Row row)"),
+                && wrapper.contains("public static Row Echo(Row row)")
+                && wrapper.contains("WriteBack(row,"),
             "{wrapper}"
         );
         std::fs::remove_dir_all(root).unwrap();
