@@ -639,6 +639,29 @@ fn compilation_unit_aliases(root: Node<'_>, source: &str) -> Vec<super::TypeAlia
     aliases
 }
 
+fn compilation_unit_non_global_alias_names(source: &str) -> HashSet<String> {
+    let Some(tree) = syntax::parse(&language(), source) else {
+        return HashSet::new();
+    };
+    let mut names = HashSet::new();
+    for child in named_children(tree.root_node()) {
+        if matches!(
+            child.kind(),
+            "namespace_declaration" | "file_scoped_namespace_declaration"
+        ) {
+            break;
+        }
+        if child.kind() == "using_directive"
+            && let Some(parsed) = parse_using_directive(text(child, source))
+            && !parsed.global
+            && let Some((name, _)) = parsed.alias
+        {
+            names.insert(name);
+        }
+    }
+    names
+}
+
 /// Global alias names in each project, collected once for callers that inspect several units.
 pub(crate) struct ProjectGlobalAliases {
     by_package: HashMap<usize, HashSet<String>>,
@@ -688,20 +711,75 @@ pub(crate) fn unit_global_aliases(
         .collect()
 }
 
+#[derive(Default)]
+pub(crate) struct UnitAliasCollisions {
+    unit_wide: HashSet<String>,
+    by_file: std::collections::HashMap<String, HashSet<String>>,
+    wrapper: HashSet<String>,
+}
+
+impl UnitAliasCollisions {
+    pub(crate) fn for_file(&self, file: &str) -> HashSet<String> {
+        let mut collisions = self.unit_wide.clone();
+        if let Some(file_collisions) = self.by_file.get(file) {
+            collisions.extend(file_collisions.iter().cloned());
+        }
+        collisions
+    }
+
+    pub(crate) fn wrapper(&self) -> &HashSet<String> {
+        &self.wrapper
+    }
+
+    fn insert_unit_wide(&mut self, name: String) {
+        self.wrapper.insert(name.clone());
+        self.unit_wide.insert(name);
+    }
+
+    fn insert_for_file(&mut self, file: &str, name: &str) {
+        self.wrapper.insert(name.to_string());
+        self.by_file
+            .entry(file.to_string())
+            .or_default()
+            .insert(name.to_string());
+    }
+}
+
+/// Whether an ordinary alias would be hoisted into the generated wrapper: one of the retained
+/// exports from the file that declares it uses the alias as an unqualified type name.
+pub(crate) fn alias_needed_by_exports(file: &str, name: &str, exports: &[ExportedFn]) -> bool {
+    exports
+        .iter()
+        .filter(|function| function.file == file)
+        .any(|function| {
+            function
+                .params
+                .iter()
+                .filter_map(|param| param.native_type.as_deref())
+                .chain(function.native_return.as_deref())
+                .any(|ty| type_uses_unqualified_name(ty, name))
+        })
+}
+
 /// Alias names whose non-global declarations conflict across `files` or with a global alias in a
-/// source file compiled by the driver. The wrapper hoists every non-global directive to
-/// compilation-unit scope, wherever it was written.
+/// source file compiled by the driver. Cross-file capture applies only to an alias-declaring file
+/// whose retained export needs the alias; the wrapper still omits that alias entirely.
 pub(crate) fn unit_alias_collisions(
     root: &Path,
     files: &[String],
     global_aliases: &HashSet<String>,
-) -> HashSet<String> {
+) -> UnitAliasCollisions {
     let mut targets = std::collections::HashMap::<String, String>::new();
-    let mut collisions = std::collections::HashSet::new();
+    let mut collisions = UnitAliasCollisions::default();
+    let mut sources = Vec::new();
     for file in files {
         let Ok(source) = std::fs::read_to_string(root.join(file)) else {
             continue;
         };
+        // Only compilation-unit aliases govern every exported signature in this file. A
+        // namespace-scoped alias elsewhere in the file must not exempt an unrelated signature
+        // from cross-file capture detection.
+        let declared = compilation_unit_non_global_alias_names(&source);
         for directive in using_directives(&source) {
             let Some(parsed) = parse_using_directive(&directive) else {
                 continue;
@@ -710,15 +788,34 @@ pub(crate) fn unit_alias_collisions(
                 continue;
             };
             if global_aliases.contains(&name) {
-                collisions.insert(name.clone());
+                collisions.insert_unit_wide(name.clone());
             }
             match targets.get(&name) {
                 Some(previous) if previous != &target => {
-                    collisions.insert(name);
+                    collisions.insert_unit_wide(name);
                 }
                 Some(_) => {}
                 None => {
                     targets.insert(name, target);
+                }
+            }
+        }
+        let bridgeable = exports(file, &source)
+            .into_iter()
+            .filter(|function| crate::bridge::js_only_reason(function, &[]).is_none())
+            .collect::<Vec<_>>();
+        sources.push((file, declared, bridgeable));
+    }
+    // Only an alias needed by a bridgeable export in its declaring file would be copied to the
+    // wrapper. If that would capture another file's otherwise bridgeable signature, keep the
+    // alias-using export in C# while leaving the other file's export eligible for the bridge.
+    for name in targets.keys() {
+        if sources.iter().any(|(file, declared, exported)| {
+            !declared.contains(name) && alias_needed_by_exports(file, name, exported)
+        }) {
+            for (file, declared, exported) in &sources {
+                if declared.contains(name) && alias_needed_by_exports(file, name, exported) {
+                    collisions.insert_for_file(file, name);
                 }
             }
         }
@@ -727,7 +824,7 @@ pub(crate) fn unit_alias_collisions(
 }
 
 /// Collision discovery for callers that inspect one unit.
-pub(crate) fn discover_unit_alias_collisions(root: &Path, files: &[String]) -> HashSet<String> {
+pub(crate) fn discover_unit_alias_collisions(root: &Path, files: &[String]) -> UnitAliasCollisions {
     let global_aliases = discover(root).map_or_else(
         |_| {
             let workspace = Workspace {
@@ -1573,7 +1670,32 @@ fn resolved_type(t: &str, aliases: &[super::TypeAlias]) -> Result<super::Resolve
     for (placeholder, original) in replacements {
         resolved.text = resolved.text.replace(&placeholder, &original);
     }
+    resolved.text = normalize_qualified_type_whitespace(&resolved.text);
     Ok(resolved)
+}
+
+fn normalize_qualified_type_whitespace(t: &str) -> String {
+    let mut out = String::with_capacity(t.len());
+    let mut chars = t.char_indices().peekable();
+    while let Some((start, ch)) = chars.next() {
+        if !ch.is_whitespace() {
+            out.push(ch);
+            continue;
+        }
+        let mut end = start + ch.len_utf8();
+        while let Some(&(at, next)) = chars.peek() {
+            if !next.is_whitespace() {
+                break;
+            }
+            chars.next();
+            end = at + next.len_utf8();
+        }
+        let next = chars.peek().map(|(_, next)| *next);
+        if !out.ends_with(['.', ':']) && !matches!(next, Some('.' | ':')) {
+            out.push_str(&t[start..end]);
+        }
+    }
+    out
 }
 
 fn mapped_type_in_scope(
@@ -1677,6 +1799,32 @@ fn first_name_in_type<'a>(
     None
 }
 
+pub(crate) fn type_uses_unqualified_name(t: &str, name: &str) -> bool {
+    let mut chars = t.char_indices().peekable();
+    while let Some((start, ch)) = chars.next() {
+        if !(ch.is_alphabetic() || ch == '_') {
+            continue;
+        }
+        let mut end = start + ch.len_utf8();
+        while let Some(&(at, next)) = chars.peek() {
+            if !(next.is_alphanumeric() || next == '_') {
+                break;
+            }
+            chars.next();
+            end = at + next.len_utf8();
+        }
+        let prefix = t[..start].trim_end();
+        if &t[start..end] == name
+            && !prefix.ends_with('.')
+            && !prefix.ends_with("::")
+            && !tuple_element_name(t, start, end)
+        {
+            return true;
+        }
+    }
+    false
+}
+
 fn protect_non_type_identifiers(
     t: &str,
     aliases: &[super::TypeAlias],
@@ -1701,7 +1849,12 @@ fn protect_non_type_identifiers(
         let word = &t[start..end];
         let is_generic_use = aliases.iter().any(|alias| alias.name == word)
             && t[end..].trim_start().starts_with('<');
-        if t[..start].ends_with("::") || tuple_element_name(t, start, end) || is_generic_use {
+        let prefix = t[..start].trim_end();
+        if prefix.ends_with('.')
+            || prefix.ends_with("::")
+            || tuple_element_name(t, start, end)
+            || is_generic_use
+        {
             let placeholder = loop {
                 let candidate = format!("__rust_anything_csharp_protected_{next_placeholder}__");
                 next_placeholder += 1;
@@ -2055,6 +2208,27 @@ mod tests {
     }
 
     #[test]
+    fn qualified_type_components_are_not_expanded_as_aliases() {
+        let aliases = [super::super::TypeAlias {
+            name: "String".into(),
+            target: "System.Int32".into(),
+            generic: false,
+        }];
+        assert_eq!(
+            resolved_type("global:: String", &aliases).unwrap().text,
+            "global::String"
+        );
+        let src = "using String = System.Int32;\n\
+                   public static class Api {\n\
+                   public static System. String Echo(System. String value) => value;\n\
+                   }";
+        let f = &exports("Api.cs", src)[0];
+        assert_eq!(f.params[0].ts_type, "string", "{f:?}");
+        assert_eq!(f.returns, "string", "{f:?}");
+        assert_eq!(f.blocker, None, "{f:?}");
+    }
+
+    #[test]
     fn alias_targets_do_not_see_same_scope_aliases() {
         let src = "using A = int;\nusing B = A;\n\
                    public static class Api { public static B Echo(B value) => value; }";
@@ -2385,6 +2559,167 @@ mod tests {
             std::fs::read_to_string(out.join(crate::codegen_csharp::wrapper_path(&manifest)))
                 .unwrap();
         assert_eq!(wrapper.matches("using Row =").count(), 0, "{wrapper}");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn csharp_bridge_keeps_file_alias_scope_separate_in_merged_wrapper() {
+        let root = crate::app::temp_dir("csharp-file-alias-scope").unwrap();
+        std::fs::write(
+            root.join("Aliases.csproj"),
+            "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup></Project>\n",
+        )
+        .unwrap();
+        std::fs::create_dir(root.join("Api")).unwrap();
+        std::fs::write(
+            root.join("Api/A.cs"),
+            "using Row = System.Collections.Generic.List<int>;\n\
+             using String = System.Int32;\n\
+             public static class A { public static Row EchoRow(Row x) => x; }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("Api/B.cs"),
+            "using System;\n\
+             public static class B { public static String EchoString(String x) => x; }\n",
+        )
+        .unwrap();
+
+        let report = crate::analyze::analyze_lang(&root, super::super::Lang::Csharp).unwrap();
+        let unit = report
+            .units
+            .iter()
+            .find(|unit| unit.files.iter().any(|file| file == "Api/A.cs"))
+            .unwrap();
+        assert_eq!((unit.exports, unit.bridgeable), (2, 2), "{unit:?}");
+
+        let out = root.join("out");
+        let outcome = crate::bridge::bridge(&crate::bridge::Options {
+            root: &root,
+            unit: &unit.id,
+            kind: None,
+            out: Some(out.clone()),
+            name: Some("csharp-aliases-rs".into()),
+            force: false,
+            keep: Vec::new(),
+            lang: None,
+            batch: Vec::new(),
+            as_json: Vec::new(),
+            allocator: crate::bridge::Allocator::default(),
+        })
+        .unwrap();
+        assert_eq!(outcome.exports, ["EchoRow", "EchoString"]);
+        let manifest = crate::bridge::Manifest::load(&out).unwrap();
+        let wrapper =
+            std::fs::read_to_string(out.join(crate::codegen_csharp::wrapper_path(&manifest)))
+                .unwrap();
+        assert!(wrapper.contains("using Row ="), "{wrapper}");
+        assert!(!wrapper.contains("using String ="), "{wrapper}");
+
+        std::fs::remove_dir_all(&out).unwrap();
+        std::fs::write(
+            root.join("Api/A.cs"),
+            "using Row = System.Collections.Generic.List<int>;\n\
+             using String = System.Int32;\n\
+             public static class A {\n\
+             public static Row EchoRow(Row x) => x;\n\
+             public static String Width(Row x) => x.Count;\n\
+             }\n",
+        )
+        .unwrap();
+
+        let report = crate::analyze::analyze_lang(&root, super::super::Lang::Csharp).unwrap();
+        let unit = report
+            .units
+            .iter()
+            .find(|unit| unit.files.iter().any(|file| file == "Api/A.cs"))
+            .unwrap();
+        assert_eq!((unit.exports, unit.bridgeable), (3, 2), "{unit:?}");
+
+        let outcome = crate::bridge::bridge(&crate::bridge::Options {
+            root: &root,
+            unit: &unit.id,
+            kind: None,
+            out: Some(out.clone()),
+            name: Some("csharp-aliases-rs".into()),
+            force: false,
+            keep: Vec::new(),
+            lang: None,
+            batch: Vec::new(),
+            as_json: Vec::new(),
+            allocator: crate::bridge::Allocator::default(),
+        })
+        .unwrap();
+        assert_eq!(outcome.exports, ["EchoRow", "EchoString"]);
+        let manifest = crate::bridge::Manifest::load(&out).unwrap();
+        let wrapper =
+            std::fs::read_to_string(out.join(crate::codegen_csharp::wrapper_path(&manifest)))
+                .unwrap();
+        assert!(wrapper.contains("using Row ="), "{wrapper}");
+        assert!(!wrapper.contains("using String ="), "{wrapper}");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn namespace_alias_does_not_exempt_unrelated_file_signature_from_capture() {
+        let root = crate::app::temp_dir("csharp-namespace-alias-capture").unwrap();
+        std::fs::write(
+            root.join("Aliases.csproj"),
+            "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup></Project>\n",
+        )
+        .unwrap();
+        std::fs::create_dir(root.join("Api")).unwrap();
+        std::fs::write(
+            root.join("Api/A.cs"),
+            "using String = System.Int32;\n\
+             public static class A { public static String Width(String x) => x; }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("Api/B.cs"),
+            "using System;\n\
+             public static class B { public static String Echo(String x) => x; }\n\
+             namespace N { using String = System.Int32; }\n",
+        )
+        .unwrap();
+
+        let report = crate::analyze::analyze_lang(&root, super::super::Lang::Csharp).unwrap();
+        let unit = report
+            .units
+            .iter()
+            .find(|unit| unit.files.iter().any(|file| file == "Api/A.cs"))
+            .unwrap();
+        assert_eq!((unit.exports, unit.bridgeable), (2, 1), "{unit:?}");
+
+        let out = root.join("out");
+        let outcome = crate::bridge::bridge(&crate::bridge::Options {
+            root: &root,
+            unit: &unit.id,
+            kind: None,
+            out: Some(out.clone()),
+            name: Some("csharp-aliases-rs".into()),
+            force: false,
+            keep: Vec::new(),
+            lang: None,
+            batch: Vec::new(),
+            as_json: Vec::new(),
+            allocator: crate::bridge::Allocator::default(),
+        })
+        .unwrap();
+        assert_eq!(outcome.exports, ["Echo"]);
+        let manifest = crate::bridge::Manifest::load(&out).unwrap();
+        let echo = manifest.exports.iter().find(|f| f.name == "Echo").unwrap();
+        assert_eq!(echo.params[0].ts_type, "string");
+        assert_eq!(echo.returns, "string");
+        let wrapper =
+            std::fs::read_to_string(out.join(crate::codegen_csharp::wrapper_path(&manifest)))
+                .unwrap();
+        assert!(!wrapper.contains("using String ="), "{wrapper}");
+        assert!(
+            wrapper.contains("public static String Echo(String x)"),
+            "{wrapper}"
+        );
+
         std::fs::remove_dir_all(root).unwrap();
     }
 

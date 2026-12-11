@@ -113,7 +113,10 @@ fn usings(m: &Manifest) -> Vec<String> {
     let mut files: Vec<&str> = m.exports.iter().map(|f| f.file.as_str()).collect();
     files.sort_unstable();
     files.dedup();
-    let owned_files: Vec<String> = files.iter().map(|file| (*file).to_string()).collect();
+    let mut owned_files: Vec<String> = files.iter().map(|file| (*file).to_string()).collect();
+    owned_files.extend(m.js_only.iter().map(|function| function.file.clone()));
+    owned_files.sort_unstable();
+    owned_files.dedup();
     let alias_collisions =
         crate::lang::csharp::discover_unit_alias_collisions(&m.root, &owned_files);
     let mut out: Vec<String> = Vec::new();
@@ -126,7 +129,12 @@ fn usings(m: &Manifest) -> Vec<String> {
                 continue;
             }
             if let Some(identity) = parsed.and_then(|directive| directive.alias) {
-                if !alias_collisions.contains(&identity.0) && aliases.insert(identity) {
+                let needed =
+                    crate::lang::csharp::alias_needed_by_exports(file, &identity.0, &m.exports);
+                if needed
+                    && !alias_collisions.wrapper().contains(&identity.0)
+                    && aliases.insert(identity)
+                {
                     out.push(line);
                 }
             } else if !out.contains(&line) {

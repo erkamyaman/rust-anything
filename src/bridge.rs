@@ -2861,7 +2861,7 @@ pub fn bridge_as(opts: &Options, batch_flag: &str) -> Result<Outcome> {
     let csharp_alias_collisions = if lang == crate::lang::Lang::Csharp {
         crate::lang::csharp::discover_unit_alias_collisions(&root, &unit.files)
     } else {
-        std::collections::HashSet::new()
+        crate::lang::csharp::UnitAliasCollisions::default()
     };
     // The files of a unit share barrels and workspace packages: parse each once.
     let mut type_cache = TypeCache::default();
@@ -2878,7 +2878,7 @@ pub fn bridge_as(opts: &Options, batch_flag: &str) -> Result<Outcome> {
                     crate::lang::csharp::exports_with_alias_collisions(
                         file,
                         &text,
-                        &csharp_alias_collisions,
+                        &csharp_alias_collisions.for_file(file),
                     ),
                     Vec::new(),
                 )

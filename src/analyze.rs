@@ -743,7 +743,7 @@ fn check_bridgeable(
             );
             crate::lang::csharp::unit_alias_collisions(root, &unit.files, &global_aliases)
         } else {
-            std::collections::HashSet::new()
+            crate::lang::csharp::UnitAliasCollisions::default()
         };
         let (mut exports, mut bridgeable) = (0, 0);
         let mut foreign = Vec::new();
@@ -756,7 +756,7 @@ fn check_bridgeable(
                             crate::lang::csharp::exports_with_alias_collisions(
                                 file,
                                 &text,
-                                &csharp_alias_collisions,
+                                &csharp_alias_collisions.for_file(file),
                             ),
                             Vec::new(),
                         )
