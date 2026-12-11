@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- TS/JS: `analyze` flags `os.freemem()`, `os.totalmem()`, `os.loadavg()` and `os.uptime()` as
+  shared state. `bridge` keeps functions that use them in JS/TS so they keep reading the machine
+  they run on.
+
 - TS/JS: a whole JS number of `2^53` or more reaches an `unknown` (`serde_json::Value`) parameter
   through the native bridge's wire as the integer the JSON bridge gives, read from the digits
   `JSON.stringify` writes: an `i64` up to `2^63`, a `u64` above that, and a float past

@@ -627,7 +627,11 @@ impl<'a> Visit<'a> for Collector {
                         | "tmpdir"
                         | "userInfo"
                         | "cpus"
-                        | "availableParallelism",
+                        | "availableParallelism"
+                        | "freemem"
+                        | "totalmem"
+                        | "loadavg"
+                        | "uptime",
                     ) => {
                         self.add(Risk::SharedState, it.span);
                     }
@@ -1045,6 +1049,10 @@ mod tests {
                 "export const a = () => os.availableParallelism()",
                 Risk::SharedState,
             ),
+            ("export const a = () => os.freemem()", Risk::SharedState),
+            ("export const a = () => os.totalmem()", Risk::SharedState),
+            ("export const a = () => os.loadavg()", Risk::SharedState),
+            ("export const a = () => os.uptime()", Risk::SharedState),
             ("export const a = () => process.cwd()", Risk::SharedState),
             (
                 "export const a = (p: string) => path.resolve(p)",
