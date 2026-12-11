@@ -229,6 +229,12 @@ fn environment(lang: Lang) -> &'static [&'static str] {
             "process.getgroups(",
             "os.cpus(",
             "os.availableParallelism(",
+            // The command line the process was started with, and the runtime that runs it: in a
+            // recording, the path of `record`'s driver and of this machine's `node`.
+            "process.argv",
+            "process.argv0",
+            "process.execArgv",
+            "process.execPath",
         ],
         Lang::Python => &[
             "os.environ",
@@ -1092,6 +1098,11 @@ const WHOLE_MEMBERS: &[&str] = &[
     // `process.pid` is not `process.pidfd` (#1565).
     "process.pid",
     "process.ppid",
+    // `process.argv` is not `process.argvParser`; `process.argv0` is its own entry.
+    "process.argv",
+    "process.argv0",
+    "process.execArgv",
+    "process.execPath",
     // `Randomizer` is not `RandomizerFactory`.
     "Randomizer",
     // `ContinuousClock.now` is not `ContinuousClock.nowOffset`.
@@ -3033,6 +3044,17 @@ mod tests {
                 Lang::Ts,
                 "function f(x){ return os.availableParallelism() * x }",
             ),
+            (Lang::Ts, "function f(x){ return process.argv[1] + x }"),
+            (
+                Lang::Ts,
+                "function f(x){ return process.argv.slice(2).join(x) }",
+            ),
+            (Lang::Ts, "function f(x){ return process.argv0 + x }"),
+            (
+                Lang::Ts,
+                "function f(x){ return process.execArgv.length + x }",
+            ),
+            (Lang::Ts, "function f(x){ return process.execPath + x }"),
             (Lang::Ts, "function f(x){ return path.resolve(x) }"),
             (Lang::Ts, "function f(x){ return path.posix.resolve(x) }"),
             (Lang::Ts, "function f(x){ return path.win32.resolve(x) }"),
@@ -3767,6 +3789,8 @@ function f(): string {
         // are not the running process.
         for code in [
             "function f(x){ return process.pidfd + x }",
+            "function f(x){ return process.argvParser + x }",
+            "function f(x){ return options.process.argv[0] + x }",
             "function f(x){ return process.getuidAll() + x }",
             "function f(x){ return handler.process.getuid() + x }",
             "function f(x){ return registry.process.gid + x }",
