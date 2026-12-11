@@ -72,9 +72,22 @@ fn fs_entry(text: &str, key: &str) -> Option<(usize, Vec<String>)> {
     let wanted = format!("fs.{key}");
     let mut table = String::new();
     let mut offset = 0;
+    // A multiline string is a value: lines inside it are neither headers nor keys.
+    let mut open: Option<&str> = None;
     for (at, line) in text.split_inclusive('\n').enumerate() {
         let start = offset;
         offset += line.len();
+        if let Some(delimiter) = open {
+            if line.matches(delimiter).count() % 2 == 1 {
+                open = None;
+            }
+            continue;
+        }
+        for delimiter in ["\"\"\"", "\'\'\'"] {
+            if line.matches(delimiter).count() % 2 == 1 {
+                open = Some(delimiter);
+            }
+        }
         let trimmed = line.trim();
         if let Some(header) = trimmed.strip_prefix('[') {
             // `[fs]`, `[ fs ] # a comment`: the name ends at the first `]`.

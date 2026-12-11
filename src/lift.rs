@@ -716,15 +716,14 @@ fn cases_test_body(
         })
         .collect();
     let bin_env = format!("CARGO_BIN_EXE_{binary}");
-    let (prepare, glob, finish, helper) = if fresh {
+    let (prepare, glob, helper) = if fresh {
         (
             "    let cases = fresh_cases();\n",
             "cases.join(\"*.toml\")",
-            "    let _ = std::fs::remove_dir_all(&cases);\n",
             format!("\n{FRESH_CASES_FN}\n{FRESH_CASES}"),
         )
     } else {
-        ("", "\"../app-cases/*.toml\"", "", String::new())
+        ("", "\"../app-cases/*.toml\"", String::new())
     };
     format!(
         "#[test]\n{ignore}\
@@ -736,7 +735,6 @@ fn cases_test_body(
                      std::path::Path::new(env!({bin_env:?})),\n        \
                  )\n        \
                  .case({glob}){skips};\n\
-             {finish}\
          }}\n{helper}"
     )
 }
@@ -745,13 +743,30 @@ fn cases_test_body(
 /// lifted test runs the cases from a copy that gives each case the snapshot (issue #2123).
 const FRESH_CASES_FN: &str = "/// `app record --fresh` starts every case from the snapshot in `app-cases/files`, as `app\n\
 /// replay` does: trycmd runs a copy of the cases in which each case's files hold it. The copy is\n\
-/// this run's own, so two runs at once do not delete each other's files.\n\
-fn fresh_cases() -> std::path::PathBuf {\n    \
+/// this run's own, so two runs at once do not delete each other's files, and it is removed when\n\
+/// the test ends, whether its cases pass or fail.\n\
+fn fresh_cases() -> StagedCases {\n    \
     let cases = std::path::Path::new(env!(\"CARGO_TARGET_TMPDIR\"))\n        \
         .join(format!(\"app-cases-{}\", std::process::id()));\n    \
     stage_fresh_cases(std::path::Path::new(\"../app-cases\"), &cases)\n        \
         .expect(\"copying ../app-cases with its --fresh snapshot\");\n    \
-    cases\n\
+    StagedCases(cases)\n\
+}\n\
+\n\
+struct StagedCases(std::path::PathBuf);\n\
+\n\
+impl std::ops::Deref for StagedCases {\n    \
+    type Target = std::path::Path;\n\
+\n    \
+    fn deref(&self) -> &std::path::Path {\n        \
+        &self.0\n    \
+    }\n\
+}\n\
+\n\
+impl Drop for StagedCases {\n    \
+    fn drop(&mut self) {\n        \
+        let _ = std::fs::remove_dir_all(&self.0);\n    \
+    }\n\
 }\n";
 
 /// What [`FRESH_CASES_FN`] calls, written into the lifted test and tested here.
@@ -3360,6 +3375,11 @@ mod fresh_cases_tests {
             &from.join("commented.toml"),
             "bin.name = \"tool\"\n[fs] # filesystem\nsandbox = true\nremove = [\"config.txt\"]\n",
         );
+        // A multiline stdin whose lines read like an `[fs]` table is the case's input, not its table.
+        write(
+            &from.join("quoted.toml"),
+            "bin.name = \"tool\"\nstdin = \"\"\"\n[fs] # note\nbase = \"common\"\n\"\"\"\nfs.sandbox = true\n",
+        );
         // Written by hand: an `[fs]` table naming a folder other cases may share.
         write(
             &from.join("shared.toml"),
@@ -3398,6 +3418,8 @@ mod fresh_cases_tests {
             read("commented.toml")
         );
         assert_eq!(read("commented.in/keep.txt").as_deref(), Some("same\n"));
+        assert_eq!(read("quoted.toml"), read("../app-cases/quoted.toml"));
+        assert_eq!(read("quoted.in/keep.txt").as_deref(), Some("same\n"));
         assert_eq!(
             read("shared.in/config.txt").as_deref(),
             Some("name = demo\n")
@@ -3429,16 +3451,10 @@ mod fresh_cases_tests {
             test.contains(".skip(cases.join(\"listing.toml\"))"),
             "{test}"
         );
-        assert!(
-            test.contains("fn fresh_cases() -> std::path::PathBuf"),
-            "{test}"
-        );
-        // Each run stages its own copy and removes it once trycmd is done.
+        assert!(test.contains("fn fresh_cases() -> StagedCases"), "{test}");
+        // Each run stages its own copy and removes it when the test ends, even when a case fails.
         assert!(test.contains("std::process::id()"), "{test}");
-        assert!(
-            test.contains("let _ = std::fs::remove_dir_all(&cases);"),
-            "{test}"
-        );
+        assert!(test.contains("impl Drop for StagedCases"), "{test}");
         assert!(test.contains("pub fn stage_fresh_cases("), "{test}");
         assert!(!test.contains("../app-cases/*.toml"), "{test}");
         // Without `--fresh` the test is the one it always was.
