@@ -3,7 +3,6 @@ import SetupGuide from '../../components/pro/SetupGuide' with { island: 'load' }
 import Footer from '../../components/site/Footer'
 import { messages } from '../../lib/i18n'
 import { localizedNav } from '../../lib/nav'
-import { PORTAL_URL } from '../../lib/pro'
 
 const LOCALE = 'en'
 
@@ -22,40 +21,9 @@ export default function ProSetup() {
             and skills while it ports your code.
           </p>
 
-          <section aria-labelledby="key-title" className="mt-10">
-            <h2 id="key-title" className="font-display text-xl font-semibold">
-              1. Find your key
-            </h2>
-            <p className="mt-2 text-sm text-muted">
-              It starts with <code className="font-mono text-fg">RA_PRO-</code> and is on the page you saw right after
-              checkout. Lost it?{' '}
-              <a className="underline hover:text-fg" href={PORTAL_URL}>
-                Sign in to the customer portal
-              </a>{' '}
-              with your checkout email to see it again.
-            </p>
-          </section>
-
-          <section aria-labelledby="add-title" className="mt-10">
-            <h2 id="add-title" className="mb-4 font-display text-xl font-semibold">
-              2. Add the server to your agent
-            </h2>
+          <div className="mt-10">
             <SetupGuide />
-          </section>
-
-          <section aria-labelledby="check-title" className="mt-10">
-            <h2 id="check-title" className="font-display text-xl font-semibold">
-              3. Check it works
-            </h2>
-            <p className="mt-2 text-sm text-muted">Ask your agent:</p>
-            <p className="mt-2 rounded-[3px] border border-line bg-card px-3 py-2.5 font-mono text-sm">
-              Use rust-anything-pro to look up the npm package express.
-            </p>
-            <p className="mt-3 text-sm text-muted">
-              It should answer with axum and tower-http and a list of differences. From then on, port as usual with the
-              Rust Anything CLI; your agent calls the server before it writes each unit.
-            </p>
-          </section>
+          </div>
 
           <section aria-labelledby="help-title" className="mt-10 border-t border-line pt-8">
             <h2 id="help-title" className="text-lg font-semibold">

@@ -2,7 +2,7 @@ import Navbar from '../../components/site/Navbar' with { island: 'load' }
 import WaitlistForm from '../../components/pro/WaitlistForm' with { island: 'visible' }
 import Pricing from '../../components/pro/Pricing' with { island: 'visible' }
 import SetupGuide from '../../components/pro/SetupGuide' with { island: 'visible' }
-import { CHECKOUT_URL, PORTAL_URL } from '../../lib/pro'
+import { CHECKOUT_URL } from '../../lib/pro'
 import LookupDemo from '../../components/pro/LookupDemo'
 import Faq from '../../components/pro/Faq'
 import Footer from '../../components/site/Footer'
@@ -52,6 +52,12 @@ export default function Pro() {
                   See pricing
                 </a>
               </div>
+              <p className="mt-4 text-sm text-muted">
+                Already have a key?{' '}
+                <a href="#setup" className="text-fg underline underline-offset-4 hover:text-rust">
+                  Set up Pro
+                </a>
+              </p>
             </div>
             <LookupDemo />
           </div>
@@ -60,41 +66,15 @@ export default function Pro() {
 
           <section id="setup" aria-labelledby="after-title" className="mt-16 scroll-mt-24">
             <h2 id="after-title" className="font-display text-2xl font-semibold tracking-[-0.01em]">
-              After you buy
+              Set up Pro
             </h2>
-            <p className="mt-2 max-w-[68ch] text-sm text-muted">
-              Your key starts with <code className="font-mono text-fg">RA_PRO-</code>. You see it right after checkout,
-              and any time in the{' '}
-              <a className="underline hover:text-fg" href={PORTAL_URL}>
-                customer portal
-              </a>
-              . Paste it below and copy the setup for your agent. Then keep using the free Rust Anything CLI as usual.
-            </p>
-            <div className="mt-6">
+            <p className="mt-2 text-sm text-muted">Takes a minute, and you only do it once.</p>
+            <div className="mt-6 max-w-3xl">
               <SetupGuide />
             </div>
           </section>
 
-          <div className="mt-16 grid gap-6 md:grid-cols-[1.4fr_1fr]">
-            <section id="pro" aria-labelledby="pro-title" className="scroll-mt-24 flex flex-col rounded-xl border border-line bg-card p-6 sm:p-7">
-              <h2 id="pro-title" className="font-display text-2xl font-semibold">
-                Join the Pro waitlist
-              </h2>
-              <p className="mt-2 mb-5 text-sm text-muted">
-                Waitlist members get Pro at $9 a month for as long as they stay subscribed. Join and we'll email you the
-                code, nothing else.
-              </p>
-              <div className="mt-auto">
-                <WaitlistForm
-                  list="pro"
-                  noteLabel="What are you porting?"
-                  notePlaceholder="A Node CLI, a Python service…"
-                  button="Join the Pro waitlist"
-                  done="You're on the Pro waitlist. We'll email you the $9 code."
-                />
-              </div>
-            </section>
-
+          <div className="mt-16 max-w-3xl">
             <section id="sell" aria-labelledby="sell-title" className="flex flex-col rounded-xl border border-dashed border-line p-6 sm:p-7">
               <h2 id="sell-title" className="text-lg font-semibold">
                 Write skills? Sell them here.
@@ -119,7 +99,7 @@ export default function Pro() {
           <Faq />
 
           <p className="mt-8 text-sm text-muted">
-            Joining a waitlist costs nothing; your email is only used for that one message. Bought Pro?{' '}
+            Joining the seller waitlist costs nothing; your email is only used for that one message. Bought Pro?{' '}
             <a className="underline hover:text-fg" href="#setup">
               Set it up here
             </a>

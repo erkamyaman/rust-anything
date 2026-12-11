@@ -8,6 +8,38 @@ const TEAM_SEAT = { monthly: 15, yearly: 150 }
 const EARLY = 9
 
 
+const LAUNCH_CODE = 'LAUNCH9'
+
+function LaunchCode() {
+  const [copied, setCopied] = useState(false)
+  return (
+    <div className="mt-4 rounded-md border border-dashed border-rust/60 px-4 py-3 text-center">
+      <p className="text-sm">
+        Launch price: <s className="text-muted">${PRO.monthly}</s>{' '}
+        <span className="font-semibold">${EARLY} a month</span>, for as long as you stay subscribed.
+      </p>
+      <button
+        type="button"
+        onClick={() =>
+          navigator.clipboard?.writeText(LAUNCH_CODE).then(
+            () => {
+              setCopied(true)
+              setTimeout(() => setCopied(false), 1800)
+            },
+            () => {},
+          )
+        }
+        aria-label={`Copy the code ${LAUNCH_CODE}`}
+        className="mt-2 inline-flex items-center gap-3 rounded-[3px] border border-rust/60 bg-rust/10 px-4 py-2 font-mono text-base font-semibold tracking-wider text-fg hover:bg-rust/20"
+      >
+        {LAUNCH_CODE}
+        <span className="font-sans text-xs font-normal tracking-normal opacity-60">{copied ? 'Copied' : 'Copy'}</span>
+      </button>
+      <p className="mt-2 text-xs text-muted">Paste it at checkout. Monthly plan, first 100 people.</p>
+    </div>
+  )
+}
+
 function Check() {
   return (
     <svg aria-hidden="true" viewBox="0 0 16 16" className="mt-[3px] h-3.5 w-3.5 shrink-0 text-rust">
@@ -84,7 +116,7 @@ export default function Pricing() {
               'Every private skill, and new ones as they ship',
               'Fixes for the output mismatches diff finds',
               'Claude Code, Codex and any MCP client',
-              '14-day money-back guarantee',
+              '7 days free, then 14-day money-back guarantee',
             ]}
           />
           <div className="mt-auto pt-7">
@@ -94,10 +126,7 @@ export default function Pricing() {
             >
               Get Pro
             </a>
-            <p className="mt-3 text-center text-xs text-muted">
-              Waitlist price: <s>${PRO.monthly}</s> <span className="font-semibold text-fg">${EARLY} a month</span> for as
-              long as you stay subscribed. Use the code from your waitlist email.
-            </p>
+            <LaunchCode />
           </div>
         </div>
 
