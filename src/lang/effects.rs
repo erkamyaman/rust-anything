@@ -396,6 +396,11 @@ fn environment(lang: Lang) -> &'static [&'static str] {
             "$pid",
             "[system.io.path]::gettemppath(",
             "[io.path]::gettemppath(",
+            // Resolve a relative path against the current location (#2159).
+            "resolve-path",
+            "convert-path",
+            "[system.io.path]::getfullpath(",
+            "[io.path]::getfullpath(",
             "$pshome",
             // Machine culture and time zone (#1926).
             "get-culture",
@@ -3217,6 +3222,11 @@ mod tests {
                 "function F { param($X) [IO.Path]::GetTempPath() + $X }",
             ),
             (
+                Lang::Powershell,
+                "function F { param($X) [IO.Path]::GetFullPath($X) }",
+            ),
+            (Lang::Powershell, "function F { param($X) Resolve-Path $X }"),
+            (
                 Lang::C,
                 "int f(int x) {\n    return getenv(\"HOME\") ? x : 0;\n}",
             ),
@@ -3343,6 +3353,8 @@ mod tests {
             "function Get-Date-Format { 'yyyy' }",
             "function Format-Get-Date { 'yyyy' }",
             "function F { param($X) Get-LocationLabel -City $X }",
+            "function F { param($X) Resolve-PathSafe $X }",
+            "function F { param($X) Convert-PathSafe $X }",
             "function Get-RandomSeedHelp { 'pass -SetSeed 42' }",
             "function New-GuidFormatter { 'hex' }",
         ] {
