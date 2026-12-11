@@ -1075,9 +1075,21 @@ mod tests {
         let pid = line.trim().parse::<u32>().unwrap();
         let _reap = KillOnDrop(pid);
 
+        let start = Instant::now();
         kill_group(child.id());
-        child.wait().unwrap();
+        let status = loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                break status;
+            }
+            if start.elapsed() > Duration::from_secs(3) {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("the process group was not terminated promptly");
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        };
 
+        assert!(!status.success(), "the process group leader was not killed");
         assert!(wait_until_gone(pid), "descendant {pid} is still running");
     }
 
