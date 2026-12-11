@@ -305,6 +305,13 @@ fn environment(lang: Lang) -> &'static [&'static str] {
             "Charset.defaultCharset(",
             "Runtime.getRuntime(",
             "ProcessHandle.current(",
+            // A path made absolute or canonical is joined to the working directory.
+            ".toAbsolutePath(",
+            ".toRealPath(",
+            ".getAbsolutePath(",
+            ".getCanonicalPath(",
+            ".getAbsoluteFile(",
+            ".getCanonicalFile(",
             // Bare, these are Kotlin's: `createTempFile(` is `kotlin.io.path.createTempFile` (the
             // `kotlin.io` one is deprecated), and `createTempDir(` is the older `kotlin.io` one.
             "createTempFile(",
@@ -3083,6 +3090,30 @@ mod tests {
             (
                 Lang::Java,
                 "long f(long x){ return ProcessHandle.current().pid() + x; }",
+            ),
+            (
+                Lang::Java,
+                "String f(String x){ return Paths.get(x).toAbsolutePath().toString(); }",
+            ),
+            (
+                Lang::Java,
+                "String f(String x) throws Exception { return Paths.get(x).toRealPath().toString(); }",
+            ),
+            (
+                Lang::Java,
+                "String f(String x){ return new File(x).getAbsolutePath(); }",
+            ),
+            (
+                Lang::Java,
+                "String f(String x) throws Exception { return new File(x).getCanonicalPath(); }",
+            ),
+            (
+                Lang::Java,
+                "String f(String x){ return new File(x).getAbsoluteFile().getName(); }",
+            ),
+            (
+                Lang::Java,
+                "String f(String x) throws Exception { return new File(x).getCanonicalFile().getName(); }",
             ),
             (
                 Lang::Kotlin,
