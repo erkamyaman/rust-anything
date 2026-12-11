@@ -3972,13 +3972,7 @@ pub(crate) fn record_cases(
                 None => spawned_at.elapsed() > timeout.max(std::time::Duration::from_secs(30)),
             };
             if expired {
-                #[cfg(unix)]
-                {
-                    let _ = Command::new("/bin/kill")
-                        .args(["-KILL", "--", &format!("-{}", child.id())])
-                        .stderr(Stdio::null())
-                        .status();
-                }
+                crate::process::kill_group(child.id());
                 let _ = child.kill();
                 let _ = child.wait();
                 break None;
