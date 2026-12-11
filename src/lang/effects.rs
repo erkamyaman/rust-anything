@@ -305,6 +305,9 @@ fn environment(lang: Lang) -> &'static [&'static str] {
             "Charset.defaultCharset(",
             "Runtime.getRuntime(",
             "ProcessHandle.current(",
+            // A temp file or folder is made in the machine's temp folder under a random name.
+            ".createTempFile(",
+            ".createTempDirectory(",
         ],
         Lang::Ruby => &[
             "ENV[",
@@ -3075,6 +3078,18 @@ mod tests {
             (
                 Lang::Java,
                 "long f(long x){ return ProcessHandle.current().pid() + x; }",
+            ),
+            (
+                Lang::Java,
+                "String f(String x) throws Exception { return File.createTempFile(x, \".tmp\").getName(); }",
+            ),
+            (
+                Lang::Java,
+                "String f(String x) throws Exception { return Files.createTempFile(x, \".tmp\").toString(); }",
+            ),
+            (
+                Lang::Java,
+                "String f(String x) throws Exception { return Files.createTempDirectory(x).toString(); }",
             ),
             (
                 Lang::Csharp,
