@@ -789,7 +789,9 @@ mod tests {
         fn drop(&mut self) {
             use rustix::process::{Pid, Signal, kill_process};
 
-            if let Some(pid) = Pid::from_raw(self.0 as rustix::process::RawPid) {
+            if let Ok(raw_pid) = i32::try_from(self.0)
+                && let Some(pid) = Pid::from_raw(raw_pid)
+            {
                 let _ = kill_process(pid, Signal::KILL);
             }
         }
@@ -799,7 +801,9 @@ mod tests {
     fn pid_alive(pid: u32) -> bool {
         use rustix::process::{Pid, test_kill_process};
 
-        Pid::from_raw(pid as rustix::process::RawPid)
+        i32::try_from(pid)
+            .ok()
+            .and_then(Pid::from_raw)
             .is_some_and(|pid| test_kill_process(pid).is_ok())
     }
 
@@ -1053,6 +1057,28 @@ mod tests {
         .unwrap_or_default();
         assert!(err.contains("still running"), "{err}");
         assert!(start.elapsed() < Duration::from_secs(5));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn kill_group_stops_a_child_and_its_descendants_without_an_external_utility() {
+        use std::io::BufRead as _;
+
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "sleep 30 & echo $!; wait"])
+            .stdout(Stdio::piped());
+        let (mut child, _tracked) = spawn(&mut cmd).unwrap();
+        let stdout = child.stdout.take().unwrap();
+        let mut reader = std::io::BufReader::new(stdout);
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        let pid = line.trim().parse::<u32>().unwrap();
+        let _reap = KillOnDrop(pid);
+
+        kill_group(child.id());
+        child.wait().unwrap();
+
+        assert!(wait_until_gone(pid), "descendant {pid} is still running");
     }
 
     #[cfg(unix)]
