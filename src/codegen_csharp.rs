@@ -137,7 +137,7 @@ fn usings(m: &Manifest) -> Vec<String> {
                 {
                     out.push(line);
                 }
-            } else if !out.contains(&line) {
+            } else if !line.contains('=') && !out.contains(&line) {
                 out.push(line);
             }
         }

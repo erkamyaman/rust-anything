@@ -578,6 +578,7 @@ fn strip_keyword<'a>(text: &'a str, keyword: &str) -> Option<&'a str> {
 
 /// Classifies a parsed C# `using` directive, accepting any whitespace between its keywords.
 pub(crate) fn parse_using_directive(directive: &str) -> Option<UsingDirective> {
+    let original = directive;
     let mut directive = directive.trim().trim_end_matches(';').trim();
     let global = if let Some(rest) = strip_keyword(directive, "global") {
         directive = rest;
@@ -592,21 +593,42 @@ pub(crate) fn parse_using_directive(directive: &str) -> Option<UsingDirective> {
             alias: None,
         });
     }
-    let alias = directive.split_once('=').and_then(|(written, target)| {
-        let written = written.trim();
-        let name = written.split('<').next()?.trim();
-        if name.is_empty()
-            || name.starts_with('@')
-            || !name
-                .chars()
-                .enumerate()
-                .all(|(i, c)| c == '_' || c.is_alphanumeric() && (i > 0 || c.is_alphabetic()))
-        {
+    let alias = if let Some((_, target)) = directive.split_once('=') {
+        let (_, name) = potential_using_alias_name(original)?;
+        let target = target.trim();
+        if target.is_empty() {
             return None;
         }
-        Some((name.into(), target.trim().into()))
-    });
+        Some((name, target.into()))
+    } else {
+        None
+    };
     Some(UsingDirective { global, alias })
+}
+
+/// Recovers the normalized name from an alias-shaped directive even when its target is malformed,
+/// so callers can fail closed instead of treating it as an ordinary namespace import.
+fn potential_using_alias_name(directive: &str) -> Option<(bool, String)> {
+    let mut directive = directive.trim().trim_end_matches(';').trim();
+    let global = if let Some(rest) = strip_keyword(directive, "global") {
+        directive = rest;
+        true
+    } else {
+        false
+    };
+    directive = strip_keyword(directive, "using")?;
+    if strip_keyword(directive, "static").is_some() {
+        return None;
+    }
+    let (written, _) = directive.split_once('=')?;
+    let raw_name = written.trim().split('<').next()?.trim();
+    let name = raw_name.strip_prefix('@').unwrap_or(raw_name);
+    (!name.is_empty()
+        && name
+            .chars()
+            .enumerate()
+            .all(|(i, c)| c == '_' || c.is_alphanumeric() && (i > 0 || c.is_alphabetic())))
+    .then(|| (global, name.to_string()))
 }
 
 fn alias_from_directive(directive: &str) -> Option<super::TypeAlias> {
@@ -684,11 +706,18 @@ pub(crate) fn project_global_aliases(root: &Path, workspace: &Workspace) -> Proj
             continue;
         };
         for directive in using_directives(&source) {
-            if let Some(parsed) = parse_using_directive(&directive)
-                && parsed.global
-                && let Some((name, _)) = parsed.alias
-            {
-                aliases.entry(file.package).or_default().insert(name);
+            match parse_using_directive(&directive) {
+                Some(parsed) if parsed.global => {
+                    if let Some((name, _)) = parsed.alias {
+                        aliases.entry(file.package).or_default().insert(name);
+                    }
+                }
+                None => {
+                    if let Some((true, name)) = potential_using_alias_name(&directive) {
+                        aliases.entry(file.package).or_default().insert(name);
+                    }
+                }
+                _ => {}
             }
         }
     }
@@ -782,6 +811,9 @@ pub(crate) fn unit_alias_collisions(
         let declared = compilation_unit_non_global_alias_names(&source);
         for directive in using_directives(&source) {
             let Some(parsed) = parse_using_directive(&directive) else {
+                if let Some((_, name)) = potential_using_alias_name(&directive) {
+                    collisions.insert_unit_wide(name);
+                }
                 continue;
             };
             let Some((name, target)) = parsed.alias.filter(|_| !parsed.global) else {
@@ -1664,6 +1696,7 @@ fn mapped_type(t: &str, aliases: &[super::TypeAlias]) -> Result<String, String> 
 
 fn resolved_type(t: &str, aliases: &[super::TypeAlias]) -> Result<super::ResolvedAlias, String> {
     let (protected, replacements) = protect_non_type_identifiers(t, aliases);
+    let protected = normalize_verbatim_alias_uses(&protected, aliases);
     // A C# using-alias target is bound where it is declared. Other aliases from the same
     // compilation unit are not in scope there, although all aliases are visible at the use site.
     let mut resolved = super::resolve_type_aliases_at_use(&protected, aliases, &[])?;
@@ -1672,6 +1705,28 @@ fn resolved_type(t: &str, aliases: &[super::TypeAlias]) -> Result<super::Resolve
     }
     resolved.text = normalize_qualified_type_whitespace(&resolved.text);
     Ok(resolved)
+}
+
+/// C#'s `@Name` and `Name` spell the same identifier. Alias names are stored bare, so normalize
+/// escaped uses before the language-neutral alias expander sees them.
+fn normalize_verbatim_alias_uses(t: &str, aliases: &[super::TypeAlias]) -> String {
+    let mut out = String::with_capacity(t.len());
+    for (start, ch) in t.char_indices() {
+        if ch == '@' {
+            let rest = &t[start + ch.len_utf8()..];
+            let end = rest
+                .char_indices()
+                .take_while(|(_, next)| next.is_alphanumeric() || *next == '_')
+                .map(|(at, next)| at + next.len_utf8())
+                .last()
+                .unwrap_or(0);
+            if aliases.iter().any(|alias| alias.name == rest[..end]) {
+                continue;
+            }
+        }
+        out.push(ch);
+    }
+    out
 }
 
 fn normalize_qualified_type_whitespace(t: &str) -> String {
@@ -1802,10 +1857,21 @@ fn first_name_in_type<'a>(
 pub(crate) fn type_uses_unqualified_name(t: &str, name: &str) -> bool {
     let mut chars = t.char_indices().peekable();
     while let Some((start, ch)) = chars.next() {
-        if !(ch.is_alphabetic() || ch == '_') {
+        let (token_start, word_start, first) = if ch == '@' {
+            let Some(&(at, next)) = chars.peek() else {
+                continue;
+            };
+            if !(next.is_alphabetic() || next == '_') {
+                continue;
+            }
+            chars.next();
+            (start, at, next)
+        } else if ch.is_alphabetic() || ch == '_' {
+            (start, start, ch)
+        } else {
             continue;
-        }
-        let mut end = start + ch.len_utf8();
+        };
+        let mut end = word_start + first.len_utf8();
         while let Some(&(at, next)) = chars.peek() {
             if !(next.is_alphanumeric() || next == '_') {
                 break;
@@ -1813,11 +1879,11 @@ pub(crate) fn type_uses_unqualified_name(t: &str, name: &str) -> bool {
             chars.next();
             end = at + next.len_utf8();
         }
-        let prefix = t[..start].trim_end();
-        if &t[start..end] == name
+        let prefix = t[..token_start].trim_end();
+        if &t[word_start..end] == name
             && !prefix.ends_with('.')
             && !prefix.ends_with("::")
-            && !tuple_element_name(t, start, end)
+            && !tuple_element_name(t, token_start, end)
         {
             return true;
         }
@@ -1834,11 +1900,24 @@ fn protect_non_type_identifiers(
     let mut next_placeholder = 0usize;
     let mut chars = t.char_indices().peekable();
     while let Some((start, ch)) = chars.next() {
-        if !(ch.is_alphabetic() || ch == '_') {
+        let (token_start, word_start, first) = if ch == '@' {
+            let Some(&(at, next)) = chars.peek() else {
+                out.push(ch);
+                continue;
+            };
+            if !(next.is_alphabetic() || next == '_') {
+                out.push(ch);
+                continue;
+            }
+            chars.next();
+            (start, at, next)
+        } else if ch.is_alphabetic() || ch == '_' {
+            (start, start, ch)
+        } else {
             out.push(ch);
             continue;
-        }
-        let mut end = start + ch.len_utf8();
+        };
+        let mut end = word_start + first.len_utf8();
         while let Some(&(at, next)) = chars.peek() {
             if !(next.is_alphanumeric() || next == '_') {
                 break;
@@ -1846,13 +1925,14 @@ fn protect_non_type_identifiers(
             chars.next();
             end = at + next.len_utf8();
         }
-        let word = &t[start..end];
+        let word = &t[word_start..end];
+        let token = &t[token_start..end];
         let is_generic_use = aliases.iter().any(|alias| alias.name == word)
             && t[end..].trim_start().starts_with('<');
-        let prefix = t[..start].trim_end();
+        let prefix = t[..token_start].trim_end();
         if prefix.ends_with('.')
             || prefix.ends_with("::")
-            || tuple_element_name(t, start, end)
+            || tuple_element_name(t, token_start, end)
             || is_generic_use
         {
             let placeholder = loop {
@@ -1867,9 +1947,9 @@ fn protect_non_type_identifiers(
                 }
             };
             out.push_str(&placeholder);
-            replacements.push((placeholder, word.to_string()));
+            replacements.push((placeholder, token.to_string()));
         } else {
-            out.push_str(word);
+            out.push_str(token);
         }
     }
     (out, replacements)
@@ -2060,6 +2140,7 @@ mod tests {
                    using System.Collections.Generic;\n\
                    using Qualified = System.Collections.Generic.List<int>;\n\
                    using Rows = List<int>;\n\
+                   using @Text = System.String;\n\
                    using MaybeInt = int?;\n\
                    using RowArray = System.Collections.Generic.List<int>[];\n\
                    namespace Demo {\n\
@@ -2067,6 +2148,7 @@ mod tests {
                    public static Row Echo(Row row) => row;\n\
                    public static Qualified QualifiedEcho(Qualified row) => row;\n\
                    public static Rows Nested(Rows rows) => rows;\n\
+                   public static @Text Escaped(@Text text) => text;\n\
                    public static Row? MaybeRow(Row? row) => row;\n\
                    public static MaybeInt MaybeIntEcho(MaybeInt value) => value;\n\
                    public static RowArray Array(RowArray rows) => rows;\n\
@@ -2091,6 +2173,38 @@ mod tests {
         assert_eq!(maybe_int.params[0].ts_type, "int | undefined");
         assert_eq!(maybe_int.returns, "int | undefined");
         assert_eq!(maybe_int.blocker, None);
+        let escaped = function("Escaped");
+        assert_eq!(escaped.params[0].ts_type, "string");
+        assert_eq!(escaped.returns, "string");
+        assert_eq!(escaped.blocker, None);
+        assert!(type_uses_unqualified_name("@Text", "Text"));
+    }
+
+    #[test]
+    fn escaped_using_alias_names_are_stored_bare() {
+        assert_eq!(
+            parse_using_directive("using @Row = System.String;"),
+            Some(UsingDirective {
+                global: false,
+                alias: Some(("Row".into(), "System.String".into())),
+            })
+        );
+        assert_eq!(parse_using_directive("using @Row = ;"), None);
+        assert_eq!(
+            potential_using_alias_name("using @Row = ;"),
+            Some((false, "Row".into()))
+        );
+
+        let root = crate::app::temp_dir("csharp-malformed-using-alias").unwrap();
+        std::fs::write(
+            root.join("Api.cs"),
+            "using @Row = ;\npublic static class Api { public static int One(int x) => x; }\n",
+        )
+        .unwrap();
+        let collisions =
+            unit_alias_collisions(&root, &["Api.cs".into()], &std::collections::HashSet::new());
+        assert!(collisions.wrapper().contains("Row"));
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -2214,10 +2328,18 @@ mod tests {
             target: "System.Int32".into(),
             generic: false,
         }];
+        for ty in ["System. @String", "global::@String", "System.@String"] {
+            assert_eq!(
+                resolved_type(ty, &aliases).unwrap().text,
+                ty.replace(". ", ".")
+            );
+        }
         assert_eq!(
             resolved_type("global:: String", &aliases).unwrap().text,
             "global::String"
         );
+        assert!(!type_uses_unqualified_name("System.@String", "String"));
+        assert!(!type_uses_unqualified_name("global::@String", "String"));
         let src = "using String = System.Int32;\n\
                    public static class Api {\n\
                    public static System. String Echo(System. String value) => value;\n\
@@ -2240,9 +2362,21 @@ mod tests {
 
     #[test]
     fn tuple_element_names_and_alias_qualified_names_are_not_expanded() {
+        let alias = super::super::TypeAlias {
+            name: "Row".into(),
+            target: "System.Collections.Generic.List<int>".into(),
+            generic: false,
+        };
+        assert_eq!(
+            resolved_type("(int @Row, int Width)", std::slice::from_ref(&alias))
+                .unwrap()
+                .text,
+            "(int @Row, int Width)"
+        );
         let src = "using Row = System.Collections.Generic.List<int>;\n\
                    public static class Api {\n\
                    public static (int Row, int Width) Size((int Row, int Width) value) => value;\n\
+                   public static (int @Row, int Width) Escaped((int @Row, int Width) value) => value;\n\
                    public static global::Row Qualified(global::Row value) => value;\n\
                    }";
         let fns = exports("Api.cs", src);
@@ -2250,6 +2384,10 @@ mod tests {
         assert_eq!(tuple.params[0].ts_type, "unknown");
         assert_eq!(tuple.returns, "unknown");
         assert_eq!(tuple.blocker, None, "{tuple:?}");
+        let escaped = fns.iter().find(|f| f.name == "Escaped").unwrap();
+        assert_eq!(escaped.params[0].ts_type, "unknown");
+        assert_eq!(escaped.returns, "unknown");
+        assert_eq!(escaped.blocker, None, "{escaped:?}");
         let qualified = fns.iter().find(|f| f.name == "Qualified").unwrap();
         assert_eq!(qualified.params[0].ts_type, "unknown");
         assert_eq!(qualified.returns, "unknown");
@@ -2834,6 +2972,65 @@ mod tests {
     }
 
     #[test]
+    fn csharp_bridge_refuses_escaped_alias_conflicting_with_project_global_alias() {
+        let root = crate::app::temp_dir("csharp-escaped-global-alias-collision").unwrap();
+        std::fs::write(
+            root.join("Aliases.csproj"),
+            "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup></Project>\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("Globals.cs"),
+            "global using Row = System.Int32;\n",
+        )
+        .unwrap();
+        std::fs::create_dir(root.join("Api")).unwrap();
+        std::fs::write(
+            root.join("Api/B.cs"),
+            "using Values = System.Collections.Generic.List<int>;\n\
+             namespace Demo {\n\
+             using @Row = System.String;\n\
+             public static class B {\n\
+             public static Values Echo(Values xs) => xs;\n\
+             public static @Row Keep(@Row value) => value;\n\
+             } }\n",
+        )
+        .unwrap();
+
+        let report = crate::analyze::analyze_lang(&root, super::super::Lang::Csharp).unwrap();
+        let unit = report
+            .units
+            .iter()
+            .find(|unit| unit.files.iter().any(|file| file == "Api/B.cs"))
+            .unwrap();
+        assert_eq!((unit.exports, unit.bridgeable), (2, 1), "{unit:?}");
+
+        let out = root.join("out");
+        let outcome = crate::bridge::bridge(&crate::bridge::Options {
+            root: &root,
+            unit: &unit.id,
+            kind: None,
+            out: Some(out.clone()),
+            name: Some("csharp-aliases-rs".into()),
+            force: false,
+            keep: Vec::new(),
+            lang: None,
+            batch: Vec::new(),
+            as_json: Vec::new(),
+            allocator: crate::bridge::Allocator::default(),
+        })
+        .unwrap();
+        assert_eq!(outcome.exports, ["Echo"]);
+        let manifest = crate::bridge::Manifest::load(&out).unwrap();
+        let wrapper =
+            std::fs::read_to_string(out.join(crate::codegen_csharp::wrapper_path(&manifest)))
+                .unwrap();
+        assert!(wrapper.contains("using Values ="), "{wrapper}");
+        assert!(!wrapper.contains("using @Row ="), "{wrapper}");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn csharp_bridge_parses_whitespace_between_using_keywords() {
         let root = crate::app::temp_dir("csharp-whitespace-alias-collision").unwrap();
         std::fs::write(
@@ -2926,6 +3123,78 @@ mod tests {
                 format!(
                     "{alias}\n\
                      public static class {class} {{ public static Row {method}(Row row) => row; }}\n"
+                ),
+            )
+            .unwrap();
+        }
+
+        let report = crate::analyze::analyze_lang(&root, super::super::Lang::Csharp).unwrap();
+        let unit = report
+            .units
+            .iter()
+            .find(|unit| unit.files.iter().any(|file| file == "Api/A.cs"))
+            .unwrap();
+        assert_eq!((unit.exports, unit.bridgeable), (2, 2), "{unit:?}");
+
+        let out = root.join("out");
+        let outcome = crate::bridge::bridge(&crate::bridge::Options {
+            root: &root,
+            unit: &unit.id,
+            kind: None,
+            out: Some(out.clone()),
+            name: Some("csharp-aliases-rs".into()),
+            force: false,
+            keep: Vec::new(),
+            lang: None,
+            batch: Vec::new(),
+            as_json: Vec::new(),
+            allocator: crate::bridge::Allocator::default(),
+        })
+        .unwrap();
+        assert_eq!(outcome.exports, ["EchoA", "EchoB"]);
+        let manifest = crate::bridge::Manifest::load(&out).unwrap();
+        let wrapper =
+            std::fs::read_to_string(out.join(crate::codegen_csharp::wrapper_path(&manifest)))
+                .unwrap();
+        assert_eq!(
+            wrapper
+                .lines()
+                .filter(|line| line.starts_with("using Row"))
+                .count(),
+            1,
+            "{wrapper}"
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn csharp_bridge_deduplicates_escaped_and_bare_identical_aliases() {
+        let root = crate::app::temp_dir("csharp-identical-escaped-unit-aliases").unwrap();
+        std::fs::write(
+            root.join("Aliases.csproj"),
+            "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup></Project>\n",
+        )
+        .unwrap();
+        std::fs::create_dir(root.join("Api")).unwrap();
+        for (file, class, method, alias) in [
+            (
+                "A.cs",
+                "A",
+                "EchoA",
+                "using Row = System.Collections.Generic.List<int>;",
+            ),
+            (
+                "B.cs",
+                "B",
+                "EchoB",
+                "using @Row=System.Collections.Generic.List<int>;",
+            ),
+        ] {
+            std::fs::write(
+                root.join("Api").join(file),
+                format!(
+                    "{alias}\n\
+                     public static class {class} {{ public static @Row {method}(@Row row) => row; }}\n"
                 ),
             )
             .unwrap();
