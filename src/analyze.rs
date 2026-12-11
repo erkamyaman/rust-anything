@@ -728,15 +728,33 @@ fn check_bridgeable(root: &Path, report: &mut Report, lang: Lang, seam_input: Op
     }
     .into_iter();
     for unit in &mut report.units {
+        let csharp_alias_collisions = if lang == Lang::Csharp {
+            crate::lang::csharp::unit_alias_collisions(root, &unit.files)
+        } else {
+            std::collections::HashSet::new()
+        };
         let (mut exports, mut bridgeable) = (0, 0);
         let mut foreign = Vec::new();
         let mut warnings = Vec::new();
         for file in &unit.files {
             if lang != Lang::Ts {
-                let found = python_exports.next().unwrap_or_else(|| {
-                    let (text, _) = read_source(&root.join(file))?;
-                    Some(crate::lang::exports(lang, file, &text))
-                });
+                let found = if lang == Lang::Csharp {
+                    read_source(&root.join(file)).map(|(text, _)| {
+                        (
+                            crate::lang::csharp::exports_with_alias_collisions(
+                                file,
+                                &text,
+                                &csharp_alias_collisions,
+                            ),
+                            Vec::new(),
+                        )
+                    })
+                } else {
+                    python_exports.next().unwrap_or_else(|| {
+                        let (text, _) = read_source(&root.join(file))?;
+                        Some(crate::lang::exports(lang, file, &text))
+                    })
+                };
                 let Some((functions, classes)) = found else {
                     continue;
                 };

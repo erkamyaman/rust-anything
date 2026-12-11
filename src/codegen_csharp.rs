@@ -113,11 +113,15 @@ fn usings(m: &Manifest) -> Vec<String> {
     let mut files: Vec<&str> = m.exports.iter().map(|f| f.file.as_str()).collect();
     files.sort_unstable();
     files.dedup();
+    let owned_files: Vec<String> = files.iter().map(|file| (*file).to_string()).collect();
+    let alias_collisions = crate::lang::csharp::unit_alias_collisions(&m.root, &owned_files);
     let mut out: Vec<String> = Vec::new();
     for file in files {
         let text = std::fs::read_to_string(m.root.join(file)).unwrap_or_default();
         for line in crate::lang::csharp::using_directives(&text) {
-            if !line.starts_with("global ") && !out.contains(&line) {
+            let conflicting = crate::lang::csharp::using_alias_name(&line)
+                .is_some_and(|name| alias_collisions.contains(&name));
+            if !line.starts_with("global ") && !conflicting && !out.contains(&line) {
                 out.push(line);
             }
         }

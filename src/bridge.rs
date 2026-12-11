@@ -2858,6 +2858,11 @@ pub fn bridge_as(opts: &Options, batch_flag: &str) -> Result<Outcome> {
     }
     let mut foreign = Vec::new();
     let mut php_functions = Vec::new();
+    let csharp_alias_collisions = if lang == crate::lang::Lang::Csharp {
+        crate::lang::csharp::unit_alias_collisions(&root, &unit.files)
+    } else {
+        std::collections::HashSet::new()
+    };
     // The files of a unit share barrels and workspace packages: parse each once.
     let mut type_cache = TypeCache::default();
     for file in &unit.files {
@@ -2868,7 +2873,18 @@ pub fn bridge_as(opts: &Options, batch_flag: &str) -> Result<Outcome> {
             std::fs::read_to_string(root.join(file)).with_context(|| format!("reading {file}"))?,
         );
         if lang != crate::lang::Lang::Ts {
-            let (functions, foreign_classes) = crate::lang::exports(lang, file, &text);
+            let (functions, foreign_classes) = if lang == crate::lang::Lang::Csharp {
+                (
+                    crate::lang::csharp::exports_with_alias_collisions(
+                        file,
+                        &text,
+                        &csharp_alias_collisions,
+                    ),
+                    Vec::new(),
+                )
+            } else {
+                crate::lang::exports(lang, file, &text)
+            };
             if lang == crate::lang::Lang::Php {
                 php_functions.extend(functions);
             } else {
