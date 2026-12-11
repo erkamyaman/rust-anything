@@ -2,7 +2,7 @@
 //! package-to-crate table, and `public static` methods of public classes with C# types mapped
 //! into the TS-like type dialect. A unit is a folder.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use anyhow::Result;
@@ -243,6 +243,25 @@ pub fn discover(root: &Path) -> Result<Workspace> {
         })
         .collect();
     Ok(Workspace { packages, files })
+}
+
+/// The non-test sources in the projects that own `unit_files`. The generated C# driver compiles
+/// this same set, so project-wide declarations such as `global using` are visible to its wrapper.
+pub(crate) fn driver_source_files(workspace: &Workspace, unit_files: &[String]) -> Vec<String> {
+    let mut packages = Vec::new();
+    for file in unit_files {
+        if let Some(source) = workspace.files.iter().find(|source| &source.path == file)
+            && !packages.contains(&source.package)
+        {
+            packages.push(source.package);
+        }
+    }
+    workspace
+        .files
+        .iter()
+        .filter(|source| source.kind == FileKind::Source && packages.contains(&source.package))
+        .map(|source| source.path.clone())
+        .collect()
 }
 
 // ---- risks and imports -----------------------------------------------------------------------
@@ -543,38 +562,63 @@ fn using_alias(node: Node<'_>, source: &str) -> Option<super::TypeAlias> {
     alias_from_directive(text(node, source))
 }
 
-fn alias_from_directive(directive: &str) -> Option<super::TypeAlias> {
-    let mut directive = directive.trim().trim_end_matches(';').trim();
-    directive = directive
-        .strip_prefix("global ")
-        .unwrap_or(directive)
-        .trim();
-    directive = directive.strip_prefix("using ")?.trim();
-    if directive.starts_with("static ") {
-        return None;
-    }
-    let (written, target) = directive.split_once('=')?;
-    let written = written.trim();
-    let name = written.split('<').next()?.trim();
-    if name.is_empty()
-        || name.starts_with('@')
-        || !name
-            .chars()
-            .enumerate()
-            .all(|(i, c)| c == '_' || c.is_alphanumeric() && (i > 0 || c.is_alphabetic()))
-    {
-        return None;
-    }
-    Some(super::TypeAlias {
-        name: name.into(),
-        target: target.trim().into(),
-        generic: written.contains('<'),
-    })
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct UsingDirective {
+    pub global: bool,
+    pub alias: Option<(String, String)>,
 }
 
-/// The parsed name and target declared by a `using` alias directive.
-pub fn using_alias_identity(directive: &str) -> Option<(String, String)> {
-    alias_from_directive(directive).map(|alias| (alias.name, alias.target))
+fn strip_keyword<'a>(text: &'a str, keyword: &str) -> Option<&'a str> {
+    let rest = text.strip_prefix(keyword)?;
+    rest.chars()
+        .next()
+        .is_some_and(char::is_whitespace)
+        .then(|| rest.trim_start())
+}
+
+/// Classifies a parsed C# `using` directive, accepting any whitespace between its keywords.
+pub(crate) fn parse_using_directive(directive: &str) -> Option<UsingDirective> {
+    let mut directive = directive.trim().trim_end_matches(';').trim();
+    let global = if let Some(rest) = strip_keyword(directive, "global") {
+        directive = rest;
+        true
+    } else {
+        false
+    };
+    directive = strip_keyword(directive, "using")?;
+    if strip_keyword(directive, "static").is_some() {
+        return Some(UsingDirective {
+            global,
+            alias: None,
+        });
+    }
+    let alias = directive.split_once('=').and_then(|(written, target)| {
+        let written = written.trim();
+        let name = written.split('<').next()?.trim();
+        if name.is_empty()
+            || name.starts_with('@')
+            || !name
+                .chars()
+                .enumerate()
+                .all(|(i, c)| c == '_' || c.is_alphanumeric() && (i > 0 || c.is_alphabetic()))
+        {
+            return None;
+        }
+        Some((name.into(), target.trim().into()))
+    });
+    Some(UsingDirective { global, alias })
+}
+
+fn alias_from_directive(directive: &str) -> Option<super::TypeAlias> {
+    let parsed = parse_using_directive(directive)?;
+    let (name, target) = parsed.alias?;
+    Some(super::TypeAlias {
+        generic: directive
+            .split_once('=')
+            .is_some_and(|(written, _)| written.contains('<')),
+        name,
+        target,
+    })
 }
 
 fn compilation_unit_aliases(root: Node<'_>, source: &str) -> Vec<super::TypeAlias> {
@@ -595,9 +639,63 @@ fn compilation_unit_aliases(root: Node<'_>, source: &str) -> Vec<super::TypeAlia
     aliases
 }
 
-/// Alias names whose non-global declarations have different targets across `files`.
-/// The wrapper hoists every such directive to compilation-unit scope, wherever it was written.
-pub fn unit_alias_collisions(root: &Path, files: &[String]) -> std::collections::HashSet<String> {
+/// Global alias names in each project, collected once for callers that inspect several units.
+pub(crate) struct ProjectGlobalAliases {
+    by_package: HashMap<usize, HashSet<String>>,
+    package_by_file: HashMap<String, usize>,
+}
+
+pub(crate) fn project_global_aliases(root: &Path, workspace: &Workspace) -> ProjectGlobalAliases {
+    let mut aliases = HashMap::<usize, HashSet<String>>::new();
+    let package_by_file = workspace
+        .files
+        .iter()
+        .map(|file| (file.path.clone(), file.package))
+        .collect();
+    for file in workspace
+        .files
+        .iter()
+        .filter(|file| file.kind == FileKind::Source)
+    {
+        let Ok(source) = std::fs::read_to_string(root.join(&file.path)) else {
+            continue;
+        };
+        for directive in using_directives(&source) {
+            if let Some(parsed) = parse_using_directive(&directive)
+                && parsed.global
+                && let Some((name, _)) = parsed.alias
+            {
+                aliases.entry(file.package).or_default().insert(name);
+            }
+        }
+    }
+    ProjectGlobalAliases {
+        by_package: aliases,
+        package_by_file,
+    }
+}
+
+pub(crate) fn unit_global_aliases(
+    project_aliases: &ProjectGlobalAliases,
+    files: &[String],
+) -> HashSet<String> {
+    files
+        .iter()
+        .filter_map(|file| project_aliases.package_by_file.get(file))
+        .filter_map(|package| project_aliases.by_package.get(package))
+        .flatten()
+        .cloned()
+        .collect()
+}
+
+/// Alias names whose non-global declarations conflict across `files` or with a global alias in a
+/// source file compiled by the driver. The wrapper hoists every non-global directive to
+/// compilation-unit scope, wherever it was written.
+pub(crate) fn unit_alias_collisions(
+    root: &Path,
+    files: &[String],
+    global_aliases: &HashSet<String>,
+) -> HashSet<String> {
     let mut targets = std::collections::HashMap::<String, String>::new();
     let mut collisions = std::collections::HashSet::new();
     for file in files {
@@ -605,23 +703,57 @@ pub fn unit_alias_collisions(root: &Path, files: &[String]) -> std::collections:
             continue;
         };
         for directive in using_directives(&source) {
-            if directive.starts_with("global ") {
+            let Some(parsed) = parse_using_directive(&directive) else {
                 continue;
+            };
+            let Some((name, target)) = parsed.alias.filter(|_| !parsed.global) else {
+                continue;
+            };
+            if global_aliases.contains(&name) {
+                collisions.insert(name.clone());
             }
-            if let Some((name, target)) = using_alias_identity(&directive) {
-                match targets.get(&name) {
-                    Some(previous) if previous != &target => {
-                        collisions.insert(name);
-                    }
-                    Some(_) => {}
-                    None => {
-                        targets.insert(name, target);
-                    }
+            match targets.get(&name) {
+                Some(previous) if previous != &target => {
+                    collisions.insert(name);
+                }
+                Some(_) => {}
+                None => {
+                    targets.insert(name, target);
                 }
             }
         }
     }
     collisions
+}
+
+/// Collision discovery for callers that inspect one unit.
+pub(crate) fn discover_unit_alias_collisions(root: &Path, files: &[String]) -> HashSet<String> {
+    let global_aliases = discover(root).map_or_else(
+        |_| {
+            let workspace = Workspace {
+                packages: Vec::new(),
+                files: files
+                    .iter()
+                    .enumerate()
+                    .map(|(package, path)| SourceFile {
+                        path: path.clone(),
+                        package,
+                        kind: FileKind::Source,
+                    })
+                    .collect(),
+            };
+            project_global_aliases(root, &workspace)
+                .by_package
+                .into_values()
+                .flatten()
+                .collect()
+        },
+        |workspace| {
+            let project_aliases = project_global_aliases(root, &workspace);
+            unit_global_aliases(&project_aliases, files)
+        },
+    );
+    unit_alias_collisions(root, files, &global_aliases)
 }
 
 fn namespace_scoped_alias_names(root: Node<'_>, source: &str) -> std::collections::HashSet<String> {
@@ -2304,6 +2436,130 @@ mod tests {
         })
         .unwrap();
         assert_eq!(outcome.exports, ["One"]);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn csharp_bridge_refuses_alias_conflicting_with_project_global_alias() {
+        let root = crate::app::temp_dir("csharp-global-alias-collision").unwrap();
+        std::fs::write(
+            root.join("Aliases.csproj"),
+            "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup></Project>\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("Globals.cs"),
+            "global using Row = System.Int32;\n",
+        )
+        .unwrap();
+        std::fs::create_dir(root.join("Api")).unwrap();
+        std::fs::write(
+            root.join("Api/B.cs"),
+            "using Values = System.Collections.Generic.List<int>;\n\
+             namespace Demo {\n\
+             using Row = System.String;\n\
+             public static class B {\n\
+             public static Values Echo(Values xs) => xs;\n\
+             public static Row Keep(Row value) => value;\n\
+             } }\n",
+        )
+        .unwrap();
+
+        let report = crate::analyze::analyze_lang(&root, super::super::Lang::Csharp).unwrap();
+        let unit = report
+            .units
+            .iter()
+            .find(|unit| unit.files.iter().any(|file| file == "Api/B.cs"))
+            .unwrap();
+        assert_eq!((unit.exports, unit.bridgeable), (2, 1), "{unit:?}");
+
+        let out = root.join("out");
+        let outcome = crate::bridge::bridge(&crate::bridge::Options {
+            root: &root,
+            unit: &unit.id,
+            kind: None,
+            out: Some(out.clone()),
+            name: Some("csharp-aliases-rs".into()),
+            force: false,
+            keep: Vec::new(),
+            lang: None,
+            batch: Vec::new(),
+            as_json: Vec::new(),
+            allocator: crate::bridge::Allocator::default(),
+        })
+        .unwrap();
+        assert_eq!(outcome.exports, ["Echo"]);
+        let manifest = crate::bridge::Manifest::load(&out).unwrap();
+        let wrapper =
+            std::fs::read_to_string(out.join(crate::codegen_csharp::wrapper_path(&manifest)))
+                .unwrap();
+        assert!(wrapper.contains("using Values ="), "{wrapper}");
+        assert!(!wrapper.contains("using Row ="), "{wrapper}");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn csharp_bridge_parses_whitespace_between_using_keywords() {
+        let root = crate::app::temp_dir("csharp-whitespace-alias-collision").unwrap();
+        std::fs::write(
+            root.join("Aliases.csproj"),
+            "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup></Project>\n",
+        )
+        .unwrap();
+        std::fs::create_dir(root.join("Api")).unwrap();
+        std::fs::write(
+            root.join("Api/A.cs"),
+            "global\tusing Shared = System.Int32;\n\
+             using ValuesA = System.Collections.Generic.List<int>;\n\
+             namespace Alpha {\n\
+             using Row = System.Int32;\n\
+             public static class A { public static ValuesA Echo(ValuesA xs) => xs; }\n\
+             }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("Api/B.cs"),
+            "using ValuesB = System.Collections.Generic.List<int>;\n\
+             namespace Demo {\n\
+             using\tRow = System.String;\n\
+             public static class B { public static ValuesB ValuesEcho(ValuesB xs) => xs; }\n\
+             }\n",
+        )
+        .unwrap();
+
+        let report = crate::analyze::analyze_lang(&root, super::super::Lang::Csharp).unwrap();
+        let unit = report
+            .units
+            .iter()
+            .find(|unit| unit.files.iter().any(|file| file == "Api/A.cs"))
+            .unwrap();
+        assert_eq!((unit.exports, unit.bridgeable), (2, 2), "{unit:?}");
+
+        let out = root.join("out");
+        let outcome = crate::bridge::bridge(&crate::bridge::Options {
+            root: &root,
+            unit: &unit.id,
+            kind: None,
+            out: Some(out.clone()),
+            name: Some("csharp-aliases-rs".into()),
+            force: false,
+            keep: Vec::new(),
+            lang: None,
+            batch: Vec::new(),
+            as_json: Vec::new(),
+            allocator: crate::bridge::Allocator::default(),
+        })
+        .unwrap();
+        assert_eq!(outcome.exports, ["Echo", "ValuesEcho"]);
+        let manifest = crate::bridge::Manifest::load(&out).unwrap();
+        let wrapper =
+            std::fs::read_to_string(out.join(crate::codegen_csharp::wrapper_path(&manifest)))
+                .unwrap();
+        assert!(wrapper.contains("using ValuesA ="), "{wrapper}");
+        assert!(wrapper.contains("using ValuesB ="), "{wrapper}");
+        assert!(!wrapper.contains("global\tusing Shared"), "{wrapper}");
+        assert!(!wrapper.contains("using Row ="), "{wrapper}");
+        assert!(!wrapper.contains("using\tRow ="), "{wrapper}");
         std::fs::remove_dir_all(root).unwrap();
     }
 

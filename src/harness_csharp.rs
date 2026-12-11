@@ -11,7 +11,6 @@ use serde_json::Value;
 
 use crate::bridge::Manifest;
 use crate::harness::{BenchRow, CASES, DiffOutcome};
-use crate::ts::discover::FileKind;
 
 const WORK_DIR: &str = ".rust-anything";
 
@@ -73,11 +72,10 @@ fn sources(m: &Manifest) -> Result<(Vec<PathBuf>, Option<String>)> {
             packages.push(file.package);
         }
     }
-    let mut files: Vec<PathBuf> = ws
-        .files
-        .iter()
-        .filter(|f| f.kind == FileKind::Source && packages.contains(&f.package))
-        .map(|f| m.root.join(&f.path))
+    let unit_files: Vec<String> = m.exports.iter().map(|f| f.file.clone()).collect();
+    let mut files: Vec<PathBuf> = crate::lang::csharp::driver_source_files(&ws, &unit_files)
+        .into_iter()
+        .map(|file| m.root.join(file))
         .collect();
     files.sort();
     let project = packages.first().and_then(|&i| {

@@ -2859,7 +2859,7 @@ pub fn bridge_as(opts: &Options, batch_flag: &str) -> Result<Outcome> {
     let mut foreign = Vec::new();
     let mut php_functions = Vec::new();
     let csharp_alias_collisions = if lang == crate::lang::Lang::Csharp {
-        crate::lang::csharp::unit_alias_collisions(&root, &unit.files)
+        crate::lang::csharp::discover_unit_alias_collisions(&root, &unit.files)
     } else {
         std::collections::HashSet::new()
     };

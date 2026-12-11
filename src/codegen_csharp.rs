@@ -114,16 +114,18 @@ fn usings(m: &Manifest) -> Vec<String> {
     files.sort_unstable();
     files.dedup();
     let owned_files: Vec<String> = files.iter().map(|file| (*file).to_string()).collect();
-    let alias_collisions = crate::lang::csharp::unit_alias_collisions(&m.root, &owned_files);
+    let alias_collisions =
+        crate::lang::csharp::discover_unit_alias_collisions(&m.root, &owned_files);
     let mut out: Vec<String> = Vec::new();
     let mut aliases = std::collections::HashSet::new();
     for file in files {
         let text = std::fs::read_to_string(m.root.join(file)).unwrap_or_default();
         for line in crate::lang::csharp::using_directives(&text) {
-            if line.starts_with("global ") {
+            let parsed = crate::lang::csharp::parse_using_directive(&line);
+            if parsed.as_ref().is_some_and(|directive| directive.global) {
                 continue;
             }
-            if let Some(identity) = crate::lang::csharp::using_alias_identity(&line) {
+            if let Some(identity) = parsed.and_then(|directive| directive.alias) {
                 if !alias_collisions.contains(&identity.0) && aliases.insert(identity) {
                     out.push(line);
                 }

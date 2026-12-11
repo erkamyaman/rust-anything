@@ -583,7 +583,7 @@ fn analyze_inner(
             detected.name()
         );
     }
-    check_bridgeable(root, &mut report, lang, seam_input);
+    check_bridgeable(root, &ws, &mut report, lang, seam_input);
     report.warnings.extend(cpp_warning);
     if plan {
         if lang == Lang::Ts {
@@ -703,7 +703,13 @@ struct Kept {
 /// Counts each unit's exports that can cross a bridge, with the rules `bridge` applies. A unit
 /// whose exports are all JS-shaped (plugin objects, callbacks) cannot be ported without an API
 /// change: it is marked `caution` and left out of `start_here`.
-fn check_bridgeable(root: &Path, report: &mut Report, lang: Lang, seam_input: Option<seam::Input>) {
+fn check_bridgeable(
+    root: &Path,
+    workspace: &discover::Workspace,
+    report: &mut Report,
+    lang: Lang,
+    seam_input: Option<seam::Input>,
+) {
     crate::profile::use_project_types(root, lang);
     let mut ts_memo: BTreeMap<String, Vec<seam::Def>> = BTreeMap::new();
     // Every file of every unit reaches the same barrels and workspace packages: parse each once.
@@ -727,9 +733,15 @@ fn check_bridgeable(root: &Path, report: &mut Report, lang: Lang, seam_input: Op
         Vec::new()
     }
     .into_iter();
+    let csharp_project_aliases = (lang == Lang::Csharp)
+        .then(|| crate::lang::csharp::project_global_aliases(root, workspace));
     for unit in &mut report.units {
         let csharp_alias_collisions = if lang == Lang::Csharp {
-            crate::lang::csharp::unit_alias_collisions(root, &unit.files)
+            let global_aliases = crate::lang::csharp::unit_global_aliases(
+                csharp_project_aliases.as_ref().expect("C# aliases"),
+                &unit.files,
+            );
+            crate::lang::csharp::unit_alias_collisions(root, &unit.files, &global_aliases)
         } else {
             std::collections::HashSet::new()
         };
