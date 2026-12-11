@@ -608,12 +608,8 @@ impl<'a> Visit<'a> for Collector {
                     | (Some("process"), "hrtime" | "uptime")
                     | (
                         Some("crypto"),
-                        "randomUUID"
-                            | "getRandomValues"
-                            | "randomInt"
-                            | "randomBytes"
-                            | "randomFillSync"
-                            | "randomFill",
+                        "randomUUID" | "getRandomValues" | "randomInt" | "randomBytes"
+                        | "randomFillSync" | "randomFill",
                     ) => {
                         self.add(Risk::ClockAndRandom, it.span);
                     }
