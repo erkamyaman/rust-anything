@@ -300,6 +300,8 @@ fn environment(lang: Lang) -> &'static [&'static str] {
             "user.LookupId(",
             "runtime.NumCPU(",
             "runtime.GOMAXPROCS(",
+            "runtime.NumGoroutine(",
+            "runtime.ReadMemStats(",
         ],
         Lang::Java | Lang::Kotlin => &[
             "System.getenv(",
@@ -763,6 +765,8 @@ fn clock_and_random(lang: Lang) -> &'static [&'static str] {
             "mrand48(",
             "jrand48(",
             "rand_r(",
+            "getentropy(",
+            "getrandom(",
         ],
     }
 }
@@ -3203,6 +3207,14 @@ mod tests {
             ),
             (
                 Lang::Go,
+                "func F(x int) int { return runtime.NumGoroutine() * x }",
+            ),
+            (
+                Lang::Go,
+                "func F(x int) uint64 { var m runtime.MemStats; runtime.ReadMemStats(&m); return m.HeapAlloc + uint64(x) }",
+            ),
+            (
+                Lang::Go,
                 "func F(x string) string { return os.Args[0] + x }",
             ),
             (Lang::Go, "func F(x int) int { return len(os.Args) + x }"),
@@ -4042,6 +4054,12 @@ function f(): string {
             )
             .is_some()
         );
+        for call in ["getentropy(&s, sizeof s)", "getrandom(&s, sizeof s, 0)"] {
+            let code = format!(
+                "unsigned int seed(void) {{\n    unsigned int s = 0;\n    {call};\n    return s;\n}}\n"
+            );
+            assert!(reason(Lang::C, &[], &code).is_some(), "{call}");
+        }
         assert_eq!(
             reason(
                 Lang::Python,
@@ -4414,6 +4432,12 @@ function f(): string {
                 Lang::C,
                 "dice.c",
                 "double unit(void) {\n    return drand48();\n}\n",
+                Risk::ClockAndRandom,
+            ),
+            (
+                Lang::C,
+                "seed.c",
+                "unsigned int seed(void) {\n    unsigned int s = 0;\n    getentropy(&s, sizeof s);\n    return s;\n}\n",
                 Risk::ClockAndRandom,
             ),
             (
