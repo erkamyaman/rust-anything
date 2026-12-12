@@ -3663,6 +3663,8 @@ mod tests {
             "public static long Now() => System.TimeProvider.System.GetUtcNow().ToUnixTimeSeconds();",
             "public static string Scratch() => Path.GetRandomFileName();",
             "public static string Temp() => System.IO.Path.GetTempFileName();",
+            "public static Guid Id() => Guid.CreateVersion7();",
+            "public static Guid Id() => System.Guid.CreateVersion7();",
         ] {
             assert!(reason(Lang::Csharp, &[], code).is_some(), "{code}");
         }
