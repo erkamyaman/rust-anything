@@ -3369,12 +3369,18 @@ mod tests {
                 Lang::Php,
                 "function f($x) { return sys_get_temp_dir() . $x; }",
             ),
-            (Lang::Php, "function f($x) { return memory_get_usage() + $x; }"),
+            (
+                Lang::Php,
+                "function f($x) { return memory_get_usage() + $x; }",
+            ),
             (
                 Lang::Php,
                 "function f($x) { return memory_get_peak_usage(true) + $x; }",
             ),
-            (Lang::Php, "function f($x) { return sys_getloadavg()[0] + $x; }"),
+            (
+                Lang::Php,
+                "function f($x) { return sys_getloadavg()[0] + $x; }",
+            ),
             (Lang::Php, "function f($x) { return getmypid() . $x; }"),
             (Lang::Php, "function f($x) { return realpath('.') . $x; }"),
             (Lang::Php, "function f($x) { return posix_getpid() . $x; }"),
