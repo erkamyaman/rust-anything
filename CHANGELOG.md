@@ -5,6 +5,11 @@
 - TS/JS: `analyze` flags `os.freemem()`, `os.totalmem()`, `os.loadavg()` and `os.uptime()` as
   shared state. `bridge` keeps functions that use them in JS/TS so they keep reading the machine
   they run on.
+- Swift: `bridge` keeps functions that call `getpid()`, `getppid()`, `getuid()`, `geteuid()` or
+  `gethostname()` in Swift, including calls qualified with `Darwin` or `Glibc`. Their results
+  depend on the running process, user or host (#2160).
+- Go: a function that reads `os.Args` stays in Go. Before, `bridge` scaffolded it and the
+  recording held the record driver's path and arguments (#2162).
 - C: a function that calls `realpath(` or `sysconf(` stays in C. Its result depends on the
   machine it runs on, so a recording of it would not hold elsewhere (#2153).
 - Kotlin: a function that times itself with `measureTimeMillis`, `measureNanoTime` or

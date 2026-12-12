@@ -283,6 +283,7 @@ fn environment(lang: Lang) -> &'static [&'static str] {
             "os.TempDir(",
             "os.UserConfigDir(",
             "os.UserCacheDir(",
+            "os.Args",
             "os.Executable(",
             // The seven identity calls of `os`, the whole set `go doc os` lists: `Getpid`,
             // `Getppid`, `Getuid`, `Geteuid`, `Getgid`, `Getegid` and `Getgroups`. Each reads
@@ -429,6 +430,21 @@ fn environment(lang: Lang) -> &'static [&'static str] {
             "NSUserName(",
             "NSFullUserName(",
             "getenv(",
+            "getpid(",
+            "getppid(",
+            "getuid(",
+            "geteuid(",
+            "gethostname(",
+            "Darwin.getpid(",
+            "Darwin.getppid(",
+            "Darwin.getuid(",
+            "Darwin.geteuid(",
+            "Darwin.gethostname(",
+            "Glibc.getpid(",
+            "Glibc.getppid(",
+            "Glibc.getuid(",
+            "Glibc.geteuid(",
+            "Glibc.gethostname(",
             // The machine's time zone, locale and calendar, as Java's `TimeZone.getDefault(`
             // and `Locale.getDefault(` (#1746).
             "TimeZone.current",
@@ -1089,6 +1105,7 @@ const NOW_WITHOUT_ARGUMENTS: &[&str] = &[
 
 /// Members whose name is exactly this much: a longer identifier names another property.
 const WHOLE_MEMBERS: &[&str] = &[
+    "os.Args",
     "FileHandle.standardOutput",
     "FileHandle.standardError",
     // Ruby standard streams and RNG module: `STDOUT_PATH` or `SecureRandomHelper` is another name.
@@ -3032,6 +3049,28 @@ mod tests {
     }
 
     #[test]
+    fn swift_posix_environment_calls_can_be_module_qualified() {
+        for call in [
+            "getpid()",
+            "getppid()",
+            "getuid()",
+            "geteuid()",
+            "gethostname(&buf, 256)",
+        ] {
+            for module in ["Darwin", "Glibc"] {
+                let code = format!("{module}.{call}");
+                let why = reason(Lang::Swift, &[], &code);
+                assert!(
+                    why.is_some_and(|w| w.contains("reads the environment")),
+                    "{code}"
+                );
+            }
+            let method = format!("obj.{call}");
+            assert_eq!(reason(Lang::Swift, &[], &method), None, "{method}");
+        }
+    }
+
+    #[test]
     fn environment_clock_and_state_are_found() {
         // A longer member is another property, not the machine's calendar or locale (#1746).
         for code in [
@@ -3109,6 +3148,15 @@ mod tests {
             (
                 Lang::Go,
                 "func F(x int) int { return runtime.NumCPU() * x }",
+            ),
+            (
+                Lang::Go,
+                "func F(x string) string { return os.Args[0] + x }",
+            ),
+            (Lang::Go, "func F(x int) int { return len(os.Args) + x }"),
+            (
+                Lang::Go,
+                "func F(sep string) string { return strings.Join(os.Args[1:], sep) }",
             ),
             (
                 Lang::Go,
@@ -3210,6 +3258,26 @@ mod tests {
             (
                 Lang::Swift,
                 "public func f(_ x: String) -> String {\n    return NSUserName() + x\n}",
+            ),
+            (
+                Lang::Swift,
+                "public func f(_ x: Int) -> Int {\n    return Int(getpid()) + x\n}",
+            ),
+            (
+                Lang::Swift,
+                "public func f(_ x: Int) -> Int {\n    return Int(getppid()) + x\n}",
+            ),
+            (
+                Lang::Swift,
+                "public func f(_ x: Int) -> Int {\n    return Int(getuid()) + x\n}",
+            ),
+            (
+                Lang::Swift,
+                "public func f(_ x: Int) -> Int {\n    return Int(geteuid()) + x\n}",
+            ),
+            (
+                Lang::Swift,
+                "public func f(_ x: String) -> String {\n    var buf = [CChar](repeating: 0, count: 256)\n    gethostname(&buf, 256)\n    return String(cString: buf) + x\n}",
             ),
             (
                 Lang::Swift,
@@ -5018,6 +5086,11 @@ end
     #[test]
     fn whole_member_names_do_not_match_longer_identifiers() {
         for (lang, name, code) in [
+            (
+                Lang::Go,
+                "os.Args",
+                "func F() int { return len(os.ArgsCopy) }",
+            ),
             (Lang::Ruby, "STDOUT", "def self.label\n  STDOUT_PATH\nend"),
             (Lang::Ruby, "STDERR", "def self.label\n  STDERR_LOG\nend"),
             (Lang::Ruby, "$stdout", "def self.label\n  $stdout_orig\nend"),
