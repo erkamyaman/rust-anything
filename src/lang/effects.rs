@@ -666,6 +666,7 @@ fn clock_and_random(lang: Lang) -> &'static [&'static str] {
             "RandomNumberGenerator.",
             "RandomNumberGenerator ",
             "Guid.NewGuid",
+            "Guid.CreateVersion7",
             // Each returns a fresh name on every call, so one recorded case is one name;
             // `GetTempFileName` also creates the file. The `System.IO.` spelling matches too,
             // as `System.Diagnostics.Stopwatch.GetTimestamp()` does.
