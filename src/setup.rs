@@ -1426,7 +1426,9 @@ mod tests {
         let only_codex = setup(&opts(&codex_home, vec![Agent::Codex])).unwrap();
         assert_eq!(only_codex.failed.len(), 1, "{:?}", only_codex.failed);
         assert!(
-            codex_home.join(".codex/skills/rust-anything/SKILL.md").is_file(),
+            codex_home
+                .join(".codex/skills/rust-anything/SKILL.md")
+                .is_file(),
             "the independent skill file is still installed"
         );
         let printed = text(&only_codex);
