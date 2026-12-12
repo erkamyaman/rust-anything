@@ -32,6 +32,9 @@
 
 <p align="center"><sub>本譯文由社群維護，可能落後於<a href="../README.md">英文 README</a>。</sub></p>
 
+> [!IMPORTANT]
+> **沒有任何加密代幣。** 本專案沒有任何幣或代幣，以後也不會有。任何使用本專案名稱或我的名字的代幣（例如 pump.fun 上的）都與我無關：不是我建立的，我不支持它，也不從中獲取任何收益。請不要購買。
+
 ## 贊助商
 
 <p align="center">由 <a href="https://github.com/erkamyaman">erKam Yaman</a> 在 Türkiye 🇹🇷 製作<br>

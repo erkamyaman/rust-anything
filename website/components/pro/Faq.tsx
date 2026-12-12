@@ -5,7 +5,7 @@ const FAQ = [
   },
   {
     q: 'How do I cancel?',
-    a: 'Any time, from the billing link in your receipt. Pro keeps working until the end of the period you paid for. Within the first 14 days you can ask for a full refund instead.',
+    a: 'Any time, from the billing link in your receipt. Pro keeps working until the end of the period you paid for.',
   },
   {
     q: 'Is VAT included?',
