@@ -2,8 +2,8 @@
 
 ## Unreleased
 
-- Go: functions that read `os.Args` stay in Go. Previously, a recording could capture the
-  record driver's path or arguments as if they were an output of the function.
+- Go: a function that reads `os.Args` stays in Go. Before, `bridge` scaffolded it and the
+  recording held the record driver's path and arguments (#2162).
 - C: a function that calls `realpath(` or `sysconf(` stays in C. Its result depends on the
   machine it runs on, so a recording of it would not hold elsewhere (#2153).
 - Kotlin: a function that times itself with `measureTimeMillis`, `measureNanoTime` or
