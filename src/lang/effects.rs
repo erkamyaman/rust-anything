@@ -240,6 +240,9 @@ fn environment(lang: Lang) -> &'static [&'static str] {
             "environ[",
             "environ.get(",
             "getenv(",
+            // The command line the process was started with and the interpreter running it.
+            "sys.argv",
+            "sys.executable",
             "os.getcwd(",
             // `os.getcwd()` as bytes.
             "os.getcwdb(",
@@ -571,7 +574,18 @@ fn clock_and_random(lang: Lang) -> &'static [&'static str] {
             "uuid.uuid",
             "secrets.",
         ],
-        Lang::Go => &["time.Now(", "rand.", "time.Since(", "time.Until("],
+        Lang::Go => &[
+            "time.Now(",
+            "rand.",
+            "time.Since(",
+            "time.Until(",
+            // Each makes a new file or folder under a random name, so one recorded case is one
+            // name (#2187). `ioutil.TempFile`/`TempDir` are the older spellings of the same calls.
+            "os.CreateTemp(",
+            "os.MkdirTemp(",
+            "ioutil.TempFile(",
+            "ioutil.TempDir(",
+        ],
         Lang::Java | Lang::Kotlin => &[
             "System.currentTimeMillis(",
             "System.nanoTime(",
@@ -737,6 +751,11 @@ fn clock_and_random(lang: Lang) -> &'static [&'static str] {
             "arc4random_buf(",
             "drand48(",
             "CFAbsoluteTimeGetCurrent(",
+            // The media clock, and the Foundation classes that read the clock and draw the same
+            // random id as `Date()` and `UUID()`.
+            "CACurrentMediaTime(",
+            "NSDate()",
+            "NSUUID()",
             "DispatchTime.now(",
             "mach_absolute_time(",
             "Date(timeIntervalSinceNow:",
@@ -1153,6 +1172,9 @@ const NOW_WITHOUT_ARGUMENTS: &[&str] = &[
 /// Members whose name is exactly this much: a longer identifier names another property.
 const WHOLE_MEMBERS: &[&str] = &[
     "os.Args",
+    // `sys.argv` is not `sys.argv_bytes` and `sys.executable` is not `sys.executable_path`.
+    "sys.argv",
+    "sys.executable",
     "FileHandle.standardOutput",
     "FileHandle.standardError",
     // Ruby standard streams and RNG module: `STDOUT_PATH` or `SecureRandomHelper` is another name.
@@ -3131,6 +3153,13 @@ mod tests {
         ] {
             assert_eq!(reason(Lang::Swift, &[], code), None, "{code}");
         }
+        // A longer name is another attribute, not the command line or the interpreter.
+        for code in [
+            "def f(x):\n    return sys.argv_bytes + x",
+            "def f(x):\n    return sys.executable_path + x",
+        ] {
+            assert_eq!(reason(Lang::Python, &[], code), None, "{code}");
+        }
         assert_eq!(
             reason(Lang::Ruby, &[], "def self.f(x)\n  ARGV_LIMIT + x\nend"),
             None
@@ -3161,6 +3190,8 @@ mod tests {
                 Lang::Python,
                 "def f(x):\n    return os.uname().nodename + x",
             ),
+            (Lang::Python, "def f(x):\n    return sys.argv[0] + x"),
+            (Lang::Python, "def f(x):\n    return sys.executable + x"),
             (
                 Lang::Python,
                 "def f(x):\n    return platform.uname().node + x",
@@ -3587,10 +3618,14 @@ mod tests {
             "return String(describing: SuspendingClock.now)",
             "return String(describing: SuspendingClock().now)",
             "return time(nil)",
+            "return CACurrentMediaTime()",
+            "return NSDate().timeIntervalSince1970",
         ] {
             let code = format!("public func f() -> Double {{\n    {body}\n}}");
             assert!(reason(Lang::Swift, &[], &code).is_some(), "{body}");
         }
+        let uuid = "public func f() -> String {\n    return NSUUID().uuidString\n}";
+        assert!(reason(Lang::Swift, &[], uuid).is_some(), "NSUUID");
         // A fixed date from the argument, and an instance property, are not the clock.
         for body in [
             "return Date(timeIntervalSince1970: x).timeIntervalSince1970",
@@ -3714,6 +3749,23 @@ mod tests {
                 "func Left() int64 {\n\treturn int64(time.Until(deadline).Seconds())\n}\n"
             )
             .is_some()
+        );
+        // A new temp file or folder has a random name on each call (#2187).
+        for body in [
+            "func File() string {\n\tf, _ := os.CreateTemp(\"\", \"job-*.txt\")\n\tdefer f.Close()\n\treturn f.Name()\n}\n",
+            "func Dir() string {\n\td, _ := os.MkdirTemp(\"\", \"job-*\")\n\treturn d\n}\n",
+            "func OldFile() string {\n\tf, _ := ioutil.TempFile(\"\", \"job-*\")\n\treturn f.Name()\n}\n",
+            "func OldDir() string {\n\td, _ := ioutil.TempDir(\"\", \"job-*\")\n\treturn d\n}\n",
+        ] {
+            assert!(reason(Lang::Go, &[], body).is_some(), "{body}");
+        }
+        assert_eq!(
+            reason(
+                Lang::Go,
+                &[],
+                "func F() string {\n\treturn bios.CreateTemp(\"x\")\n}\n"
+            ),
+            None
         );
         assert!(reason(Lang::Python, &[], "def f():\n    return time.time()").is_some());
         for body in ["time.strftime('%Y')", "datetime.today()"] {
@@ -4459,6 +4511,12 @@ function f(): string {
                 Risk::ClockAndRandom,
             ),
             (
+                Lang::Swift,
+                "Media.swift",
+                "public func mediaTime() -> Double {\n    return CACurrentMediaTime()\n}\n",
+                Risk::ClockAndRandom,
+            ),
+            (
                 Lang::Ruby,
                 "deck.rb",
                 "module Deck\n  SUITS = %w[hearts spades].freeze\n  def self.shuffled_suits\n    SUITS.shuffle\n  end\nend\n",
@@ -4552,6 +4610,12 @@ function f(): string {
                 Lang::Go,
                 "x.go",
                 "package x\nfunc F() int64 { return time.Now().Unix() }\n",
+                Risk::ClockAndRandom,
+            ),
+            (
+                Lang::Go,
+                "x.go",
+                "package x\nfunc F() string { d, _ := os.MkdirTemp(\"\", \"job-*\"); return d }\n",
                 Risk::ClockAndRandom,
             ),
             (

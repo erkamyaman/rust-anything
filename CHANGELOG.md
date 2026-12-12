@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- Swift: a function that calls `CACurrentMediaTime()`, `NSDate()` or `NSUUID()` stays in Swift, like
+  `Date()` and `UUID()` already did (#2203).
+- `record --help`, the MCP `record` tool's `test_command` and the Ruby language page say that
+  `--from-tests` captures Ruby test suites too (`-- bundle exec rspec`). Before, they named only
+  TS/JS and Python (#2193).
+- The status page and `explain status` list each command once. Four commands had two rows with
+  different notes (#2191).
+- A missing `RUST_ANYTHING_PYTHON` says `RUST_ANYTHING_PYTHON=<path>: no such file` (or "not found
+  on PATH" for a bare name) in `record` and in `doctor`'s `python3` row. Before, it said "check the
+  workload command", though no workload command was involved (#2192).
+- `cases` on a folder that is not a bridged crate gives the same error as `gate`, so `cases .` in
+  the repository root names the crate under `rust/` instead of asking to record the root. On a
+  bridged crate with no recording it says "no cases.jsonl in <crate>", and `--json` reports
+  `not_recorded`, not `not_found` (#2189).
 - Go: a function that calls `runtime.NumGoroutine()` or `runtime.ReadMemStats()` stays in Go, like
   `runtime.NumCPU()` already did (#2205).
 - C#: a function that reads `AppDomain.CurrentDomain` (such as its `BaseDirectory` or
@@ -38,8 +52,15 @@
 - Swift: `bridge` keeps functions that call `getpid()`, `getppid()`, `getuid()`, `geteuid()` or
   `gethostname()` in Swift, including calls qualified with `Darwin` or `Glibc`. Their results
   depend on the running process, user or host (#2160).
+- Go: a function that takes nothing and calls `os.CreateTemp()` or `os.MkdirTemp()` (or the older
+  `ioutil.TempFile()` and `ioutil.TempDir()`) stays in Go, and `analyze` lists it under clock and
+  random numbers. Each call makes a new random name, so no port could match its one recorded case
+  (#2187).
 - Go: a function that reads `os.Args` stays in Go. Before, `bridge` scaffolded it and the
   recording held the record driver's path and arguments (#2162).
+- Python: a function that reads `sys.argv` or `sys.executable` stays in Python, and `analyze`
+  lists it as reading shared state. Before, `bridge` scaffolded it and the recording held the
+  command line and interpreter path of the record driver (#2183).
 - C: a function that calls `getentropy()` or `getrandom()` stays in C, and `analyze` lists the
   call under clock and random numbers, as it did for `arc4random()`. Before, `bridge` scaffolded
   it with one recorded case that no port can match (#2186).
