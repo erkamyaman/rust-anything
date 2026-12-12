@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+- `cases` on a folder that is not a bridged crate gives the same error as `gate`, so `cases .` in
+  the repository root names the crate under `rust/` instead of asking to record the root. On a
+  bridged crate with no recording it says "no cases.jsonl in <crate>", and `--json` reports
+  `not_recorded`, not `not_found` (#2189).
+- Go: a function that calls `runtime.NumGoroutine()` or `runtime.ReadMemStats()` stays in Go, like
+  `runtime.NumCPU()` already did (#2205).
+- C#: a function that reads `AppDomain.CurrentDomain` (such as its `BaseDirectory` or
+  `FriendlyName`) stays in C#, like `AppContext.BaseDirectory` already did (#2207).
+- PHP: a function that calls `password_hash()` stays in PHP, as each call returns a new salted
+  hash. `password_verify()` is still bridged, since it gives the same answer for the same
+  arguments (#2206).
+- PHP: a function that calls `memory_get_usage()`, `memory_get_peak_usage()` or `sys_getloadavg()`
+  stays in PHP, like `getmypid()` already did (#2185).
+- Ruby: a function that reads `ARGV`, `$PROGRAM_NAME` or `$0` stays in Ruby. Before, `bridge`
+  scaffolded it and the recording held the record driver's path and arguments (#2204).
+- Swift: a function that reads `CommandLine.arguments` or `CommandLine.argc` stays in Swift, like
+  `ProcessInfo.processInfo.arguments` already did (#2184).
+- C#: a function that calls `Guid.CreateVersion7()` stays in C#, like `Guid.NewGuid()` already
+  did (#2200).
 - A `.gitignore` at or below the scanned folder can re-include (`!pattern`) a path that a
   `.gitignore` above it ignores, as in git. Before, the outer file always won (#2195).
 - The Node bench and the Android `record` no longer read files left by an earlier run (#2196).
@@ -23,8 +42,18 @@
 - Swift: `bridge` keeps functions that call `getpid()`, `getppid()`, `getuid()`, `geteuid()` or
   `gethostname()` in Swift, including calls qualified with `Darwin` or `Glibc`. Their results
   depend on the running process, user or host (#2160).
+- Go: a function that takes nothing and calls `os.CreateTemp()` or `os.MkdirTemp()` (or the older
+  `ioutil.TempFile()` and `ioutil.TempDir()`) stays in Go, and `analyze` lists it under clock and
+  random numbers. Each call makes a new random name, so no port could match its one recorded case
+  (#2187).
 - Go: a function that reads `os.Args` stays in Go. Before, `bridge` scaffolded it and the
   recording held the record driver's path and arguments (#2162).
+- Python: a function that reads `sys.argv` or `sys.executable` stays in Python, and `analyze`
+  lists it as reading shared state. Before, `bridge` scaffolded it and the recording held the
+  command line and interpreter path of the record driver (#2183).
+- C: a function that calls `getentropy()` or `getrandom()` stays in C, and `analyze` lists the
+  call under clock and random numbers, as it did for `arc4random()`. Before, `bridge` scaffolded
+  it with one recorded case that no port can match (#2186).
 - C: a function that calls `realpath(` or `sysconf(` stays in C. Its result depends on the
   machine it runs on, so a recording of it would not hold elsewhere (#2153).
 - Kotlin: a function that times itself with `measureTimeMillis`, `measureNanoTime` or
