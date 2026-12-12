@@ -2,6 +2,34 @@
 
 ## Unreleased
 
+- Java and Kotlin: a function that calls `File.createTempFile()`, `Files.createTempFile()`,
+  `Files.createTempDirectory()`, Kotlin's `kotlin.io.path.createTempFile()`, `createTempDir()` or
+  `createTempDirectory()`, or makes a path absolute or canonical (`toAbsolutePath()`,
+  `toRealPath()`, `getAbsolutePath()`, `getCanonicalPath()`, `getAbsoluteFile()`,
+  `getCanonicalFile()`, Kotlin's `absolutePath`, `canonicalPath`, `absoluteFile`, `canonicalFile`,
+  `absolutePathString()` and `absolute()`) stays in the original, and `analyze` lists it as
+  reading shared state, as `System.getenv()` already did. Before, `bridge` scaffolded such a
+  function, so the recording held this machine's temp folder, random file name or working
+  directory.
+- TS/JS: `analyze` flags `os.freemem()`, `os.totalmem()`, `os.loadavg()` and `os.uptime()` as
+  shared state. `bridge` keeps functions that use them in JS/TS so they keep reading the machine
+  they run on.
+- Swift: `bridge` keeps functions that call `getpid()`, `getppid()`, `getuid()`, `geteuid()` or
+  `gethostname()` in Swift, including calls qualified with `Darwin` or `Glibc`. Their results
+  depend on the running process, user or host (#2160).
+- Go: a function that reads `os.Args` stays in Go. Before, `bridge` scaffolded it and the
+  recording held the record driver's path and arguments (#2162).
+- C: a function that calls `realpath(` or `sysconf(` stays in C. Its result depends on the
+  machine it runs on, so a recording of it would not hold elsewhere (#2153).
+- Kotlin: a function that times itself with `measureTimeMillis`, `measureNanoTime` or
+  `TimeSource.Monotonic.markNow()` stays in Kotlin (#2154).
+- TypeScript: a function that calls `crypto.randomFillSync` or `crypto.randomFill` stays in
+  TypeScript, like `randomBytes` already did (#2156).
+- Python: a function that calls `os.uname()` or `platform.uname()` stays in Python (#2157).
+- Ruby: a function that calls `File.realpath`, `Pathname.pwd` or `Pathname.getwd` stays in Ruby,
+  like `Dir.getwd` already did (#2158).
+- PowerShell: a function that calls `Resolve-Path`, `Convert-Path` or `[IO.Path]::GetFullPath`
+  stays in PowerShell (#2159).
 - `doctor` checks for the rustfmt and clippy components and fails without them, with
   `rustup component add rustfmt clippy` as the fix. Before, a minimal rustup install passed
   `doctor`, then `gate` and `selftest` failed on `cargo fmt` and `cargo clippy`.
@@ -99,6 +127,14 @@
   did. A relative path is joined to the working directory, so before, `bridge` scaffolded such an
   export, the recording held this machine's directory and a port that returns it matched every
   case.
+- Java/Kotlin: a function that calls `System.lineSeparator()` stays in the original language, as
+  one that calls `System.getProperty("line.separator")` already did. Before, `bridge` scaffolded
+  such a function, so a recording made on Unix could hard-code `"\n"` instead of returning
+  `"\r\n"` on Windows.
+- C#: an export that calls `Path.GetRandomFileName()` or `Path.GetTempFileName()` (including the
+  `System.IO.Path.` spelling) stays in C#, as one that calls `Guid.NewGuid()` already did. Each
+  call returns a fresh random name, so before, `bridge` scaffolded such an export and the recording
+  held one name that no port could match (#2161).
 - `gate`'s `literals` check counts a whole float the Python driver records as
   `{"$float": "1234567.0"}` as a recorded number. Before, it kept only the text, so a Python
   port that wrote recorded results as float literals (`1234567.0`) passed the check.

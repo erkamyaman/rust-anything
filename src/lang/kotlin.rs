@@ -2210,6 +2210,40 @@ fun writtenTop(value: demo.Thing): demo.Thing = value
     }
 
     #[test]
+    fn kotlin_standard_library_timers_stay_in_kotlin() {
+        let fns = exports(
+            "src/main/kotlin/Timing.kt",
+            r#"import kotlin.system.measureNanoTime
+import kotlin.system.measureTimeMillis
+import kotlin.time.TimeSource
+
+fun spentMillis(n: Int): Long = measureTimeMillis { repeat(n) { } }
+fun spentNanos(n: Int): Long = measureNanoTime { repeat(n) { } }
+fun mark(n: Int): String {
+    val start = TimeSource.Monotonic.markNow()
+    return start.elapsedNow().toString() + n
+}
+fun stamp(n: Long): Long = System.nanoTime() + n
+"#,
+        );
+        let reason = |name: &str| {
+            fns.iter()
+                .find(|f| f.name == name)
+                .and_then(|f| f.blocker.as_deref())
+        };
+
+        for (name, call) in [
+            ("spentMillis", "measureTimeMillis"),
+            ("spentNanos", "measureNanoTime"),
+            ("mark", "TimeSource.Monotonic.markNow"),
+            ("stamp", "System.nanoTime"),
+        ] {
+            let expected = format!("reads the clock (`{call}`)");
+            assert_eq!(reason(name), Some(expected.as_str()), "{name}: {fns:?}");
+        }
+    }
+
+    #[test]
     fn a_primitive_array_is_named_with_the_reason_the_wire_gives() {
         // int, long, double and boolean element arrays are what the Java wire converts.
         for (kotlin, ts) in [
