@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- PHP: a function that calls `password_hash()` stays in PHP, as each call returns a new salted
+  hash. `password_verify()` is still bridged, since it gives the same answer for the same
+  arguments (#2206).
+- PHP: a function that calls `memory_get_usage()`, `memory_get_peak_usage()` or `sys_getloadavg()`
+  stays in PHP, like `getmypid()` already did (#2185).
+- Ruby: a function that reads `ARGV`, `$PROGRAM_NAME` or `$0` stays in Ruby. Before, `bridge`
+  scaffolded it and the recording held the record driver's path and arguments (#2204).
+- Swift: a function that reads `CommandLine.arguments` or `CommandLine.argc` stays in Swift, like
+  `ProcessInfo.processInfo.arguments` already did (#2184).
+- C#: a function that calls `Guid.CreateVersion7()` stays in C#, like `Guid.NewGuid()` already
+  did (#2200).
 - A `.gitignore` at or below the scanned folder can re-include (`!pattern`) a path that a
   `.gitignore` above it ignores, as in git. Before, the outer file always won (#2195).
 - The Node bench and the Android `record` no longer read files left by an earlier run (#2196).

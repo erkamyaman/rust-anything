@@ -362,6 +362,9 @@ fn environment(lang: Lang) -> &'static [&'static str] {
             "Pathname.pwd",
             "Pathname.getwd",
             "$$",
+            "ARGV",
+            "$PROGRAM_NAME",
+            "$0",
         ],
         Lang::Php => &[
             "getenv(",
@@ -370,6 +373,10 @@ fn environment(lang: Lang) -> &'static [&'static str] {
             "getcwd(",
             "gethostname(",
             "sys_get_temp_dir(",
+            // These report live process or machine load, not just the process identity.
+            "memory_get_usage(",
+            "memory_get_peak_usage(",
+            "sys_getloadavg(",
             "getmypid(",
             "getmyuid(",
             "get_current_user(",
@@ -447,6 +454,8 @@ fn environment(lang: Lang) -> &'static [&'static str] {
         ],
         Lang::Swift => &[
             "ProcessInfo",
+            "CommandLine.arguments",
+            "CommandLine.argc",
             "FileManager.default.currentDirectoryPath",
             // In full: a name after `.` is skipped, so `homeDirectoryForCurrentUser` alone never matches.
             "FileManager.default.homeDirectoryForCurrentUser",
@@ -620,6 +629,7 @@ fn clock_and_random(lang: Lang) -> &'static [&'static str] {
             "str_shuffle(",
             "array_rand(",
             "random_bytes(",
+            "password_hash(",
             "lcg_value(",
             "openssl_random_pseudo_bytes(",
             // `new \Random\Randomizer` matches too, with or without `()`, as a leading `\` is not
@@ -667,6 +677,7 @@ fn clock_and_random(lang: Lang) -> &'static [&'static str] {
             "RandomNumberGenerator.",
             "RandomNumberGenerator ",
             "Guid.NewGuid",
+            "Guid.CreateVersion7",
             // Each returns a fresh name on every call, so one recorded case is one name;
             // `GetTempFileName` also creates the file. The `System.IO.` spelling matches too,
             // as `System.Diagnostics.Stopwatch.GetTimestamp()` does.
@@ -1140,8 +1151,13 @@ const WHOLE_MEMBERS: &[&str] = &[
     "$stdout",
     "$stderr",
     "SecureRandom",
+    "ARGV",
+    "$PROGRAM_NAME",
+    "$0",
     // Swift's `ProcessInfo` is not `ProcessInfoHelper`.
     "ProcessInfo",
+    "CommandLine.arguments",
+    "CommandLine.argc",
     // PHP superglobals are not `$_ENV_CACHE` or `$_SERVER_URL`.
     "$_ENV",
     "$_SERVER",
@@ -3105,6 +3121,10 @@ mod tests {
         ] {
             assert_eq!(reason(Lang::Swift, &[], code), None, "{code}");
         }
+        assert_eq!(
+            reason(Lang::Ruby, &[], "def self.f(x)\n  ARGV_LIMIT + x\nend"),
+            None
+        );
 
         let env: &[(Lang, &str)] = &[
             (
@@ -3367,12 +3387,30 @@ mod tests {
                 "def self.f(x)\n  File.expand_path(\"~/\" + x)\nend",
             ),
             (Lang::Ruby, "def self.f(x)\n  \"#{x}-#{$$}\"\nend"),
+            (Lang::Ruby, "def self.f(x)\n  ARGV.length + x\nend"),
+            (
+                Lang::Ruby,
+                "def self.f(x)\n  \"#{$PROGRAM_NAME}-#{x}\"\nend",
+            ),
+            (Lang::Ruby, "def self.f(x)\n  \"#{$0}-#{x}\"\nend"),
             (Lang::Ruby, "def self.f(x)\n  Socket.gethostname + x\nend"),
             (Lang::Php, "function f($x) { return getenv('HOME') . $x; }"),
             (Lang::Php, "function f($x) { return getenv ('HOME') . $x; }"),
             (
                 Lang::Php,
                 "function f($x) { return sys_get_temp_dir() . $x; }",
+            ),
+            (
+                Lang::Php,
+                "function f($x) { return memory_get_usage() + $x; }",
+            ),
+            (
+                Lang::Php,
+                "function f($x) { return memory_get_peak_usage(true) + $x; }",
+            ),
+            (
+                Lang::Php,
+                "function f($x) { return sys_getloadavg()[0] + $x; }",
             ),
             (Lang::Php, "function f($x) { return getmypid() . $x; }"),
             (Lang::Php, "function f($x) { return realpath('.') . $x; }"),
@@ -3384,6 +3422,14 @@ mod tests {
             (
                 Lang::Swift,
                 "public func f(_ x: String) -> String {\n    return NSUserName() + x\n}",
+            ),
+            (
+                Lang::Swift,
+                "public func f(_ x: String) -> String {\n    return CommandLine.arguments[0] + x\n}",
+            ),
+            (
+                Lang::Swift,
+                "public func f(_ x: Int) -> Int {\n    return Int(CommandLine.argc) + x\n}",
             ),
             (
                 Lang::Swift,
@@ -3671,6 +3717,8 @@ mod tests {
             "public static long Now() => System.TimeProvider.System.GetUtcNow().ToUnixTimeSeconds();",
             "public static string Scratch() => Path.GetRandomFileName();",
             "public static string Temp() => System.IO.Path.GetTempFileName();",
+            "public static Guid Id() => Guid.CreateVersion7();",
+            "public static Guid Id() => System.Guid.CreateVersion7();",
         ] {
             assert!(reason(Lang::Csharp, &[], code).is_some(), "{code}");
         }
@@ -4666,6 +4714,12 @@ function f(): string {
             (
                 Lang::Php,
                 "deck.php",
+                "<?php\nfunction f() { return password_hash('x', PASSWORD_DEFAULT); }\n",
+                Risk::ClockAndRandom,
+            ),
+            (
+                Lang::Php,
+                "deck.php",
                 "<?php\nfunction f() { return lcg_value(); }\n",
                 Risk::ClockAndRandom,
             ),
@@ -4803,6 +4857,12 @@ function f(): string {
                 Lang::Php,
                 "src/report.php",
                 "<?php\nfunction stamp(Request $request): string {\n    return $request-> date('from');\n}\n",
+                Risk::ClockAndRandom,
+            ),
+            (
+                Lang::Php,
+                "src/password.php",
+                "<?php\nfunction verify(string $hash): bool { return password_verify('x', $hash); }\n",
                 Risk::ClockAndRandom,
             ),
             (
