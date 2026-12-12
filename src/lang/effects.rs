@@ -327,6 +327,7 @@ fn environment(lang: Lang) -> &'static [&'static str] {
             "createTempDirectory(",
             // A temp file or folder is made in the machine's temp folder under a random name.
             ".createTempFile(",
+            ".createTempDir(",
             ".createTempDirectory(",
         ],
         Lang::Ruby => &[
@@ -3158,6 +3159,18 @@ mod tests {
             (
                 Lang::Kotlin,
                 "fun f(x: String): String = createTempDirectory(x).toString()",
+            ),
+            (
+                Lang::Kotlin,
+                "fun f(x: String): String = kotlin.io.createTempDir(x).name",
+            ),
+            (
+                Lang::Kotlin,
+                "fun f(x: String): String = kotlin.io.path.createTempFile(x, \".tmp\").toString()",
+            ),
+            (
+                Lang::Kotlin,
+                "fun f(x: String): String = kotlin.io.path.createTempDirectory(x).toString()",
             ),
             (
                 Lang::Java,
