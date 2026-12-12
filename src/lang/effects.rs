@@ -619,6 +619,7 @@ fn clock_and_random(lang: Lang) -> &'static [&'static str] {
             "str_shuffle(",
             "array_rand(",
             "random_bytes(",
+            "password_hash(",
             "lcg_value(",
             "openssl_random_pseudo_bytes(",
             // `new \Random\Randomizer` matches too, with or without `()`, as a leading `\` is not
@@ -4657,6 +4658,12 @@ function f(): string {
             (
                 Lang::Php,
                 "deck.php",
+                "<?php\nfunction f() { return password_hash('x', PASSWORD_DEFAULT); }\n",
+                Risk::ClockAndRandom,
+            ),
+            (
+                Lang::Php,
+                "deck.php",
                 "<?php\nfunction f() { return lcg_value(); }\n",
                 Risk::ClockAndRandom,
             ),
@@ -4794,6 +4801,12 @@ function f(): string {
                 Lang::Php,
                 "src/report.php",
                 "<?php\nfunction stamp(Request $request): string {\n    return $request-> date('from');\n}\n",
+                Risk::ClockAndRandom,
+            ),
+            (
+                Lang::Php,
+                "src/password.php",
+                "<?php\nfunction verify(string $hash): bool { return password_verify('x', $hash); }\n",
                 Risk::ClockAndRandom,
             ),
             (
