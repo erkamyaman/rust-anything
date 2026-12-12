@@ -449,6 +449,8 @@ fn environment(lang: Lang) -> &'static [&'static str] {
         ],
         Lang::Swift => &[
             "ProcessInfo",
+            "CommandLine.arguments",
+            "CommandLine.argc",
             "FileManager.default.currentDirectoryPath",
             // In full: a name after `.` is skipped, so `homeDirectoryForCurrentUser` alone never matches.
             "FileManager.default.homeDirectoryForCurrentUser",
@@ -669,6 +671,7 @@ fn clock_and_random(lang: Lang) -> &'static [&'static str] {
             "RandomNumberGenerator.",
             "RandomNumberGenerator ",
             "Guid.NewGuid",
+            "Guid.CreateVersion7",
             // Each returns a fresh name on every call, so one recorded case is one name;
             // `GetTempFileName` also creates the file. The `System.IO.` spelling matches too,
             // as `System.Diagnostics.Stopwatch.GetTimestamp()` does.
@@ -1144,6 +1147,8 @@ const WHOLE_MEMBERS: &[&str] = &[
     "SecureRandom",
     // Swift's `ProcessInfo` is not `ProcessInfoHelper`.
     "ProcessInfo",
+    "CommandLine.arguments",
+    "CommandLine.argc",
     // PHP superglobals are not `$_ENV_CACHE` or `$_SERVER_URL`.
     "$_ENV",
     "$_SERVER",
@@ -3381,6 +3386,14 @@ mod tests {
             ),
             (
                 Lang::Swift,
+                "public func f(_ x: String) -> String {\n    return CommandLine.arguments[0] + x\n}",
+            ),
+            (
+                Lang::Swift,
+                "public func f(_ x: Int) -> Int {\n    return Int(CommandLine.argc) + x\n}",
+            ),
+            (
+                Lang::Swift,
                 "public func f(_ x: Int) -> Int {\n    return Int(getpid()) + x\n}",
             ),
             (
@@ -3665,6 +3678,8 @@ mod tests {
             "public static long Now() => System.TimeProvider.System.GetUtcNow().ToUnixTimeSeconds();",
             "public static string Scratch() => Path.GetRandomFileName();",
             "public static string Temp() => System.IO.Path.GetTempFileName();",
+            "public static Guid Id() => Guid.CreateVersion7();",
+            "public static Guid Id() => System.Guid.CreateVersion7();",
         ] {
             assert!(reason(Lang::Csharp, &[], code).is_some(), "{code}");
         }

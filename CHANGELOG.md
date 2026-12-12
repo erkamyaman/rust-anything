@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Swift: a function that reads `CommandLine.arguments` or `CommandLine.argc` stays in Swift, like
+  `ProcessInfo.processInfo.arguments` already did (#2184).
+- C#: a function that calls `Guid.CreateVersion7()` stays in C#, like `Guid.NewGuid()` already
+  did (#2200).
 - A `.gitignore` at or below the scanned folder can re-include (`!pattern`) a path that a
   `.gitignore` above it ignores, as in git. Before, the outer file always won (#2195).
 - The Node bench and the Android `record` no longer read files left by an earlier run (#2196).
