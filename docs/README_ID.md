@@ -32,6 +32,9 @@ Tulis ulang aplikasi Anda dalam Rust, dan buktikan perilakunya tetap sama.
 
 <p align="center"><sub>Terjemahan ini dikelola oleh komunitas dan bisa tertinggal dari <a href="../README.md">README berbahasa Inggris</a>.</sub></p>
 
+> [!IMPORTANT]
+> **Tidak ada token kripto.** Proyek ini tidak punya koin atau token, dan tidak akan pernah punya. Token apa pun yang memakai nama proyek ini atau nama saya (misalnya di pump.fun) bukan milik saya: saya tidak membuatnya, tidak mendukungnya, dan tidak menerima uang darinya. Jangan membelinya.
+
 ## Sponsor
 
 <p align="center">Dibuat di Türkiye 🇹🇷 oleh <a href="https://github.com/erkamyaman">erKam Yaman</a><br>

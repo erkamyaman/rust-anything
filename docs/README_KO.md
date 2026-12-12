@@ -32,6 +32,9 @@
 
 <p align="center"><sub>이 번역은 커뮤니티에서 관리하며 <a href="../README.md">영어 README</a>보다 늦게 반영될 수 있습니다.</sub></p>
 
+> [!IMPORTANT]
+> **암호화폐 토큰은 없습니다.** 이 프로젝트에는 코인이나 토큰이 없으며 앞으로도 없을 것입니다. 이 프로젝트나 제 이름을 사용하는 토큰(예: pump.fun)은 제 것이 아닙니다. 제가 만들지 않았고, 지지하지 않으며, 그로부터 돈을 받지 않습니다. 구매하지 마세요.
+
 ## 후원자
 
 <p align="center">Türkiye 🇹🇷에서 <a href="https://github.com/erkamyaman">erKam Yaman</a>가 만들었습니다<br>

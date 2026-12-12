@@ -380,6 +380,7 @@ const READ_BY_NAME: &[(&str, &str)] = &[
     ("os", "getgid"),
     ("os", "getegid"),
     ("os", "getgroups"),
+    ("os", "uname"),
     ("os", "cpu_count"),
     ("os", "getcwdb"),
     ("os.path", "expanduser"),
@@ -392,6 +393,7 @@ const READ_BY_NAME: &[(&str, &str)] = &[
     ("tempfile", "gettempdir"),
     ("multiprocessing", "cpu_count"),
     ("platform", "node"),
+    ("platform", "uname"),
 ];
 
 /// Local names of imported modules and functions, to the dotted name they have in their module:
@@ -675,6 +677,8 @@ pub fn scan_in(source: &str, tree: Option<&tree_sitter::Tree>) -> FileFacts {
                 | "tempfile.gettempdir"
                 | "multiprocessing.cpu_count"
                 | "platform.node"
+                | "os.uname"
+                | "platform.uname"
                 | "pathlib.Path.home"
                 | "pathlib.Path.cwd"
                 | "socket.gethostname" => add(&mut facts, Risk::SharedState, node),
@@ -4944,6 +4948,18 @@ class Reader:
                 Risk::SharedState,
             ),
             (
+                "import os\ndef f():\n    return os.uname().nodename\n",
+                Risk::SharedState,
+            ),
+            (
+                "import platform\ndef f():\n    return platform.uname().node\n",
+                Risk::SharedState,
+            ),
+            (
+                "from platform import uname\ndef f():\n    return uname().node\n",
+                Risk::SharedState,
+            ),
+            (
                 "import os\ndef f(p):\n    return os.path.abspath(p)\n",
                 Risk::SharedState,
             ),
@@ -4976,6 +4992,8 @@ class Reader:
             "from pathlib import *\ndef f():\n    return Path.home()\n",
             "from os.path import *\ndef f(p):\n    return expanduser(p)\n",
             "from socket import *\ndef f():\n    return gethostname()\n",
+            "from os import *\ndef f():\n    return uname().nodename\n",
+            "from platform import *\ndef f():\n    return uname().node\n",
             "from os import *\ndef f():\n    return geteuid()\n",
             "from os import *\ndef f():\n    return getgroups()\n",
             "from os.path import *\ndef f(p):\n    return realpath(p)\n",

@@ -30,6 +30,9 @@ I-port ang iyong app sa Rust gamit ang coding agent mo, at patunayang pareho pa 
 
 <p align="center"><sub>Ang saling ito ay pinananatili ng komunidad at maaaring hindi pa updated gaya ng <a href="../README.md">README sa English</a>.</sub></p>
 
+> [!IMPORTANT]
+> **Walang crypto token.** Walang coin o token ang proyektong ito, at hindi kailanman magkakaroon. Anumang token na gumagamit ng pangalan nito o ng pangalan ko (halimbawa sa pump.fun) ay hindi akin: hindi ko ito ginawa, hindi ko ito sinusuportahan, at wala akong kinukuhang pera mula rito. Huwag itong bilhin.
+
 ## Mga Sponsor
 
 <p align="center">Ginawa sa Türkiye 🇹🇷 ni <a href="https://github.com/erkamyaman">erKam Yaman</a><br>
