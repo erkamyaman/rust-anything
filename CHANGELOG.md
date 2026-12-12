@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- List each command once on the status page and in `explain status`.
 - A `.gitignore` at or below the scanned folder can re-include (`!pattern`) a path that a
   `.gitignore` above it ignores, as in git. Before, the outer file always won (#2195).
 - The Node bench and the Android `record` no longer read files left by an earlier run (#2196).
