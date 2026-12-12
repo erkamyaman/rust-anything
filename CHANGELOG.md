@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- A `.gitignore` at or below the scanned folder can re-include (`!pattern`) a path that a
+  `.gitignore` above it ignores, as in git. Before, the outer file always won (#2195).
+- The Node bench and the Android `record` no longer read files left by an earlier run (#2196).
+- A kept result that cannot be read says so, instead of "no kept result" (#2197).
+- `anneal` does not count a receipt it could not delete as this run's verification (#2198).
+- `explore` fails on a class file it cannot read, instead of exploring it with no types (#2199).
 - Java and Kotlin: a function that calls `File.createTempFile()`, `Files.createTempFile()`,
   `Files.createTempDirectory()`, Kotlin's `kotlin.io.path.createTempFile()`, `createTempDir()` or
   `createTempDirectory()`, or makes a path absolute or canonical (`toAbsolutePath()`,
