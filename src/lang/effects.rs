@@ -717,6 +717,11 @@ fn clock_and_random(lang: Lang) -> &'static [&'static str] {
             "arc4random_buf(",
             "drand48(",
             "CFAbsoluteTimeGetCurrent(",
+            // The media clock, and the Foundation classes that read the clock and draw the same
+            // random id as `Date()` and `UUID()`.
+            "CACurrentMediaTime(",
+            "NSDate()",
+            "NSUUID()",
             "DispatchTime.now(",
             "mach_absolute_time(",
             "Date(timeIntervalSinceNow:",
@@ -3514,10 +3519,14 @@ mod tests {
             "return String(describing: SuspendingClock.now)",
             "return String(describing: SuspendingClock().now)",
             "return time(nil)",
+            "return CACurrentMediaTime()",
+            "return NSDate().timeIntervalSince1970",
         ] {
             let code = format!("public func f() -> Double {{\n    {body}\n}}");
             assert!(reason(Lang::Swift, &[], &code).is_some(), "{body}");
         }
+        let uuid = "public func f() -> String {\n    return NSUUID().uuidString\n}";
+        assert!(reason(Lang::Swift, &[], uuid).is_some(), "NSUUID");
         // A fixed date from the argument, and an instance property, are not the clock.
         for body in [
             "return Date(timeIntervalSince1970: x).timeIntervalSince1970",
@@ -4363,6 +4372,12 @@ function f(): string {
                 Lang::Swift,
                 "Stamp.swift",
                 "public func stamp() -> Double {\n    return CFAbsoluteTimeGetCurrent()\n}\n",
+                Risk::ClockAndRandom,
+            ),
+            (
+                Lang::Swift,
+                "Media.swift",
+                "public func mediaTime() -> Double {\n    return CACurrentMediaTime()\n}\n",
                 Risk::ClockAndRandom,
             ),
             (
