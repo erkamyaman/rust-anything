@@ -32,6 +32,9 @@ Viết lại ứng dụng bằng Rust, và chứng minh nó vẫn hoạt động
 
 <p align="center"><sub>Bản dịch này do cộng đồng duy trì và có thể chậm hơn <a href="../README.md">README tiếng Anh</a>.</sub></p>
 
+> [!IMPORTANT]
+> **Không có token tiền mã hóa nào.** Dự án này không có coin hay token nào và sẽ không bao giờ có. Bất kỳ token nào dùng tên dự án hoặc tên tôi (ví dụ trên pump.fun) đều không phải của tôi: tôi không tạo ra nó, không ủng hộ nó và không nhận tiền từ nó. Đừng mua.
+
 ## Nhà tài trợ
 
 <p align="center">Sản xuất tại Türkiye 🇹🇷 bởi <a href="https://github.com/erkamyaman">erKam Yaman</a><br>

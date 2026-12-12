@@ -32,6 +32,9 @@ Programmaňyzy Rust-da täzeden ýazyň we onuň henizem öňküsi ýaly işleý
 
 <p align="center"><sub>Bu terjimäni jemgyýetçilik goldaýar, şonuň üçin ol <a href="../README.md">iňlisçe README</a> faýlyndan yzda galyp biler.</sub></p>
 
+> [!IMPORTANT]
+> **Hiç hili kripto token ýok.** Bu taslamanyň hiç hili coini ýa-da tokeni ýok we hiç haçan bolmaz. Bu taslamanyň ýa-da meniň adymy ulanýan islendik token (meselem, pump.fun-da) meniňki däl: men ony döretmedim, goldamaýaryn we ondan pul almaýaryn. Ony satyn almaň.
+
 ## Hemaýatkärler
 
 <p align="center">Türkiýede 🇹🇷 <a href="https://github.com/erkamyaman">erKam Yaman</a> tarapyndan ýasaldy<br>

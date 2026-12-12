@@ -608,7 +608,8 @@ impl<'a> Visit<'a> for Collector {
                     | (Some("process"), "hrtime" | "uptime")
                     | (
                         Some("crypto"),
-                        "randomUUID" | "getRandomValues" | "randomInt" | "randomBytes",
+                        "randomUUID" | "getRandomValues" | "randomInt" | "randomBytes"
+                        | "randomFillSync" | "randomFill",
                     ) => {
                         self.add(Risk::ClockAndRandom, it.span);
                     }
@@ -1100,6 +1101,14 @@ mod tests {
             ),
             (
                 "export const a = () => crypto.randomBytes(4)",
+                Risk::ClockAndRandom,
+            ),
+            (
+                "export const a = () => crypto.randomFillSync(buf)",
+                Risk::ClockAndRandom,
+            ),
+            (
+                "export const a = () => crypto.randomFill(buf)",
                 Risk::ClockAndRandom,
             ),
             (
