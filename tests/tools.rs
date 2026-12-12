@@ -422,12 +422,12 @@ fn record_help_and_mcp_test_command_name_ruby() {
         "MCP record test_command description does not mention Ruby: {mcp_description}"
     );
     assert!(
-        mcp_description.contains("bundle exec rspec"),
-        "MCP record test_command description does not contain `bundle exec rspec`: {mcp_description}"
+        mcp_description.contains(r#"["bundle", "exec", "rspec"]"#),
+        "MCP record test_command description does not give the rspec example: {mcp_description}"
     );
 }
 
-#[allow(dead_code)]
+#[test]
 fn replay_timeout_says_its_default_is_the_one_record_saved() {
     // Replay falls back to the timeout `app record` saved, not to a fixed 30 seconds.
     let out = common::cli()
