@@ -362,6 +362,9 @@ fn environment(lang: Lang) -> &'static [&'static str] {
             "Pathname.pwd",
             "Pathname.getwd",
             "$$",
+            "ARGV",
+            "$PROGRAM_NAME",
+            "$0",
         ],
         Lang::Php => &[
             "getenv(",
