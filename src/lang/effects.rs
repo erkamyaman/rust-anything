@@ -3383,6 +3383,14 @@ mod tests {
             ),
             (
                 Lang::Swift,
+                "public func f(_ x: String) -> String {\n    return CommandLine.arguments[0] + x\n}",
+            ),
+            (
+                Lang::Swift,
+                "public func f(_ x: Int) -> Int {\n    return Int(CommandLine.argc) + x\n}",
+            ),
+            (
+                Lang::Swift,
                 "public func f(_ x: Int) -> Int {\n    return Int(getpid()) + x\n}",
             ),
             (
