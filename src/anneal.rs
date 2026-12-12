@@ -323,15 +323,24 @@ mod tests {
 
     #[cfg(unix)]
     fn fake(dir: &Path, exit: i32, receipt: Option<&str>) -> Program {
-        // Only the data is written at test time. Executing a freshly written script can
-        // fail with ETXTBSY while another test is spawning a child process on Linux.
-        std::fs::write(dir.join("fake-exit"), exit.to_string()).unwrap();
-        let contents = receipt.map(|r| format!("{r}\n")).unwrap_or_default();
-        std::fs::write(dir.join("fake-receipt"), contents).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.join("fake-cargo-anneal");
+        let write = receipt
+            .map(|r| {
+                format!(
+                    "while [ $# -gt 0 ]; do if [ \"$1\" = --receipt-out ]; then out=\"$2\"; fi; \
+                     shift; done\ncat > \"$out\" <<'EOF'\n{r}\nEOF\n"
+                )
+            })
+            .unwrap_or_default();
+        std::fs::write(
+            &path,
+            format!("#!/bin/sh\n[ \"$1\" = anneal ] && [ \"$2\" = verify ] || exit 9\n{write}echo 'from anneal' >&2\nexit {exit}\n"),
+        )
+        .unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
         Program {
-            path: Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("tests/fixtures/anneal/fake-cargo-anneal")
-                .into_os_string(),
+            path: path.into_os_string(),
             explicit: true,
         }
     }
