@@ -745,6 +745,8 @@ fn clock_and_random(lang: Lang) -> &'static [&'static str] {
             "mrand48(",
             "jrand48(",
             "rand_r(",
+            "getentropy(",
+            "getrandom(",
         ],
     }
 }
@@ -3979,6 +3981,12 @@ function f(): string {
             )
             .is_some()
         );
+        for call in ["getentropy(&s, sizeof s)", "getrandom(&s, sizeof s, 0)"] {
+            let code = format!(
+                "unsigned int seed(void) {{\n    unsigned int s = 0;\n    {call};\n    return s;\n}}\n"
+            );
+            assert!(reason(Lang::C, &[], &code).is_some(), "{call}");
+        }
         assert_eq!(
             reason(
                 Lang::Python,
@@ -4345,6 +4353,12 @@ function f(): string {
                 Lang::C,
                 "dice.c",
                 "double unit(void) {\n    return drand48();\n}\n",
+                Risk::ClockAndRandom,
+            ),
+            (
+                Lang::C,
+                "seed.c",
+                "unsigned int seed(void) {\n    unsigned int s = 0;\n    getentropy(&s, sizeof s);\n    return s;\n}\n",
                 Risk::ClockAndRandom,
             ),
             (
