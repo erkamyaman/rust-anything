@@ -229,6 +229,10 @@ fn environment(lang: Lang) -> &'static [&'static str] {
             "process.getgroups(",
             "os.cpus(",
             "os.availableParallelism(",
+            "os.freemem(",
+            "os.totalmem(",
+            "os.loadavg(",
+            "os.uptime(",
         ],
         Lang::Python => &[
             "os.environ",
@@ -262,6 +266,8 @@ fn environment(lang: Lang) -> &'static [&'static str] {
             "os.cpu_count(",
             "multiprocessing.cpu_count(",
             "platform.node(",
+            "os.uname(",
+            "platform.uname(",
         ],
         Lang::Go => &[
             "os.Getenv(",
@@ -277,6 +283,7 @@ fn environment(lang: Lang) -> &'static [&'static str] {
             "os.TempDir(",
             "os.UserConfigDir(",
             "os.UserCacheDir(",
+            "os.Args",
             "os.Executable(",
             // The seven identity calls of `os`, the whole set `go doc os` lists: `Getpid`,
             // `Getppid`, `Getuid`, `Geteuid`, `Getgid`, `Getegid` and `Getgroups`. Each reads
@@ -306,6 +313,30 @@ fn environment(lang: Lang) -> &'static [&'static str] {
             "Charset.defaultCharset(",
             "Runtime.getRuntime(",
             "ProcessHandle.current(",
+            // Kotlin's `File` properties and `Path` members for the same. `.absolutePath` does not
+            // match `.absolutePathString(`, so both are listed.
+            ".absolutePath",
+            ".canonicalPath",
+            ".absoluteFile",
+            ".canonicalFile",
+            ".absolutePathString(",
+            ".absolute(",
+            // A path made absolute or canonical is joined to the working directory.
+            ".toAbsolutePath(",
+            ".toRealPath(",
+            ".getAbsolutePath(",
+            ".getCanonicalPath(",
+            ".getAbsoluteFile(",
+            ".getCanonicalFile(",
+            // Bare, these are Kotlin's: `createTempFile(` is `kotlin.io.path.createTempFile` (the
+            // `kotlin.io` one is deprecated), and `createTempDir(` is the older `kotlin.io` one.
+            "createTempFile(",
+            "createTempDir(",
+            "createTempDirectory(",
+            // A temp file or folder is made in the machine's temp folder under a random name.
+            ".createTempFile(",
+            ".createTempDir(",
+            ".createTempDirectory(",
         ],
         Lang::Ruby => &[
             "ENV[",
@@ -327,6 +358,9 @@ fn environment(lang: Lang) -> &'static [&'static str] {
             "Gem.user_home",
             "File.expand_path(",
             "File.absolute_path(",
+            "File.realpath(",
+            "Pathname.pwd",
+            "Pathname.getwd",
             "$$",
         ],
         Lang::Php => &[
@@ -397,6 +431,11 @@ fn environment(lang: Lang) -> &'static [&'static str] {
             "$pid",
             "[system.io.path]::gettemppath(",
             "[io.path]::gettemppath(",
+            // Resolve a relative path against the current location (#2159).
+            "resolve-path",
+            "convert-path",
+            "[system.io.path]::getfullpath(",
+            "[io.path]::getfullpath(",
             "$pshome",
             // Machine culture and time zone (#1926).
             "get-culture",
@@ -416,6 +455,21 @@ fn environment(lang: Lang) -> &'static [&'static str] {
             "NSUserName(",
             "NSFullUserName(",
             "getenv(",
+            "getpid(",
+            "getppid(",
+            "getuid(",
+            "geteuid(",
+            "gethostname(",
+            "Darwin.getpid(",
+            "Darwin.getppid(",
+            "Darwin.getuid(",
+            "Darwin.geteuid(",
+            "Darwin.gethostname(",
+            "Glibc.getpid(",
+            "Glibc.getppid(",
+            "Glibc.getuid(",
+            "Glibc.geteuid(",
+            "Glibc.gethostname(",
             // The machine's time zone, locale and calendar, as Java's `TimeZone.getDefault(`
             // and `Locale.getDefault(` (#1746).
             "TimeZone.current",
@@ -428,6 +482,7 @@ fn environment(lang: Lang) -> &'static [&'static str] {
         Lang::C => &[
             "getenv(",
             "getcwd(",
+            "realpath(",
             "secure_getenv(",
             "gethostname(",
             "getlogin(",
@@ -440,6 +495,7 @@ fn environment(lang: Lang) -> &'static [&'static str] {
             "getegid(",
             "getgroups(",
             "uname(",
+            "sysconf(",
         ],
     }
 }
@@ -456,6 +512,8 @@ fn clock_and_random(lang: Lang) -> &'static [&'static str] {
             "crypto.randomUUID(",
             "crypto.getRandomValues(",
             "crypto.randomBytes(",
+            "crypto.randomFillSync(",
+            "crypto.randomFill(",
             "crypto.randomInt(",
             // Also `process.hrtime.bigint()`.
             "process.hrtime",
@@ -608,6 +666,11 @@ fn clock_and_random(lang: Lang) -> &'static [&'static str] {
             "RandomNumberGenerator.",
             "RandomNumberGenerator ",
             "Guid.NewGuid",
+            // Each returns a fresh name on every call, so one recorded case is one name;
+            // `GetTempFileName` also creates the file. The `System.IO.` spelling matches too,
+            // as `System.Diagnostics.Stopwatch.GetTimestamp()` does.
+            "Path.GetRandomFileName(",
+            "Path.GetTempFileName(",
             // Also `Environment.TickCount64`.
             "Environment.TickCount",
             "Stopwatch.GetTimestamp(",
@@ -1067,6 +1130,7 @@ const NOW_WITHOUT_ARGUMENTS: &[&str] = &[
 
 /// Members whose name is exactly this much: a longer identifier names another property.
 const WHOLE_MEMBERS: &[&str] = &[
+    "os.Args",
     "FileHandle.standardOutput",
     "FileHandle.standardError",
     // Ruby standard streams and RNG module: `STDOUT_PATH` or `SecureRandomHelper` is another name.
@@ -1226,8 +1290,18 @@ fn find_all_in_prefix<'a>(
                         .next_back()
                         .is_some_and(|c| is_ident(c) || c == '.')
                 });
+            // In PowerShell, `${...}` is a variable name that may hold any characters, so
+            // `${Resolve-Path}` is a variable, not a call to `Resolve-Path`. A `$` needle is
+            // still a variable read: `${env:HOME}` is `$env:HOME`.
+            let is_inside_braced_var = lang == Lang::Powershell
+                && !needle.starts_with('$')
+                && hay[..i]
+                    .rfind("${")
+                    .is_some_and(|open| !hay[open + 2..i].contains('}'));
+            let powershell_cmdlet_for_match = powershell_cmdlet && !is_inside_braced_var;
             let continues = (before.is_some_and(|c| {
-                (is_ident(first) && (is_ident(c) || (powershell_cmdlet && c == '-'))) || c == '.'
+                (is_ident(first) && (is_ident(c) || (powershell_cmdlet_for_match && c == '-')))
+                    || c == '.'
             }) && !spread
                 && !kernel
                 || after_member_operator(lang, &hay[..i]))
@@ -1241,9 +1315,9 @@ fn find_all_in_prefix<'a>(
             // while an adjacent `-` continues a cmdlet name (so `Get-Date-Format` is not `Get-Date`).
             let longer_name = rest.starts_with(|c| {
                 (is_ident(c) && !(powershell_variable && c == '$'))
-                    || (powershell_cmdlet && c == '-')
+                    || (powershell_cmdlet_for_match && c == '-')
             });
-            let longer = ((method || now || whole || powershell_cmdlet) && longer_name)
+            let longer = ((method || now || whole || powershell_cmdlet_for_match) && longer_name)
                 || ((ruby_member || with_arguments) && ruby_suffix);
             let fixed = (now && passes_arguments(lang, rest))
                 || (with_arguments && !ruby_call_with_arguments(&hay[..i], rest));
@@ -1256,7 +1330,12 @@ fn find_all_in_prefix<'a>(
                 || (before == Some(':') && !hay[..i].ends_with("::") && !rest.starts_with('('))
                 || matches!(before, Some('@' | '$'))
                 || after_def(&hay[..i]));
-            ((!continues || needle.starts_with('$')) && call_ok && !longer && !fixed && !not_call)
+            ((!continues || needle.starts_with('$'))
+                && call_ok
+                && !longer
+                && !fixed
+                && !not_call
+                && !is_inside_braced_var)
                 .then_some(i)
         })
 }
@@ -2995,6 +3074,28 @@ mod tests {
     }
 
     #[test]
+    fn swift_posix_environment_calls_can_be_module_qualified() {
+        for call in [
+            "getpid()",
+            "getppid()",
+            "getuid()",
+            "geteuid()",
+            "gethostname(&buf, 256)",
+        ] {
+            for module in ["Darwin", "Glibc"] {
+                let code = format!("{module}.{call}");
+                let why = reason(Lang::Swift, &[], &code);
+                assert!(
+                    why.is_some_and(|w| w.contains("reads the environment")),
+                    "{code}"
+                );
+            }
+            let method = format!("obj.{call}");
+            assert_eq!(reason(Lang::Swift, &[], &method), None, "{method}");
+        }
+    }
+
+    #[test]
     fn environment_clock_and_state_are_found() {
         // A longer member is another property, not the machine's calendar or locale (#1746).
         for code in [
@@ -3025,6 +3126,14 @@ mod tests {
             (Lang::Python, "def f(x):\n    return os.path.abspath(x)"),
             (Lang::Python, "def f(x):\n    return os.getlogin() + x"),
             (Lang::Python, "def f(x):\n    return platform.node() + x"),
+            (
+                Lang::Python,
+                "def f(x):\n    return os.uname().nodename + x",
+            ),
+            (
+                Lang::Python,
+                "def f(x):\n    return platform.uname().node + x",
+            ),
             (Lang::Python, "def f(x):\n    return os.cpu_count() * x"),
             (Lang::Ts, "function f(x){ return process.env.HOME + x }"),
             (Lang::Ts, "function f(x){ return os.tmpdir() + x }"),
@@ -3034,6 +3143,10 @@ mod tests {
                 Lang::Ts,
                 "function f(x){ return os.availableParallelism() * x }",
             ),
+            (Lang::Ts, "function f(x){ return os.freemem() + x }"),
+            (Lang::Ts, "function f(x){ return os.totalmem() + x }"),
+            (Lang::Ts, "function f(x){ return os.loadavg()[0] + x }"),
+            (Lang::Ts, "function f(x){ return os.uptime() + x }"),
             (Lang::Ts, "function f(x){ return path.resolve(x) }"),
             (Lang::Ts, "function f(x){ return path.posix.resolve(x) }"),
             (Lang::Ts, "function f(x){ return path.win32.resolve(x) }"),
@@ -3063,6 +3176,15 @@ mod tests {
             ),
             (
                 Lang::Go,
+                "func F(x string) string { return os.Args[0] + x }",
+            ),
+            (Lang::Go, "func F(x int) int { return len(os.Args) + x }"),
+            (
+                Lang::Go,
+                "func F(sep string) string { return strings.Join(os.Args[1:], sep) }",
+            ),
+            (
+                Lang::Go,
                 "func F(x string) string { u, _ := user.Current(); return u.Username + x }",
             ),
             (
@@ -3084,6 +3206,90 @@ mod tests {
             (
                 Lang::Java,
                 "long f(long x){ return ProcessHandle.current().pid() + x; }",
+            ),
+            (
+                Lang::Kotlin,
+                "fun f(x: String): String = File(x).absolutePath",
+            ),
+            (
+                Lang::Kotlin,
+                "fun f(x: String): String = File(x).canonicalPath",
+            ),
+            (
+                Lang::Kotlin,
+                "fun f(x: String): String = File(x).absoluteFile.name",
+            ),
+            (
+                Lang::Kotlin,
+                "fun f(x: String): String = File(x).canonicalFile.name",
+            ),
+            (
+                Lang::Kotlin,
+                "fun f(x: String): String = Path(x).absolutePathString()",
+            ),
+            (
+                Lang::Kotlin,
+                "fun f(x: String): String = Path(x).absolute().toString()",
+            ),
+            (
+                Lang::Java,
+                "String f(String x){ return Paths.get(x).toAbsolutePath().toString(); }",
+            ),
+            (
+                Lang::Java,
+                "String f(String x) throws Exception { return Paths.get(x).toRealPath().toString(); }",
+            ),
+            (
+                Lang::Java,
+                "String f(String x){ return new File(x).getAbsolutePath(); }",
+            ),
+            (
+                Lang::Java,
+                "String f(String x) throws Exception { return new File(x).getCanonicalPath(); }",
+            ),
+            (
+                Lang::Java,
+                "String f(String x){ return new File(x).getAbsoluteFile().getName(); }",
+            ),
+            (
+                Lang::Java,
+                "String f(String x) throws Exception { return new File(x).getCanonicalFile().getName(); }",
+            ),
+            (
+                Lang::Kotlin,
+                "fun f(x: String): String = createTempFile(x, \".tmp\").toString()",
+            ),
+            (
+                Lang::Kotlin,
+                "fun f(x: String): String = createTempDir(x).name",
+            ),
+            (
+                Lang::Kotlin,
+                "fun f(x: String): String = createTempDirectory(x).toString()",
+            ),
+            (
+                Lang::Kotlin,
+                "fun f(x: String): String = kotlin.io.createTempDir(x).name",
+            ),
+            (
+                Lang::Kotlin,
+                "fun f(x: String): String = kotlin.io.path.createTempFile(x, \".tmp\").toString()",
+            ),
+            (
+                Lang::Kotlin,
+                "fun f(x: String): String = kotlin.io.path.createTempDirectory(x).toString()",
+            ),
+            (
+                Lang::Java,
+                "String f(String x) throws Exception { return File.createTempFile(x, \".tmp\").getName(); }",
+            ),
+            (
+                Lang::Java,
+                "String f(String x) throws Exception { return Files.createTempFile(x, \".tmp\").toString(); }",
+            ),
+            (
+                Lang::Java,
+                "String f(String x) throws Exception { return Files.createTempDirectory(x).toString(); }",
             ),
             (
                 Lang::Csharp,
@@ -3144,6 +3350,9 @@ mod tests {
             (Lang::Ruby, "def self.f(x)\n  ENV.fetch('HOME') + x\nend"),
             (Lang::Ruby, "def self.f(x)\n  File.join(Dir.tmpdir, x)\nend"),
             (Lang::Ruby, "def self.f(x)\n  File.join(Dir.getwd, x)\nend"),
+            (Lang::Ruby, "def self.f(x)\n  File.realpath(x)\nend"),
+            (Lang::Ruby, "def self.f(x)\n  Pathname.pwd + x\nend"),
+            (Lang::Ruby, "def self.f(x)\n  Pathname.getwd + x\nend"),
             (
                 Lang::Ruby,
                 "def self.f(x)\n  File.expand_path(\"~/\" + x)\nend",
@@ -3166,6 +3375,26 @@ mod tests {
             (
                 Lang::Swift,
                 "public func f(_ x: String) -> String {\n    return NSUserName() + x\n}",
+            ),
+            (
+                Lang::Swift,
+                "public func f(_ x: Int) -> Int {\n    return Int(getpid()) + x\n}",
+            ),
+            (
+                Lang::Swift,
+                "public func f(_ x: Int) -> Int {\n    return Int(getppid()) + x\n}",
+            ),
+            (
+                Lang::Swift,
+                "public func f(_ x: Int) -> Int {\n    return Int(getuid()) + x\n}",
+            ),
+            (
+                Lang::Swift,
+                "public func f(_ x: Int) -> Int {\n    return Int(geteuid()) + x\n}",
+            ),
+            (
+                Lang::Swift,
+                "public func f(_ x: String) -> String {\n    var buf = [CChar](repeating: 0, count: 256)\n    gethostname(&buf, 256)\n    return String(cString: buf) + x\n}",
             ),
             (
                 Lang::Swift,
@@ -3226,6 +3455,12 @@ mod tests {
                 "function F { param($X) [IO.Path]::GetTempPath() + $X }",
             ),
             (
+                Lang::Powershell,
+                "function F { param($X) [IO.Path]::GetFullPath($X) }",
+            ),
+            (Lang::Powershell, "function F { param($X) Resolve-Path $X }"),
+            (Lang::Powershell, "function F { param($X) Convert-Path $X }"),
+            (
                 Lang::C,
                 "int f(int x) {\n    return getenv(\"HOME\") ? x : 0;\n}",
             ),
@@ -3243,6 +3478,14 @@ mod tests {
             ),
             (Lang::C, "int f(int x) {\n    return (int)getppid() + x;\n}"),
             (Lang::C, "int f(int x) {\n    return (int)geteuid() + x;\n}"),
+            (
+                Lang::C,
+                "int f(int x) {\n    char buf[PATH_MAX];\n    return realpath(x, buf) ? (int)strlen(buf) : -1;\n}",
+            ),
+            (
+                Lang::C,
+                "long f(int x) {\n    return sysconf(_SC_NPROCESSORS_ONLN) * x;\n}",
+            ),
         ];
         for (lang, code) in env {
             let why = reason(*lang, &["x"], code);
@@ -3250,6 +3493,16 @@ mod tests {
                 why.as_deref().is_some_and(|w| w.contains("environment")),
                 "{lang:?}: {why:?}"
             );
+        }
+        // A longer name a project gives itself is not an absolute-path read.
+        for body in [
+            "return x.absoluteValue",
+            "return x.absolutePathLength",
+            "return x.absoluteFileCount",
+            "return abs(x)",
+        ] {
+            let code = format!("fun f(x: String): Int {{ {body} }}");
+            assert_eq!(reason(Lang::Kotlin, &["x"], &code), None, "{body}");
         }
         // The Swift clock: now plus an offset, the reference-date property, the Swift 5.7
         // clocks and the C `time(nil)` (#1578).
@@ -3352,6 +3605,8 @@ mod tests {
             "function Get-Date-Format { 'yyyy' }",
             "function Format-Get-Date { 'yyyy' }",
             "function F { param($X) Get-LocationLabel -City $X }",
+            "function F { param($X) Resolve-PathSafe $X }",
+            "function F { param($X) Convert-PathSafe $X }",
             "function Get-RandomSeedHelp { 'pass -SetSeed 42' }",
             "function New-GuidFormatter { 'hex' }",
         ] {
@@ -3364,6 +3619,15 @@ mod tests {
         ] {
             assert!(reason(Lang::Powershell, &[], code).is_some(), "{code}");
         }
+        // `${...}` is a variable name, not a cmdlet call, even when it holds a cmdlet's name.
+        assert_eq!(
+            reason(
+                Lang::Powershell,
+                &[],
+                "function F { param([string]$x) ${Resolve-Path} = $x; ${Resolve-Path} }"
+            ),
+            None
+        );
         // A longer name is another member or variable (#1565).
         assert_eq!(
             reason(Lang::Ts, &[], "function f(x){ return process.pidfd + x }"),
@@ -3396,6 +3660,8 @@ mod tests {
             "public static long Stamp() => System.Diagnostics.Stopwatch.GetTimestamp();",
             "public static long Now() => TimeProvider.System.GetUtcNow().ToUnixTimeSeconds();",
             "public static long Now() => System.TimeProvider.System.GetUtcNow().ToUnixTimeSeconds();",
+            "public static string Scratch() => Path.GetRandomFileName();",
+            "public static string Temp() => System.IO.Path.GetTempFileName();",
         ] {
             assert!(reason(Lang::Csharp, &[], code).is_some(), "{code}");
         }
@@ -3695,6 +3961,8 @@ function f(): string {
         for body in [
             "process.hrtime.bigint()",
             "crypto.randomInt(6)",
+            "crypto.randomFillSync(buf)",
+            "crypto.randomFill(buf)",
             // #1451
             "Date().slice(4, 15)",
             "[...Date()].length",
@@ -4945,6 +5213,11 @@ end
     #[test]
     fn whole_member_names_do_not_match_longer_identifiers() {
         for (lang, name, code) in [
+            (
+                Lang::Go,
+                "os.Args",
+                "func F() int { return len(os.ArgsCopy) }",
+            ),
             (Lang::Ruby, "STDOUT", "def self.label\n  STDOUT_PATH\nend"),
             (Lang::Ruby, "STDERR", "def self.label\n  STDERR_LOG\nend"),
             (Lang::Ruby, "$stdout", "def self.label\n  $stdout_orig\nend"),

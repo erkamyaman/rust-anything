@@ -608,7 +608,8 @@ impl<'a> Visit<'a> for Collector {
                     | (Some("process"), "hrtime" | "uptime")
                     | (
                         Some("crypto"),
-                        "randomUUID" | "getRandomValues" | "randomInt" | "randomBytes",
+                        "randomUUID" | "getRandomValues" | "randomInt" | "randomBytes"
+                        | "randomFillSync" | "randomFill",
                     ) => {
                         self.add(Risk::ClockAndRandom, it.span);
                     }
@@ -627,7 +628,11 @@ impl<'a> Visit<'a> for Collector {
                         | "tmpdir"
                         | "userInfo"
                         | "cpus"
-                        | "availableParallelism",
+                        | "availableParallelism"
+                        | "freemem"
+                        | "totalmem"
+                        | "loadavg"
+                        | "uptime",
                     ) => {
                         self.add(Risk::SharedState, it.span);
                     }
@@ -1045,6 +1050,10 @@ mod tests {
                 "export const a = () => os.availableParallelism()",
                 Risk::SharedState,
             ),
+            ("export const a = () => os.freemem()", Risk::SharedState),
+            ("export const a = () => os.totalmem()", Risk::SharedState),
+            ("export const a = () => os.loadavg()", Risk::SharedState),
+            ("export const a = () => os.uptime()", Risk::SharedState),
             ("export const a = () => process.cwd()", Risk::SharedState),
             (
                 "export const a = (p: string) => path.resolve(p)",
@@ -1092,6 +1101,14 @@ mod tests {
             ),
             (
                 "export const a = () => crypto.randomBytes(4)",
+                Risk::ClockAndRandom,
+            ),
+            (
+                "export const a = () => crypto.randomFillSync(buf)",
+                Risk::ClockAndRandom,
+            ),
+            (
+                "export const a = () => crypto.randomFill(buf)",
                 Risk::ClockAndRandom,
             ),
             (
