@@ -32,6 +32,9 @@ Schreibe deine App in Rust neu und beweise, dass sie sich weiterhin genauso verh
 
 <p align="center"><sub>Diese Übersetzung wird von der Community gepflegt und kann hinter dem <a href="../README.md">englischen README</a> zurückliegen.</sub></p>
 
+> [!IMPORTANT]
+> **Kein Krypto-Token.** Dieses Projekt hat keinen Coin und keinen Token und wird nie einen haben. Jeder Token, der seinen oder meinen Namen nutzt (zum Beispiel auf pump.fun), gehört nicht mir: Ich habe ihn nicht erstellt, ich unterstütze ihn nicht und ich nehme kein Geld daraus. Bitte nicht kaufen.
+
 ## Sponsoren
 
 <p align="center">Made in Türkiye 🇹🇷 von <a href="https://github.com/erkamyaman">erKam Yaman</a><br>

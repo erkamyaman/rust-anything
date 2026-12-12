@@ -32,6 +32,9 @@ Uygulamanızı Rust ile yeniden yazın ve hâlâ aynı davrandığını kanıtla
 
 <p align="center"><sub>Bu çeviri topluluk tarafından sürdürülmektedir ve <a href="../README.md">İngilizce README</a>'nin gerisinde kalabilir.</sub></p>
 
+> [!IMPORTANT]
+> **Kripto token yok.** Bu projenin bir coin'i ya da token'ı yok ve hiçbir zaman olmayacak. Bu projenin ya da benim adımı kullanan her token (örneğin pump.fun'da) benim değil: ben oluşturmadım, desteklemiyorum ve ondan para almıyorum. Satın almayın.
+
 ## Sponsorlar
 
 <p align="center">Türkiye'de 🇹🇷 <a href="https://github.com/erkamyaman">erKam Yaman</a> tarafından yapıldı<br>

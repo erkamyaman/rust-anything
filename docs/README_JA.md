@@ -32,6 +32,9 @@
 
 <p align="center"><sub>この翻訳はコミュニティによって管理されており、<a href="../README.md">英語版 README</a> より古い場合があります。</sub></p>
 
+> [!IMPORTANT]
+> **暗号資産のトークンはありません。** このプロジェクトにはコインもトークンもなく、今後も作りません。このプロジェクト名や私の名前を使ったトークン（たとえば pump.fun 上のもの）は私とは無関係です。私は作っておらず、支持もしておらず、そこからお金を一切受け取っていません。購入しないでください。
+
 ## スポンサー
 
 <p align="center">Türkiye 🇹🇷 で <a href="https://github.com/erkamyaman">erKam Yaman</a> が制作<br>

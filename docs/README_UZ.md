@@ -32,6 +32,9 @@ Ilovangizni Rust'da qayta yozing va u hamon xuddi shunday ishlashini isbotlang.
 
 <p align="center"><sub>Bu tarjima hamjamiyat tomonidan yuritiladi va <a href="../README.md">inglizcha README</a>dan ortda qolishi mumkin.</sub></p>
 
+> [!IMPORTANT]
+> **Hech qanday kripto token yo'q.** Bu loyihaning hech qanday coin yoki tokeni yo'q va hech qachon bo'lmaydi. Bu loyiha yoki mening nomimdan foydalanadigan har qanday token (masalan, pump.fun'da) meniki emas: men uni yaratmaganman, qo'llab-quvvatlamayman va undan pul olmayman. Uni sotib olmang.
+
 ## Homiylar
 
 <p align="center">Türkiye 🇹🇷 da <a href="https://github.com/erkamyaman">erKam Yaman</a> tomonidan yaratilgan<br>
