@@ -19,6 +19,9 @@
   depend on the running process, user or host (#2160).
 - Go: a function that reads `os.Args` stays in Go. Before, `bridge` scaffolded it and the
   recording held the record driver's path and arguments (#2162).
+- Python: a function that reads `sys.argv` or `sys.executable` stays in Python, and `analyze`
+  lists it as reading shared state. Before, `bridge` scaffolded it and the recording held the
+  command line and interpreter path of the record driver (#2183).
 - C: a function that calls `realpath(` or `sysconf(` stays in C. Its result depends on the
   machine it runs on, so a recording of it would not hold elsewhere (#2153).
 - Kotlin: a function that times itself with `measureTimeMillis`, `measureNanoTime` or

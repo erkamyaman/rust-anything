@@ -240,6 +240,9 @@ fn environment(lang: Lang) -> &'static [&'static str] {
             "environ[",
             "environ.get(",
             "getenv(",
+            // The command line the process was started with and the interpreter running it.
+            "sys.argv",
+            "sys.executable",
             "os.getcwd(",
             // `os.getcwd()` as bytes.
             "os.getcwdb(",
@@ -1131,6 +1134,9 @@ const NOW_WITHOUT_ARGUMENTS: &[&str] = &[
 /// Members whose name is exactly this much: a longer identifier names another property.
 const WHOLE_MEMBERS: &[&str] = &[
     "os.Args",
+    // `sys.argv` is not `sys.argv_bytes` and `sys.executable` is not `sys.executable_path`.
+    "sys.argv",
+    "sys.executable",
     "FileHandle.standardOutput",
     "FileHandle.standardError",
     // Ruby standard streams and RNG module: `STDOUT_PATH` or `SecureRandomHelper` is another name.
@@ -3104,6 +3110,13 @@ mod tests {
         ] {
             assert_eq!(reason(Lang::Swift, &[], code), None, "{code}");
         }
+        // A longer name is another attribute, not the command line or the interpreter.
+        for code in [
+            "def f(x):\n    return sys.argv_bytes + x",
+            "def f(x):\n    return sys.executable_path + x",
+        ] {
+            assert_eq!(reason(Lang::Python, &[], code), None, "{code}");
+        }
 
         let env: &[(Lang, &str)] = &[
             (
@@ -3130,6 +3143,8 @@ mod tests {
                 Lang::Python,
                 "def f(x):\n    return os.uname().nodename + x",
             ),
+            (Lang::Python, "def f(x):\n    return sys.argv[0] + x"),
+            (Lang::Python, "def f(x):\n    return sys.executable + x"),
             (
                 Lang::Python,
                 "def f(x):\n    return platform.uname().node + x",
