@@ -717,6 +717,8 @@ fn clock_and_random(lang: Lang) -> &'static [&'static str] {
             "java.util.Date()",
             // A `GregorianCalendar` built with no date is the current time.
             "GregorianCalendar()",
+            // `Calendar.getInstance(...)` is the current time, with or without a zone or locale.
+            "Calendar.getInstance(",
             "new Random(",
             "Math.random(",
             "UUID.randomUUID(",
@@ -1705,6 +1707,7 @@ const JVM_PACKAGES: &[(&str, &str)] = &[
     ("TimeZone.", "java.util."),
     ("UUID.", "java.util."),
     ("GregorianCalendar()", "java.util."),
+    ("Calendar.getInstance(", "java.util."),
     ("Collections.", "java.util."),
     ("ThreadLocalRandom.", "java.util.concurrent."),
     ("SecureRandom(", "java.security."),
@@ -4901,6 +4904,28 @@ mod tests {
         let fixed =
             "class Stamp { static Object f() { return new GregorianCalendar(2024, 0, 1); } }";
         assert_eq!(reason(Lang::Java, &[], fixed), None);
+        // `Calendar.getInstance(...)` is the current time, in Java and Kotlin.
+        for call in [
+            "Calendar.getInstance()",
+            "Calendar.getInstance(TimeZone.getTimeZone(\"UTC\"))",
+            "java.util.Calendar.getInstance()",
+        ] {
+            for (lang, code) in [
+                (
+                    Lang::Java,
+                    format!("static Object f(Object x) {{\n    return {call};\n}}\n"),
+                ),
+                (Lang::Kotlin, format!("fun f(x: Int): Any = {call}\n")),
+            ] {
+                assert!(reason(lang, &[], &code).is_some(), "{lang:?}: {call}");
+            }
+        }
+        for call in ["Scheduler.getInstance()", "MyCalendar.getInstance()"] {
+            let java = format!("static Object f(Object x) {{\n    return {call};\n}}\n");
+            assert_eq!(reason(Lang::Java, &[], &java), None, "{call}");
+            let kotlin = format!("fun f(x: Int): Any = {call}\n");
+            assert_eq!(reason(Lang::Kotlin, &[], &kotlin), None, "{call}");
+        }
         // `java.util.Date` with no argument is the current time (#1446).
         for (lang, file, code) in [
             (
