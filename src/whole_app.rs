@@ -161,7 +161,8 @@ fn manifest_entries(root: &Path, lang: Lang) -> Vec<EntryPoint> {
             _ => {}
         }
     }
-    if let Ok(doc) = read(root, "pyproject.toml").parse::<DocumentMut>() {
+    let pyproject = read(root, "pyproject.toml");
+    if let Ok(doc) = crate::lang::without_bom(&pyproject).parse::<DocumentMut>() {
         let tables = [
             doc.get("project")
                 .and_then(|p| p.get("scripts"))
@@ -1301,5 +1302,27 @@ mod tests {
         let paths: Vec<&str> = plan.entry_points.iter().map(|e| e.path.as_str()).collect();
         assert_eq!(paths, ["."], "unexpected duplicate entry points: {paths:?}");
         std::fs::remove_dir_all(&web_dir).unwrap();
+    }
+
+    #[test]
+    fn pyproject_scripts_work_with_utf8_bom() {
+        let dir = repo(&[
+            (
+                "pyproject.toml",
+                "\u{feff}[project]\nname = \"app\"\n[project.scripts]\nrun = \"app.cli:main\"\n",
+            ),
+            ("app/__init__.py", ""),
+            ("app/cli.py", "def main():\n    return 1\n"),
+        ]);
+        let report = crate::analyze::analyze(&dir).unwrap();
+        let plan = whole_app(&dir, &report);
+        assert!(
+            plan.entry_points
+                .iter()
+                .any(|e| e.name.as_deref() == Some("run")),
+            "{:?}",
+            plan.entry_points
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
