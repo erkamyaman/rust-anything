@@ -152,7 +152,7 @@ fn custom_batches<'a>(manifest: &'a Manifest, api: &'a PortApi) -> Vec<CustomBat
 
 pub(crate) fn crate_ident(crate_dir: &Path, manifest: &Manifest) -> String {
     if let Ok(cargo) = std::fs::read_to_string(crate_dir.join("Cargo.toml"))
-        && let Ok(doc) = cargo.parse::<toml_edit::DocumentMut>()
+        && let Ok(doc) = crate::lang::without_bom(&cargo).parse::<toml_edit::DocumentMut>()
     {
         if let Some(name) = doc
             .get("lib")
@@ -176,7 +176,7 @@ pub(crate) fn crate_has_unbounded_depth(crate_dir: &Path) -> bool {
     let Ok(cargo) = std::fs::read_to_string(crate_dir.join("Cargo.toml")) else {
         return false;
     };
-    let Ok(doc) = cargo.parse::<toml_edit::DocumentMut>() else {
+    let Ok(doc) = crate::lang::without_bom(&cargo).parse::<toml_edit::DocumentMut>() else {
         return false;
     };
     doc.get("dependencies")
@@ -5271,5 +5271,22 @@ fn main() {{\n\
                 r#"{"a":{"$object":{"$repr":2}},"b":{"$tuple":[1,2]}}"#
             )
         );
+    }
+
+    #[test]
+    fn cargo_toml_helpers_strip_utf8_bom() {
+        let scratch = crate::harness::Scratch(crate::app::temp_dir("batch-check-bom").unwrap());
+        std::fs::write(
+            scratch.path().join("Cargo.toml"),
+            "\u{feff}[package]\nname = \"my-crate\"\nversion = \"0.1.0\"\n[dependencies]\nserde_json = { version = \"1\", features = [\"unbounded_depth\"] }\n",
+        )
+        .unwrap();
+        let manifest: Manifest = serde_json::from_value(json!({
+            "schema": "x", "root": ".", "unit": "u.ts", "language": "ts", "kind": "napi",
+            "crate_name": "other-name", "exports": [],
+        }))
+        .unwrap();
+        assert_eq!(crate_ident(scratch.path(), &manifest), "my_crate");
+        assert!(crate_has_unbounded_depth(scratch.path()));
     }
 }
