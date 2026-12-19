@@ -1784,7 +1784,7 @@ fn app_names(repo: &Path, run: &[String], explicit: Option<&str>) -> Vec<String>
         }
     }
     if let Ok(text) = std::fs::read_to_string(repo.join("pyproject.toml"))
-        && let Ok(doc) = text.parse::<DocumentMut>()
+        && let Ok(doc) = crate::lang::without_bom(&text).parse::<DocumentMut>()
     {
         for table in [
             doc.get("project").and_then(|p| p.get("scripts")),
@@ -2507,7 +2507,7 @@ fn bases_read(dir: &Path, going: &BTreeSet<&str>) -> BTreeSet<PathBuf> {
                     .is_some_and(|stem| !going.contains(stem))
         })
         .filter_map(|path| std::fs::read_to_string(path).ok())
-        .filter_map(|text| text.parse::<DocumentMut>().ok())
+        .filter_map(|text| crate::lang::without_bom(&text).parse::<DocumentMut>().ok())
         .filter_map(|doc| {
             doc.get("fs")
                 .and_then(|f| f.get("base"))
@@ -8121,5 +8121,25 @@ mod tests {
             )]))
             .is_empty()
         );
+    }
+
+    #[test]
+    fn pyproject_and_case_toml_strip_utf8_bom() {
+        let scratch = crate::harness::Scratch(temp_dir("app-toml-bom").unwrap());
+        std::fs::write(
+            scratch.path().join("pyproject.toml"),
+            "\u{feff}[project]\nname = \"a\"\n[project.scripts]\ncli = \"a:main\"\n",
+        )
+        .unwrap();
+        let names = app_names(scratch.path(), &[], None);
+        assert!(names.contains(&"cli".to_string()), "{names:?}");
+
+        std::fs::write(
+            scratch.path().join("c.toml"),
+            "\u{feff}[fs]\nbase = \"fixtures\"\n",
+        )
+        .unwrap();
+        let bases = bases_read(scratch.path(), &std::collections::BTreeSet::new());
+        assert!(bases.contains(&scratch.path().join("fixtures")), "{bases:?}");
     }
 }
