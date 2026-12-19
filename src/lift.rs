@@ -292,7 +292,7 @@ fn path_dependencies(roots: &[PathBuf], rust_dir: &Path) -> Vec<PathBuf> {
         let Ok(text) = std::fs::read_to_string(dir.join("Cargo.toml")) else {
             continue;
         };
-        let Ok(doc) = text.parse::<DocumentMut>() else {
+        let Ok(doc) = crate::lang::without_bom(&text).parse::<DocumentMut>() else {
             continue;
         };
         for table in ["dependencies", "dev-dependencies", "build-dependencies"] {
@@ -1363,7 +1363,7 @@ impl<'a> EscapeScan<'a> {
                 .file_name()
                 .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
             if let Ok(manifest) = std::fs::read_to_string(dir.join("Cargo.toml"))
-                && let Ok(doc) = manifest.parse::<DocumentMut>()
+                && let Ok(doc) = crate::lang::without_bom(&manifest).parse::<DocumentMut>()
             {
                 for table in ["dependencies", "build-dependencies", "dev-dependencies"] {
                     for dep in doc
@@ -4610,5 +4610,27 @@ mod fresh_cases_tests {
         );
         assert!(!refreshed.contains("-> std::path::PathBuf"), "{refreshed}");
         std::fs::remove_dir_all(&repo).unwrap();
+    }
+
+    #[test]
+    fn path_dependencies_reads_cargo_toml_with_utf8_bom() {
+        let scratch = crate::harness::Scratch(crate::app::temp_dir("lift-bom").unwrap());
+        let rust_dir = scratch.path().join("rust");
+        let root = rust_dir.join("app");
+        let dep = rust_dir.join("dep");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&dep).unwrap();
+        std::fs::write(
+            root.join("Cargo.toml"),
+            "\u{feff}[package]\nname = \"app\"\nversion = \"0.1.0\"\n[dependencies]\ndep = { path = \"../dep\" }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dep.join("Cargo.toml"),
+            "[package]\nname = \"dep\"\nversion = \"0.1.0\"\n",
+        )
+        .unwrap();
+        let deps = path_dependencies(&[root.canonicalize().unwrap()], &rust_dir.canonicalize().unwrap());
+        assert_eq!(deps, vec![dep.canonicalize().unwrap()]);
     }
 }
