@@ -503,7 +503,7 @@ pub fn package_json_field(
 
 fn python_version(root: &Path, unit: &Path) -> Option<String> {
     if let Ok(text) = std::fs::read_to_string(root.join("pyproject.toml"))
-        && let Ok(doc) = text.parse::<toml_edit::DocumentMut>()
+        && let Ok(doc) = crate::lang::without_bom(&text).parse::<toml_edit::DocumentMut>()
     {
         let v = doc
             .get("project")
@@ -549,7 +549,9 @@ fn python_version(root: &Path, unit: &Path) -> Option<String> {
 
 fn cargo_version(crate_dir: &Path) -> Option<String> {
     let text = std::fs::read_to_string(crate_dir.join("Cargo.toml")).ok()?;
-    let doc = text.parse::<toml_edit::DocumentMut>().ok()?;
+    let doc = crate::lang::without_bom(&text)
+        .parse::<toml_edit::DocumentMut>()
+        .ok()?;
     Some(doc.get("package")?.get("version")?.as_str()?.to_string())
 }
 
@@ -1537,5 +1539,25 @@ mod tests {
         assert!(safe_relative("npm/darwin-arm64/package.json"));
         assert!(!safe_relative("../x"));
         assert!(!safe_relative("/etc/passwd"));
+    }
+
+    #[test]
+    fn versions_read_manifests_with_utf8_bom() {
+        let scratch = crate::harness::Scratch(crate::app::temp_dir("pkg-bom").unwrap());
+        std::fs::write(
+            scratch.path().join("pyproject.toml"),
+            "\u{feff}[project]\nname = \"p\"\nversion = \"1.2.3\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            scratch.path().join("Cargo.toml"),
+            "\u{feff}[package]\nname = \"p\"\nversion = \"4.5.6\"\n",
+        )
+        .unwrap();
+        assert_eq!(
+            python_version(scratch.path(), &scratch.path().join("p.py")),
+            Some("1.2.3".into())
+        );
+        assert_eq!(cargo_version(scratch.path()), Some("4.5.6".into()));
     }
 }
