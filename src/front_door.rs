@@ -1466,7 +1466,7 @@ fn unit_dependency(path: &str, crate_dir: &Path) -> InlineTable {
     dep.insert("path", path.into());
     let has_module = std::fs::read_to_string(crate_dir.join("Cargo.toml"))
         .ok()
-        .and_then(|text| text.parse::<DocumentMut>().ok())
+        .and_then(|text| crate::lang::without_bom(&text).parse::<DocumentMut>().ok())
         .is_some_and(|doc| {
             doc.get("features").is_some_and(|f| {
                 f.get(crate::codegen::PYTHON_MODULE).is_some()
@@ -2269,5 +2269,20 @@ mod helper;
         let loaded = State::load(&dir).unwrap();
         assert!(loaded.commands.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unit_dependency_reads_cargo_toml_with_utf8_bom() {
+        let scratch = crate::harness::Scratch(crate::app::temp_dir("fd-unit-dep-bom").unwrap());
+        std::fs::write(
+            scratch.path().join("Cargo.toml"),
+            format!(
+                "\u{feff}[package]\nname = \"u\"\nversion = \"0.1.0\"\n[features]\n{} = []\n",
+                crate::codegen::PYTHON_MODULE
+            ),
+        )
+        .unwrap();
+        let dep = unit_dependency("../u", scratch.path());
+        assert_eq!(dep.get("default-features").and_then(|v| v.as_bool()), Some(false));
     }
 }
