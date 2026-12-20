@@ -335,8 +335,18 @@ pub fn shadow_slice(
             }
             Ok((Err(_), raw)) => {
                 let _ = client.write_all(&raw);
+                if selected {
+                    drop(client);
+                    if http::exchange(build.addr, &req, timeout).is_err() {
+                        outcome.build_errors += 1;
+                    }
+                    build.drain_effects(&repo);
+                }
                 outcome.original_errors += 1;
-                let failure = mismatch(&req, vec![shape("response", At::new("invalid original response"))]);
+                let failure = mismatch(
+                    &req,
+                    vec![shape("response", At::new("invalid original response"))],
+                );
                 record(&outcome, &failure, &req)?;
                 if let Some(progress) = opts.progress {
                     progress(Event::Mismatch(&failure));
