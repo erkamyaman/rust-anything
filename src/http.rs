@@ -4132,7 +4132,7 @@ binary = true
                     b"body"
                 } else {
                     self.sent_headers = true;
-                    b"HTTP/1.1 205 Reset Content\\r\\n\\r\\n"
+                    b"HTTP/1.1 205 Reset Content\r\n\r\n"
                 };
                 let n = bytes.len().min(buf.len());
                 buf[..n].copy_from_slice(&bytes[..n]);
@@ -4142,7 +4142,7 @@ binary = true
 
         impl TimedRead for SplitRead {}
 
-        let raw = b"HTTP/1.1 205 Reset Content\\r\\n\\r\\nbody";
+        let raw = b"HTTP/1.1 205 Reset Content\r\n\r\nbody";
         let mut tee = Tee {
             inner: SplitRead { sent_headers: false },
             seen: Vec::new(),
