@@ -4446,13 +4446,25 @@ binary = true
     #[test]
     fn malformed_http_chunks_are_errors() {
         let mut bad_ending = &b"1\r\naXX0\r\n\r\n"[..];
-        assert!(read_chunked(&mut bad_ending, Vec::new(), None).is_err());
+        assert!(read_chunked(&mut bad_ending, Vec::new(), None, None).is_err());
         let max = format!("{:x}\r\n", usize::MAX);
-        assert!(read_chunked(&mut max.as_bytes(), Vec::new(), None).is_err());
+        assert!(read_chunked(&mut max.as_bytes(), Vec::new(), None, None).is_err());
         let mut truncated = &b"1\r\na\r\n0\r\n"[..];
-        assert!(read_chunked(&mut truncated, Vec::new(), None).is_err());
+        assert!(read_chunked(&mut truncated, Vec::new(), None, None).is_err());
+
+        let oversized_size_line = format!("{}\\r\\n", "f".repeat(8 * 1024 + 1));
+        assert!(
+            read_chunked(&mut oversized_size_line.as_bytes(), Vec::new(), None, None).is_err()
+        );
+
+        let mut oversized_trailers = b"0\\r\\n".to_vec();
+        oversized_trailers.extend(std::iter::repeat_n(b'x', 64 * 1024));
+        let mut oversized_trailers = oversized_trailers.as_slice();
+        assert!(
+            read_chunked(&mut oversized_trailers, Vec::new(), None, None).is_err()
+        );
         let mut trailers = &b"1\r\na\r\n0\r\nX-Trailer: present\r\n\r\n"[..];
-        let (body, parsed_trailers) = read_chunked(&mut trailers, Vec::new(), None).unwrap();
+        let (body, parsed_trailers) = read_chunked(&mut trailers, Vec::new(), None, None).unwrap();
         assert_eq!(body, b"a");
         assert_eq!(parsed_trailers["x-trailer"], "present");
     }
@@ -4704,7 +4716,7 @@ binary = true
             tightens: 0,
         };
         let deadline = Instant::now() + Duration::from_secs(60);
-        let (body, trailers) = read_chunked(&mut chunks, Vec::new(), Some(deadline)).unwrap();
+        let (body, trailers) = read_chunked(&mut chunks, Vec::new(), Some(deadline), None).unwrap();
         assert_eq!(body, b"aaaaa");
         assert!(trailers.is_empty());
         assert!(
@@ -4725,7 +4737,7 @@ binary = true
             tightens: 0,
         };
         let past = Instant::now() - Duration::from_secs(1);
-        let result = read_chunked(&mut chunks, Vec::new(), Some(past));
+        let result = read_chunked(&mut chunks, Vec::new(), Some(past), None);
         assert!(
             result.is_err(),
             "the expired deadline must stop the recurring chunks"
