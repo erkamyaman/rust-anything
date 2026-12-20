@@ -3401,3 +3401,50 @@ fn constructor_stdout_requires_review_and_retains_the_constructor_location() {
     }
     assert_eq!(runtime_plan(&report, "src/quiet.ts").action, Action::Record);
 }
+
+const TOP_LEVEL_RETURN: &str = "const path = require(\"path\");\nif (process.argv[2] === \"x\") {\n  process.exitCode = 1;\n  return;\n}\nconsole.log(path.sep);\n";
+
+fn parse_errors_of(tag: &str, package: &str, file: &str, source: &str) -> usize {
+    let root = std::env::temp_dir().join(format!(
+        "rust-anything-top-return-{tag}-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join("package.json"), package).unwrap();
+    std::fs::write(root.join(file), source).unwrap();
+    let report = analyze(&root);
+    std::fs::remove_dir_all(&root).unwrap();
+    report.unwrap().summary.parse_errors
+}
+
+#[test]
+fn top_level_return_in_commonjs_is_not_a_parse_error() {
+    let package = r#"{"name":"c","bin":"cli.js"}"#;
+    assert_eq!(
+        parse_errors_of("js", package, "cli.js", TOP_LEVEL_RETURN),
+        0
+    );
+    let package = r#"{"name":"c","type":"module","bin":"cli.cjs"}"#;
+    assert_eq!(
+        parse_errors_of("cjs", package, "cli.cjs", TOP_LEVEL_RETURN),
+        0
+    );
+}
+
+#[test]
+fn top_level_return_in_esm_is_still_a_parse_error() {
+    let package = r#"{"name":"c","type":"module","bin":"cli.js"}"#;
+    assert_eq!(
+        parse_errors_of("esm", package, "cli.js", TOP_LEVEL_RETURN),
+        1
+    );
+    let package = r#"{"name":"c","bin":"cli.mjs"}"#;
+    assert_eq!(
+        parse_errors_of("mjs", package, "cli.mjs", TOP_LEVEL_RETURN),
+        1
+    );
+    let package = r#"{"name":"c","bin":"cli.js"}"#;
+    let source = format!("import path from \"path\";\n{TOP_LEVEL_RETURN}");
+    assert_eq!(parse_errors_of("import", package, "cli.js", &source), 1);
+}

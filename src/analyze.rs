@@ -549,11 +549,15 @@ fn analyze_inner(
             .iter()
             .any(|e| file.path.ends_with(e));
         let parse_as = if is_sfc { "sfc.ts" } else { file.path.as_str() };
-        let facts = if file.kind == FileKind::Test {
+        let test = file.kind == FileKind::Test;
+        let mut facts = if test {
             scan::test_imports(parse_as, &code)
         } else {
             scan::scan(parse_as, &code)
         };
+        if facts.parse_errors > 0 && is_commonjs_file(root, &file.path) {
+            facts = scan::commonjs_facts(parse_as, &code, test);
+        }
         Some((facts, lossy, None))
     };
     let biggest = ws
@@ -743,6 +747,30 @@ pub(crate) fn par_map<T: Sync, R: Send>(
                 .expect("every item is visited before the scope ends")
         })
         .collect()
+}
+
+/// Whether Node runs this file as CommonJS: `.cjs` always, `.js` unless the nearest
+/// `package.json` says `"type": "module"`, never `.mjs` or any other extension.
+fn is_commonjs_file(root: &Path, rel: &str) -> bool {
+    let path = root.join(rel);
+    match path.extension().and_then(|e| e.to_str()) {
+        Some("cjs") => return true,
+        Some("js") => {}
+        _ => return false,
+    }
+    for dir in path.ancestors().skip(1) {
+        if let Ok(text) = std::fs::read_to_string(dir.join("package.json")) {
+            let module =
+                serde_json::from_str::<serde_json::Value>(text.trim_start_matches('\u{feff}'))
+                    .ok()
+                    .is_some_and(|v| v["type"] == "module");
+            return !module;
+        }
+        if dir == root {
+            break;
+        }
+    }
+    true
 }
 
 /// A source file's text. A file that is not UTF-8 (Latin-1 Java, UTF-16 PowerShell saved from the

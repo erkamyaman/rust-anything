@@ -14,7 +14,7 @@ use oxc_ast::ast::{
     YieldExpression,
 };
 use oxc_ast_visit::{Visit, walk};
-use oxc_parser::Parser;
+use oxc_parser::{ParseOptions, Parser};
 use oxc_span::{SourceType, Span};
 use oxc_syntax::{
     operator::{BinaryOperator, UnaryOperator},
@@ -196,20 +196,35 @@ pub fn platform_of(specifier: &str) -> Option<Platform> {
 pub fn scan(path: &str, source: &str) -> FileFacts {
     // Native Node strips inline type bindings but loads their modules, even
     // when a project's compiler would erase the entire import or re-export.
-    collect(path, source, false)
+    collect(path, source, false, false)
 }
 
 /// A test containing only type bindings may never run the imported code under
 /// its test runner. Do not award direct test credit based on that syntax alone.
 pub(crate) fn test_imports(path: &str, source: &str) -> FileFacts {
-    collect(path, source, true)
+    collect(path, source, true, false)
 }
 
-fn collect(path: &str, source: &str, test_credit: bool) -> FileFacts {
+/// `scan` or `test_imports` for a file that Node runs as CommonJS, whose body sits inside a
+/// function: a top-level `return` is allowed. A file with `import` or `export` stays as it was.
+pub(crate) fn commonjs_facts(path: &str, source: &str, test_credit: bool) -> FileFacts {
+    collect(path, source, test_credit, true)
+}
+
+fn collect(path: &str, source: &str, test_credit: bool, commonjs: bool) -> FileFacts {
     let source_type = SourceType::from_path(path).unwrap_or_else(|_| SourceType::ts());
     let allocator = Allocator::default();
     crate::ts::note_parse();
-    let ret = Parser::new(&allocator, source, source_type).parse();
+    let options = ParseOptions {
+        allow_return_outside_function: commonjs,
+        ..ParseOptions::default()
+    };
+    let ret = Parser::new(&allocator, source, source_type)
+        .with_options(options)
+        .parse();
+    if commonjs && ret.module_record.has_module_syntax {
+        return collect(path, source, test_credit, false);
+    }
     facts_of(source, &ret.program, ret.diagnostics.len(), test_credit)
 }
 
