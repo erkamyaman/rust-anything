@@ -750,7 +750,9 @@ pub(crate) fn par_map<T: Sync, R: Send>(
 }
 
 /// Whether Node runs this file as CommonJS: `.cjs` always, `.js` unless the nearest
-/// `package.json` says `"type": "module"`, never `.mjs` or any other extension.
+/// `package.json` says `"type": "module"`, never `.mjs` or any other extension. The nearest
+/// `package.json` may sit above the analysed folder, as Node looks there too; only its `type` is
+/// read. One that does not parse decides nothing, so the strict parse stands.
 fn is_commonjs_file(root: &Path, rel: &str) -> bool {
     let path = root.join(rel);
     match path.extension().and_then(|e| e.to_str()) {
@@ -760,14 +762,8 @@ fn is_commonjs_file(root: &Path, rel: &str) -> bool {
     }
     for dir in path.ancestors().skip(1) {
         if let Ok(text) = std::fs::read_to_string(dir.join("package.json")) {
-            let module =
-                serde_json::from_str::<serde_json::Value>(text.trim_start_matches('\u{feff}'))
-                    .ok()
-                    .is_some_and(|v| v["type"] == "module");
-            return !module;
-        }
-        if dir == root {
-            break;
+            return serde_json::from_str::<serde_json::Value>(text.trim_start_matches('\u{feff}'))
+                .is_ok_and(|v| v["type"] != "module");
         }
     }
     true

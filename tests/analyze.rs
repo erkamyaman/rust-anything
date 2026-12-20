@@ -3448,3 +3448,28 @@ fn top_level_return_in_esm_is_still_a_parse_error() {
     let source = format!("import path from \"path\";\n{TOP_LEVEL_RETURN}");
     assert_eq!(parse_errors_of("import", package, "cli.js", &source), 1);
 }
+
+/// `src/cli.js` with a top-level `return`, analysed on its own, under a `package.json` one folder up.
+fn parse_errors_below(tag: &str, package: &str) -> usize {
+    let outer = std::env::temp_dir().join(format!(
+        "rust-anything-top-return-above-{tag}-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&outer);
+    let src = outer.join("src");
+    std::fs::create_dir_all(&src).unwrap();
+    std::fs::write(outer.join("package.json"), package).unwrap();
+    std::fs::write(src.join("cli.js"), TOP_LEVEL_RETURN).unwrap();
+    let report = analyze(&src);
+    std::fs::remove_dir_all(&outer).unwrap();
+    report.unwrap().summary.parse_errors
+}
+
+#[test]
+fn a_package_json_above_the_analysed_folder_decides_the_module_type() {
+    // Node reads the nearest package.json, also when it sits above the folder analysed.
+    assert_eq!(parse_errors_below("module", r#"{"type":"module"}"#), 1);
+    assert_eq!(parse_errors_below("commonjs", r#"{"type":"commonjs"}"#), 0);
+    // One that does not parse says nothing about the type: the strict parse stands.
+    assert_eq!(parse_errors_below("badjson", r#"{"type":"module",}"#), 1);
+}
