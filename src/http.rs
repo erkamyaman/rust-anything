@@ -599,7 +599,6 @@ fn read_chunked(
     line_limit: Option<usize>,
     metadata_limit: Option<usize>,
 ) -> Result<(Vec<u8>, BTreeMap<String, String>)> {
-
     let mut body = Vec::new();
     let mut trailers = BTreeMap::new();
     let mut metadata_size = 0usize;
@@ -612,7 +611,7 @@ fn read_chunked(
             line_limit.unwrap_or(usize::MAX),
             metadata_remaining,
         )?;
-         metadata_size = metadata_size
+        metadata_size = metadata_size
             .checked_add(line_end + 2)
             .context("HTTP chunk metadata size is too large")?;
 
@@ -640,8 +639,7 @@ fn read_chunked(
                     line_limit.unwrap_or(usize::MAX),
                     metadata_remaining,
                 )?;
- 
-                metadata_size = metadata_size
+               metadata_size = metadata_size
                     .checked_add(line_end + 2)
                     .context("HTTP chunk metadata size is too large")?;
                 if line_end == 0 {
@@ -4501,7 +4499,6 @@ binary = true
         assert_eq!(seen.body.as_deref(), Some("hi"));
     }
 
-
     #[test]
     fn chunked_requests_accept_long_extensions_and_trailers() {
         let extension = "x".repeat(8 * 1024 + 1);
@@ -4576,7 +4573,17 @@ binary = true
             bytes: unterminated.as_bytes(),
             consumed: 0,
         };
-        assert!(read_chunked(&mut counted, Vec::new(), None, None, Some(8 * 1024), Some(64 * 1024)).is_err());
+        assert!(
+            read_chunked(
+                &mut counted,
+                Vec::new(),
+                None,
+                None,
+                Some(8 * 1024),
+                Some(64 * 1024)
+            )
+            .is_err()
+        );
         assert!(counted.consumed <= 8 * 1024 + 2);
 
         let oversized_body = format!(
@@ -4604,8 +4611,15 @@ binary = true
         );
 
         let mut trailers = &b"1\r\na\r\n0\r\nX-Trailer: present\r\n\r\n"[..];
-        let (body, parsed_trailers) =
-            read_chunked(&mut trailers, Vec::new(), None, None, Some(8 * 1024), Some(64 * 1024)).unwrap();
+        let (body, parsed_trailers) = read_chunked(
+            &mut trailers,
+            Vec::new(),
+            None,
+            None,
+            Some(8 * 1024),
+            Some(64 * 1024),
+        )
+        .unwrap();
         assert_eq!(body, b"a");
         assert_eq!(parsed_trailers["x-trailer"], "present");
 
@@ -5616,7 +5630,8 @@ binary = true
             b"5  \r\nhello\r\n0 \r\n\r\n".as_slice(),
         ] {
             let mut empty: &[u8] = &[];
-            let (body, _) = read_chunked(&mut empty, padded.to_vec(), None, None, None, None).unwrap();
+            let (body, _) =
+                read_chunked(&mut empty, padded.to_vec(), None, None, None, None).unwrap();
             assert_eq!(body, b"hello");
         }
     }
