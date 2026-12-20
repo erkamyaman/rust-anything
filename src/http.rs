@@ -4514,17 +4514,6 @@ binary = true
     }
 
     #[test]
-    fn chunked_requests_accept_long_extensions_and_trailers() {
-        let extension = "x".repeat(8 * 1024 + 1);
-        let trailer_value = "y".repeat(8 * 1024 + 1);
-        let message = format!(
-            "POST / HTTP/1.1\\r\\nHost: example.test\\r\\nTransfer-Encoding: chunked\\r\\n\\r\\n1;{extension}\\r\\na\\r\\n0\\r\\nX-Trailer: {trailer_value}\\r\\n\\r\\n"
-        );
-        let request = read_request(&mut client(message.as_bytes())).unwrap();
-        assert_eq!(request.req.body_bytes().unwrap().unwrap(), b"a");
-    }
-
-    #[test]
     fn malformed_http_chunks_are_errors() {
         let mut bad_ending = &b"1\r\naXX0\r\n\r\n"[..];
         assert!(read_chunked(&mut bad_ending, Vec::new(), None, None, None, None).is_err());
@@ -4540,6 +4529,7 @@ binary = true
                 Vec::new(),
                 None,
                 None,
+                Some(8 * 1024),
                 Some(MAX_CHUNK_METADATA_SIZE),
             )
             .unwrap_err()
@@ -4558,6 +4548,7 @@ binary = true
                 Vec::new(),
                 None,
                 None,
+                Some(8 * 1024),
                 Some(64 * 1024),
             )
             .unwrap_err()
