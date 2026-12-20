@@ -558,7 +558,7 @@ fn chunk_line_end(
         if let Some(end) = find(buf, b"\r\n") {
             ensure!(end <= line_limit, "HTTP chunk line is too large");
             ensure!(
-                metadata_remaining.map_or(true, |remaining| end + 2 <= remaining),
+                metadata_remaining.is_none_or(|remaining| end + 2 <= remaining),
                 "HTTP chunk metadata is too large"
             );
             return Ok(end);
@@ -5591,7 +5591,7 @@ binary = true
         ] {
             let mut empty: &[u8] = &[];
             assert!(
-                read_chunked(&mut empty, bad.to_vec(), None).is_err(),
+                read_chunked(&mut empty, bad.to_vec(), None, None, None).is_err(),
                 "expected error for {:?}",
                 String::from_utf8_lossy(bad)
             );
@@ -5601,7 +5601,7 @@ binary = true
             b"5  \r\nhello\r\n0 \r\n\r\n".as_slice(),
         ] {
             let mut empty: &[u8] = &[];
-            let (body, _) = read_chunked(&mut empty, padded.to_vec(), None).unwrap();
+            let (body, _) = read_chunked(&mut empty, padded.to_vec(), None, None, None).unwrap();
             assert_eq!(body, b"hello");
         }
     }
