@@ -4464,7 +4464,7 @@ binary = true
             read_chunked(&mut oversized_trailers, Vec::new(), None, None).is_err()
         );
         let oversized_body = format!(
-            "HTTP/1.1 200 OK\\r\\nTransfer-Encoding: chunked\\r\\n\\r\\n{:x}\\r\\n",
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n",
             MAX_RESPONSE_BODY_SIZE + 1
         );
         assert!(
@@ -4475,11 +4475,11 @@ binary = true
         );
 
         let mut oversized_request = format!(
-            "POST / HTTP/1.1\\r\\nHost: example.test\\r\\nTransfer-Encoding: chunked\\r\\n\\r\\n{:x}\\r\\n",
+            "POST / HTTP/1.1\r\nHost: example.test\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n",
             MAX_RESPONSE_BODY_SIZE + 1
         ).into_bytes();
         oversized_request.extend(std::iter::repeat_n(b'x', MAX_RESPONSE_BODY_SIZE + 1));
-        oversized_request.extend_from_slice(b"\\r\\n0\\r\\n\\r\\n");
+        oversized_request.extend_from_slice(b"\r\n0\r\n\r\n");
         let request = read_request(&mut client(&oversized_request)).unwrap();
         assert_eq!(request.req.body_bytes().unwrap().unwrap().len(), MAX_RESPONSE_BODY_SIZE + 1);
 
