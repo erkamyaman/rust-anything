@@ -26,6 +26,7 @@ use crate::app::{
 pub const HTTP_DIR: &str = "http";
 const READY: Duration = Duration::from_secs(60);
 const MAX_RESPONSE_HEADER_SIZE: usize = 1 << 20;
+const MAX_RESPONSE_BODY_SIZE: usize = 16 << 20;
 const SKIP_HEADERS: [&str; 12] = [
     "date",
     "host",
@@ -522,6 +523,22 @@ fn fill(
     Ok(())
 }
 
+fn fill_exact(
+    stream: &mut impl TimedRead,
+    buf: &mut Vec<u8>,
+    need: usize,
+    deadline: Option<Instant>,
+) -> Result<()> {
+    let mut chunk = [0u8; 8192];
+    while buf.len() < need {
+        let remaining = need - buf.len();
+        let n = read_more(stream, &mut chunk[..remaining.min(chunk.len())], deadline)?;
+        ensure!(n > 0, "the connection closed in the middle of the response");
+        buf.extend_from_slice(&chunk[..n]);
+    }
+    Ok(())
+}
+
 fn chunk_line_end(
     stream: &mut impl TimedRead,
     buf: &mut Vec<u8>,
@@ -573,8 +590,16 @@ fn read_chunked(
                 buf.drain(..line_end + 2);
             }
         }
+        let body_len = body
+            .len()
+            .checked_add(size)
+            .context("HTTP response body size is too large")?;
+        ensure!(
+            body_len <= MAX_RESPONSE_BODY_SIZE,
+            "HTTP response body is too large"
+        );
         let end = size.checked_add(2).context("chunk size is too large")?;
-        fill(stream, &mut buf, end, deadline)?;
+        fill_exact(stream, &mut buf, end, deadline)?;
         ensure!(&buf[size..end] == b"\r\n", "bad chunk terminator");
         body.extend_from_slice(&buf[..size]);
         buf.drain(..end);
@@ -648,25 +673,33 @@ fn read_response(
         for other in lengths {
             ensure!(parse(other)? == len, "conflicting Content-Length headers");
         }
-        fill(stream, &mut rest, len, deadline)?;
+        ensure!(
+            len <= MAX_RESPONSE_BODY_SIZE,
+            "HTTP response body is too large"
+        );
+        fill_exact(stream, &mut rest, len, deadline)?;
         rest.truncate(len);
         rest
     } else {
-        // Under a deadline the reads tighten like the other framings do; with none,
-        // `read_to_end` is the same read with its own interrupted retry.
-        if deadline.is_some() {
-            let mut chunk = [0u8; 8192];
-            loop {
-                let n = read_more(stream, &mut chunk, deadline)?;
-                if n == 0 {
-                    break;
-                }
-                rest.extend_from_slice(&chunk[..n]);
+        let mut chunk = [0u8; 8192];
+        ensure!(
+            rest.len() <= MAX_RESPONSE_BODY_SIZE,
+            "HTTP response body is too large"
+        );
+        loop {
+            let n = read_more(stream, &mut chunk, deadline)?;
+            if n == 0 {
+                break;
             }
-        } else {
-            stream
-                .read_to_end(&mut rest)
-                .context("reading close-delimited HTTP body")?;
+            let body_len = rest
+                .len()
+                .checked_add(n)
+                .context("HTTP response body size is too large")?;
+            ensure!(
+                body_len <= MAX_RESPONSE_BODY_SIZE,
+                "HTTP response body is too large"
+            );
+            rest.extend_from_slice(&chunk[..n]);
         }
         rest
     };
@@ -4189,6 +4222,28 @@ binary = true
             error.to_string().contains("response head is too large"),
             "{error:#}"
         );
+    }
+
+    #[test]
+    fn response_bodies_are_bounded_for_all_framings() {
+        let oversized = MAX_RESPONSE_BODY_SIZE + 1;
+
+        let fixed = format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {oversized}\r\n\r\n"
+        );
+        let error = read_response(&mut fixed.as_bytes(), false, None).unwrap_err();
+        assert!(error.to_string().contains("response body is too large"));
+
+        let chunked = format!(
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{oversized:x}\r\n"
+        );
+        let error = read_response(&mut chunked.as_bytes(), false, None).unwrap_err();
+        assert!(error.to_string().contains("response body is too large"));
+
+        let mut close = b"HTTP/1.0 200 OK\r\n\r\n".to_vec();
+        close.resize(close.len() + oversized, b'x');
+        let error = read_response(&mut &close[..], false, None).unwrap_err();
+        assert!(error.to_string().contains("response body is too large"));
     }
 
     struct Client {
