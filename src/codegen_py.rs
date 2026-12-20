@@ -70,9 +70,7 @@ pub fn rust_literal(default: &str) -> Option<String> {
         return Some(n.to_string());
     }
     let digits = d.replace('_', "");
-    if (digits.contains('.') || digits.contains('e'))
-        && digits.parse::<f64>().is_ok_and(f64::is_finite)
-    {
+    if digits.contains(['.', 'e', 'E']) && digits.parse::<f64>().is_ok_and(f64::is_finite) {
         let digits = digits.strip_prefix('+').unwrap_or(&digits);
         return Some(if digits.starts_with('.') {
             format!("0{digits}")

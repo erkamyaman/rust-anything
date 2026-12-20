@@ -173,6 +173,131 @@ fn an_input_that_ends_the_original_is_dropped_and_each_call_has_its_own_allowanc
 }
 
 #[test]
+fn a_case_over_the_size_limit_is_dropped_by_name_and_never_written() {
+    if !common::have("python3") {
+        return;
+    }
+    let (root, crate_dir) = bridged(
+        "too-large",
+        "def pad(width: int) -> str:\n    return \"1\" * width\n",
+    );
+    let inputs = root.join("inputs.jsonl");
+    std::fs::write(
+        &inputs,
+        "{\"fn\": \"pad\", \"args\": [3]}\n{\"fn\": \"pad\", \"args\": [100000]}\n{\"fn\": \"pad\", \"args\": [5]}\n",
+    )
+    .unwrap();
+    let limit: usize = 4096;
+    let record = |extra: &[&str]| {
+        Command::new(CLI)
+            .arg("record")
+            .arg(&crate_dir)
+            .args(["--count", "0", "--inputs"])
+            .arg(&inputs)
+            .args(extra)
+            .env(harness::CASE_MAX_BYTES_ENV, limit.to_string())
+            .output()
+            .unwrap()
+    };
+    let refused = record(&[]);
+    let part = std::fs::metadata(crate_dir.join(".rust-anything/record-part.jsonl"))
+        .map_or(0, |m| m.len());
+    let allowed = record(&["--allow-dropped", "1"]);
+    let cases = std::fs::read_to_string(crate_dir.join(harness::CASES)).unwrap_or_default();
+    // Unset, the limit is 64 MiB: a result one byte over it is left out too.
+    let over_default = root.join("over-default.jsonl");
+    std::fs::write(
+        &over_default,
+        format!(
+            "{{\"fn\": \"pad\", \"args\": [{}]}}\n",
+            64 * 1024 * 1024 + 1
+        ),
+    )
+    .unwrap();
+    let by_default = Command::new(CLI)
+        .arg("record")
+        .arg(&crate_dir)
+        .args(["--count", "0", "--inputs"])
+        .arg(&over_default)
+        .env_remove(harness::CASE_MAX_BYTES_ENV)
+        .output()
+        .unwrap();
+    std::fs::remove_dir_all(&root).unwrap();
+    let by_default = String::from_utf8_lossy(&by_default.stderr);
+    assert!(
+        by_default.contains("pad (input ") && by_default.contains(harness::CASE_MAX_BYTES_ENV),
+        "{by_default}"
+    );
+    let said = String::from_utf8_lossy(&refused.stderr);
+    assert!(!refused.status.success(), "{said}");
+    assert!(
+        said.contains("pad (input ") && said.contains(harness::CASE_MAX_BYTES_ENV),
+        "the input is named with the limit it went over: {said}"
+    );
+    assert!(
+        part < limit as u64,
+        "the driver did not write the large line ({part} bytes)"
+    );
+    assert!(allowed.status.success(), "{allowed:?}");
+    assert_eq!(cases.lines().count(), 2, "{cases}");
+    assert!(cases.lines().all(|l| l.len() < limit));
+}
+
+#[test]
+fn a_case_over_the_size_limit_leaves_no_state_behind() {
+    if !common::have("python3") {
+        return;
+    }
+    // A class attribute is module state that `bridge` does not see.
+    let (root, crate_dir) = bridged(
+        "too-large-state",
+        "class _Box:\n    n = 0\n\n\ndef pad(width: int) -> str:\n    _Box.n += 1\n    return \"1\" * width\n\n\ndef count() -> int:\n    return _Box.n\n",
+    );
+    let write = |name: &str, lines: &str| {
+        let path = root.join(name);
+        std::fs::write(&path, lines).unwrap();
+        path
+    };
+    let mixed = write(
+        "mixed.jsonl",
+        "{\"fn\": \"pad\", \"args\": [3]}\n{\"fn\": \"pad\", \"args\": [100000]}\n{\"fn\": \"count\", \"args\": []}\n",
+    );
+    let only_large = write(
+        "only-large.jsonl",
+        "{\"fn\": \"pad\", \"args\": [100000]}\n",
+    );
+    let record = |inputs: &Path, allowed: &str| {
+        Command::new(CLI)
+            .arg("record")
+            .arg(&crate_dir)
+            .args(["--count", "0", "--allow-dropped", allowed, "--inputs"])
+            .arg(inputs)
+            .env(harness::CASE_MAX_BYTES_ENV, "4096")
+            .output()
+            .unwrap()
+    };
+    let kept = record(&mixed, "1");
+    let cases = std::fs::read_to_string(crate_dir.join(harness::CASES)).unwrap_or_default();
+    let alone = record(&only_large, "0");
+    std::fs::remove_dir_all(&root).unwrap();
+    assert!(kept.status.success(), "{kept:?}");
+    let count = cases
+        .lines()
+        .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap())
+        .find(|c| c["fn"] == "count")
+        .unwrap();
+    assert_eq!(
+        count["ok"], 1,
+        "count runs after the recorded pad(3) only, as diff runs it: {cases}"
+    );
+    let said = String::from_utf8_lossy(&alone.stderr);
+    assert!(
+        said.contains("pad (input ") && said.contains(harness::CASE_MAX_BYTES_ENV),
+        "a run whose every input is too large lists them: {said}"
+    );
+}
+
+#[test]
 fn record_refuses_an_original_that_is_not_there() {
     if !common::have("python3") {
         return;

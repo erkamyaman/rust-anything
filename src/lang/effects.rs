@@ -687,6 +687,11 @@ fn clock_and_random(lang: Lang) -> &'static [&'static str] {
             // recorded case is one name, as with Go's `os.CreateTemp` (#2228).
             "tempfile.mkstemp(",
             "tempfile.mkdtemp(",
+            "tempfile.mktemp(",
+            "tempfile.NamedTemporaryFile(",
+            "tempfile.TemporaryDirectory(",
+            "tempfile.SpooledTemporaryFile(",
+            "os.getrandom(",
         ],
         Lang::Go => &[
             "time.Now(",
@@ -717,6 +722,8 @@ fn clock_and_random(lang: Lang) -> &'static [&'static str] {
             "java.util.Date()",
             // A `GregorianCalendar` built with no date is the current time.
             "GregorianCalendar()",
+            // `Calendar.getInstance(...)` is the current time, with or without a zone or locale.
+            "Calendar.getInstance(",
             "new Random(",
             "Math.random(",
             "UUID.randomUUID(",
@@ -881,6 +888,16 @@ fn clock_and_random(lang: Lang) -> &'static [&'static str] {
             "SuspendingClock.now",
             "SuspendingClock().now",
             "time(nil)",
+            // The libc spellings the C list already has, and the in-place shuffle that sits
+            // beside `.shuffled(`.
+            "time(&",
+            "rand(",
+            "random(",
+            "clock_gettime(",
+            "clock_gettime_nsec_np(",
+            "gettimeofday(",
+            ".shuffle(",
+            "SystemRandomNumberGenerator(",
         ],
         Lang::C => &[
             "time(",
@@ -1705,6 +1722,7 @@ const JVM_PACKAGES: &[(&str, &str)] = &[
     ("TimeZone.", "java.util."),
     ("UUID.", "java.util."),
     ("GregorianCalendar()", "java.util."),
+    ("Calendar.getInstance(", "java.util."),
     ("Collections.", "java.util."),
     ("ThreadLocalRandom.", "java.util.concurrent."),
     ("SecureRandom(", "java.security."),
@@ -4901,6 +4919,28 @@ mod tests {
         let fixed =
             "class Stamp { static Object f() { return new GregorianCalendar(2024, 0, 1); } }";
         assert_eq!(reason(Lang::Java, &[], fixed), None);
+        // `Calendar.getInstance(...)` is the current time, in Java and Kotlin.
+        for call in [
+            "Calendar.getInstance()",
+            "Calendar.getInstance(TimeZone.getTimeZone(\"UTC\"))",
+            "java.util.Calendar.getInstance()",
+        ] {
+            for (lang, code) in [
+                (
+                    Lang::Java,
+                    format!("static Object f(Object x) {{\n    return {call};\n}}\n"),
+                ),
+                (Lang::Kotlin, format!("fun f(x: Int): Any = {call}\n")),
+            ] {
+                assert!(reason(lang, &[], &code).is_some(), "{lang:?}: {call}");
+            }
+        }
+        for call in ["Scheduler.getInstance()", "MyCalendar.getInstance()"] {
+            let java = format!("static Object f(Object x) {{\n    return {call};\n}}\n");
+            assert_eq!(reason(Lang::Java, &[], &java), None, "{call}");
+            let kotlin = format!("fun f(x: Int): Any = {call}\n");
+            assert_eq!(reason(Lang::Kotlin, &[], &kotlin), None, "{call}");
+        }
         // `java.util.Date` with no argument is the current time (#1446).
         for (lang, file, code) in [
             (
@@ -4979,10 +5019,31 @@ mod tests {
             // #2228
             "tempfile.mkstemp()",
             "tempfile.mkdtemp()",
+            "tempfile.mktemp()",
+            "tempfile.NamedTemporaryFile()",
+            "tempfile.TemporaryDirectory()",
+            "tempfile.SpooledTemporaryFile()",
+            "os.getrandom(8)",
         ] {
             let code = format!("def f():\n    return {body}\n");
             assert!(reason(Lang::Python, &[], &code).is_some(), "{body}");
         }
+        assert!(
+            reason(
+                Lang::Python,
+                &[],
+                "def f():\n    with tempfile.TemporaryDirectory() as d:\n        return d\n"
+            )
+            .is_some()
+        );
+        assert_eq!(
+            reason(
+                Lang::Python,
+                &[],
+                "def f():\n    return my_tempfile.mktemp_name()\n"
+            ),
+            None
+        );
         // The process and thread CPU clocks and `clock_gettime` read the clock as `time.time`
         // does: one recorded case is one moment.
         for body in [
@@ -5107,6 +5168,36 @@ function f(): string {
             ),
             None
         );
+    }
+
+    #[test]
+    fn swift_libc_clock_random_and_in_place_shuffle_are_found() {
+        for call in [
+            "Int(rand())",
+            "Int(random())",
+            "clock_gettime(CLOCK_REALTIME, &ts)",
+            "clock_gettime_nsec_np(CLOCK_REALTIME)",
+            "gettimeofday(&tv, nil)",
+            "time(&t)",
+            "xs.shuffle()",
+            "SystemRandomNumberGenerator()",
+        ] {
+            let code = format!(
+                "func f(_ x: Int) -> Int {{\n    var xs = [1, 2]\n    _ = {call}\n    return x\n}}\n"
+            );
+            assert!(reason(Lang::Swift, &[], &code).is_some(), "{call}");
+        }
+        let code =
+            "func now() -> UInt64 {\n    return clock_gettime_nsec_np(CLOCK_UPTIME_RAW)\n}\n";
+        assert!(
+            crate::lang::scan(Lang::Swift, "Clock.swift", code)
+                .risks
+                .contains_key(&crate::risks::Risk::ClockAndRandom)
+        );
+        for call in ["operand(x)", "mytime(&t)", "brandom(x)"] {
+            let code = format!("func f(_ x: Int) -> Int {{\n    return {call}\n}}\n");
+            assert_eq!(reason(Lang::Swift, &[], &code), None, "{call}");
+        }
     }
 
     /// Node's `process` reads the running process's identity in five calls beside `pid`:

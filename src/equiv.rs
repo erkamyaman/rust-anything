@@ -103,6 +103,24 @@ fn name_of(case: &Value) -> &str {
         .unwrap_or_default()
 }
 
+/// The recorded argument lists of `export` that its boundary inputs start from. A Python call
+/// that names arguments is joined back into one list, as `inputs` does.
+fn boundary_bases(
+    export: &crate::ts::exports::ExportedFn,
+    recorded: &[Value],
+    language: crate::lang::Lang,
+) -> Vec<Value> {
+    recorded
+        .iter()
+        .filter(|c| c["fn"] == export.name.as_str())
+        .filter_map(|c| crate::inputs::joined(&export.params, c, language))
+        .take(BOUNDARY_BASES)
+        .collect()
+}
+
+/// How many recorded calls of a function its boundary inputs start from.
+const BOUNDARY_BASES: usize = 4;
+
 fn input_of(case: &Value) -> Value {
     let fields = case.as_object().into_iter().flatten();
     fields
@@ -391,12 +409,7 @@ pub(crate) fn new_inputs(
     for export in &manifest.exports {
         let types = boundaries::types_of(manifest, &export.file)?;
         let module = harness::module_path(&options, manifest, &export.file)?;
-        let bases: Vec<Value> = recorded
-            .iter()
-            .filter(|c| c["fn"] == export.name.as_str() && c.get("kwargs").is_none())
-            .take(4)
-            .map(|c| c["args"].clone())
-            .collect();
+        let bases = boundary_bases(export, recorded, manifest.language);
         let mut calls = boundaries::complete_domain(manifest, export, &types).unwrap_or_default();
         for &port in ports {
             let around = boundaries::for_export(&boundaries::Request {
@@ -419,7 +432,7 @@ pub(crate) fn new_inputs(
         });
         for args in calls {
             let mut case = json!({ "fn": export.name, "module": module, "args": args });
-            harness::split_keyword_only(&export.params, &mut case);
+            harness::split_named(manifest.language, &export.params, &mut case);
             cases.push(case);
         }
     }
@@ -819,4 +832,35 @@ pub fn text(r: &Report) -> String {
     }
     out.push(r.say.clone());
     out.join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    #[test]
+    fn a_named_python_call_is_a_boundary_base() {
+        let param = |name: &str| crate::ts::exports::Param {
+            name: name.into(),
+            ts_type: "unknown".into(),
+            optional: name != "text",
+            positional_only: Some(false),
+            ..Default::default()
+        };
+        let export = crate::ts::exports::ExportedFn {
+            name: "pad".into(),
+            params: vec![param("text"), param("width"), param("fill")],
+            ..Default::default()
+        };
+        let recorded = [
+            json!({ "fn": "pad", "args": ["x"], "kwargs": { "fill": "a" } }),
+            json!({ "fn": "pad", "args": ["y", 3] }),
+            json!({ "fn": "other", "args": ["z"] }),
+        ];
+        let bases = super::boundary_bases(&export, &recorded, crate::lang::Lang::Python);
+        assert_eq!(
+            bases,
+            [json!(["x", { "$undefined": true }, "a"]), json!(["y", 3])]
+        );
+    }
 }

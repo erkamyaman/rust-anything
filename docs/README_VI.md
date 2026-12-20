@@ -119,7 +119,7 @@ Gate passed.
 
 [Chạy ví dụ từ đầu](examples/first-port.md) mà không cần agent. Các đoạn trích ở trên cho thấy hai lời gọi đã ghi và 100 phép so sánh bổ sung từ một lần chạy gate.
 
-**Qua nghĩa là gì.** `diff` so sánh bản port với bản ghi theo các quy tắc đã chọn. Một `gate` qua nghĩa là bản port đã vượt qua các bước kiểm tra đã cấu hình về hành vi, chất lượng build và test. Ở những nơi được hỗ trợ, `gate` còn thử các đầu vào mới. Hãy xem báo cáo để biết [các khác biệt được chấp nhận, lỗi đã biết và đầu vào bị bỏ qua](how-it-works.md#what-loosens-a-verdict). Những đầu vào chưa được kiểm thử vẫn có thể hành xử khác.
+**Qua nghĩa là gì.** `diff` so sánh bản port với bản ghi theo các quy tắc đã chọn. Một `gate` qua nghĩa là bản port đã vượt qua các bước kiểm tra đã cấu hình về hành vi, chất lượng build và test. Ở những nơi được hỗ trợ, `gate` còn thử các đầu vào mới. Hãy xem báo cáo để biết [các khác biệt được chấp nhận, lỗi đã biết và đầu vào bị bỏ qua](how-it-works.md#what-loosens-a-verdict). Khi đạt, dòng đầu tiên nêu những gì các kiểm thử này chưa cho thấy, chẳng hạn một nhánh lỗi mà không lệnh gọi nào đã ghi chạm tới. Những đầu vào chưa được kiểm thử vẫn có thể hành xử khác.
 
 [Kiểm tra những gì bản ghi đã bỏ sót](verification-confidence.md) bằng `rust-anything coverage rust/check-rs`. Chạy `rust-anything confidence rust/check-rs` để xem lại bằng chứng.
 
@@ -246,6 +246,7 @@ Chạy `rust-anything obligations . --check` để tìm khoảng trống và rev
 | --- | --- |
 | `rust-anything go -- <workload>` | Profile một workload và chuẩn bị một bản port. Thêm `--agent` để chạy một agent qua bước xác minh và benchmark. |
 | `rust-anything worth-it <repo> -- <workload>` | Port có đáng không? Mức trần đo được, hàm tốt nhất để port và chi phí token ước tính (`--target 1.5`) |
+| `rust-anything projects <folder>` | Liệt kê các dự án trong một thư mục: ngôn ngữ, bao nhiêu đơn vị trông có thể port và các kết quả `worth-it` đã lưu (`--results`). Chỉ đọc, không chạy mã của dự án |
 | `rust-anything analyze <repo>` | Kế hoạch chuyển đổi được xếp hạng: unit, mức sẵn sàng, rủi ro, phụ thuộc |
 | `rust-anything profile <repo> -- <workload>` | Phần nào nóng dưới một workload thật, và nên port hoặc gộp lời gọi phần nào |
 | `rust-anything bridge <repo> <unit>` | Crate Rust có binding cho một unit, stub trong `src/port.rs` |
@@ -261,15 +262,17 @@ Chạy `rust-anything obligations . --check` để tìm khoảng trống và rev
 | `rust-anything report <crate>` | `REPORT.md` và một thẻ cho pull request |
 | `rust-anything contract` | Kiểm tra độc lập [bản ghi gốc và cầu nối đã build](how-it-works.md#check-one-boundary-in-two-jobs) |
 | `rust-anything app inspect` | Lọc [trace HTTP offline](whole-apps.md#inspect-a-capture-offline) theo status, method và độ trễ |
-| `rust-anything app shadow-replay` | [Phát lại các lời gọi phụ thuộc đã ghi](shadow-replay.md) theo thứ tự và tìm chỗ lệch đầu tiên. Cần build từ mã nguồn. |
-| `rust-anything app client-check` | [Kiểm tra hành vi client](shadow-replay.md#check-a-client-port) theo bảy kế hoạch test offline. Cần build từ mã nguồn. |
+| `rust-anything app shadow-replay` | [Phát lại các lời gọi phụ thuộc đã ghi](shadow-replay.md) theo thứ tự và tìm chỗ lệch đầu tiên. |
+| `rust-anything app client-check` | [Kiểm tra hành vi client](shadow-replay.md#check-a-client-port) theo bảy kế hoạch test offline. |
 | `rust-anything app shadow` | So sánh [mỗi request đọc thứ N trong một route](whole-apps.md#shadow-live-traffic) trong khi bản gốc trả lời |
 | `rust-anything app capture` | Trace một server cục bộ và tùy chọn lưu các case HTTP để replay |
 | `rust-anything app record` / `front-door` / `wire` / `replay` / `lift` / `drift` | Port toàn bộ một CLI hoặc server |
+| `rust-anything app handoff <repo> --build <binary>` | Kiểm tra bản gốc và bản port đọc được file của nhau, trước khi triển khai và để quay lại (CLI) |
 | `rust-anything obligations <repo>` | Những gì bản gốc cung cấp, và với `--check` thì những gì vẫn đang chặn `app lift` |
 | `rust-anything result <id>` | Đọc một phần của kết quả quá lớn để trả về toàn bộ (`--detail summary` hoặc `auto` giữ nó lại), theo JSON pointer, `--match` và trang |
 | `rust-anything rules <repo> --add "<rule>"` | Hành vi bạn đã sửa, được giữ lại trong mọi bản port sau đó |
 | `rust-anything map <repo>` | Mọi unit, crate của nó, các case và diff gần nhất |
+| `rust-anything drift <crate>` | Hỏi lại bản gốc mọi đầu vào đã ghi và hiển thị từng câu trả lời đã đổi: cũ, mới và bản port cho câu nào |
 | `rust-anything cases <crate>` | Theo từng hàm: số case, tỷ lệ throw, các lỗi hàng đầu; `--stats` thêm kiểu giá trị theo từng đối số và kết quả; `--minimize` liệt kê các case không thêm gì mới |
 | `rust-anything log <repo>` | Mọi lần bật hoặc tắt, mọi kết quả wire, lift và gate, từ `rust/audit.jsonl` |
 | `rust-anything setup` / `doctor` / `mcp` | Cài đặt cho agent, kiểm tra runtime, MCP server |

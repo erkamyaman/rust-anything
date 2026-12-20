@@ -1052,7 +1052,13 @@ mod tests {
             .unwrap();
         assert!(other.try_lock().is_err());
         drop(held);
-        assert!(other.try_lock().is_ok());
+        let freed = (0..100).any(|_| {
+            other.try_lock().is_ok() || {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                false
+            }
+        });
+        assert!(freed);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

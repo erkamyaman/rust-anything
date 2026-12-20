@@ -112,6 +112,11 @@ pub struct RecordOutcome {
     pub explore_skipped: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub boundary: Option<crate::inputs::Boundary>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub personal_data: Option<crate::personal_data::Found>,
+    /// Which outcomes of the original's conditions the cases reached (TS/JS and Python).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reach: Option<crate::reach::Reach>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -777,20 +782,21 @@ pub(crate) fn generate_cases_salted(
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default();
-        let unsigned = if manifest.language == crate::lang::Lang::Swift {
-            swift_unsigned_traps(&f.params, &base)
-        } else {
-            Vec::new()
-        };
-        for args in trap_args(&f.params, &base, regex)
-            .into_iter()
-            .chain(unsigned)
-            .filter(|_| salt == 0)
-        {
-            let args = Value::Array(args);
-            if seen.insert(serde_json::to_string(&args).unwrap_or_default()) {
-                all.push(args);
-                traps += 1;
+        if salt == 0 {
+            let language_traps = match manifest.language {
+                crate::lang::Lang::Python => python_wide_int_traps(&f.params, &all),
+                crate::lang::Lang::Swift => swift_unsigned_traps(&f.params, &base),
+                _ => Vec::new(),
+            };
+            for args in trap_args(&f.params, &base, regex)
+                .into_iter()
+                .chain(language_traps)
+            {
+                let args = Value::Array(args);
+                if seen.insert(serde_json::to_string(&args).unwrap_or_default()) {
+                    all.push(args);
+                    traps += 1;
+                }
             }
         }
         if from_command.is_some() {
@@ -809,7 +815,7 @@ pub(crate) fn generate_cases_salted(
                 continue;
             }
             let mut case = json!({ "fn": f.name, "module": module, "args": args });
-            split_keyword_only(&f.params, &mut case);
+            split_named(manifest.language, &f.params, &mut case);
             cases.push(case);
         }
     }
@@ -1275,13 +1281,19 @@ pub fn record_exploring(
         .into_iter()
         .filter(|c| known.insert(crate::fuzz::case_id_for_language(c, manifest.language)))
         .collect();
-    let extra: std::collections::HashSet<String> =
+    let mut extra: std::collections::HashSet<String> =
         added.iter().map(|c| dropped_case("", c).input).collect();
     cases.extend(added);
     let graphs = crate::explore::run_original(opts, &manifest, explore, None)?;
     for graph in &graphs {
         cases.extend(graph.scenarios());
     }
+    let crate::reach::Found {
+        cases: searched,
+        reach,
+    } = crate::reach::search(opts, &manifest, &cases)?;
+    extra.extend(searched.iter().map(|c| dropped_case("", c).input));
+    cases.extend(searched);
 
     clear_timed_out(&opts.crate_dir.join(WORK_DIR))?;
     let coverage_dir = opts.crate_dir.join(WORK_DIR).join(COVERAGE_DIR);
@@ -1320,7 +1332,7 @@ pub fn record_exploring(
     }
     if !unanswered.is_empty() {
         eprintln!(
-            "{} made from the source's constants or declared domains could not be recorded (the \
+            "{} made from the source's constants, conditions or declared domains could not be recorded (the \
              original ended the process, or the result could not be encoded): not in the \
              recording",
             crate::report::count(unanswered.len(), "input")
@@ -1372,6 +1384,9 @@ pub fn record_exploring(
             counts[crate::recording::RAN] =
                 serde_json::json!(crate::recording::ran_keys(&manifest, &ran));
         }
+        if let Some(reach) = &reach {
+            counts["reach"] = serde_json::json!(reach);
+        }
         // What the original ran under, so a later `diff` on another version can say so.
         if let Some(runtime) = crate::recording::runtime_identity(manifest.language) {
             counts["runtime"] = runtime;
@@ -1395,6 +1410,10 @@ pub fn record_exploring(
         eprintln!("{line}");
     }
     outcome.boundary = Some(boundary);
+    for line in reach.iter().flat_map(crate::reach::Reach::lines) {
+        eprintln!("{line}");
+    }
+    outcome.reach = reach;
     outcome.decoded = decoded;
     outcome.pinned = crate::pin::load(opts.crate_dir)?.filter(|_| crate::pin::supported(&manifest));
     outcome.generated = generated;
@@ -1438,7 +1457,7 @@ fn drops(crate_dir: &Path, recorded: &Path, asked: usize) -> Result<(usize, Vec<
         .unwrap_or(0);
     let timed_out = std::fs::read_to_string(work.join(TIMED_OUT))
         .ok()
-        .and_then(|t| serde_json::from_str::<Vec<Value>>(&t).ok())
+        .and_then(|t| serde_json::from_str::<Vec<Value>>(crate::lang::without_bom(&t)).ok())
         .map_or(0, |t| t.len());
     let missing = asked.saturating_sub(lines + timed_out);
     let unknown = DroppedCase {
@@ -1500,9 +1519,20 @@ pub(crate) fn record_with(
     manifest: &Manifest,
     cases: &[Value],
 ) -> Result<PathBuf> {
+    record_reaching(opts, manifest, cases, None)
+}
+
+/// [`record_with`], with the copies of [`crate::reach`] in place of the original's files when
+/// given (TS/JS and Python): each line then also has `reach`, what the call's conditions did.
+pub(crate) fn record_reaching(
+    opts: &RecordOptions,
+    manifest: &Manifest,
+    cases: &[Value],
+    reach: Option<&Path>,
+) -> Result<PathBuf> {
     let sandbox = opts.sandbox.then_some(manifest.root.as_path());
     Ok(if manifest.language == crate::lang::Lang::Python {
-        crate::harness_py::record(opts.crate_dir, cases, sandbox)?
+        crate::harness_py::record(opts.crate_dir, cases, sandbox, reach)?
     } else if manifest.kind == Kind::CAbi {
         crate::harness_c::record(opts.crate_dir, manifest, cases, sandbox)?
     } else if manifest.language == crate::lang::Lang::Go {
@@ -1522,7 +1552,7 @@ pub(crate) fn record_with(
     } else if manifest.language == crate::lang::Lang::Kotlin {
         crate::harness_kotlin::record(opts.crate_dir, manifest, cases, sandbox)?
     } else {
-        record_node(opts, manifest, cases, sandbox)?
+        record_node(opts, manifest, cases, sandbox, reach)?
     })
 }
 
@@ -1618,7 +1648,7 @@ fn summarize(
     let timed_out_path = opts.crate_dir.join(WORK_DIR).join(TIMED_OUT);
     let timed_out: Vec<Value> = std::fs::read_to_string(&timed_out_path)
         .ok()
-        .and_then(|t| serde_json::from_str(&t).ok())
+        .and_then(|t| serde_json::from_str(crate::lang::without_bom(&t)).ok())
         .unwrap_or_default();
     Ok(RecordOutcome {
         path: out.to_path_buf(),
@@ -1628,6 +1658,7 @@ fn summarize(
         nested: 0,
         per_function,
         engine_limits,
+        personal_data: crate::personal_data::in_cases(&cases),
         functions: crate::cases::summaries(&cases),
         regex_functions,
         decoded: Vec::new(),
@@ -1649,6 +1680,7 @@ fn summarize(
         explored: Vec::new(),
         explore_skipped: None,
         boundary: None,
+        reach: None,
     })
 }
 
@@ -1658,6 +1690,7 @@ fn record_node(
     manifest: &Manifest,
     cases: &[Value],
     sandbox: Option<&Path>,
+    reach: Option<&Path>,
 ) -> Result<PathBuf> {
     let work = opts.crate_dir.join(WORK_DIR);
     std::fs::create_dir_all(&work)?;
@@ -1665,14 +1698,16 @@ fn record_node(
     std::fs::write(
         &script,
         format!(
-            "{CODEC_JS}\n{ERROR_JS}\n{POST_JS}\n{SNAPSHOT_JS}\n{}\n{RECORD_JS}",
-            crate::pin::PIN_JS
+            "{CODEC_JS}\n{ERROR_JS}\n{POST_JS}\n{SNAPSHOT_JS}\n{EXPORTED_JS}\n{}\n{}\n{RECORD_JS}",
+            crate::pin::PIN_JS,
+            crate::reach::JS
         ),
     )?;
     let out = opts.crate_dir.join(CASES);
     // TS sources often import the way bundlers resolve (`./errors`, `./types`): a resolve hook
     // lets Node follow them, so the original runs as it is.
-    std::fs::write(work.join("resolve.mjs"), RESOLVE_JS)?;
+    let load = reach.map_or("", |_| crate::reach::LOAD_JS);
+    std::fs::write(work.join("resolve.mjs"), format!("{RESOLVE_JS}{load}"))?;
     std::fs::write(work.join("register.mjs"), REGISTER_JS)?;
     let register = work.canonical()?.join("register.mjs");
     let mut node_args: Vec<String> = strip_types_args().iter().map(|a| a.to_string()).collect();
@@ -1704,6 +1739,10 @@ fn record_node(
             if let Some(dir) = &resolve_from {
                 cmd.env("RUST_ANYTHING_RESOLVE_FROM", dir);
             }
+            match reach {
+                Some(copies) => cmd.env(crate::reach::ENV, copies),
+                None => cmd.env_remove(crate::reach::ENV),
+            };
             crate::pin::apply(&mut cmd, opts.crate_dir)?;
             crate::enable::original_only(&mut cmd, &Manifest::load(opts.crate_dir)?);
             Ok(cmd)
@@ -1809,7 +1848,7 @@ pub(crate) fn install_android_recording(
     let text = std::fs::read_to_string(written)?;
     let generated = cases.len();
     let (_, reached, invalid) = progress.map_or_else(
-        || (None, generated, std::collections::BTreeSet::new()),
+        || (None, generated, std::collections::BTreeMap::new()),
         |log| progress_counts(log, 0),
     );
     let mut count = 0;
@@ -2828,7 +2867,10 @@ fn run_bench_js(
         BENCH_JS
     };
     let input = include_str!("harness/bench_input.mjs");
-    std::fs::write(&script, format!("{CODEC_JS}\n{input}\n{driver}"))?;
+    std::fs::write(
+        &script,
+        format!("{CODEC_JS}\n{EXPORTED_JS}\n{input}\n{driver}"),
+    )?;
     let out = work.join(format!("{stem}.json"));
     // A run that ends early must not leave the previous timings to be read as its own.
     clear_bench_timings(&out)?;
@@ -3168,7 +3210,7 @@ fn only_functions(
     let mut failed = 0;
     let mut chosen = Vec::new();
     let mut others: BTreeMap<String, usize> = BTreeMap::new();
-    for line in cases_text.lines().filter(|l| !l.trim().is_empty()) {
+    for (_, line) in crate::recording::case_lines(cases_text) {
         let case: Value = parse_deep(line)?;
         // Driver case numbers refer to the full replay, even for a filtered report.
         let mismatch = failures.take(&case)?;
@@ -3321,8 +3363,8 @@ fn counts_from_cases_text(
     outcome: &DiffOutcome,
 ) -> Result<BTreeMap<String, (usize, usize)>> {
     let mut totals: BTreeMap<String, usize> = BTreeMap::new();
-    for (i, line) in text.lines().enumerate().filter(|(_, l)| !l.is_empty()) {
-        let case: Value = parse_recorded(file, i + 1, line)?;
+    for (number, line) in crate::recording::case_lines(text) {
+        let case: Value = parse_recorded(file, number, line)?;
         if outcome.not_rerun > 0 && crate::recording::c_not_rerun(&case) {
             continue;
         }
@@ -3565,7 +3607,7 @@ pub(crate) fn diff_text_within(
     let file = crate_dir.join(CASES);
     let invalid = check_recorded_text(&file, text)?;
     let before = std::fs::read(&file).ok();
-    let outcome = run_diff_driver(opts, manifest, limit, Some(text))?;
+    let outcome = run_diff_driver(opts, manifest, limit, Some(crate::lang::without_bom(text)))?;
     if let Some(message) = invalid {
         bail!("{message}");
     }
@@ -3612,7 +3654,9 @@ pub(crate) fn with_recording_text(
 ) -> Result<(DiffOutcome, String)> {
     let file = crate_dir.join(CASES);
     let (before, invalid) = check_recorded(&file)?;
-    let outcome = run(before.as_deref())?;
+    // The BOM belongs to the file. Replay the JSONL payload while keeping
+    // the original snapshot for the change check and recording history.
+    let outcome = run(before.as_deref().map(crate::lang::without_bom))?;
     if let Some(message) = invalid {
         bail!("{message}");
     }
@@ -3719,7 +3763,7 @@ fn run_diff_driver(
     std::fs::write(
         &script,
         format!(
-            "{CODEC_JS}\n{ERROR_JS}\n{POST_JS}\n{}\n{DIFF_JS}",
+            "{CODEC_JS}\n{ERROR_JS}\n{POST_JS}\n{EXPORTED_JS}\n{}\n{DIFF_JS}",
             crate::pin::PIN_JS
         ),
     )?;
@@ -4105,6 +4149,40 @@ pub(crate) fn trap_values(t: &RType) -> Vec<Value> {
             .collect(),
         RType::Bool | RType::Unit => Vec::new(),
     }
+}
+
+/// Python integers outside the range of a port's `i64` binding, one parameter at a time.
+/// The other arguments are those of the first drawn case that passes the parameter, since the
+/// first case leaves out a parameter with a default.
+fn python_wide_int_traps(params: &[crate::ts::exports::Param], drawn: &[Value]) -> Vec<Vec<Value>> {
+    let mut out = Vec::new();
+    let params = params.iter().filter(|p| !p.ts_type.starts_with("len:"));
+    for (i, p) in params.enumerate().filter(|(_, p)| !p.rest) {
+        let Some(base) = drawn
+            .iter()
+            .filter_map(Value::as_array)
+            .find(|args| args.len() > i)
+        else {
+            continue;
+        };
+        let ty = param_type(p);
+        let scalar = match &ty {
+            RType::Opt(inner) => inner.as_ref(),
+            ty => ty,
+        };
+        if *scalar == RType::Int {
+            for digits in [
+                "9223372036854775808",
+                "-9223372036854775809",
+                "18446744073709551616",
+            ] {
+                let mut args = base.clone();
+                args[i] = json!({ "$int": digits });
+                out.push(args);
+            }
+        }
+    }
+    out
 }
 
 /// Values above `i64::MAX` for each Swift `UInt` or `UInt64` parameter, one at a time, then in all
@@ -4896,6 +4974,10 @@ impl Deadline {
         Self(DEADLINE.replace(Some(end)))
     }
 
+    pub(crate) fn passed() -> bool {
+        Self::left().is_some_and(|left| left.is_zero())
+    }
+
     fn left() -> Option<std::time::Duration> {
         DEADLINE
             .get()
@@ -4917,6 +4999,21 @@ pub(crate) fn case_timeout() -> std::time::Duration {
         .and_then(|v| v.parse::<f64>().ok())
         .and_then(crate::process::seconds)
         .unwrap_or(std::time::Duration::from_secs(10))
+}
+
+/// Names the largest recorded line, in bytes, that a record driver writes for one input.
+pub const CASE_MAX_BYTES_ENV: &str = "RUST_ANYTHING_CASE_MAX_BYTES";
+/// A width or precision argument of `2147483647` makes a two-billion-character result, and a
+/// recording of it checks nothing a short one does not.
+const DEFAULT_CASE_MAX_BYTES: u64 = 64 * 1024 * 1024;
+
+/// `RUST_ANYTHING_CASE_MAX_BYTES`, 64 MiB by default.
+fn case_max_bytes() -> u64 {
+    std::env::var(CASE_MAX_BYTES_ENV)
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .filter(|n| *n > 0)
+        .unwrap_or(DEFAULT_CASE_MAX_BYTES)
 }
 
 /// Runs a record driver over `cases` with a watchdog. The driver appends the index of each case
@@ -4954,7 +5051,7 @@ pub(crate) fn record_cases(
         if crate::mcp::cancelled() {
             bail!("{what} was stopped: the call was cancelled");
         }
-        if Deadline::left().is_some_and(|left| left.is_zero()) {
+        if Deadline::passed() {
             bail!("{what} was stopped: no time left");
         }
         attempt += 1;
@@ -4977,6 +5074,7 @@ pub(crate) fn record_cases(
         let _ = std::fs::remove_file(&part);
         let mut cmd = command(&inputs, &part)?;
         cmd.env("RUST_ANYTHING_PROGRESS", &progress);
+        cmd.env(CASE_MAX_BYTES_ENV, case_max_bytes().to_string());
         let scratch = scratch_cwd(&mut cmd)?;
         if let Some(read_only) = sandbox {
             cmd = crate::process::Sandbox {
@@ -5041,8 +5139,9 @@ pub(crate) fn record_cases(
         let complete = written.rfind('\n').map_or("", |end| &written[..=end]);
         let own = after_lines(complete, replayed_lines);
         recorded.push_str(own);
-        // A driver writes `N` as it starts input N, and `N invalid` when the arguments do not fit
-        // the parameter types the original declares: it cannot be called with them.
+        // A driver writes `N` as it starts input N, `N invalid` when the arguments do not fit
+        // the parameter types the original declares (it cannot be called with them), and
+        // `N too-large` when the line it would record is over `RUST_ANYTHING_CASE_MAX_BYTES`.
         let progress_text = std::fs::read_to_string(&progress).unwrap_or_default();
         if let Some(d) = &run_dir {
             let _ = std::fs::remove_dir_all(d);
@@ -5057,7 +5156,7 @@ pub(crate) fn record_cases(
             rest[..upto]
                 .iter()
                 .enumerate()
-                .filter(|(k, _)| !invalid.contains(k))
+                .filter(|(k, _)| !invalid.contains_key(k))
                 .map(|(_, c)| c.clone())
                 .collect::<Vec<_>>()
         };
@@ -5080,7 +5179,9 @@ pub(crate) fn record_cases(
                 let i = i - skip;
                 let idx = start + i;
                 let lines = own.lines().filter(|l| !l.is_empty()).count();
-                let skipped = invalid.iter().filter(|k| **k < i).count();
+                // A driver that marks an input `too-large` ends right after, so the input it
+                // stopped on can be one it marked.
+                let skipped = invalid.keys().filter(|k| **k <= i).count();
                 let failure = stderr_tail();
                 if i == 0
                     && lines == 0
@@ -5099,7 +5200,9 @@ pub(crate) fn record_cases(
                     dropped.push(dropped_case(ENDED, &cases[idx]));
                     replay.extend(ran(i));
                 }
-                last_failure = Some((status.to_string(), failure));
+                if !invalid.contains_key(&i) {
+                    last_failure = Some((status.to_string(), failure));
+                }
                 start = idx + 1;
             }
             (Some(status), None) => {
@@ -5137,25 +5240,35 @@ fn after_lines(text: &str, n: usize) -> &str {
     rest
 }
 
-/// What a driver's progress file says: `(last_started, reached, invalid)`. A driver writes `N` as
-/// it starts input N, and `N invalid` when the arguments do not fit the parameter types the
-/// original declares. `skip` is how many inputs were recorded before this attempt, so the counts
-/// are of this attempt's inputs.
+/// What a driver's progress file says: `(last_started, reached, skipped)`. A driver writes `N` as
+/// it starts input N, `N invalid` when the arguments do not fit the parameter types the original
+/// declares, and `N too-large` when the line it would record is over the size limit; `skipped`
+/// maps each such input to why it has no line. `skip` is how many inputs were recorded before this
+/// attempt, so the counts are of this attempt's inputs.
 fn progress_counts(
     progress: &str,
     skip: usize,
-) -> (Option<usize>, usize, std::collections::BTreeSet<usize>) {
+) -> (
+    Option<usize>,
+    usize,
+    std::collections::BTreeMap<usize, &'static str>,
+) {
     let last_started = progress
         .lines()
         .filter_map(|l| l.split_whitespace().next()?.parse::<usize>().ok())
         .max();
     let reached = last_started.map_or(0, |i| i.saturating_add(1).saturating_sub(skip));
-    let invalid: std::collections::BTreeSet<usize> = progress
+    let invalid: std::collections::BTreeMap<usize, &'static str> = progress
         .lines()
         .filter_map(|l| {
             let mut words = l.split_whitespace();
             let index = words.next()?.parse::<usize>().ok()?;
-            (words.next() == Some("invalid") && index >= skip).then(|| index - skip)
+            let why = match words.next()? {
+                "invalid" => INAPPLICABLE,
+                "too-large" => TOO_LARGE,
+                _ => return None,
+            };
+            (index >= skip).then(|| (index - skip, why))
         })
         .collect();
     (last_started, reached, invalid)
@@ -5204,6 +5317,8 @@ const ENDED: &str =
 /// of its `int`, a non-finite float inside a slice): the original cannot be called with them, so
 /// no behavior is lost. Listed, but not a failure.
 pub(crate) const INAPPLICABLE: &str = "not recorded: the arguments do not fit the original's parameter types, so it cannot be called with them";
+/// A result whose recorded line is over the size limit (a width argument of `2147483647`).
+const TOO_LARGE: &str = "not recorded: its recorded line is over the size limit for one case (RUST_ANYTHING_CASE_MAX_BYTES, 64 MiB by default)";
 
 fn case_name(case: &Value) -> &str {
     case["fn"]
@@ -5243,7 +5358,7 @@ fn account_for(
     cases: &[Value],
     written: &str,
     reached: usize,
-    invalid: &std::collections::BTreeSet<usize>,
+    invalid: &std::collections::BTreeMap<usize, &'static str>,
     dropped: &mut Vec<DroppedCase>,
 ) {
     let reached = reached.min(cases.len());
@@ -5251,11 +5366,11 @@ fn account_for(
     for case in &cases[reached..] {
         dropped.push(dropped_case(NOT_RUN, case));
     }
-    for index in invalid.iter().filter(|i| **i < reached) {
-        dropped.push(dropped_case(INAPPLICABLE, &cases[*index]));
+    for (index, why) in invalid.range(..reached) {
+        dropped.push(dropped_case(why, &cases[*index]));
     }
-    let skipped = invalid.iter().filter(|i| **i < reached).count();
-    // A driver writes one line for each input it starts, except those it marked invalid.
+    let skipped = invalid.range(..reached).count();
+    // A driver writes one line for each input it starts, except those it marked as skipped.
     if lines.len() + skipped >= reached {
         return;
     }
@@ -5263,7 +5378,7 @@ fn account_for(
     let mut found = Vec::new();
     let mut at = 0;
     for (k, case) in cases[..reached].iter().enumerate() {
-        if invalid.contains(&k) {
+        if invalid.contains_key(&k) {
             continue;
         }
         let Some(line) = parsed.get(at) else {
@@ -5273,7 +5388,7 @@ fn account_for(
         let later = cases[k + 1..reached.min(k + 257)]
             .iter()
             .enumerate()
-            .any(|(n, c)| !invalid.contains(&(k + 1 + n)) && line_is(c, line));
+            .any(|(n, c)| !invalid.contains_key(&(k + 1 + n)) && line_is(c, line));
         if line_is(case, line) || (!later && case_name(case) == case_name(line)) {
             at += 1;
         } else {
@@ -5311,8 +5426,8 @@ pub(crate) fn last_dropped(crate_dir: &Path) -> usize {
 
 /// `(generated, dropped)` as the last record driver run wrote them; `None` when it wrote nothing.
 fn read_dropped(work: &Path) -> Option<(usize, Vec<DroppedCase>)> {
-    let saved: Value =
-        serde_json::from_str(&std::fs::read_to_string(work.join(DROPPED)).ok()?).ok()?;
+    let text = std::fs::read_to_string(work.join(DROPPED)).ok()?;
+    let saved: Value = serde_json::from_str(crate::lang::without_bom(&text)).ok()?;
     Some((
         usize::try_from(saved["generated"].as_u64()?).ok()?,
         serde_json::from_value(saved["dropped"].clone()).ok()?,
@@ -5398,7 +5513,7 @@ fn result_text(crate_dir: &Path, out: &Path, what: &str) -> Result<String> {
 }
 
 fn parse_result(text: &str, out: &Path, what: &str) -> Result<DiffOutcome> {
-    serde_json::from_str(text)
+    serde_json::from_str(crate::lang::without_bom(text))
         .with_context(|| format!("reading the result of {what} ({})", out.display()))
 }
 
@@ -5550,7 +5665,7 @@ fn check_counts_against(
     text: &str,
 ) -> Result<()> {
     let file = crate_dir.join(CASES);
-    let lines = text.lines().filter(|l| !l.trim().is_empty()).count();
+    let lines = crate::recording::case_lines(text).count();
     anyhow::ensure!(
         outcome.total == lines
             && outcome.passed.checked_add(outcome.failed) == Some(lines)
@@ -5575,12 +5690,8 @@ fn check_counts_against(
     let mut failures = ReplayFailures::new(outcome, what)?;
     let mut skipped = 0;
     let mut reported = 0;
-    for (i, line) in text
-        .lines()
-        .enumerate()
-        .filter(|(_, l)| !l.trim().is_empty())
-    {
-        let case = parse_recorded(&file, i + 1, line)?;
+    for (number, line) in crate::recording::case_lines(text) {
+        let case = parse_recorded(&file, number, line)?;
         if outcome.not_rerun > 0
             && crate::recording::c_not_rerun(&case)
             && !failures
@@ -5912,7 +6023,55 @@ pub(crate) fn intify(params: &[crate::ts::exports::Param], args: &mut Value) {
 /// Python keyword-only parameters (after `*`) are passed by name: they move from `args` into
 /// `kwargs`, and an omitted (`undefined`) one is left out.
 pub(crate) fn split_keyword_only(params: &[crate::ts::exports::Param], case: &mut Value) {
-    if !params.iter().any(|p| p.keyword_only) {
+    split(params, case, None);
+}
+
+/// A generated call of a function as a caller in its language writes it: `split_keyword_only`,
+/// and in Python every argument after a positional parameter left out (`undefined`) that has a
+/// default is passed by name too. Python cannot leave out an argument before another one, and the
+/// driver passed `None` in its place, so `pformat(x, 2, <undefined>, 3)` tested `width=None`
+/// instead of `width`'s default. A positional-only parameter (before `/`) cannot be named, so an
+/// `undefined` one followed by another argument is still passed as `None`, as it is for a
+/// parameter whose kind a manifest from before `positional_only` does not say. Not for methods:
+/// the driver calls a method with positional arguments only.
+pub(crate) fn split_named(
+    language: crate::lang::Lang,
+    params: &[crate::ts::exports::Param],
+    case: &mut Value,
+) {
+    let named_from = (language == crate::lang::Lang::Python)
+        .then(|| {
+            case["args"]
+                .as_array()
+                .and_then(|a| first_omitted(params, a))
+        })
+        .flatten();
+    split(params, case, named_from);
+}
+
+/// The Python driver reads only a one-key `{"$undefined": ...}` object as a left-out argument.
+fn omitted(value: &Value) -> bool {
+    value
+        .as_object()
+        .is_some_and(|o| o.len() == 1 && o.contains_key("$undefined"))
+}
+
+/// The first positional parameter with a default that `args` leaves out while a later positional
+/// argument is given.
+fn first_omitted(params: &[crate::ts::exports::Param], args: &[Value]) -> Option<usize> {
+    (0..args.len()).find(|&i| {
+        params.get(i).is_some_and(|p| {
+            p.optional && !p.keyword_only && p.positional_only == Some(false) && omitted(&args[i])
+        }) && args[i + 1..]
+            .iter()
+            .zip(&params[i + 1..])
+            .any(|(v, p)| !p.keyword_only && !omitted(v))
+    })
+}
+
+/// Moves keyword-only arguments, and every argument from `named_from` on, into `kwargs`.
+fn split(params: &[crate::ts::exports::Param], case: &mut Value, named_from: Option<usize>) {
+    if named_from.is_none() && !params.iter().any(|p| p.keyword_only) {
         return;
     }
     let Some(args) = case["args"].as_array().cloned() else {
@@ -5922,8 +6081,8 @@ pub(crate) fn split_keyword_only(params: &[crate::ts::exports::Param], case: &mu
     let mut kwargs = serde_json::Map::new();
     for (i, value) in args.into_iter().enumerate() {
         match params.get(i) {
-            Some(p) if p.keyword_only => {
-                if value.get("$undefined").is_none() {
+            Some(p) if p.keyword_only || named_from.is_some_and(|from| i >= from) => {
+                if !omitted(&value) {
                     kwargs.insert(p.name.clone(), value);
                 }
             }
@@ -6125,7 +6284,8 @@ const enc = (v, stack = []) => {
   if (v instanceof RegExp) return { $regexp: { source: v.source, flags: v.flags } }
   if (v instanceof Error) return { $error: v.message }
   const plain = Object.fromEntries(Object.keys(v).map(k => [k, enc(v[k], next)]))
-  return looksLikeMarker(plain) ? { $object: plain } : plain
+  const isFunctionMarker = '$function' in plain && Object.keys(plain).length === 1
+  return looksLikeMarker(plain) || isFunctionMarker ? { $object: plain } : plain
 }
 const MARKERS = ['$undefined', '$num', '$bigint', '$utf16', '$map', '$set', '$date', '$regexp', '$bytes', '$buffer', '$typed', '$object']
 const looksLikeMarker = (v) => {
@@ -6243,6 +6403,13 @@ const changedArgs = (before, args) => {
 }
 "#;
 
+const EXPORTED_JS: &str = r#"
+const exported = (mod, name) => {
+  const whole = mod.default
+  return name === 'default' && whole !== null && typeof whole === 'object' ? whole.default : mod[name] ?? whole?.[name]
+}
+"#;
+
 const SNAPSHOT_JS: &str = r#"
 const withoutAccessors = (v, stack = []) => {
   if (v === null || typeof v !== 'object') return v
@@ -6331,18 +6498,19 @@ for (const [index, c] of inputs.entries()) {
     modules.set(c.module, mod)
   }
   if (c.class) {
-    const Class = mod[c.class] ?? mod.default?.[c.class]
+    const Class = exported(mod, c.class)
     if (typeof Class !== 'function') {
       console.error(`${c.class} is not a class exported by ${c.module}`)
       process.exit(2)
     }
     pinCase(index)
     const run = await runScenario(Class, c)
+    const conditions = seen()
     if (run === undefined) continue
-    lines.push(JSON.stringify({ class: c.class, ctor: c.ctor, calls: c.calls, results: run.results, ...(run.state !== undefined ? { state: run.state } : {}) }))
+    lines.push(JSON.stringify({ class: c.class, ctor: c.ctor, calls: c.calls, results: run.results, ...(run.state !== undefined ? { state: run.state } : {}), ...conditions }))
     continue
   }
-  const fn = mod[c.fn] ?? mod.default?.[c.fn]
+  const fn = exported(mod, c.fn)
   if (typeof fn !== 'function') {
     console.error(`${c.fn} is not a function exported by ${c.module}`)
     process.exit(2)
@@ -6353,11 +6521,15 @@ for (const [index, c] of inputs.entries()) {
   const stop = captureStdout()
   const result = await callRecord(() => fn(...args))
   const printed = stop()
-  if (result === undefined) continue
+  if (result === undefined) {
+    seen()
+    continue
+  }
   const after = changedArgs(before, args)
+  const conditions = seen()
   // `post`: this line holds what the call changed and printed (`args_after` when an argument
   // changed, `stdout` when it printed), so the port is compared on both.
-  lines.push(JSON.stringify({ fn: c.fn, args: c.args, ...result, post: true, ...(after ? { args_after: after } : {}), ...(printed ? { stdout: printed } : {}) }))
+  lines.push(JSON.stringify({ fn: c.fn, args: c.args, ...result, post: true, ...(after ? { args_after: after } : {}), ...(printed ? { stdout: printed } : {}), ...conditions }))
 }
 "#;
 
@@ -6365,7 +6537,7 @@ const BENCH_JS: &str = r#"
 const { functions: modules, classes: classModules, asyncFunctions } = config
 const baseline = nativePath === null
 const loaded = baseline ? {} : await import(pathToFileURL(nativePath).href)
-const native = { ...(loaded.default && typeof loaded.default === 'object' ? loaded.default : {}), ...loaded }
+const native = { ...(loaded.default ?? {}), ...loaded, default: exported(loaded, 'default') }
 const counting = process.env.RUST_ANYTHING_BENCH_COUNTS === '1'
 const RealDate = globalThis.Date
 const countCalls = async (fn, argsList, isAsync) => {
@@ -6452,7 +6624,7 @@ const timeAsync = async (fn, argsList) => {
 }
 const rows = []
 for (const [name, argsList] of byFn) {
-  const original = (await import(pathToFileURL(modules[name]).href))[name]
+  const original = exported(await import(pathToFileURL(modules[name]).href), name)
   const rust = native[name]
   if (typeof original !== 'function' || (!baseline && typeof rust !== 'function')) continue
   const isAsync = asyncFunctions.includes(name)
@@ -6478,7 +6650,7 @@ const play = (Class, list) => () => {
   }
 }
 for (const [name, list] of scenarios) {
-  const original = (await import(pathToFileURL(classModules[name]).href))[name]
+  const original = exported(await import(pathToFileURL(classModules[name]).href), name)
   const rust = native[name]
   if (typeof original !== 'function' || (!baseline && typeof rust !== 'function')) continue
   const timeAll = (fn) => {
@@ -6530,7 +6702,7 @@ const readInput = () => {
 // Consume the checked input before any port initialization runs.
 const { result_key: resultKey, module: modulePath, out_path: outPath, key_order: keyOrder, error_text: errorText, cases } = readInput()
 const loaded = await import(pathToFileURL(modulePath).href)
-const mod = { ...(loaded.default && typeof loaded.default === 'object' ? loaded.default : {}), ...loaded }
+const mod = { ...(loaded.default ?? {}), ...loaded, default: exported(loaded, 'default') }
 const summary = { total: cases.length, passed: 0, failed: 0, missing: [], mismatches: [], untyped_errors: 0, legacy_cases: 0 }
 const scenario = async (Class, c) => {
   const results = []
@@ -6691,6 +6863,26 @@ mod tests {
     }
 
     #[test]
+    fn dropped_and_result_json_strip_utf8_bom() {
+        let scratch = super::Scratch(crate::app::temp_dir("harness-bom").unwrap());
+        std::fs::write(
+            scratch.path().join(super::DROPPED),
+            "\u{feff}{\"generated\":4,\"dropped\":[{\"kind\":\"timeout\",\"function\":\"f\",\"input\":\"[1]\"}]}",
+        )
+        .unwrap();
+        let (generated, dropped) = super::read_dropped(scratch.path()).unwrap();
+        assert_eq!(generated, 4);
+        assert_eq!(dropped.len(), 1);
+        let parsed = super::parse_result(
+            "\u{feff}{\"total\":2,\"passed\":2,\"failed\":0,\"missing\":[],\"mismatches\":[]}",
+            &scratch.path().join("out.json"),
+            "diff",
+        )
+        .unwrap();
+        assert_eq!((parsed.total, parsed.passed), (2, 2));
+    }
+
+    #[test]
     fn the_diff_driver_does_not_wait_for_the_end_of_its_input() {
         if !crate::harness::test_support::runs("node") {
             return;
@@ -6705,6 +6897,7 @@ mod tests {
             super::CODEC_JS,
             super::ERROR_JS,
             super::POST_JS,
+            super::EXPORTED_JS,
             crate::pin::PIN_JS,
             super::DIFF_JS,
         ];
@@ -6785,6 +6978,29 @@ mod tests {
             super::swift_unsigned_traps(&signed, &[serde_json::json!(1), serde_json::json!(2)])
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn python_int_parameters_get_wide_values_in_their_own_slot() {
+        let param = |name: &str, ts_type: &str, rest: bool| crate::ts::exports::Param {
+            name: name.into(),
+            ts_type: ts_type.into(),
+            rest,
+            ..Default::default()
+        };
+        let params = vec![
+            param("items", "len:data", false),
+            param("text", "string", false),
+            param("n", "int", false),
+            param("more", "int", true),
+        ];
+        let drawn = [serde_json::json!(["a"]), serde_json::json!(["b", 7])];
+        let traps = super::python_wide_int_traps(&params, &drawn);
+        assert_eq!(traps.len(), 3, "{traps:?}");
+        for trap in &traps {
+            assert_eq!(trap[0], serde_json::json!("b"), "{traps:?}");
+            assert!(trap[1].get("$int").is_some(), "{traps:?}");
+        }
     }
 
     #[test]
@@ -7007,7 +7223,7 @@ mod tests {
         cases.push(case(6));
         let written = format!("{}{}", line(1), line(5));
         let mut dropped = Vec::new();
-        let invalid = std::collections::BTreeSet::from([2]);
+        let invalid = std::collections::BTreeMap::from([(2, super::INAPPLICABLE)]);
         super::account_for(&cases, &written, 5, &invalid, &mut dropped);
         let by_kind = |kind: &str| -> Vec<&super::DroppedCase> {
             dropped.iter().filter(|d| d.kind == kind).collect()
@@ -7704,7 +7920,7 @@ name = \"x\"
             ..Default::default()
         };
         assert!(super::check_counts(&dir, &out, "test").is_err());
-        std::fs::write(&path, format!("{one}\n{one}\n")).unwrap();
+        std::fs::write(&path, format!("\u{feff}\n{one}\n{one}\n")).unwrap();
         super::check_counts(&dir, &out, "test").unwrap();
         out.mismatches[0]["args"] = serde_json::json!(["private"]);
         let error = super::check_counts(&dir, &out, "test")
@@ -7979,7 +8195,8 @@ name = \"x\"
             r#"
 const assert = (ok, what) => { if (!ok) { console.error(what); process.exit(1) } }
 const round = v => dec(JSON.parse(JSON.stringify(enc(v))))
-const plain = [{ $date: '2024-01-01T00:00:00.000Z' }, { $undefined: true }, { $bigint: '7' }, { $map: [['a', 1]] }, { $set: [1, 2] }, { $object: 1 }]
+const plain = [{ $date: '2024-01-01T00:00:00.000Z' }, { $undefined: true }, { $bigint: '7' }, { $map: [['a', 1]] }, { $set: [1, 2] }, { $object: 1 }, { $function: 'status' }]
+assert(JSON.stringify(enc({ $function: 'f' })) !== JSON.stringify(enc(function f() {})), 'a function is not data')
 for (const v of plain) assert(JSON.stringify(round(v)) === JSON.stringify(v), 'plain ' + JSON.stringify(v))
 const wide = dec({ $date: '2024-01-01T00:00:00.000Z', tz: 'UTC' })
 assert(wide.tz === 'UTC' && typeof wide.$date === 'string', 'sibling keys are data')
@@ -8069,6 +8286,21 @@ assert(enc(o).count === 1 && reads === 4, 'answers still read getters')
         assert!(serde_json::from_str::<Value>(&deep).is_err());
         assert!(parse_deep(&deep).is_ok());
         assert!(parse_deep("[1] x").is_err());
+    }
+
+    #[test]
+    fn a_recording_allows_just_one_bom_at_the_start_of_the_file() {
+        let file = Path::new(CASES);
+        let case = r#"{"fn":"f","args":[],"ok":1}"#;
+        let valid = format!("\u{feff}\r\n{case}");
+        assert_eq!(check_recorded_text(file, &valid).unwrap(), None);
+        for (text, line) in [
+            (format!("\u{feff}\u{feff}{case}"), 1),
+            (format!("{valid}\r\n\u{feff}{case}"), 3),
+        ] {
+            let error = check_recorded_text(file, &text).unwrap_err().to_string();
+            assert!(error.starts_with(&format!("{CASES}:{line}:")), "{error}");
+        }
     }
 
     #[test]
@@ -8511,6 +8743,94 @@ assert(enc(o).count === 1 && reads === 4, 'answers still read getters')
         let mut no_args = serde_json::json!({"name": "f"});
         super::split_keyword_only(&params, &mut no_args);
         assert_eq!(no_args, serde_json::json!({"name": "f"}));
+    }
+
+    /// A positional parameter with a default, as the Python plugin reads `name=...`.
+    fn defaulted(name: &str, positional_only: Option<bool>) -> crate::ts::exports::Param {
+        crate::ts::exports::Param {
+            optional: true,
+            default: Some("1".into()),
+            positional_only,
+            ..param(name, "number", false)
+        }
+    }
+
+    #[test]
+    fn split_named_names_the_arguments_after_an_omitted_default() {
+        let undefined = serde_json::json!({"$undefined": true});
+        // `pformat(object, indent=1, width=80, depth=None, *, compact=False)`.
+        let params = vec![
+            param("object", "unknown", false),
+            defaulted("indent", Some(false)),
+            defaulted("width", Some(false)),
+            defaulted("depth", Some(false)),
+            param("compact", "boolean", true),
+        ];
+        let mut case = serde_json::json!({"args": ["x", 2, undefined, 3, true]});
+        super::split_named(crate::lang::Lang::Python, &params, &mut case);
+        assert_eq!(
+            case,
+            serde_json::json!({"args": ["x", 2], "kwargs": {"depth": 3, "compact": true}})
+        );
+        // Every argument from the first one left out is named, and those left out are dropped.
+        let mut case = serde_json::json!({"args": ["x", undefined, undefined, 3, undefined]});
+        super::split_named(crate::lang::Lang::Python, &params, &mut case);
+        assert_eq!(
+            case,
+            serde_json::json!({"args": ["x"], "kwargs": {"depth": 3}})
+        );
+        // An object that only holds an `$undefined` key among others is a value the driver passes.
+        let marked = serde_json::json!({"$undefined": true, "payload": 1});
+        let mut case = serde_json::json!({"args": ["x", marked.clone(), 80, 3]});
+        super::split_named(crate::lang::Lang::Python, &params, &mut case);
+        assert_eq!(
+            case["args"],
+            serde_json::json!(["x", marked, 80, 3]),
+            "{case}"
+        );
+        // Only arguments left out at the end: nothing to name, the driver drops them.
+        let params = &params[..4];
+        let mut case = serde_json::json!({"args": ["x", 2, undefined, undefined]});
+        super::split_named(crate::lang::Lang::Python, params, &mut case);
+        assert_eq!(
+            case,
+            serde_json::json!({"args": ["x", 2, undefined, undefined]})
+        );
+    }
+
+    #[test]
+    fn split_named_passes_none_where_a_parameter_cannot_be_left_out() {
+        let undefined = serde_json::json!({"$undefined": true});
+        // `def f(a, b=1, /, c=1)`: `b` cannot be named, so `c` cannot be named past it.
+        let params = vec![
+            crate::ts::exports::Param {
+                positional_only: Some(true),
+                ..param("a", "number", false)
+            },
+            defaulted("b", Some(true)),
+            defaulted("c", Some(false)),
+        ];
+        let mut case = serde_json::json!({"args": [1, undefined, 5]});
+        super::split_named(crate::lang::Lang::Python, &params, &mut case);
+        assert_eq!(case, serde_json::json!({"args": [1, undefined, 5]}));
+        // A manifest written before `positional_only` does not say whether `b` can be named.
+        let legacy = [
+            param("a", "number", false),
+            defaulted("b", None),
+            defaulted("c", None),
+        ];
+        let mut case = serde_json::json!({"args": [1, undefined, 5]});
+        super::split_named(crate::lang::Lang::Python, &legacy, &mut case);
+        assert_eq!(case, serde_json::json!({"args": [1, undefined, 5]}));
+        // `def f(a, stop: int | None, c=1)`: no default, so `undefined` is `None`, as written.
+        let params = vec![
+            param("a", "number", false),
+            param("stop", "int | undefined", false),
+            defaulted("c", Some(false)),
+        ];
+        let mut case = serde_json::json!({"args": [1, undefined, 5]});
+        super::split_named(crate::lang::Lang::Python, &params, &mut case);
+        assert_eq!(case, serde_json::json!({"args": [1, undefined, 5]}));
     }
 
     /// The inputs `record` reports it could not record out of the 10 asked for: everything that
@@ -9681,6 +10001,20 @@ pub(crate) fn parse_recorded(file: &Path, number: usize, line: &str) -> Result<V
     parse_deep(line).map_err(|e| recorded_parse_error(file, number, line, &e))
 }
 
+pub(crate) fn readable_recording(crate_dir: &Path) -> Result<String> {
+    let (text, invalid) = check_recorded(&crate_dir.join(CASES))?;
+    if let Some(message) = invalid {
+        bail!("{message}");
+    }
+    text.filter(|t| !t.trim().is_empty()).with_context(|| {
+        format!(
+            "no recorded cases in {}: run `rust-anything record {}` first",
+            crate_dir.display(),
+            crate::app::cli_path(crate_dir)
+        )
+    })
+}
+
 /// Keep a malformed outcome separate until the driver is ready, so an unbuilt
 /// port still gets its actionable build diagnostic before anything else.
 fn check_recorded(file: &Path) -> Result<(Option<String>, Option<String>)> {
@@ -9696,14 +10030,12 @@ fn check_recorded(file: &Path) -> Result<(Option<String>, Option<String>)> {
 
 fn check_recorded_text(file: &Path, text: &str) -> Result<Option<String>> {
     let mut invalid = None;
-    for (i, line) in text.lines().enumerate() {
-        if !line.trim().is_empty() {
-            let case = parse_recorded(file, i + 1, line)?;
-            if invalid.is_none()
-                && let Some(problem) = crate::recording::outcome_problem(&case)
-            {
-                invalid = Some(format!("{}:{}: {problem}", file.display(), i + 1));
-            }
+    for (number, line) in crate::recording::case_lines(text) {
+        let case = parse_recorded(file, number, line)?;
+        if invalid.is_none()
+            && let Some(problem) = crate::recording::outcome_problem(&case)
+        {
+            invalid = Some(format!("{}:{number}: {problem}", file.display()));
         }
     }
     Ok(invalid)

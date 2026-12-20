@@ -411,6 +411,22 @@ fn confidence_checks_both_readers_before_parsing_deep_cases() {
 }
 
 #[test]
+fn audit_only_accepts_a_bom_at_the_start_of_the_recording() {
+    let row = r#"{"fn":"score","args":[0.5,1],"ok":1}"#;
+    for prefix in ["\u{feff}", "\u{feff}\r\n"] {
+        let text = format!("{prefix}{row}");
+        let audit = scan(&manifest(), text.as_bytes(), &[]).unwrap();
+        assert_eq!(audit.functions[0].cases, 1);
+    }
+    let invalid = format!("{row}\n\u{feff}{row}");
+    let error = scan(&manifest(), invalid.as_bytes(), &[]).unwrap_err();
+    assert!(
+        error.to_string().contains("line 2: invalid JSON"),
+        "{error}"
+    );
+}
+
+#[test]
 fn deep_arguments_count_in_full_and_malformed_rows_still_fail() {
     let nested =
         |depth: usize, value: usize| format!("{}{value}{}", "[".repeat(depth), "]".repeat(depth));

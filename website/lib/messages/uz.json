@@ -154,7 +154,7 @@
       },
       {
         "title": "Tekshirish",
-        "text": "`diff` har bir yozib olingan holatni Rust'ga qarshi qayta ijro etadi va ularning hammasi mos kelmaguncha hamda `gate` o'tmaguncha hech narsa chiqarilmaydi."
+        "text": "`diff` yozib olingan har bir holatni Rust'da qayta ishga tushiradi va qayerda farq qilishini ko'rsatadi. `gate` yangi kirishlar va kod tekshiruvlarini qo'shadi."
       },
       {
         "title": "Lift",

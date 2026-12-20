@@ -143,6 +143,9 @@ jobs:
         run: |
           version=$(grep -A1 '^name = "wasm-bindgen"$' demo/fixtures/classes-rs/Cargo.lock | sed -n 's/^version = "\(.*\)"/\1/p')
           cargo install wasm-bindgen-cli --version "$version" --locked
+      - name: Install the original library of the ts-ignore port
+        working-directory: tests/fixtures/ts-ignore
+        run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Gate every demo port
         run: |
           for crate in demo/fixtures/*-rs; do
@@ -240,9 +243,12 @@ jobs:
           node-version: 24
       - uses: Swatinem/rust-cache@v2
       - run: cargo install --path .
+      - name: Install the original library of the ts-ignore port
+        working-directory: tests/fixtures/ts-ignore
+        run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Gate the fixture ports
         run: |
-          for crate in demo/fixtures/async-rs; do
+          for crate in demo/fixtures/async-rs demo/fixtures/ts-ignore-rs; do
             rust-anything gate "$crate"
           done
 

@@ -5,7 +5,8 @@ Port a whole CLI, server or library, unit by unit, until it is pure Rust. Back t
 ## Port a whole app
 
 The goal is a pure Rust app that behaves like the original, with the original kept as reference.
-Your agent writes the Rust; rust-anything orders the work, scaffolds it, and proves every step.
+Your agent writes the Rust; rust-anything orders the work, scaffolds it, and checks every step
+against the original.
 The [whole-app skill](../skills/rust-anything/whole-app.md) walks the agent through it, starting
 with the decisions only you can make:
 
@@ -73,6 +74,18 @@ rust-anything app record . --effects http,smtp --effect-env WEBHOOK_URL=http-url
   holds for files with a script extension (`.py`, `.sh`, `.bash`, `.js`, `.mjs`, `.cjs`, `.ts`,
   `.rb`, `.php`, `.pl`, `.ps1`, `.bat`, `.cmd`, `.sql`); any other relative path, an
   extensionless script or the target of `>` included, is the case folder's.
+- **`--dumped data/app.db`** (CLIs, repeatable, with `--db-dump`) compares a SQLite file the cases
+  write by what the dump prints instead of by its bytes. Two SQLite versions write another header
+  for the same rows, so without it a correct port with its own SQLite fails every case that writes.
+  Replay still checks that the build wrote the file in the cases where the original did, and in no
+  others; the `-wal`, `-shm` and `-journal` files next to it are not compared. `app record` tries
+  the dump on each file as it was before the case too, and refuses the setting when the command
+  never shows what changed (it prints something else, or only a count). Cases whose write it does
+  not show are named, since nothing compares what they wrote. A table the command leaves out is
+  not compared either: print them all. `app replay` names the files it did not compare byte for
+  byte, `--no-dumped` clears the setting, and the `cargo test` that `app lift` writes skips the
+  cases that write such a file. Over MCP only the user can set `dumped`, or change `db_dump` while
+  it is set.
 
 What reached the sinks is stored as `<case>.effects` next to the case and compared like stdout:
 the count and order of effects matter, values that differed between the original's two runs
@@ -84,8 +97,8 @@ and entry points, every external dependency (imported or declared) with its Rust
 the port order as pieces (units that import each other move together), and numbered decisions
 with a recommended answer: keep units, blocked units, dependencies with no or a partial crate.
 
-Then prove the whole program from the outside. `record` and `diff` prove one unit; `app record`
-and `app replay` prove the app, for any program, in any language (the app is a
+Then check the whole program from the outside. `record` and `diff` check one unit; `app record`
+and `app replay` check the app, for any program, in any language (the app is a
 black box):
 
 ```sh
@@ -103,7 +116,12 @@ rust-anything app replay . --build "target/release/mytool"
   (non-ASCII and emoji strings, negative division and modulo, overflow, large and tiny floats,
   map order, missing files). An input line that repeats an earlier case (the same arguments,
   stdin, environment and files) is not recorded again: the summary counts it and names the case
-  it repeats. Each case runs twice; what differs between the two runs becomes a
+  it repeats. The original runs every case once, then every case a second time, starting more
+  than a second after the first pass ended, so a clock printed in whole seconds differs between
+  the two runs. A clock that shows only minutes or the date can still read the same twice: name it
+  with `--normalize`. Cases run side by side, or one at a time in order with `--db-reset` or
+  `--db-dump`, which is what cases that share state outside their own folder need. What differs
+  between the two runs becomes a
   `[..]` wildcard (a line of another length, a `...` line), and `app record` fails when the original
   prints `[..]` or a `...` line itself in a field where its two runs also differ. `--normalize timestamps|uuids|key-order` (`json` is another name for `key-order`) or `--normalize name=regex` adds
   normalizers, saved with the cases. A normalizer applies to the names of written files
@@ -152,7 +170,15 @@ rust-anything app replay . --build "target/release/mytool"
   is in anything it would write: record with `env -u NAME`. It warns when every case (two or
   more) failed with the same exit code and the same error output, which is what a command that
   never reaches the app records (a module it cannot import, a wrong path), and quotes the
-  error's last line.
+  error's last line. For a CLI recorded without `--fresh` it also warns when a failing case's error
+  names a path that exists in the repository, and prints the `--fresh` values to add
+  (`fresh_missing` in the JSON), and it lists the documented examples that failed
+  (`failed_examples`). An app that fails to open a file without naming it, or prints nothing and
+  exits 0, gets no warning: read a few recorded cases before you port against them.
+  It also warns when an `--inputs` case holds what looks like an email address, a
+  card number, a private key or an access key: which kinds and in how many cases, never the value,
+  and such a value is left out of the case's file name. It looks for those four only, so no warning
+  is no proof that there is nothing (see [privacy](privacy.md)).
 - A CLI that reads or writes files in the repository gets the same treatment as a server's state:
   `--fresh data` (a file or folder, repeatable) is snapshotted into `files/` and copied into a new
   working directory before every case, so a case that writes `data/x.json` starts from the snapshot,
@@ -266,7 +292,7 @@ rust-anything app lift .
 
 ### Servers
 
-The same commands prove HTTP servers. `--http` says the command starts a server; it takes its
+The same commands check HTTP servers. `--http` says the command starts a server; it takes its
 port from `PORT` or `{port}` in the command (`--port` for one that always listens on the same
 port):
 
@@ -288,7 +314,10 @@ rust-anything app lift .
   a case of its own.
 - A server that keeps state in files gets a fresh copy for every start: `--fresh db.json` (a file
   or folder, repeatable) is snapshotted into `http/files/` and copied into a new working
-  directory each time the original, the front door or a build starts; `--arg db.json` is an
+  directory each time the original, the front door or a build starts. **Files a server writes are
+  not compared**: a build that keeps everything in memory and never saves passes. `--db-dump`
+  is the only comparison of them, for plain files too: `--db-dump "cat data/items.json"` records
+  the file after every request. `--arg db.json` is an
   argument every start gets after its command, so the Rust binary is started as the original is.
   `--pace 50` waits 50 ms after each response, for work a server does after answering (a file
   watcher reloading what it just wrote). A server gets 60 seconds to accept connections;
@@ -579,6 +608,7 @@ rebuild, since `app front-door` never overwrites an existing `rust/app`.
 | `http.ready_request` | `--ready` | Replaces if passed; keeps saved (cannot be cleared via CLI) |
 | `http.fresh` / `fresh` | `--fresh` | Replaces if passed; `--no-fresh` clears it and removes the saved snapshot; keeps saved otherwise |
 | `effects` | `--effects`, `--effect-env`, `--effect-response`, `--db-reset`, `--db-dump` | Merges with saved sink and database settings; `--effect-response` replaces the saved rules |
+| `effects.dumped` | `--dumped` | Replaces if passed; `--no-dumped` clears it; keeps saved otherwise. Needs `effects.db_dump` |
 | `float_tolerance` | `--float-tolerance` | Replaces if passed; above `1e-6` needs `--allow-large-tolerance`; `--float-tolerance 0` clears it |
 | `float_files` | `--float-file` | Replaces if passed; keeps saved otherwise |
 | `stderr` | `--stderr exact\|status-only` | CLIs. Replaces if passed; keeps saved otherwise (absent means `exact`) |
@@ -589,6 +619,33 @@ rebuild, since `app front-door` never overwrites an existing `rust/app`.
 
 The MCP tools are `app_record`, `app_replay`, `app_front_door`, `app_wire`, `app_lift` and `app_drift`.
 `app capture` and `app shadow` run as CLI proxies until the session ends.
+
+### Check that both versions read each other's files
+
+Every case of `app replay` starts from the same files, so no case reads what another build wrote.
+`app handoff` does that, for a CLI whose data is in the folder the cases run in (`--fresh`):
+
+```sh
+rust-anything app handoff .                                  # the original against itself: no difference
+rust-anything app handoff . --build ./target/release/tcli    # both directions
+```
+
+- Each recorded case that writes runs in the original and in the build. The recorded cases then
+  read what is left, with the other program: the build reads the original's files (a rollout one
+  command at a time), and the original reads the build's files (a rollback). Exit code, standard
+  output and standard error must be what the original answers to its own files.
+- Only pairs where the original's answer shows the write count. The output names the writes no
+  recorded case reads back: nothing was checked for those.
+- The original writes and reads twice, more than a second apart, so a clock is a wildcard here too,
+  and a difference is reported only when it comes back in a second run from the start.
+- It exits 1 on a difference and stops with an error when nothing was handed over. It uses at most
+  100 writes, 3,000 reads to find the pairs and 500 pairs, and says when it left some out.
+- It finds only what the recorded cases can show. A port that cannot read a negative number is
+  found when some case writes one: add it with `--inputs`. One write is followed by one read, so a
+  longer history, two programs running at once, servers and data outside the folder are not
+  covered. With `--db-reset` it refuses.
+
+It is a command only: there is no MCP tool for it.
 
 ### Keep up with the original
 
@@ -611,8 +668,9 @@ rust-anything app drift . --build ./target/release/tcli  # or any build
 It writes `rust/app-cases/drift-report.md` (with a diff per case, and the same stable paths as
 `replay-report.md`, so CI can commit it), leaves `replay-report.md` as it was, and exits 1 on any
 change. After a change upstream: `app record` again (it adds the new examples; pass the same `--inputs` file if the recording used one, or the cases that came from it are removed), then port what
-changed until `app replay` passes. Libraries are not covered: for units, `map --check` exits 1
-while any recording is stale (see [How it works](how-it-works.md#keep-up-with-the-original)).
+changed until `app replay` passes. Libraries are not covered: for units, `rust-anything drift
+<crate>` asks the original its recorded inputs again, and `map --check` exits 1 while any recording
+is stale (see [How it works](how-it-works.md#keep-up-with-the-original)).
 
 To check every week and on demand, in GitHub Actions:
 

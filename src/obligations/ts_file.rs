@@ -10,12 +10,15 @@ use std::sync::LazyLock;
 
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
-    Argument, AssignmentExpression, AssignmentTarget, BindingPattern, CallExpression, Class,
-    ClassElement, Declaration, ExportAllDeclaration, ExportDefaultDeclaration,
-    ExportDefaultDeclarationKind, ExportFromDeclaration, Expression, Function, IdentifierReference,
-    MethodDefinition, MethodDefinitionKind, ObjectExpression, ObjectProperty, ObjectPropertyKind,
-    PropertyDefinition, PropertyKey, Statement, StaticMemberExpression, TSAccessibility,
-    TSNamespaceDeclaration, TSNamespaceDeclarationBody, ThrowStatement, VariableDeclarator,
+    Argument, AssignmentExpression, AssignmentTarget, BindingIdentifier, BindingPattern,
+    BlockStatement, CallExpression, CatchClause, Class, ClassElement, Declaration,
+    ExportAllDeclaration, ExportDefaultDeclaration, ExportDefaultDeclarationKind,
+    ExportFromDeclaration, Expression, ForInStatement, ForOfStatement, ForStatement, Function,
+    IdentifierReference, ImportDeclaration, ImportDeclarationSpecifier, MethodDefinition,
+    MethodDefinitionKind, NewExpression, ObjectExpression, ObjectProperty, ObjectPropertyKind,
+    PropertyDefinition, PropertyKey, Statement, StaticBlock, StaticMemberExpression,
+    SwitchStatement, TSAccessibility, TSModuleBlock, TSNamespaceDeclaration,
+    TSNamespaceDeclarationBody, ThrowStatement, VariableDeclaration, VariableDeclarator,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_parser::Parser;
@@ -24,6 +27,7 @@ use oxc_syntax::scope::ScopeFlags;
 use regex::Regex;
 
 use super::facts::{FileFacts, Lines, MAX_DEPTH, Named, Raise, collapse, dedupe_last, normalize};
+use super::outside::{Call, Mode, Reference, Scopes};
 
 /// The extensions a relative import may omit or rewrite (`./x.js` for `x.ts`).
 const EXTENSIONS: [&str; 8] = ["ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs"];
@@ -74,7 +78,7 @@ const MAX_BRACKET_NESTING: usize = 1000;
 /// An estimate that also counts those inside strings and comments: being wrong this way costs
 /// one site too many, never a file read halfway. Angle brackets do not count: `a < b` closes
 /// none, and an ordinary file would pass the limit through comparisons alone.
-fn nests_too_deep(source: &str) -> Option<u32> {
+pub(super) fn nests_too_deep(source: &str) -> Option<u32> {
     let mut depth = 0usize;
     let mut line = 1u32;
     for byte in source.bytes() {
@@ -130,6 +134,7 @@ fn read_file(path: &str, source: &str) -> FileFacts {
         named: Vec::new(),
         unresolved: Vec::new(),
         relative: Vec::new(),
+        aliases: Vec::new(),
     };
     module.collect_locals(&ret.program.body);
     for statement in &ret.program.body {
@@ -141,11 +146,16 @@ fn read_file(path: &str, source: &str) -> FileFacts {
         .body
         .iter()
         .filter_map(|s| match s {
-            Statement::ExpressionStatement(e) => {
-                Some((e.expression.span().start, e.expression.span().end))
-            }
+            Statement::ExpressionStatement(e) => Some(&e.expression),
             _ => None,
         })
+        .flat_map(|e| {
+            std::iter::successors(Some(e), |e| match e {
+                Expression::AssignmentExpression(a) => Some(&a.right),
+                _ => None,
+            })
+        })
+        .map(|e| (e.span().start, e.span().end))
         .collect();
     let local_classes: HashSet<String> = module
         .locals
@@ -162,6 +172,11 @@ fn read_file(path: &str, source: &str) -> FileFacts {
         named: Vec::new(),
         unresolved: Vec::new(),
         raises: Vec::new(),
+        bodies: Vec::new(),
+        values: Vec::new(),
+        hoisting: false,
+        var: false,
+        scopes: Scopes::default(),
         owners: Vec::new(),
         classes: Vec::new(),
         pending: None,
@@ -169,6 +184,10 @@ fn read_file(path: &str, source: &str) -> FileFacts {
         unreadable: Vec::new(),
     };
     walk.visit_program(&ret.program);
+    let mut aliases = module.aliases;
+    if source.contains("exports") {
+        aliases.extend(crate::ts::exports::commonjs_locals(path, source));
+    }
 
     // A CommonJS assignment read here replaces what `exported_functions` says about it: it gives
     // the line of the assignment and, for a reassignment, the last one wins.
@@ -188,6 +207,10 @@ fn read_file(path: &str, source: &str) -> FileFacts {
         unresolved,
         relative_reexports: module.relative,
         raises: walk.raises,
+        bodies: walk.bodies,
+        values: walk.values,
+        aliases,
+        calls: walk.scopes.finish(),
         unreadable: walk.unreadable,
     }
 }
@@ -209,6 +232,7 @@ struct Module<'p, 'a, 'm> {
     named: Vec<Named>,
     unresolved: Vec<(u32, String)>,
     relative: Vec<(u32, String)>,
+    aliases: Vec<(String, String)>,
 }
 
 /// The names a binding pattern declares. `false` when the pattern is deeper than the bound: the
@@ -350,6 +374,7 @@ impl<'p, 'a> Module<'p, 'a, '_> {
 
     /// `export { local as exported }`.
     fn listed(&mut self, local: &str, exported: &str, line: u32) {
+        self.aliases.push((exported.to_string(), local.to_string()));
         if self.functions.contains(exported) {
             return;
         }
@@ -399,6 +424,16 @@ impl<'p, 'a> Module<'p, 'a, '_> {
     }
 
     fn default(&mut self, e: &ExportDefaultDeclaration, line: u32) {
+        let local = match &e.declaration {
+            ExportDefaultDeclarationKind::FunctionDeclaration(f) => f.id.as_ref().map(|i| i.name),
+            ExportDefaultDeclarationKind::ClassDeclaration(c) => c.id.as_ref().map(|i| i.name),
+            other => match other.as_expression().map(Expression::get_inner_expression) {
+                Some(Expression::Identifier(id)) => Some(id.name),
+                _ => None,
+            },
+        };
+        self.aliases
+            .extend(local.map(|local| ("default".to_string(), local.to_string())));
         match &e.declaration {
             ExportDefaultDeclarationKind::FunctionDeclaration(f) => {
                 let local = f.id.as_ref().map(|i| i.name.to_string());
@@ -604,6 +639,12 @@ struct Walk<'s> {
     named: Vec<Named>,
     unresolved: Vec<(u32, String)>,
     raises: Vec<Raise>,
+    bodies: Vec<(String, (usize, usize))>,
+    values: Vec<(String, (usize, usize))>,
+    /// The names of a `var` are bound to the function, not to the block that holds them.
+    hoisting: bool,
+    var: bool,
+    scopes: Scopes,
     /// The enclosing named functions; an anonymous function adds none.
     owners: Vec<String>,
     classes: Vec<Option<String>>,
@@ -635,6 +676,12 @@ fn is_function(e: &Expression) -> bool {
     )
 }
 
+fn assigns_module_exports(e: &Expression) -> bool {
+    matches!(e, Expression::AssignmentExpression(a)
+        if matches!(&a.left, AssignmentTarget::StaticMemberExpression(m) if is_module_exports(m))
+            || assigns_module_exports(&a.right))
+}
+
 /// The static start of a computed specifier is a relative path (`./${name}`, `'./' + x`).
 fn relative_head(e: &Expression) -> bool {
     let relative = |s: &str| s.starts_with("./") || s.starts_with("../");
@@ -650,7 +697,121 @@ fn relative_head(e: &Expression) -> bool {
     }
 }
 
+fn reference(e: &Expression, depth: usize) -> Option<Reference> {
+    if depth > 16 {
+        return None;
+    }
+    let literal = |e: &Expression| match e {
+        Expression::StringLiteral(s) => Some(Reference::module(&s.value.display().to_string())),
+        _ => None,
+    };
+    match e.get_inner_expression() {
+        Expression::Identifier(id) => Some(Reference::name(id.name.as_str())),
+        Expression::StaticMemberExpression(m) => {
+            Some(reference(&m.object, depth + 1)?.member(m.property.name.as_str()))
+        }
+        Expression::AwaitExpression(a) => reference(&a.argument, depth + 1),
+        Expression::ImportExpression(i) => literal(&i.source),
+        Expression::CallExpression(c) if is_require(c) => {
+            literal(c.arguments.first()?.as_expression()?)
+        }
+        _ => None,
+    }
+}
+
 impl Walk<'_> {
+    fn bind(&mut self, name: &str, value: Option<Reference>) {
+        if self.var {
+            self.scopes.bind_in_function(name, value);
+        } else {
+            self.scopes.bind(name, value);
+        }
+    }
+
+    fn block(&mut self, inside: impl FnOnce(&mut Self)) {
+        self.scopes.enter(false);
+        inside(self);
+        self.scopes.leave();
+    }
+
+    fn function(&mut self, inside: impl FnOnce(&mut Self)) {
+        let outer = (self.hoisting, self.var);
+        (self.hoisting, self.var) = (false, false);
+        self.scopes.enter(true);
+        inside(self);
+        self.scopes.leave();
+        (self.hoisting, self.var) = outer;
+    }
+
+    fn bind_value(&mut self, pattern: &BindingPattern, value: Reference) {
+        match pattern {
+            BindingPattern::BindingIdentifier(id) => {
+                self.bind(id.name.as_str(), Some(value));
+            }
+            BindingPattern::ObjectPattern(object) => {
+                for property in &object.properties {
+                    if let Some(key) = static_key(&property.key)
+                        && let BindingPattern::BindingIdentifier(id) = &property.value
+                    {
+                        let member = value.clone().member(&key);
+                        self.bind(id.name.as_str(), Some(member));
+                    }
+                }
+            }
+            BindingPattern::ArrayPattern(_) | BindingPattern::AssignmentPattern(_) => {}
+        }
+    }
+
+    fn call(&mut self, offset: u32, callee: &Expression, arguments: &[Argument], new: bool) {
+        let mut names = Vec::new();
+        match callee.get_inner_expression() {
+            Expression::Identifier(id) if new => names.push(format!("{}.constructor", id.name)),
+            Expression::Identifier(id) => names.push(id.name.to_string()),
+            Expression::StaticMemberExpression(m) => {
+                let class = match &m.object {
+                    Expression::ThisExpression(_) => self.classes.last().cloned().flatten(),
+                    Expression::Identifier(id) => Some(id.name.to_string()),
+                    Expression::NewExpression(made) => match &made.callee {
+                        Expression::Identifier(id) => Some(id.name.to_string()),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                names.extend(class.map(|class| format!("{class}.{}", m.property.name)));
+            }
+            _ => {}
+        }
+        let mut mode = Mode::Absent;
+        let mut spread = false;
+        for (i, argument) in arguments.iter().enumerate() {
+            match argument.as_expression() {
+                Some(Expression::Identifier(id)) => names.push(id.name.to_string()),
+                Some(_) => {}
+                None => {
+                    spread = true;
+                    mode = Mode::Computed;
+                }
+            }
+            if i == 1 && !spread {
+                mode = match argument.as_expression() {
+                    Some(Expression::ObjectExpression(o)) if only_reads(o) => Mode::Absent,
+                    Some(Expression::StringLiteral(s)) => {
+                        Mode::Written(s.value.display().to_string())
+                    }
+                    _ => Mode::Computed,
+                };
+            }
+        }
+        let call = Call {
+            owner: self.owner(),
+            line: self.line(offset),
+            target: None,
+            names,
+            mode,
+        };
+        self.scopes.call(reference(callee, 0), call);
+    }
+
     /// An explicit stop other than a `throw`: `process.exit(2)`, `Promise.reject(...)`,
     /// `ctx.throw(...)`. `exit(0)` and `exit()` are a normal exit.
     fn explicit_failure(&mut self, call: &CallExpression) {
@@ -761,12 +922,29 @@ impl Walk<'_> {
         collapse(&self.source[start as usize..end as usize])
     }
 
+    fn body(&mut self, name: Option<&str>, start: u32, end: u32) {
+        if let Some(name) = name {
+            self.bodies
+                .push((name.to_string(), (start as usize, end as usize)));
+        }
+    }
+
     fn owner(&self) -> String {
         self.owners
             .last()
             .cloned()
             .unwrap_or_else(|| "(module)".to_string())
     }
+}
+
+fn only_reads(options: &ObjectExpression) -> bool {
+    options.properties.iter().all(|property| match property {
+        ObjectPropertyKind::ObjectProperty(p) => match static_key(&p.key).as_deref() {
+            Some("read" | "mode") => true,
+            _ => matches!(&p.value, Expression::BooleanLiteral(b) if !b.value),
+        },
+        ObjectPropertyKind::SpreadProperty(_) => false,
+    })
 }
 
 fn is_require(call: &CallExpression) -> bool {
@@ -791,8 +969,12 @@ impl<'a> Visit<'a> for Walk<'_> {
             .or_else(|| self.pending.take());
         self.pending = None;
         let named = name.is_some();
+        self.body(name.as_deref(), it.span.start, it.span.end);
         self.owners.extend(name);
-        walk::walk_function(self, it, flags);
+        if let Some(id) = it.id.as_ref().filter(|_| it.is_declaration()) {
+            self.scopes.bind(id.name.as_str(), None);
+        }
+        self.function(|w| walk::walk_function(w, it, flags));
         if named {
             self.owners.pop();
         }
@@ -801,15 +983,28 @@ impl<'a> Visit<'a> for Walk<'_> {
     fn visit_arrow_function_expression(&mut self, it: &oxc_ast::ast::ArrowFunctionExpression<'a>) {
         let name = self.pending.take();
         let named = name.is_some();
+        self.body(name.as_deref(), it.span.start, it.span.end);
         self.owners.extend(name);
-        walk::walk_arrow_function_expression(self, it);
+        self.function(|w| walk::walk_arrow_function_expression(w, it));
         if named {
             self.owners.pop();
         }
     }
 
+    fn visit_export_default_declaration(&mut self, it: &ExportDefaultDeclaration<'a>) {
+        let function = match &it.declaration {
+            ExportDefaultDeclarationKind::FunctionDeclaration(_) => true,
+            other => other.as_expression().is_some_and(is_function),
+        };
+        self.pending = function.then(|| "default".to_string());
+        walk::walk_export_default_declaration(self, it);
+        self.pending = None;
+    }
+
     fn visit_class(&mut self, it: &Class<'a>) {
         self.pending = None;
+        let name = it.id.as_ref().map(|i| i.name.as_str());
+        self.body(name, it.span.start, it.span.end);
         self.classes
             .push(it.id.as_ref().map(|i| i.name.to_string()));
         walk::walk_class(self, it);
@@ -855,7 +1050,18 @@ impl<'a> Visit<'a> for Walk<'_> {
         {
             self.pending = Some(id.name.to_string());
         }
-        walk::walk_variable_declarator(self, it);
+        if let Some(value) = it.init.as_ref().and_then(|e| reference(e, 0)) {
+            self.bind_value(&it.id, value);
+        }
+        let outer = std::mem::replace(&mut self.hoisting, self.var);
+        self.visit_binding_pattern(&it.id);
+        self.hoisting = outer;
+        if let Some(annotation) = &it.type_annotation {
+            self.visit_ts_type_annotation(annotation);
+        }
+        if let Some(init) = &it.init {
+            self.visit_expression(init);
+        }
         self.pending = None;
     }
 
@@ -869,6 +1075,7 @@ impl<'a> Visit<'a> for Walk<'_> {
                 self.handled.insert(m.span.start);
                 self.module_exports(&it.right, offset, top);
                 exported = true;
+                owner_name = Some("default".to_string());
             }
             AssignmentTarget::StaticMemberExpression(m) => {
                 if let Some(start) = exports_ref(&m.object) {
@@ -892,6 +1099,11 @@ impl<'a> Visit<'a> for Walk<'_> {
                         _ => self.unresolve(offset, "a computed key on `exports`"),
                     }
                 }
+            }
+            AssignmentTarget::AssignmentTargetIdentifier(id)
+                if id.name == "exports" && assigns_module_exports(&it.right) =>
+            {
+                self.handled.insert(id.span.start);
             }
             // A variable or a pattern: not a property of `exports`. An `exports` that appears
             // there otherwise is picked up by `visit_identifier_reference`.
@@ -954,8 +1166,88 @@ impl<'a> Visit<'a> for Walk<'_> {
         walk::walk_import_expression(self, it);
     }
 
+    fn visit_binding_identifier(&mut self, it: &BindingIdentifier<'a>) {
+        if self.hoisting {
+            self.scopes.bind_in_function(it.name.as_str(), None);
+        } else {
+            self.scopes.bind(it.name.as_str(), None);
+        }
+    }
+
+    fn visit_variable_declaration(&mut self, it: &VariableDeclaration<'a>) {
+        if self.owners.is_empty() && self.classes.is_empty() && !self.scopes.in_function() {
+            for one in &it.declarations {
+                if let BindingPattern::BindingIdentifier(id) = &one.id
+                    && !is_function_value(one.init.as_ref())
+                {
+                    let span = (it.span.start as usize, it.span.end as usize);
+                    self.values.push((id.name.to_string(), span));
+                }
+            }
+        }
+        let outer = std::mem::replace(&mut self.var, it.kind.is_var());
+        walk::walk_variable_declaration(self, it);
+        self.var = outer;
+    }
+
+    fn visit_block_statement(&mut self, it: &BlockStatement<'a>) {
+        self.block(|w| walk::walk_block_statement(w, it));
+    }
+
+    fn visit_for_statement(&mut self, it: &ForStatement<'a>) {
+        self.block(|w| walk::walk_for_statement(w, it));
+    }
+
+    fn visit_for_in_statement(&mut self, it: &ForInStatement<'a>) {
+        self.block(|w| walk::walk_for_in_statement(w, it));
+    }
+
+    fn visit_for_of_statement(&mut self, it: &ForOfStatement<'a>) {
+        self.block(|w| walk::walk_for_of_statement(w, it));
+    }
+
+    fn visit_switch_statement(&mut self, it: &SwitchStatement<'a>) {
+        self.visit_expression(&it.discriminant);
+        self.block(|w| it.cases.iter().for_each(|case| w.visit_switch_case(case)));
+    }
+
+    fn visit_catch_clause(&mut self, it: &CatchClause<'a>) {
+        self.block(|w| walk::walk_catch_clause(w, it));
+    }
+
+    fn visit_static_block(&mut self, it: &StaticBlock<'a>) {
+        self.function(|w| walk::walk_static_block(w, it));
+    }
+
+    fn visit_ts_module_block(&mut self, it: &TSModuleBlock<'a>) {
+        self.function(|w| walk::walk_ts_module_block(w, it));
+    }
+
+    fn visit_import_declaration(&mut self, it: &ImportDeclaration<'a>) {
+        let module = Reference::module(&it.source.value.display().to_string());
+        for specifier in it.specifiers.iter().flatten() {
+            let (local, to) = match specifier {
+                ImportDeclarationSpecifier::ImportSpecifier(s) => {
+                    (&s.local, module.clone().member(s.imported.name().as_str()))
+                }
+                ImportDeclarationSpecifier::ImportDefaultSpecifier(s) => (&s.local, module.clone()),
+                ImportDeclarationSpecifier::ImportNamespaceSpecifier(s) => {
+                    (&s.local, module.clone())
+                }
+            };
+            self.scopes.bind(local.name.as_str(), Some(to));
+        }
+        walk::walk_import_declaration(self, it);
+    }
+
+    fn visit_new_expression(&mut self, it: &NewExpression<'a>) {
+        self.call(it.span.start, &it.callee, &it.arguments, true);
+        walk::walk_new_expression(self, it);
+    }
+
     fn visit_call_expression(&mut self, it: &CallExpression<'a>) {
         self.explicit_failure(it);
+        self.call(it.span.start, &it.callee, &it.arguments, false);
         if matches!(&it.callee, Expression::Identifier(id) if id.name == "eval")
             && !it.arguments.is_empty()
         {

@@ -350,10 +350,11 @@ impl Collect<'_> {
         let Some(source) = self.source(&manifest) else {
             return;
         };
+        let source = crate::lang::without_bom(&source);
         let Ok(doc) = source.parse::<toml_edit::DocumentMut>() else {
             return;
         };
-        let at = |key: &str| format!("{manifest}:{}", key_line(&source, key));
+        let at = |key: &str| format!("{manifest}:{}", key_line(source, key));
         if let Some(files) = doc
             .get("tool")
             .and_then(|t| t.get("setuptools"))
@@ -729,5 +730,35 @@ mod tests {
         assert_eq!(repo_path("", "../x"), None);
         assert_eq!(repo_path("sub", "../../x"), None);
         assert_eq!(repo_path("sub", "bin/../../../x"), None);
+    }
+
+    #[test]
+    fn pyproject_strips_utf8_bom() {
+        let scratch = crate::harness::Scratch(crate::app::temp_dir("py-manifest-bom").unwrap());
+        std::fs::write(
+            scratch.path().join("pyproject.toml"),
+            "\u{feff}[project.gui-scripts]\napp = \"pkg.gui:main\"\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(scratch.path().join("pkg")).unwrap();
+        std::fs::write(scratch.path().join("pkg/gui.py"), "def main():\n    pass\n").unwrap();
+        let ws = Workspace {
+            packages: vec![Package {
+                name: "pkg".into(),
+                dir: "".into(),
+                src_root: "".into(),
+                deps: Vec::new(),
+                dev_deps: Vec::new(),
+                namespaces: Vec::new(),
+            }],
+            files: Vec::new(),
+        };
+        let found = entries(
+            scratch.path(),
+            &ws,
+            &["pyproject.toml".into(), "pkg/gui.py".into()],
+            &[],
+        );
+        assert_eq!(found.files, vec!["pkg/gui.py"]);
     }
 }

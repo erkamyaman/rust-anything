@@ -176,7 +176,20 @@ fn convert(ty: &TSType) -> Shape {
             for part in i.types.iter().map(convert) {
                 match part {
                     Shape::Object(p, idx) => {
-                        props.extend(p);
+                        for (name, optional, shape) in p {
+                            if let Some((_, existing_opt, existing_shape)) =
+                                props.iter_mut().find(|(n, _, _)| n == &name)
+                            {
+                                *existing_opt &= optional;
+                                if matches!(existing_shape, Shape::Any) {
+                                    *existing_shape = shape;
+                                } else if !matches!(shape, Shape::Any) && *existing_shape != shape {
+                                    *existing_shape = Shape::Any;
+                                }
+                            } else {
+                                props.push((name, optional, shape));
+                            }
+                        }
                         index = index.or(idx);
                     }
                     other => return other,
@@ -302,6 +315,41 @@ mod tests {
         assert_eq!(
             resolve("Uint8Array", &[], &own),
             Shape::Object(vec![("token".into(), false, Shape::Str)], None)
+        );
+    }
+
+    #[test]
+    fn intersection_deduplicates_and_tightens_properties() {
+        assert_eq!(
+            parse("{ a: number } & { a: number }"),
+            Shape::Object(vec![("a".into(), false, Shape::Num)], None)
+        );
+        assert_eq!(
+            parse("{ a?: string; b: number } & { a: string; c: boolean }"),
+            Shape::Object(
+                vec![
+                    ("a".into(), false, Shape::Str),
+                    ("b".into(), false, Shape::Num),
+                    ("c".into(), false, Shape::Bool),
+                ],
+                None
+            )
+        );
+        assert_eq!(
+            parse("{ a: unknown } & { a: string }"),
+            Shape::Object(vec![("a".into(), false, Shape::Str)], None)
+        );
+        assert_eq!(
+            parse("{ a: string } & { a: unknown }"),
+            Shape::Object(vec![("a".into(), false, Shape::Str)], None)
+        );
+        assert_eq!(
+            parse("{ a: string } & { a: number }"),
+            Shape::Object(vec![("a".into(), false, Shape::Any)], None)
+        );
+        assert_eq!(
+            parse("{ data: { x: number } } & { data: { y: string } }"),
+            Shape::Object(vec![("data".into(), false, Shape::Any)], None)
         );
     }
 }

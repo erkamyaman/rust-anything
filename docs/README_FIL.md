@@ -119,7 +119,7 @@ Gate passed.
 
 [Patakbuhin ang halimbawa mula sa simula](examples/first-port.md) nang walang agent. Ipinapakita ng mga sipi sa itaas ang dalawang na-record na tawag at ang 100 dagdag na paghahambing mula sa isang gate run.
 
-**Ano ang ibig sabihin ng pagpasa.** Ikinukumpara ng `diff` ang port sa recording ayon sa mga napiling rule. Ang pumasang `gate` ay nangangahulugang nalampasan ng port ang mga naka-configure na check para sa behavior, kalidad ng build at tests. Kung suportado, sumusubok din ang `gate` ng mga bagong input. Tingnan sa report ang [mga tinanggap na pagkakaiba, mga kilalang failure at mga nilaktawang input](how-it-works.md#what-loosens-a-verdict). Puwede pa ring kumilos nang iba ang mga input na hindi pa nasusubukan.
+**Ano ang ibig sabihin ng pagpasa.** Ikinukumpara ng `diff` ang port sa recording ayon sa mga napiling rule. Ang pumasang `gate` ay nangangahulugang nalampasan ng port ang mga naka-configure na check para sa behavior, kalidad ng build at tests. Kung suportado, sumusubok din ang `gate` ng mga bagong input. Tingnan sa report ang [mga tinanggap na pagkakaiba, mga kilalang failure at mga nilaktawang input](how-it-works.md#what-loosens-a-verdict). Kapag pumasa, sinasabi ng unang linya nito kung ano ang hindi ipinakita ng mga test na ito, gaya ng error path na hindi naabot ng anumang na-record na tawag. Puwede pa ring kumilos nang iba ang mga input na hindi pa nasusubukan.
 
 [Tingnan kung ano ang hindi nakuha ng recording](verification-confidence.md) gamit ang `rust-anything coverage rust/check-rs`. Patakbuhin ang `rust-anything confidence rust/check-rs` para suriin ang ebidensya.
 
@@ -246,6 +246,7 @@ Ang **Verified** ay nangangahulugang na-port nang end-to-end sa totoong code na 
 | --- | --- |
 | `rust-anything go -- <workload>` | I-profile ang isang workload at maghanda ng port. Idagdag ang `--agent` para patakbuhin ng agent ito hanggang verification at benchmarking. |
 | `rust-anything worth-it <repo> -- <workload>` | Sulit ba ang port? Ang nasukat na ceiling, ang pinakamainam na function na i-port at tantiyang token cost (`--target 1.5`) |
+| `rust-anything projects <folder>` | Inililista ang mga project sa isang folder: wika, ilang unit ang mukhang puwedeng i-port, at mga naka-save na resulta ng `worth-it` (`--results`). Nagbabasa lang ito at walang pinapatakbong code ng project |
 | `rust-anything analyze <repo>` | Naka-rank na migration plan: units, readiness, risks at dependencies |
 | `rust-anything profile <repo> -- <workload>` | Ano ang mainit sa totoong workload, at ano ang dapat i-port o i-batch |
 | `rust-anything bridge <repo> <unit>` | Rust crate na may bindings para sa isang unit, stubs sa `src/port.rs` |
@@ -261,15 +262,17 @@ Ang **Verified** ay nangangahulugang na-port nang end-to-end sa totoong code na 
 | `rust-anything report <crate>` | `REPORT.md` at isang card para sa pull request |
 | `rust-anything contract` | Suriin nang hiwalay ang [recording ng original at ang built na bridge](how-it-works.md#check-one-boundary-in-two-jobs) |
 | `rust-anything app inspect` | I-filter ang [offline na HTTP traces](whole-apps.md#inspect-a-capture-offline) ayon sa status, method at latency |
-| `rust-anything app shadow-replay` | [I-replay ang na-record na dependency calls](shadow-replay.md) nang sunod-sunod at hanapin ang unang mismatch. Source build. |
-| `rust-anything app client-check` | [Suriin ang behavior ng client](shadow-replay.md#check-a-client-port) laban sa pitong offline test plan. Source build. |
+| `rust-anything app shadow-replay` | [I-replay ang na-record na dependency calls](shadow-replay.md) nang sunod-sunod at hanapin ang unang mismatch. |
+| `rust-anything app client-check` | [Suriin ang behavior ng client](shadow-replay.md#check-a-client-port) laban sa pitong offline test plan. |
 | `rust-anything app shadow` | Ikumpara ang [bawat ika-N na read request sa ilalim ng isang route](whole-apps.md#shadow-live-traffic) habang sumasagot ang original |
 | `rust-anything app capture` | I-trace ang isang lokal na server at, kung gusto, i-save ang HTTP cases para sa replay |
 | `rust-anything app record` / `front-door` / `wire` / `replay` / `lift` / `drift` | I-port ang buong CLI o server |
+| `rust-anything app handoff <repo> --build <binary>` | Tinitingnan kung nababasa ng original at ng port ang files ng isa't isa, bago ang rollout at para sa rollback (mga CLI) |
 | `rust-anything obligations <repo>` | Ang iniaalok ng original, at gamit ang `--check`, ang humaharang pa sa `app lift` |
 | `rust-anything result <id>` | Basahin ang bahagi ng result na masyadong malaki para ibigay nang buo (`--detail summary` o `auto` ang nagtatago nito), gamit ang JSON pointer, `--match` at pages |
 | `rust-anything rules <repo> --add "<rule>"` | Behavior na itinama mo, pinapanatili ng bawat susunod na port |
 | `rust-anything map <repo>` | Bawat unit, ang crate nito, cases at huling diff |
+| `rust-anything drift <crate>` | Muling itinatanong sa original ang bawat naitalang input at ipinapakita ang bawat sagot na nagbago: luma, bago, at kung alin ang ibinibigay ng port |
 | `rust-anything cases <crate>` | Bawat function: mga case, bahaging nag-throw ng error, pinakamadalas na error; idinadagdag ng `--stats` ang uri ng value bawat argument at resulta; inililista ng `--minimize` ang mga case na walang bagong idinadagdag |
 | `rust-anything log <repo>` | Bawat pag-on o pag-off, wire, lift at gate result, mula sa `rust/audit.jsonl` |
 | `rust-anything setup` / `doctor` / `mcp` | I-install para sa agents, suriin ang runtimes, MCP server |

@@ -803,6 +803,7 @@ __WRAPS__}
 /// captured as its own fields, as before.
 const JS_CAPTURE_ENC: &[(&str, &str)] = &[
     ("return { $function: v.name }", NOT_DATA),
+    ("'$function' in plain", "false"),
     ("return { $symbol: String(v.description) }", NOT_DATA),
     ("return { $cycle: true }", NOT_DATA),
     ("return { $error: v.message }", NOT_DATA),
@@ -1133,6 +1134,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	rustAnythingCapUnicode "unicode"
 )
 
 var (
@@ -1224,7 +1226,7 @@ func rustAnythingCaptureCall(name string, ptrs ...any) {
 	defer func() { _ = recover() }()
 	args := make([]any, len(ptrs))
 	for i, p := range ptrs {
-		args[i] = rustAnythingCapEncode(reflect.ValueOf(p).Elem().Interface())
+		args[i] = rustAnythingCapEncodeWithNilMaps(reflect.ValueOf(p).Elem().Interface(), false)
 	}
 	text, err := json.Marshal(args)
 	if err != nil {
@@ -1276,17 +1278,14 @@ func rustAnythingCaptureCall(name string, ptrs ...any) {
 // HELPERS
 "#;
 
-fn python_hook() -> String {
+pub(crate) fn python_hook() -> String {
     let driver = crate::harness_py::DRIVER_PY;
-    // From the marker list `enc` reads to `dec`: the encoder and every name it uses.
+    // From the driver's first line to `dec`: the encoder, every name it uses and the modules it
+    // imports.
     let enc = driver
-        .find("MARKERS = frozenset(")
-        .and_then(|start| {
-            driver[start..]
-                .find("\ndef dec(")
-                .map(|end| &driver[start..start + end])
-        })
-        .unwrap_or("def enc(v, stack=()):\n    return v\n");
+        .find("\ndef dec(")
+        .map(|end| &driver[..end])
+        .unwrap_or("def enc(v, stack=(), qualify=False, values=False):\n    return v\n");
     let tail = PY_HOOK_TAIL
         .replace("__MAX_SEEN__", &MAX_SEEN_PER_FN.to_string())
         .replace("__MAX_SEEN_BYTES__", &MAX_SEEN_BYTES.to_string())
@@ -1296,6 +1295,7 @@ fn python_hook() -> String {
 
 const PY_HOOK_HEAD: &str = r#"# rust-anything record --from-tests: wraps the unit's functions when their module loads.
 import atexit
+import enum
 import functools
 import importlib.abc
 import importlib.machinery
@@ -1305,8 +1305,6 @@ import math
 import os
 import sys
 import threading
-
-BIG = 2 ** 53
 "#;
 
 const PY_HOOK_TAIL: &str = r#"
@@ -1326,6 +1324,8 @@ _FH = None
 _PID = None
 _SEEN_BYTES = 0
 _CAPPED = False
+_BUSY = threading.local()
+_realpath = os.path.realpath
 
 
 def _close():
@@ -1343,7 +1343,7 @@ def _close():
 atexit.register(_close)
 
 
-_SELF = {os.path.realpath(__file__)} | {os.path.realpath(p) for p in _WANT}
+_SELF = {_realpath(__file__)} | {_realpath(p) for p in _WANT}
 
 
 def _from():
@@ -1360,7 +1360,7 @@ def _from():
             if (
                 path.startswith("<")
                 or "site-packages" in path
-                or os.path.realpath(path) in _SELF
+                or _realpath(path) in _SELF
             ):
                 f = f.f_back
                 continue
@@ -1425,17 +1425,21 @@ def _wrap(name, orig):
     def wrapped(*args, **kwargs):
         # Deduplicated identical calls stay in memory; distinct calls write through the open handle
         # up to `_CAP` bytes, and the reservoir in `record` samples across the run (issue #1071).
-        if sig is not None and not _CAPPED:
+        if sig is not None and not _CAPPED and not getattr(_BUSY, "on", False):
+            _BUSY.on = True
             try:
                 bound = sig.bind(*args, **kwargs)
-                case = {"fn": name, "args": enc(list(bound.args))}
+                # The case calls the original again, which takes an enum member's value.
+                case = {"fn": name, "args": enc(list(bound.args), values=True)}
                 # Keyword-only arguments, and those named after a skipped default.
                 if bound.kwargs:
-                    case["kwargs"] = {k: enc(v) for k, v in bound.kwargs.items()}
+                    case["kwargs"] = {k: enc(v, values=True) for k, v in bound.kwargs.items()}
                 key = json.dumps(case, ensure_ascii=False, allow_nan=False)
                 _record_line(name, key, case)
             except Exception:
                 pass
+            finally:
+                _BUSY.on = False
         return orig(*args, **kwargs)
 
     return wrapped
@@ -1451,10 +1455,14 @@ class _Loader(importlib.abc.Loader):
 
     def exec_module(self, module):
         self.inner.exec_module(module)
-        for name in self.names:
-            orig = getattr(module, name, None)
-            if callable(orig):
-                setattr(module, name, _wrap(name, orig))
+        _wrap_module(module, self.names)
+
+
+def _wrap_module(module, names):
+    for name in names:
+        orig = getattr(module, name, None)
+        if callable(orig):
+            setattr(module, name, _wrap(name, orig))
 
 
 class _Finder(importlib.abc.MetaPathFinder):
@@ -1462,7 +1470,7 @@ class _Finder(importlib.abc.MetaPathFinder):
         spec = importlib.machinery.PathFinder.find_spec(fullname, path)
         if spec is None or spec.origin is None or spec.loader is None:
             return None
-        names = _WANT.get(os.path.realpath(spec.origin))
+        names = _WANT.get(_realpath(spec.origin))
         if not names:
             return None
         spec.loader = _Loader(spec.loader, names)
@@ -1471,6 +1479,19 @@ class _Finder(importlib.abc.MetaPathFinder):
 
 if _OUT and _WANT:
     sys.meta_path.insert(0, _Finder())
+    # The finder sees only imports from now on: a unit already loaded, by the hook's own imports
+    # or before the hook ran, is wrapped where it is.
+    _loaded = []
+    for _module in list(sys.modules.values()):
+        try:
+            _origin = object.__getattribute__(_module, "__dict__").get("__file__")
+            _names = _WANT.get(_realpath(_origin)) if isinstance(_origin, str) else None
+        except Exception:
+            continue
+        if _names:
+            _loaded.append((_module, _names))
+    for _module, _names in _loaded:
+        _wrap_module(_module, _names)
 "#;
 
 #[cfg(test)]
@@ -1478,6 +1499,180 @@ mod tests {
     use super::*;
 
     const LIB: &str = "export function add(a: number, b: number): number {\n  return a + b\n}\n";
+
+    #[test]
+    fn the_python_hook_captures_a_dataclass_argument() {
+        let Some(python) = find_python() else {
+            return;
+        };
+        let dir = crate::app::temp_dir("from-tests-dataclass").unwrap();
+        let hook = dir.join("hook.py");
+        std::fs::write(&hook, python_hook()).unwrap();
+        let capture = dir.join("capture.jsonl");
+        // `enc` reaches `dataclasses.is_dataclass` for an object; the call must not be dropped.
+        let script = "import dataclasses, importlib.util, json, sys\n\
+            spec = importlib.util.spec_from_file_location('hook', sys.argv[1])\n\
+            m = importlib.util.module_from_spec(spec)\n\
+            spec.loader.exec_module(m)\n\
+            @dataclasses.dataclass\n\
+            class Point:\n    x: int\n    y: int\n\
+            def norm(p):\n    return p.x + p.y\n\
+            m._wrap('norm', norm)(Point(1, 2))\n\
+            case = json.loads(open(sys.argv[2], encoding='utf-8').readline())\n\
+            if case['args'] != [{'$object': 'Point', 'attrs': {'x': 1, 'y': 2}}]:\n\
+            \x20   raise SystemExit(repr(case))\n";
+        let output = Command::new(python)
+            .arg("-c")
+            .arg(script)
+            .arg(&hook)
+            .arg(&capture)
+            .env("RUST_ANYTHING_CAPTURE", &capture)
+            .env_remove("RUST_ANYTHING_CAPTURE_FUNCS")
+            .env_remove(MAX_BYTES_ENV)
+            .output()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    #[test]
+    fn the_python_hook_wraps_a_unit_loaded_before_it() {
+        let Some(python) = find_python() else {
+            return;
+        };
+        let dir = crate::app::temp_dir("from-tests-loaded").unwrap();
+        let hook = dir.join("hook.py");
+        std::fs::write(&hook, python_hook()).unwrap();
+        let unit = dir.join("early_unit.py");
+        std::fs::write(&unit, "def bump(x):\n    return x + 1\n").unwrap();
+        let unit = std::fs::canonicalize(&unit).unwrap();
+        let capture = dir.join("capture.jsonl");
+        // The unit is in `sys.modules` before the hook runs, as one its own imports load would be.
+        let script = "import importlib.util, json, sys\n\
+            sys.path.insert(0, sys.argv[3])\n\
+            import early_unit\n\
+            spec = importlib.util.spec_from_file_location('hook', sys.argv[1])\n\
+            m = importlib.util.module_from_spec(spec)\n\
+            spec.loader.exec_module(m)\n\
+            early_unit.bump(41)\n\
+            case = json.loads(open(sys.argv[2], encoding='utf-8').readline())\n\
+            if (case['fn'], case['args']) != ('bump', [41]):\n\
+            \x20   raise SystemExit(repr(case))\n";
+        let output = Command::new(python)
+            .arg("-c")
+            .arg(script)
+            .arg(&hook)
+            .arg(&capture)
+            .arg(&dir)
+            .env("RUST_ANYTHING_CAPTURE", &capture)
+            .env(
+                "RUST_ANYTHING_CAPTURE_FUNCS",
+                serde_json::json!({ unit.to_string_lossy(): ["bump"] }).to_string(),
+            )
+            .env_remove(MAX_BYTES_ENV)
+            .output()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    #[test]
+    fn the_python_hook_captures_an_enum_member_argument_as_its_value() {
+        let Some(python) = find_python() else {
+            return;
+        };
+        let dir = crate::app::temp_dir("from-tests-enum").unwrap();
+        let hook = dir.join("hook.py");
+        std::fs::write(&hook, python_hook()).unwrap();
+        let capture = dir.join("capture.jsonl");
+        // The original is called again with what the hook captured: it takes the member's value.
+        let script = "import enum, importlib.util, json, sys\n\
+            spec = importlib.util.spec_from_file_location('hook', sys.argv[1])\n\
+            m = importlib.util.module_from_spec(spec)\n\
+            spec.loader.exec_module(m)\n\
+            class Level(enum.IntEnum):\n    HIGH = 2\n\
+            class Color(str, enum.Enum):\n    RED = 'red'\n\
+            def pick(level, *, color):\n    return level\n\
+            m._wrap('pick', pick)(Level.HIGH, color=Color.RED)\n\
+            case = json.loads(open(sys.argv[2], encoding='utf-8').readline())\n\
+            if (case['args'], case['kwargs']) != ([2], {'color': 'red'}):\n\
+            \x20   raise SystemExit(repr(case))\n";
+        let output = Command::new(python)
+            .arg("-c")
+            .arg(script)
+            .arg(&hook)
+            .arg(&capture)
+            .env("RUST_ANYTHING_CAPTURE", &capture)
+            .env_remove("RUST_ANYTHING_CAPTURE_FUNCS")
+            .env_remove(MAX_BYTES_ENV)
+            .output()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    #[test]
+    fn go_hook_imports_shared_helper_dependencies() {
+        let hook = go_hook("example", "[]");
+        assert!(
+            hook.contains("\n\trustAnythingCapUnicode \"unicode\"\n"),
+            "{hook}"
+        );
+        assert!(hook.contains("rustAnythingCapUnicode.IsLetter"), "{hook}");
+        assert!(!hook.contains("\n\t\"unicode\"\n"), "{hook}");
+    }
+
+    #[test]
+    fn the_python_hook_records_a_module_it_uses_itself() {
+        let Some(python) = find_python() else {
+            return;
+        };
+        let dir = crate::app::temp_dir("from-tests-own-module").unwrap();
+        let hook = dir.join("hook.py");
+        std::fs::write(&hook, python_hook()).unwrap();
+        let capture = dir.join("capture.jsonl");
+        let script = "import importlib.util, json, os, sys, types\n\
+            class Lazy(types.ModuleType):\n\
+            \x20   def __getattr__(self, name):\n\
+            \x20       raise RuntimeError(name)\n\
+            sys.modules['lazy_unit'] = Lazy('lazy_unit')\n\
+            want = {os.path.realpath(os.path.__file__): ['realpath', 'relpath', 'basename']}\n\
+            os.environ['RUST_ANYTHING_CAPTURE_FUNCS'] = json.dumps(want)\n\
+            spec = importlib.util.spec_from_file_location('hook', sys.argv[1])\n\
+            m = importlib.util.module_from_spec(spec)\n\
+            spec.loader.exec_module(m)\n\
+            os.path.basename('marker/leaf')\n\
+            cases = [json.loads(l) for l in open(sys.argv[2], encoding='utf-8')]\n\
+            if not any(c['fn'] == 'basename' and c['args'] == ['marker/leaf'] for c in cases):\n\
+            \x20   raise SystemExit(repr(cases))\n";
+        let output = Command::new(python)
+            .arg("-c")
+            .arg(script)
+            .arg(&hook)
+            .arg(&capture)
+            .env("RUST_ANYTHING_CAPTURE", &capture)
+            .env_remove(MAX_BYTES_ENV)
+            .output()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
 
     fn unit(name: &str, source: &str) -> (PathBuf, Manifest) {
         let root = std::env::temp_dir().join(format!(

@@ -154,7 +154,7 @@
       },
       {
         "title": "Verifica",
-        "text": "`diff` ripete ogni caso registrato sul Rust, e nulla viene rilasciato finché tutti non coincidono e `gate` non passa."
+        "text": "`diff` riesegue ogni caso registrato sul Rust e mostra dove differiscono. `gate` aggiunge nuovi input e controlli sul codice."
       },
       {
         "title": "Lift",

@@ -123,6 +123,12 @@
       "db_reset": {
         "type": "string"
       },
+      "dumped": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
       "effect_env": {
         "items": {
           "type": "string"
@@ -545,6 +551,32 @@
     "properties": {
       "crate": {
         "type": "string"
+      }
+    },
+    "required": [
+      "crate"
+    ],
+    "type": "object"
+  },
+  "drift": {
+    "properties": {
+      "all": {
+        "type": "boolean"
+      },
+      "crate": {
+        "type": "string"
+      },
+      "node_args": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "resolve_from": {
+        "type": "string"
+      },
+      "sandbox": {
+        "type": "boolean"
       }
     },
     "required": [
@@ -983,6 +1015,32 @@
     ],
     "type": "object"
   },
+  "projects": {
+    "properties": {
+      "depth": {
+        "type": "integer"
+      },
+      "folder": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "results": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "target": {
+        "type": "number"
+      }
+    },
+    "required": [
+      "folder"
+    ],
+    "type": "object"
+  },
   "record": {
     "properties": {
       "allow_dropped": {
@@ -1214,6 +1272,37 @@
     },
     "required": [
       "dir"
+    ],
+    "type": "object"
+  },
+  "worth_it": {
+    "properties": {
+      "command": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "lang": {
+        "enum": [
+          "ts",
+          "python",
+          "go",
+          "java",
+          "ruby"
+        ],
+        "type": "string"
+      },
+      "root": {
+        "type": "string"
+      },
+      "target": {
+        "type": "number"
+      }
+    },
+    "required": [
+      "command",
+      "root"
     ],
     "type": "object"
   }

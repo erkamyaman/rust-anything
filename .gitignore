@@ -8,3 +8,6 @@ website/.void/
 website/.cloudflare/
 website/.wrangler/
 /result
+website/agent/worker/build/
+website/agent/worker/.wrangler/
+website/agent/worker/.dev.vars

@@ -69,7 +69,7 @@ pub fn drift(opts: &DriftOptions) -> Result<DriftOutcome> {
             && state.kind == crate::front_door::AppKind::Library
         {
             bail!(
-                "{} is a library: `app drift` checks CLIs and servers; use `rust-anything map --check` to find units whose original changed",
+                "{} is a library: `app drift` checks CLIs and servers; `rust-anything drift <crate>` asks one unit's original its recorded inputs again, and `rust-anything map --check` finds units whose source changed",
                 state.name
             );
         }
@@ -338,6 +338,7 @@ mod tests {
             fallback: None,
             report: PathBuf::new(),
             groups: Vec::new(),
+            dumped: Vec::new(),
         }
     }
 
@@ -410,6 +411,7 @@ mod tests {
             fallback: None,
             report: PathBuf::new(),
             groups: Vec::new(),
+            dumped: Vec::new(),
         };
         let text = report(&outcome(vec![], vec![], vec![]), &one, Some(&one), "cli");
         assert!(

@@ -11,8 +11,10 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::LazyLock;
 
 use anyhow::{Context, Result, bail};
+use regex::Regex;
 use serde::{Deserialize, Serialize};
 
 use crate::bridge::{Kind, Manifest};
@@ -51,6 +53,37 @@ pub fn supported(m: &Manifest) -> bool {
         Lang::Ts => m.kind == Kind::Napi,
         _ => false,
     }
+}
+
+static PINNED: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"\bnew Date\b|\bDate\.now\b|\bDate\(|\bMath\.random\b|\btime\.time(_ns)?\(|\bfrom time import\b|\b(utc)?now\(|\btoday\(|\brandom\.|\bfrom random import\b",
+    )
+    .unwrap()
+});
+static NOT_PINNED: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"\bperformance\b|\bhrtime\b|\bcrypto\b|\buptime\b|\brandomUUID\b|\bgetRandomValues\b|\breadFile|\bfetch\(|\bmonotonic|\bperf_counter|\bprocess_time|\bthread_time|\bclock_gettime|\burandom\b|\bgetrandom\b|\bSystemRandom\b|\bsecrets\b|\buuid|\btempfile\b|\bopen\(",
+    )
+    .unwrap()
+});
+
+pub(crate) fn would_settle(crate_dir: &Path, m: &Manifest) -> bool {
+    if !supported(m) || !matches!(load(crate_dir), Ok(None)) {
+        return false;
+    }
+    let files = crate::recording::original_digests(crate_dir, m).unwrap_or_default();
+    let mut reads_pinned = false;
+    for file in files.keys() {
+        let Ok(text) = std::fs::read_to_string(m.root.join(file)) else {
+            return false;
+        };
+        if NOT_PINNED.is_match(&text) {
+            return false;
+        }
+        reads_pinned |= PINNED.is_match(&text);
+    }
+    reads_pinned
 }
 
 /// The crate's pinned values, if it records with a pinned clock.

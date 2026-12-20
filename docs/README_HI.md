@@ -119,7 +119,7 @@ Gate passed.
 
 [उदाहरण शुरू से चलाएँ](examples/first-port.md), बिना एजेंट के। ऊपर के अंश दो रिकॉर्ड की गई कॉल और एक gate रन की 100 अतिरिक्त तुलनाएँ दिखाते हैं।
 
-**पास होने का मतलब।** `diff` चुने गए नियमों के तहत पोर्ट की तुलना रिकॉर्डिंग से करता है। `gate` पास होने का मतलब है कि पोर्ट ने व्यवहार, बिल्ड गुणवत्ता और टेस्ट के लिए तय जाँचें पार कर लीं। जहाँ समर्थित है, `gate` नए इनपुट भी आज़माता है। रिपोर्ट में [स्वीकार किए गए अंतर, ज्ञात विफलताएँ और छोड़े गए इनपुट](how-it-works.md#what-loosens-a-verdict) देखें। जिन इनपुट का टेस्ट नहीं हुआ, वे अब भी अलग व्यवहार कर सकते हैं।
+**पास होने का मतलब।** `diff` चुने गए नियमों के तहत पोर्ट की तुलना रिकॉर्डिंग से करता है। `gate` पास होने का मतलब है कि पोर्ट ने व्यवहार, बिल्ड गुणवत्ता और टेस्ट के लिए तय जाँचें पार कर लीं। जहाँ समर्थित है, `gate` नए इनपुट भी आज़माता है। रिपोर्ट में [स्वीकार किए गए अंतर, ज्ञात विफलताएँ और छोड़े गए इनपुट](how-it-works.md#what-loosens-a-verdict) देखें। पास होने पर इसकी पहली पंक्ति बताती है कि इन टेस्ट ने क्या नहीं दिखाया, जैसे कोई एरर पाथ जहाँ कोई रिकॉर्ड की गई कॉल नहीं पहुँची। जिन इनपुट का टेस्ट नहीं हुआ, वे अब भी अलग व्यवहार कर सकते हैं।
 
 [देखें कि रिकॉर्डिंग से क्या छूट गया](verification-confidence.md), `rust-anything coverage rust/check-rs` से। सबूतों की समीक्षा के लिए `rust-anything confidence rust/check-rs` चलाएँ।
 
@@ -246,6 +246,7 @@ rust-anything app inspect trace-01 --status 404
 | --- | --- |
 | `rust-anything go -- <workload>` | किसी वर्कलोड को प्रोफ़ाइल करता है और एक पोर्ट तैयार करता है। सत्यापन और बेंचमार्किंग तक एजेंट से चलवाने के लिए `--agent` जोड़ें। |
 | `rust-anything worth-it <repo> -- <workload>` | क्या पोर्ट करना फ़ायदेमंद है? मापी गई अधिकतम सीमा, पोर्ट करने के लिए सबसे अच्छा फ़ंक्शन और token की अनुमानित लागत (`--target 1.5`) |
+| `rust-anything projects <folder>` | किसी फ़ोल्डर के प्रोजेक्ट की सूची: भाषा, कितनी यूनिट पोर्ट करने योग्य दिखती हैं और सहेजे गए `worth-it` नतीजे (`--results`)। यह सिर्फ़ पढ़ता है, प्रोजेक्ट का कोई कोड नहीं चलाता |
 | `rust-anything analyze <repo>` | प्राथमिकता के क्रम में माइग्रेशन योजना: यूनिट, तैयारी, जोखिम, निर्भरताएँ |
 | `rust-anything profile <repo> -- <workload>` | असली वर्कलोड में कौन सा हिस्सा सबसे ज़्यादा समय लेता है, और क्या पोर्ट या बैच करना है |
 | `rust-anything bridge <repo> <unit>` | एक यूनिट के लिए बाइंडिंग वाला Rust crate, स्टब `src/port.rs` में |
@@ -261,15 +262,17 @@ rust-anything app inspect trace-01 --status 404
 | `rust-anything report <crate>` | `REPORT.md` और pull request के लिए एक कार्ड |
 | `rust-anything contract` | [मूल की रिकॉर्डिंग और बने हुए ब्रिज](how-it-works.md#check-one-boundary-in-two-jobs) को अलग-अलग जाँचता है |
 | `rust-anything app inspect` | [ऑफ़लाइन HTTP trace](whole-apps.md#inspect-a-capture-offline) को स्टेटस, मेथड और लेटेंसी से फ़िल्टर करता है |
-| `rust-anything app shadow-replay` | [रिकॉर्ड की गई dependency कॉल](shadow-replay.md) क्रम से फिर चलाता है और पहला मेल न खाने वाला बिंदु ढूँढता है। सोर्स बिल्ड। |
-| `rust-anything app client-check` | सात ऑफ़लाइन टेस्ट योजनाओं के सामने [क्लाइंट का व्यवहार जाँचता है](shadow-replay.md#check-a-client-port)। सोर्स बिल्ड। |
+| `rust-anything app shadow-replay` | [रिकॉर्ड की गई dependency कॉल](shadow-replay.md) क्रम से फिर चलाता है और पहला मेल न खाने वाला बिंदु ढूँढता है। |
+| `rust-anything app client-check` | सात ऑफ़लाइन टेस्ट योजनाओं के सामने [क्लाइंट का व्यवहार जाँचता है](shadow-replay.md#check-a-client-port)। |
 | `rust-anything app shadow` | मूल के जवाब देते समय [एक route के हर N-वें read रिक्वेस्ट](whole-apps.md#shadow-live-traffic) की तुलना करता है |
 | `rust-anything app capture` | एक लोकल सर्वर को trace करता है और चाहें तो replay के लिए HTTP केस सेव करता है |
 | `rust-anything app record` / `front-door` / `wire` / `replay` / `lift` / `drift` | पूरी CLI या सर्वर पोर्ट करता है |
+| `rust-anything app handoff <repo> --build <binary>` | जाँचता है कि ओरिजिनल और पोर्ट एक-दूसरे की फ़ाइलें पढ़ सकते हैं, रोलआउट से पहले और रोलबैक के लिए (CLI) |
 | `rust-anything obligations <repo>` | मूल कोड क्या-क्या देता है, और `--check` के साथ `app lift` को अब भी क्या रोक रहा है |
 | `rust-anything result <id>` | इतने बड़े नतीजे का हिस्सा पढ़ता है जो पूरा नहीं दिया जा सकता (`--detail summary` या `auto` उसे रखता है), JSON pointer, `--match` और पेजों से |
 | `rust-anything rules <repo> --add "<rule>"` | आपका सुधारा हुआ व्यवहार, बाद के हर पोर्ट में रखा जाता है |
 | `rust-anything map <repo>` | हर यूनिट, उसका crate, केस और आख़िरी diff |
+| `rust-anything drift <crate>` | ओरिजिनल से हर रिकॉर्ड किया गया इनपुट दोबारा पूछता है और हर बदला हुआ जवाब दिखाता है: पुराना, नया और पोर्ट कौन सा देता है |
 | `rust-anything cases <crate>` | हर फ़ंक्शन के लिए: केस, कितने केसों ने त्रुटि फेंकी, सबसे आम त्रुटियाँ; `--stats` हर आर्ग्युमेंट और परिणाम के मान-प्रकार जोड़ता है; `--minimize` उन केसों की सूची देता है जो कुछ नया नहीं जोड़ते |
 | `rust-anything log <repo>` | हर चालू या बंद करना, हर wire, lift और gate नतीजा, `rust/audit.jsonl` से |
 | `rust-anything setup` / `doctor` / `mcp` | एजेंटों के लिए इंस्टॉल, रनटाइम जाँच, MCP सर्वर |

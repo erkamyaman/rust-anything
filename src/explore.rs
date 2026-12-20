@@ -1780,10 +1780,18 @@ fn to_explore<'a>(
 /// would say the states it walked past were never tried.
 fn class_source(root: &Path, file: &str) -> Result<String> {
     let path = root.join(file);
-    match std::fs::read_to_string(&path) {
-        Ok(text) => Ok(text),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
-        Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
+    // Read through the reader `analyze` and `bridge` use: UTF-8, UTF-16 by its byte-order
+    // mark, or lossy UTF-8, with enable blocks removed. A strict UTF-8 read refused a class
+    // file the original runs (Node reads its bytes with replacement characters). A file
+    // that cannot be read is still an error; one that is not there declares no types.
+    match crate::recording::original_text(&path) {
+        Some(text) => Ok(text),
+        None => match std::fs::read(&path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+            Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
+            Ok(_) => crate::recording::original_text(&path)
+                .ok_or_else(|| anyhow::anyhow!("reading {}", path.display())),
+        },
     }
 }
 
@@ -3245,5 +3253,23 @@ mod tests {
         .unwrap_err()
         .to_string();
         assert!(err.contains("2 cases run, 1 result read back"), "{err}");
+    }
+
+    #[test]
+    fn a_class_file_in_another_encoding_reads_as_analyze_reads_it() {
+        let dir = crate::app::temp_dir("explore-class-source-encoding").unwrap();
+        let file = dir.join("s.ts");
+        // Node and analyze read these bytes as UTF-8 with replacement; a Latin-1 byte in a
+        // comment must not stop exploration from reading the class's types.
+        let mut source = b"// caf".to_vec();
+        source.push(0xe9);
+        source.extend_from_slice(
+            b"\nexport type Mode = \"fast\" | \"slow\";\nexport class Stack { push(mode: Mode): void {} }\n",
+        );
+        std::fs::write(&file, &source).unwrap();
+        assert!(crate::recording::original_text(&file).is_some());
+        let text = class_source(&dir, "s.ts").unwrap();
+        assert!(text.contains("export type Mode"), "{text:?}");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

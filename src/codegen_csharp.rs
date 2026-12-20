@@ -416,29 +416,69 @@ pub fn package_references(project: &str) -> Vec<String> {
     let text = crate::lang::syntax::without_xml_comments(project);
     let mut out = Vec::new();
     for group in text.split("<ItemGroup").skip(1) {
-        let head = group.split('>').next().unwrap_or("");
-        if head.contains("Condition") {
+        if !group
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_whitespace() || c == '>' || c == '/')
+        {
             continue;
         }
-        let body = group.split("</ItemGroup>").next().unwrap_or(group);
+        let Some(head_end) = crate::lang::csharp::open_tag_end(group) else {
+            continue;
+        };
+        let head = &group[..head_end];
+        if head.trim_end().ends_with('/')
+            || crate::lang::csharp::attribute(head, "Condition").is_some()
+        {
+            continue;
+        }
+        let body = &group[head_end + 1..];
+        let body = body
+            .match_indices("</ItemGroup")
+            .find(|&(i, _)| {
+                body[i + "</ItemGroup".len()..]
+                    .trim_start()
+                    .starts_with('>')
+            })
+            .map_or(body, |(i, _)| &body[..i]);
         for tag in body.split("<PackageReference").skip(1) {
-            let end = match (tag.find("/>"), tag.find("</PackageReference>")) {
-                (Some(a), Some(b)) if a < b => a + 2,
-                (Some(a), None) => a + 2,
-                (_, Some(b)) => b + "</PackageReference>".len(),
-                (None, None) => continue,
-            };
-            let tag = &tag[..end];
-            let open = tag.split('>').next().unwrap_or(tag);
-            let name = open
-                .split("Include=\"")
-                .nth(1)
-                .and_then(|r| r.split('"').next())
-                .unwrap_or("");
-            if open.contains("Condition") || crate::lang::csharp::is_build_only(name) {
+            if !tag
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_whitespace() || c == '>' || c == '/')
+            {
                 continue;
             }
-            out.push(format!("<PackageReference{tag}"));
+            let Some(open_end) = crate::lang::csharp::open_tag_end(tag) else {
+                continue;
+            };
+            let open = &tag[..open_end];
+            let end = if open.trim_end().ends_with('/') {
+                open_end + 1
+            } else {
+                let rest = &tag[open_end + 1..];
+                let Some((close_start, _)) =
+                    rest.match_indices("</PackageReference").find(|&(i, _)| {
+                        rest[i + "</PackageReference".len()..]
+                            .trim_start()
+                            .starts_with('>')
+                    })
+                else {
+                    continue;
+                };
+                let close = &rest[close_start..];
+                let Some(close_end) = close.find('>') else {
+                    continue;
+                };
+                open_end + 1 + close_start + close_end + 1
+            };
+            let name = crate::lang::csharp::attribute(open, "Include").unwrap_or_default();
+            if crate::lang::csharp::attribute(open, "Condition").is_some()
+                || crate::lang::csharp::is_build_only(&name)
+            {
+                continue;
+            }
+            out.push(format!("<PackageReference{}", &tag[..end]));
         }
     }
     out
@@ -1329,6 +1369,35 @@ mod tests {
             [
                 r#"<PackageReference Include="Newtonsoft.Json" Version="13.0.3" />"#,
                 r#"<PackageReference Include="Serilog"><Version>4.0.0</Version></PackageReference>"#,
+            ]
+        );
+    }
+
+    #[test]
+    fn parses_package_references_as_msbuild_xml() {
+        let project = r#"<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup Condition="'$(TargetFramework)' == 'net45'" />
+  <ItemGroup Label="Conditional">
+    <PackageReference Include='StyleCop.Analyzers' Version='1.1.1' />
+    <PackageReference Include="ConditionalAccess" Version="1.0.0" />
+    <PackageReference Include="CsvHelper" Label="Condition=none" Version="30.0.0" />
+    <PackageReference Include="Dapper" Label="a>b" Version="2.1.0" />
+    <PackageReference Include="Polly" Version="8.0.0"><Note>a/>b</Note></PackageReference>
+    <PackageReference Include="Guarded" Condition="'$(TargetFramework)' == 'net8.0'" Version="1.0.0" />
+    <PackageReference Include="Greater" Condition="'$(Major)' > '5'" Version="1.0.0" />
+    <PackageReferenceCustom Include="Fake" Version="1.0.0" />
+  </ItemGroup>
+  <ItemGroupExtra>
+    <PackageReference Include="NotInItemGroup" Version="1.0.0" />
+  </ItemGroupExtra>
+</Project>"#;
+        assert_eq!(
+            package_references(project),
+            [
+                r#"<PackageReference Include="ConditionalAccess" Version="1.0.0" />"#,
+                r#"<PackageReference Include="CsvHelper" Label="Condition=none" Version="30.0.0" />"#,
+                r#"<PackageReference Include="Dapper" Label="a>b" Version="2.1.0" />"#,
+                r#"<PackageReference Include="Polly" Version="8.0.0"><Note>a/>b</Note></PackageReference>"#,
             ]
         );
     }

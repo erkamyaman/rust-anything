@@ -119,7 +119,7 @@ Gate passed.
 
 [Run the example from scratch](docs/examples/first-port.md) without an agent. The excerpts above show the two recorded calls and the 100 additional comparisons from one gate run.
 
-**What a pass means.** `diff` compares the port with the recording under the selected rules. A passing `gate` means the port cleared the configured checks for behavior, build quality and tests. Where supported, `gate` also tries new inputs. Check the report for [accepted differences, known failures and skipped inputs](docs/how-it-works.md#what-loosens-a-verdict). Untested inputs can still behave differently.
+**What a pass means.** `diff` compares the port with the recording under the selected rules. A passing `gate` means the port cleared the configured checks for behavior, build quality and tests. Where supported, `gate` also tries new inputs. Check the report for [accepted differences, known failures and skipped inputs](docs/how-it-works.md#what-loosens-a-verdict). When it passes, its first line names what these tests did not show, such as an error path no recorded call reached. Untested inputs can still behave differently.
 
 [Check what the recording missed](docs/verification-confidence.md) with `rust-anything coverage rust/check-rs`. Run `rust-anything confidence rust/check-rs` to review the evidence.
 
@@ -246,6 +246,7 @@ Run `rust-anything obligations . --check` to find gaps and review any proposed w
 | --- | --- |
 | `rust-anything go -- <workload>` | Profile a workload and prepare a port. Add `--agent` to run an agent through verification and benchmarking. |
 | `rust-anything worth-it <repo> -- <workload>` | Is a port worth it? The measured ceiling, the best function to port and a rough token cost (`--target 1.5`) |
+| `rust-anything projects <folder>` | List the projects in a folder: language, how many units look portable, and saved `worth-it` answers (`--results`). It only reads: no project code runs |
 | `rust-anything analyze <repo>` | Ranked migration plan: units, readiness, risks, dependencies |
 | `rust-anything profile <repo> -- <workload>` | What is hot under a real workload, and what to port or batch |
 | `rust-anything bridge <repo> <unit>` | Rust crate with bindings for one unit, stubs in `src/port.rs` |
@@ -261,15 +262,17 @@ Run `rust-anything obligations . --check` to find gaps and review any proposed w
 | `rust-anything report <crate>` | `REPORT.md` and a card for a pull request |
 | `rust-anything contract` | Check the [original recording and built bridge](docs/how-it-works.md#check-one-boundary-in-two-jobs) independently |
 | `rust-anything app inspect` | Filter [offline HTTP traces](docs/whole-apps.md#inspect-a-capture-offline) by status, method and latency |
-| `rust-anything app shadow-replay` | [Replay recorded dependency calls](docs/shadow-replay.md) in order and locate the first mismatch. Source build. |
-| `rust-anything app client-check` | [Check client behavior](docs/shadow-replay.md#check-a-client-port) against seven offline test plans. Source build. |
+| `rust-anything app shadow-replay` | [Replay recorded dependency calls](docs/shadow-replay.md) in order and locate the first mismatch. |
+| `rust-anything app client-check` | [Check client behavior](docs/shadow-replay.md#check-a-client-port) against seven offline test plans. |
 | `rust-anything app shadow` | Compare [every Nth read request under one route](docs/whole-apps.md#shadow-live-traffic) while the original answers |
 | `rust-anything app capture` | Trace one local server and optionally save HTTP cases for replay |
 | `rust-anything app record` / `front-door` / `wire` / `replay` / `lift` / `drift` | Port a whole CLI or server |
+| `rust-anything app handoff <repo> --build <binary>` | Check that the original and the port read each other's files, before a rollout and for a rollback (CLIs) |
 | `rust-anything obligations <repo>` | What the original offers, and with `--check` what still blocks `app lift` |
 | `rust-anything result <id>` | Read part of a result too large to give whole (`--detail summary` or `auto` keeps it), by JSON pointer, `--match` and pages |
 | `rust-anything rules <repo> --add "<rule>"` | Behavior you corrected, kept by every later port |
 | `rust-anything map <repo>` | Every unit, its crate, cases and last diff |
+| `rust-anything drift <crate>` | Ask the original every recorded input again and show each answer that changed: old, new, and which one the port gives |
 | `rust-anything cases <crate>` | Per function: cases, share that threw, top errors; `--stats` adds value kinds per argument and result; `--minimize` lists cases that add nothing new |
 | `rust-anything log <repo>` | Every switch on or off, wire, lift and gate result, from `rust/audit.jsonl` |
 | `rust-anything setup` / `doctor` / `mcp` | Install for agents, check runtimes, MCP server |

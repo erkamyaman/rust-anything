@@ -88,10 +88,15 @@ container. While you work, and when a port you are making needs a fix in rust-an
 - **Where tests go:**
   - `tests/analyze.rs`: language detection, units, risks, dependencies, `--whole-app`, and the
     warnings for a folder whose source is missing or excluded by ignore rules.
+  - `tests/crate_table.rs`: what `analyze` says about crate fits and the `js::` helpers.
+  - `tests/ts_ignore.rs`: the port of npm `ignore` in `demo/fixtures`, and a case-sensitive version of
+    it that has to fail.
   - `tests/loop.rs`: bridge, record, diff and shadow per language, with stand-ins instead of builds.
   - `tests/native.rs`: bridges built for real, then loaded and replayed.
   - `tests/end_state.rs`: `bridge --end-state` kept in the manifest, and no end state without the
     flag.
+  - `tests/export_gaps.rs`: every export of the original is ported, kept or named as left out, and
+    CommonJS exports go through `record`, `diff`, `enable` and `shadow`.
   - `tests/state_through_calls.rs`: a function that reaches app state through another stays in the
     original, while the pure rest is bridged.
   - `tests/shadow_replay.rs` checks replay, adapter failures and native HTTP behavior.
@@ -100,6 +105,10 @@ container. While you work, and when a port you are making needs a fix in rust-an
     servers.
   - `tests/app_fresh.rs`: `app record --fresh`, where each case starts from a snapshot of a project
     folder.
+  - `tests/app_dumped.rs`: `app record --dumped`, a SQLite file compared by its contents.
+  - `tests/app_handoff.rs`: `app handoff`, each version reading the files the other one wrote.
+  - `tests/app_recording.rs`: what `app record` notices: a clock in whole seconds, state shared
+    between cases, and files it could not open because `--fresh` was not given.
   - `tests/app_stale.rs`: re-recording replaces the case set; a hand-written case is kept and
     named.
   - `tests/library.rs`: whole-library ports.
@@ -118,6 +127,10 @@ container. While you work, and when a port you are making needs a fix in rust-an
     source tree); skipped where bubblewrap or sandbox-exec cannot run.
   - `tests/profile.rs`: `profile` on real Python (cProfile) and Node (`--cpu-prof`) workloads, and
     the hints `go` and `profile` give for a workload they cannot run.
+  - `tests/projects.rs`: `projects` on folders of small projects (nested, unreadable, linked), with
+    saved `worth-it --json` answers, and that it runs and writes nothing.
+  - `tests/profile_nesting.rs`: which functions `profile` says can run inside which, on real Python
+    workloads that nest, that do not, and that it must call unknown.
   - `tests/profile_hotpath.rs`: `profile --hotpath` builds an instrumented copy of a crate and
     replays its recorded cases through hotpath.
   - `tests/js_compat.rs`: `crates/js-compat/src/json.rs` is the generated `src/js.rs`
@@ -169,6 +182,8 @@ container. While you work, and when a port you are making needs a fix in rust-an
     for its original's repository, and the agent prompt `go` writes carries the rules.
   - `tests/recording.rs`, `tests/record_cwd.rs` and `tests/record_timeout.rs`: `record` flags a
     stale recording, leaves the working directory alone, and stops a case that never returns.
+  - `tests/reach.rs`: `record` searches for inputs that reach the original's rare conditions, and
+    names the ones nothing reached.
   - `tests/float_files.rs`: float files compared within the tolerance.
   - `tests/audit2_effects.rs` and `tests/java_exports.rs` cover JVM property and static
     initialization, imported calls and static methods in additional Java declaration forms.
@@ -180,6 +195,7 @@ container. While you work, and when a port you are making needs a fix in rust-an
   - `tests/go_internal_packages.rs`, `tests/go_mod_directives.rs`, `tests/go_module_paths.rs` and
     `tests/go_record_cgo.rs`: recording Go modules (internal packages, `go.mod` directives,
     versioned paths with spaces, cgo).
+  - `tests/go_maps.rs`: nil and empty Go maps reach the port as empty maps.
   - `tests/go_unsigned.rs`: Go `uint64`, `uint` and `uintptr` keep their range in the port.
   - `tests/java_package_declaration.rs` and `tests/java_replay.rs`: Java recording with comments in
     the package declaration, and replay that tells `null` from a rejected argument.
@@ -207,8 +223,10 @@ container. While you work, and when a port you are making needs a fix in rust-an
   - `tests/equiv.rs`: a port compared with a reference port, and inputs that tell a surviving mutant apart.
   - `tests/bench_sealed.rs`: a port that writes its own bench timings is refused.
   - `tests/confidence.rs` checks saved evidence and next-step diagnosis.
+  - `tests/one_status.rs` checks that `map`, `next`, `confidence` and `report` agree on one port, and that a suggested command settles what it is suggested for.
   - `tests/canary.rs`: ports that read the recorded answers or write their own result, per language.
   - `tests/held_out.rs`: fresh gate inputs and ports that only match their recordings.
+  - `tests/ask_again.rs`: `drift`, and a `gate` whose original no longer gives the recorded answers.
   - `tests/known_failures.rs`: `known-failures.txt` in `diff` and `gate`, the ratchet when a listed
     case starts passing, and `gate`'s progress.
   - `tests/gate_junit.rs`: conversion of validated gate JSON reports into JUnit XML, including
@@ -242,6 +260,8 @@ container. While you work, and when a port you are making needs a fix in rust-an
   - `tests/post_call_state.rs`: recorded argument mutation and stdout across languages.
   - `tests/printers_doc.rs`: the guide's list of captured stdout calls matched against the code.
   - `tests/pyo3_name.rs`: PyO3 crates whose name matches one of their exports.
+  - `tests/personal_data.rs`: the warning about likely personal data and keys in supplied inputs, and
+    that no value reaches the output, a case's file name or `report`.
   - `tests/recording_races.rs`: concurrent recording and the state left after a failed record.
   - `tests/risks_doc.rs`: risk titles and severities in the guide matched against the code.
   - `tests/ruby_unsigned.rs`: Ruby results above the signed 64-bit range.
@@ -251,6 +271,8 @@ container. While you work, and when a port you are making needs a fix in rust-an
   - `tests/spec.rs`: approval and replay of cases for new apps.
   - `tests/unobserved_effects.rs`: exports kept in the original when record cannot observe an
     effect.
+  - `tests/waiver_code.rs`: a waiver that opens again when its function changes, and holds when only
+    the formatting does.
   - Unit tests live next to the code.
   - `tests/rust_guide.rs`: `explain` with a compiler code and a caller domain answers the same on the terminal and in both MCP prompts, and a Rust build keeps the original error.
 - **Fixtures** are small apps under `tests/fixtures/`. The CLI and HTTP fixtures implement the same
@@ -268,6 +290,11 @@ one, append an entry under its language: `names` (exact package names) or `prefi
 a name, for Java and C#), `crates`, `fit` (`good`, `partial` or `none`) and a `note` when the fit
 needs explaining. The first matching entry wins, so put specific ones before broad prefixes. A
 library missing from the table is reported as `unknown`; never guess a crate.
+
+When the crate answers an input differently from the library, say so in the `note`, with an input
+you ran on both sides. `demo/fixtures/ts-ignore-rs` is an example of a port that handles such
+differences: its `inputs.jsonl` holds the inputs, and `tests/ts_ignore.rs` checks that a port
+without the fix fails.
 
 ## Add a language
 

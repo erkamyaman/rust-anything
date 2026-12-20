@@ -196,6 +196,12 @@ pub struct EffectsConfig {
     pub db_reset: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub db_dump: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dumped: Vec<String>,
+    #[serde(skip)]
+    pub named_dumped: bool,
+    #[serde(skip)]
+    pub probe_dump: bool,
     /// Whether `--effects` named the kinds. `--effect-env` turns a sink on too, but that is inferred
     /// from a variable, not a request to replace the saved kinds.
     #[serde(skip)]
@@ -206,7 +212,7 @@ const ENV_KINDS: [&str; 4] = ["http-url", "smtp-host", "smtp-port", "smtp-url"];
 
 impl EffectsConfig {
     pub fn is_empty(&self) -> bool {
-        !self.http && !self.smtp && self.db_dump.is_none()
+        !self.http && !self.smtp && self.db_dump.is_none() && self.dumped.is_empty()
     }
 
     pub fn serial(&self) -> bool {
@@ -274,12 +280,26 @@ impl EffectsConfig {
         Ok((!config.is_empty() || config.db_reset.is_some()).then_some(config))
     }
 
+    pub fn with_dumped(given: Option<Self>, dumped: Option<&[String]>) -> Result<Option<Self>> {
+        let Some(dumped) = dumped else {
+            return Ok(given);
+        };
+        let mut config = given.unwrap_or_default();
+        config.dumped = crate::dumped::parse(dumped)?;
+        config.named_dumped = true;
+        Ok(Some(config))
+    }
+
     /// Merges field by field, as `http::merge_config` does for `--port` and `--arg`: a flag replaces
     /// only what it names, so re-recording with one effect flag keeps the others it saved before.
     pub fn merge(saved: Option<Self>, given: Option<Self>) -> Option<Self> {
         let (mut saved, given) = match (saved, given) {
             (Some(saved), Some(given)) => (saved, given),
-            (saved, given) => return saved.or(given),
+            (saved, given) => {
+                return saved
+                    .or(given)
+                    .filter(|c| !c.is_empty() || c.db_reset.is_some());
+            }
         };
         // `--effects` names the kinds, so it replaces them. `--effect-env` also turns a sink on, but
         // that is inferred: it must not switch the other sink off or change the saved mail mode.
@@ -308,6 +328,9 @@ impl EffectsConfig {
         if given.db_dump.is_some() {
             saved.db_dump = given.db_dump;
         }
+        if given.named_dumped {
+            saved.dumped = given.dumped;
+        }
         (!saved.is_empty() || saved.db_reset.is_some()).then_some(saved)
     }
 }
@@ -323,6 +346,7 @@ impl PartialEq for EffectsConfig {
             && self.http_responses == other.http_responses
             && self.db_reset == other.db_reset
             && self.db_dump == other.db_dump
+            && self.dumped == other.dumped
     }
 }
 
@@ -446,30 +470,41 @@ impl Sinks {
         Ok(())
     }
 
+    pub(crate) fn dump(&self, cwd: &Path, repo: &Path) -> Option<String> {
+        let cmd = self.config.db_dump.as_ref()?;
+        Some(match shell(cmd, cwd, repo, &self.env()) {
+            Ok(out) => {
+                let mut text = dump_text(&out.stdout);
+                if !out.status.success() {
+                    text.push_str(&format!("(db dump failed: {})\n", out.status));
+                }
+                text
+            }
+            Err(e) => format!("(db dump failed: {e:#})\n"),
+        })
+    }
+
     /// Collects the effects and runs `--db-dump` in `cwd`, the folder the case or server ran in.
     pub fn take(&self, cwd: &Path, repo: &Path) -> Vec<u8> {
+        let (mut text, dump) = self.take_parts(cwd, repo);
+        if let Some(dump) = dump {
+            text.push_str("db\n");
+            text.push_str(&dump);
+        }
+        text.into_bytes()
+    }
+
+    pub(crate) fn take_parts(&self, cwd: &Path, repo: &Path) -> (String, Option<String>) {
         let deadline = Instant::now() + SETTLE;
         while self.active.load(Ordering::SeqCst) > 0 && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(10));
         }
-        let mut text: String = self
+        let text: String = self
             .events
             .lock()
             .map(|mut e| e.drain(..).collect())
             .unwrap_or_default();
-        if let Some(cmd) = &self.config.db_dump {
-            text.push_str("db\n");
-            match shell(cmd, cwd, repo, &self.env()) {
-                Ok(out) => {
-                    text.push_str(&dump_text(&out.stdout));
-                    if !out.status.success() {
-                        text.push_str(&format!("(db dump failed: {})\n", out.status));
-                    }
-                }
-                Err(e) => text.push_str(&format!("(db dump failed: {e:#})\n")),
-            }
-        }
-        text.into_bytes()
+        (text, self.dump(cwd, repo))
     }
 }
 
@@ -777,24 +812,67 @@ fn body_text(body: &[u8]) -> String {
 
 const MAX_BODY: usize = 16 * 1024 * 1024;
 
+/// How many bytes the request line and headers may take together, and the trailers after a
+/// chunked body. A client that never ends a header line or never sends the blank line must not be
+/// able to grow the sink's memory the way an over-long body is already refused.
+const MAX_HEAD: usize = 256 * 1024;
+
+enum HeadLine {
+    /// End of input, or a line that is not text.
+    End,
+    Text(String),
+    /// The line, or the lines before it, used up the budget.
+    TooLong,
+}
+
+/// One line with its ending, taken from `budget`, which it reduces by the bytes read.
+fn read_head_line(reader: &mut impl BufRead, budget: &mut usize) -> HeadLine {
+    let mut buf = Vec::new();
+    let n = reader
+        .by_ref()
+        .take(*budget as u64 + 1)
+        .read_until(b'\n', &mut buf)
+        .unwrap_or(0);
+    if n == 0 {
+        return HeadLine::End;
+    }
+    if n > *budget {
+        return HeadLine::TooLong;
+    }
+    *budget -= n;
+    match String::from_utf8(buf) {
+        Ok(text) => HeadLine::Text(text),
+        Err(_) => HeadLine::End,
+    }
+}
+
 fn serve_http(mut stream: TcpStream, events: &Mutex<Vec<String>>, rules: &[HttpResponseRule]) {
     let mut reader = BufReader::new(match stream.try_clone() {
         Ok(s) => s,
         Err(_) => return,
     });
-    let mut line = String::new();
-    if reader.read_line(&mut line).unwrap_or(0) == 0 {
-        return;
-    }
+    let mut head_budget = MAX_HEAD;
+    let too_large = |stream: &mut TcpStream| {
+        let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
+        let _ = stream.write_all(
+            b"HTTP/1.1 431 Request Header Fields Too Large\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        );
+    };
+    let line = match read_head_line(&mut reader, &mut head_budget) {
+        HeadLine::Text(line) => line,
+        HeadLine::End => return,
+        HeadLine::TooLong => return too_large(&mut stream),
+    };
     let mut parts = line.split_whitespace();
     let method = parts.next().unwrap_or_default().to_string();
     let target = parts.next().unwrap_or_default().to_string();
     let mut headers: Vec<(String, String)> = Vec::new();
     loop {
-        let mut h = String::new();
-        if reader.read_line(&mut h).unwrap_or(0) == 0 {
-            break;
-        }
+        let h = match read_head_line(&mut reader, &mut head_budget) {
+            HeadLine::Text(h) => h,
+            HeadLine::End => break,
+            HeadLine::TooLong => return too_large(&mut stream),
+        };
         let h = h.trim_end();
         if h.is_empty() {
             break;
@@ -819,13 +897,15 @@ fn serve_http(mut stream: TcpStream, events: &Mutex<Vec<String>>, rules: &[HttpR
     let mut body = Vec::new();
     // A malformed chunked body must not be recorded as a received request.
     let mut complete = true;
+    // The trailers after a chunked body share one budget; the data has MAX_BODY.
+    let mut trailer_budget = MAX_HEAD;
     if header("transfer-encoding").is_some_and(|t| t.eq_ignore_ascii_case("chunked")) {
         loop {
-            let mut size = String::new();
-            if reader.read_line(&mut size).unwrap_or(0) == 0 {
+            // Each size line has the whole budget: many small chunks are allowed, a long line is not.
+            let HeadLine::Text(size) = read_head_line(&mut reader, &mut { MAX_HEAD }) else {
                 complete = false;
                 break;
-            }
+            };
             // Only a genuine hexadecimal `0` ends the body; a size that cannot
             // be read is malformed framing, not an empty terminating chunk.
             let Some(n) = size.strip_suffix("\r\n").and_then(|line| {
@@ -847,11 +927,18 @@ fn serve_http(mut stream: TcpStream, events: &Mutex<Vec<String>>, rules: &[HttpR
                 // The trailer section must run to its final empty line; EOF
                 // before that line is an incomplete body, not a complete one.
                 loop {
+                    // Bytes, not text: a trailer value may hold obs-text (RFC 9110, 5.5).
                     let mut trailer = Vec::new();
-                    if reader.read_until(b'\n', &mut trailer).unwrap_or(0) == 0 {
+                    let n = reader
+                        .by_ref()
+                        .take(trailer_budget as u64 + 1)
+                        .read_until(b'\n', &mut trailer)
+                        .unwrap_or(0);
+                    if n == 0 || n > trailer_budget {
                         complete = false;
                         break;
                     }
+                    trailer_budget -= n;
                     if trailer == b"\r\n" || trailer == b"\n" {
                         break;
                     }
@@ -1093,6 +1180,50 @@ fn decode_base64(input: &[u8]) -> Vec<u8> {
     out
 }
 
+const MAX_SMTP_DATA_BYTES: usize = 16 * 1024 * 1024;
+
+#[derive(Debug)]
+enum SmtpDataError {
+    TooLarge,
+    Io,
+}
+
+fn read_smtp_data(reader: &mut impl BufRead) -> std::result::Result<Option<String>, SmtpDataError> {
+    let mut data = String::new();
+    loop {
+        let remaining = MAX_SMTP_DATA_BYTES.saturating_sub(data.len());
+        // Allow room for dot-stuffing, CRLF, and the normalized newline appended below.
+        // The limited reader also bounds a single unterminated DATA line.
+        let limit = remaining.saturating_add(4) as u64;
+        let mut line = Vec::new();
+        let read = reader
+            .take(limit)
+            .read_until(b'\n', &mut line)
+            .map_err(|_| SmtpDataError::Io)?;
+        if read == 0 {
+            return Ok(None);
+        }
+        if read > remaining.saturating_add(3) {
+            return Err(SmtpDataError::TooLarge);
+        }
+        let line = String::from_utf8(line).map_err(|_| SmtpDataError::Io)?;
+        let text = line.trim_end_matches(['\r', '\n']);
+        if text == "." {
+            return Ok(Some(data));
+        }
+        let text = text
+            .strip_prefix('.')
+            .filter(|_| text.starts_with(".."))
+            .unwrap_or(text);
+        let added = text.len().saturating_add(1);
+        if added > remaining {
+            return Err(SmtpDataError::TooLarge);
+        }
+        data.push_str(text);
+        data.push('\n');
+    }
+}
+
 fn serve_smtp(stream: TcpStream, events: &Mutex<Vec<String>>) {
     serve_smtp_mode(stream, events, false);
 }
@@ -1149,23 +1280,14 @@ fn serve_smtp_mode(stream: TcpStream, events: &Mutex<Vec<String>>, raw: bool) {
                 if !say("354 End data with <CR><LF>.<CR><LF>") {
                     return;
                 }
-                let mut data = String::new();
-                loop {
-                    let mut l = String::new();
-                    if reader.read_line(&mut l).unwrap_or(0) == 0 {
+                let data = match read_smtp_data(&mut reader) {
+                    Ok(Some(data)) => data,
+                    Ok(None) | Err(SmtpDataError::Io) => return,
+                    Err(SmtpDataError::TooLarge) => {
+                        let _ = say("552 Message size exceeds fixed maximum message size");
                         return;
                     }
-                    let t = l.trim_end_matches(['\r', '\n']);
-                    if t == "." {
-                        break;
-                    }
-                    data.push_str(
-                        t.strip_prefix('.')
-                            .filter(|_| t.starts_with(".."))
-                            .unwrap_or(t),
-                    );
-                    data.push('\n');
-                }
+                };
                 let body = if raw {
                     data
                 } else {
@@ -1576,6 +1698,95 @@ mod tests {
         );
     }
 
+    fn http_sink() -> (Sinks, u16) {
+        let config =
+            EffectsConfig::from_args(&["http".into()], &["HOOK=http-url".into()], None, None)
+                .unwrap()
+                .unwrap();
+        let sinks = Sinks::start(&config).unwrap();
+        let env: BTreeMap<String, String> = sinks.env().into_iter().collect();
+        let port = env["HOOK"].rsplit(':').next().unwrap().parse().unwrap();
+        (sinks, port)
+    }
+
+    /// Like `send`, for a request the sink may answer before it has read all of it.
+    fn send_ignoring_reset(port: u16, bytes: &[u8]) -> String {
+        let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let _ = s.write_all(bytes);
+        let mut out = Vec::new();
+        let _ = s.read_to_end(&mut out);
+        String::from_utf8_lossy(&out).into_owned()
+    }
+
+    #[test]
+    fn request_headers_over_the_limit_are_refused_instead_of_buffered() {
+        let (sinks, http) = http_sink();
+
+        // One header line that never ends.
+        let mut endless = b"GET http://sink/x HTTP/1.1\r\nX-Long: ".to_vec();
+        endless.extend(std::iter::repeat_n(b'a', MAX_HEAD + 1024));
+        let reply = send_ignoring_reset(http, &endless);
+        assert!(reply.starts_with("HTTP/1.1 431"), "{reply}");
+
+        // Many short headers that add up to more than the limit.
+        let mut many = String::from("GET http://sink/x HTTP/1.1\r\n");
+        while many.len() <= MAX_HEAD + 64 {
+            many.push_str("X: y\r\n");
+        }
+        many.push_str("\r\n");
+        let reply = send_ignoring_reset(http, many.as_bytes());
+        assert!(reply.starts_with("HTTP/1.1 431"), "{reply}");
+        assert!(sinks.take(Path::new("."), Path::new(".")).is_empty());
+
+        // A head just inside the limit is read, and the sink still serves the next client.
+        let mut inside = String::from("GET http://sink/ok HTTP/1.1\r\n");
+        while inside.len() + 7 < MAX_HEAD - 64 {
+            inside.push_str("X: y\r\n");
+        }
+        inside.push_str("\r\n");
+        let reply = send_ignoring_reset(http, inside.as_bytes());
+        assert!(reply.starts_with("HTTP/1.1 200"), "{reply}");
+        let text = String::from_utf8(sinks.take(Path::new("."), Path::new("."))).unwrap();
+        assert!(text.starts_with("http GET http://sink/ok"), "{text}");
+    }
+
+    #[test]
+    fn chunked_framing_lines_over_the_limit_are_refused() {
+        let (sinks, http) = http_sink();
+        let head = "POST http://sink/x HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n";
+
+        // A chunk size line that never ends.
+        let mut endless = format!("{head}5;").into_bytes();
+        endless.extend(std::iter::repeat_n(b'a', MAX_HEAD + 1024));
+        let reply = send_ignoring_reset(http, &endless);
+        assert!(reply.starts_with("HTTP/1.1 400"), "{reply}");
+
+        // Trailers that go on past the limit.
+        let mut trailers = format!("{head}0\r\n");
+        while trailers.len() <= MAX_HEAD + 256 {
+            trailers.push_str("X: y\r\n");
+        }
+        let reply = send_ignoring_reset(http, trailers.as_bytes());
+        assert!(reply.starts_with("HTTP/1.1 400"), "{reply}");
+        assert!(sinks.take(Path::new("."), Path::new(".")).is_empty());
+
+        // A trailer that is not UTF-8 is still a trailer.
+        let mut latin1 = format!("{head}1\r\na\r\n0\r\nX-Note: ").into_bytes();
+        latin1.extend_from_slice(b"\xe9\r\n\r\n");
+        let reply = send_ignoring_reset(http, &latin1);
+        assert!(reply.starts_with("HTTP/1.1 200"), "{reply}");
+
+        // Many small chunks stay allowed: only a line is limited, not their number.
+        let mut small = String::from(head);
+        for _ in 0..40_000 {
+            small.push_str("1\r\na\r\n");
+        }
+        small.push_str("0\r\n\r\n");
+        let reply = send_ignoring_reset(http, small.as_bytes());
+        assert!(reply.starts_with("HTTP/1.1 200"), "{reply}");
+    }
+
     #[test]
     fn http_requests_and_mail_become_effects() {
         let config = EffectsConfig::from_args(
@@ -1744,6 +1955,40 @@ mod tests {
             String::from_utf8(sinks.take(Path::new("."), Path::new("."))).unwrap(),
             "http POST http://sink/upload\n"
         );
+    }
+
+    #[test]
+    fn smtp_data_accepts_the_configured_limit() {
+        let payload = "a".repeat(MAX_SMTP_DATA_BYTES - 1);
+        let input = format!("{payload}\r\n.\r\n");
+        let data = read_smtp_data(&mut std::io::Cursor::new(input))
+            .expect("a message at the limit is valid")
+            .expect("the DATA terminator is present");
+        assert_eq!(data.len(), MAX_SMTP_DATA_BYTES);
+    }
+
+    #[test]
+    fn smtp_data_rejects_oversized_single_lines_without_unbounded_reads() {
+        let payload = "a".repeat(MAX_SMTP_DATA_BYTES + 64);
+        let input = format!("{payload}\r\n.\r\n");
+        let mut reader = std::io::Cursor::new(input);
+        assert!(matches!(
+            read_smtp_data(&mut reader),
+            Err(SmtpDataError::TooLarge)
+        ));
+        assert!(reader.position() <= (MAX_SMTP_DATA_BYTES + 4) as u64);
+    }
+
+    #[test]
+    fn smtp_data_classifies_utf8_split_at_the_limit_as_too_large() {
+        let payload = format!("{}é", "a".repeat(MAX_SMTP_DATA_BYTES + 2));
+        let input = format!("{payload}\r\n.\r\n");
+        let mut reader = std::io::Cursor::new(input);
+        assert!(matches!(
+            read_smtp_data(&mut reader),
+            Err(SmtpDataError::TooLarge)
+        ));
+        assert!(reader.position() <= (MAX_SMTP_DATA_BYTES + 4) as u64);
     }
 
     #[test]

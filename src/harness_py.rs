@@ -252,8 +252,19 @@ pub(crate) fn batch_error_driver(
     Ok(sources)
 }
 
-pub fn record(crate_dir: &Path, cases: &[Value], sandbox: Option<&Path>) -> Result<PathBuf> {
+pub fn record(
+    crate_dir: &Path,
+    cases: &[Value],
+    sandbox: Option<&Path>,
+    reach: Option<&Path>,
+) -> Result<PathBuf> {
     let driver = driver(crate_dir)?;
+    if reach.is_some() {
+        std::fs::write(
+            driver.with_file_name(crate::reach::PY_MODULE),
+            crate::reach::PY,
+        )?;
+    }
     let out = crate_dir.join(CASES);
     let pending = crate_dir.join(WORK_DIR).join("recording.jsonl");
     // The lines the cases run in the unit's files, for `recording::python_coverage`.
@@ -276,6 +287,10 @@ pub fn record(crate_dir: &Path, cases: &[Value], sandbox: Option<&Path>) -> Resu
                 .env("PYTHONHASHSEED", "0")
                 // Recording must not leave `__pycache__` folders in the source tree.
                 .env("PYTHONDONTWRITEBYTECODE", "1");
+            match reach {
+                Some(copies) => cmd.env(crate::reach::ENV, copies),
+                None => cmd.env_remove(crate::reach::ENV),
+            };
             crate::pin::apply(&mut cmd, crate_dir)?;
             crate::enable::original_only(&mut cmd, &Manifest::load(crate_dir)?);
             Ok(cmd)
@@ -476,6 +491,7 @@ pub fn bench(crate_dir: &Path, manifest: &Manifest, min_ms: u64) -> Result<Vec<B
 pub const DRIVER_PY: &str = r#"
 import contextlib
 import dataclasses
+import enum
 import hashlib
 import importlib
 import io
@@ -511,14 +527,19 @@ def object_descriptor(v, qualify):
     return {"$module": cls.__module__, "name": cls.__name__} if qualify else cls.__name__
 
 
-def enc(v, stack=(), qualify=False):
+def enc(v, stack=(), qualify=False, values=False):
     if v is None or isinstance(v, bool):
         return v
-    if isinstance(v, str):
+    # A member of an IntEnum, IntFlag or StrEnum equals its value but is not it: a caller reads its
+    # name and repr, so it is kept as an object, as a member of a plain Enum is, past every shortcut
+    # for a value type (str, int, float, path). `values` is for arguments that go back to the
+    # original, which takes the value.
+    member = not values and isinstance(v, enum.Enum)
+    if isinstance(v, str) and not member:
         return enc_str(v)
-    if isinstance(v, int):
+    if isinstance(v, int) and not member:
         return v if -BIG <= v <= BIG else {"$int": str(v)}
-    if isinstance(v, float):
+    if isinstance(v, float) and not member:
         if math.isnan(v):
             return {"$num": "NaN"}
         if math.isinf(v):
@@ -529,7 +550,7 @@ def enc(v, stack=(), qualify=False):
         # a subclass (numpy.float64 under NumPy 2) has its own repr, "np.float64(0.0)", and float()
         # would call its __float__.
         return {"$float": float.__repr__(v)} if v.is_integer() else v
-    if isinstance(v, os.PathLike):
+    if isinstance(v, os.PathLike) and not member:
         # A path is its text: two different paths must not record as the same value. A name the
         # file system could not decode holds surrogates, which the UTF-8 cases file cannot store:
         # that one is recorded by its bytes.
@@ -543,26 +564,27 @@ def enc(v, stack=(), qualify=False):
         return {"$cycle": True}
     stack = stack + (v,)
     if isinstance(v, list):
-        return [enc(x, stack, qualify) for x in v]
+        return [enc(x, stack, qualify, values) for x in v]
     if isinstance(v, tuple):
-        return {"$tuple": [enc(x, stack, qualify) for x in v]}
+        return {"$tuple": [enc(x, stack, qualify, values) for x in v]}
     if isinstance(v, (set, frozenset)):
-        return {"$set": sorted((enc(x, stack, qualify) for x in v), key=json.dumps)}
+        return {"$set": sorted((enc(x, stack, qualify, values) for x in v), key=json.dumps)}
     if isinstance(v, (bytes, bytearray, memoryview)):
         return {"$bytes": list(bytes(v))}
     if isinstance(v, dict):
-        keys = [enc(k, stack, qualify) for k in v]
+        keys = [enc(k, stack, qualify, values) for k in v]
         if all(isinstance(k, str) for k in keys):
-            plain = {k: enc(x, stack, qualify) for k, x in zip(keys, v.values())}
+            plain = {k: enc(x, stack, qualify, values) for k, x in zip(keys, v.values())}
             return {"$object": plain} if marker_shaped(keys) else plain
-        return {"$dict": [[k, enc(x, stack, qualify)] for k, x in zip(keys, v.values())]}
-    by_value = standard_value(v, stack)
+        return {"$dict": [[k, enc(x, stack, qualify, values)] for k, x in zip(keys, v.values())]}
+    # A member that is also a standard value (a `Decimal` enum) stays a member too.
+    by_value = None if member else standard_value(v, stack)
     if by_value is not None:
         return by_value
     if not isinstance(v, type) and dataclasses.is_dataclass(v):
-        return {"$object": object_descriptor(v, qualify), "attrs": enc(instance_fields(v), stack, qualify)}
+        return {"$object": object_descriptor(v, qualify), "attrs": enc(instance_fields(v), stack, qualify, values)}
     if hasattr(v, "__dict__"):
-        return {"$object": object_descriptor(v, qualify), "attrs": enc(vars(v), stack, qualify)}
+        return {"$object": object_descriptor(v, qualify), "attrs": enc(vars(v), stack, qualify, values)}
     # Anything else by its `repr`, unless that holds an address (it would differ on every run).
     try:
         text = repr(v)
@@ -617,6 +639,29 @@ def standard_value(v, stack):
     if type(v).__module__ == "numpy" and hasattr(v, "tolist"):
         return {"$numpy": {"dtype": str(getattr(v, "dtype", "")), "shape": list(getattr(v, "shape", ())), "values": enc(v.tolist(), stack)}}
     return None
+
+
+def instance_fields(instance):
+    """Include inherited and private slots, preserving existing dictionary entries."""
+    try:
+        fields = dict(object.__getattribute__(instance, "__dict__"))
+    except AttributeError:
+        fields = {}
+    for klass in type(instance).__mro__:
+        own = klass.__dict__
+        slots = own.get("__slots__", ())
+        for name in (slots,) if isinstance(slots, str) else slots:
+            prefix = klass.__name__.lstrip("_")
+            if name.startswith("__") and not name.endswith("__") and prefix:
+                name = f"_{prefix}{name}"
+            slot = own.get(name)
+            if name in fields or not inspect.ismemberdescriptor(slot):
+                continue
+            try:
+                fields[name] = slot.__get__(instance, klass)
+            except AttributeError:
+                pass
+    return fields
 
 
 # Set only in the isolated native diff process. Never substitute stand-ins
@@ -997,7 +1042,8 @@ def initialized_values(raw, instances):
         return [initialized_values(v, instances) for v in raw]
     if isinstance(raw, dict):
         if id(raw) in instances:
-            return enc(instances[id(raw)], qualify=True)
+            # The snapshot goes back into the original, which takes an enum member's value.
+            return enc(instances[id(raw)], qualify=True, values=True)
         return {k: initialized_values(v, instances) for k, v in raw.items()}
     return raw
 
@@ -1030,29 +1076,6 @@ def shown_args(c):
     if c.get("class"):
         return [c.get("ctor"), c.get("calls")]
     return c["args"] + [c["kwargs"]] if c.get("kwargs") else c["args"]
-
-
-def instance_fields(instance):
-    """Include inherited and private slots, preserving existing dictionary entries."""
-    try:
-        fields = dict(object.__getattribute__(instance, "__dict__"))
-    except AttributeError:
-        fields = {}
-    for klass in type(instance).__mro__:
-        own = klass.__dict__
-        slots = own.get("__slots__", ())
-        for name in (slots,) if isinstance(slots, str) else slots:
-            prefix = klass.__name__.lstrip("_")
-            if name.startswith("__") and not name.endswith("__") and prefix:
-                name = f"_{prefix}{name}"
-            slot = own.get(name)
-            if name in fields or not inspect.ismemberdescriptor(slot):
-                continue
-            try:
-                fields[name] = slot.__get__(instance, klass)
-            except AttributeError:
-                pass
-    return fields
 
 
 def fields_of(instance, ignore=()):
@@ -1290,9 +1313,13 @@ def coverage_start():
 
 def record(inputs_path, out_path):
     save_coverage = coverage_start()
+    reach = None
+    if os.environ.get("RUST_ANYTHING_REACH"):
+        reach = importlib.import_module("rust_anything_reach").start(os.environ["RUST_ANYTHING_REACH"])
     cases = json.load(open(inputs_path, encoding="utf-8"))
     modules = {}
     progress = os.environ.get("RUST_ANYTHING_PROGRESS")
+    limit = int(os.environ.get("RUST_ANYTHING_CASE_MAX_BYTES") or 0)
     with open(out_path, "w", encoding="utf-8") as out:
         for index, c in enumerate(cases):
             if progress:
@@ -1316,7 +1343,19 @@ def record(inputs_path, out_path):
                 # compared on both.
                 line["post"] = True
                 line.update(fx)
-            out.write(json.dumps(line, ensure_ascii=False) + "\n")
+            if reach:
+                line["reach"] = reach()
+            text = json.dumps(line, ensure_ascii=False) + "\n"
+            # A line holds at least one byte per character, so a long one is not encoded again.
+            if limit and progress and (len(text) > limit or len(text.encode("utf-8", "surrogatepass")) > limit):
+                with open(progress, "a", encoding="utf-8") as p:
+                    p.write("%d too-large\n" % index)
+                if save_coverage:
+                    save_coverage()
+                # The call ran, and what it changed in the module stays. End here: `record` starts
+                # a new driver that runs again only the inputs it recorded, as after a timeout.
+                os._exit(1)
+            out.write(text)
             out.flush()
             if save_coverage:
                 save_coverage()
@@ -1739,6 +1778,19 @@ price = m.positional([price_input], lambda p: None, "args", {}, price_saved)[0]
 replay_price = m.positional([price_input], lambda p: None, "args", price_saved, None)[0]
 assert type(replay_price.amount) is decimal.Decimal and str(replay_price.amount) == "2.00"
 assert replay_price.literal == price.literal == {"$decimal": "2.00"}
+import enum
+class Tier(enum.IntEnum):
+    HIGH = 2
+@dataclass
+class Ranked:
+    x: int
+    def __post_init__(self):
+        self.tier = Tier.HIGH
+rank_input = {"$object": {"$module": "__main__", "name": "Ranked"}, "attrs": {"x": 1}}
+rank_saved = {}
+m.positional([rank_input], lambda p: None, "args", {}, rank_saved)
+replay_rank = m.positional([rank_input], lambda p: None, "args", rank_saved, None)[0]
+assert replay_rank.tier == 2, vars(replay_rank)
 for opaque in [{"$repr": "Token"}, {"$repr": "Token", "text": "value"}, {"$numpy": {}}, {"$cycle": True}]:
     unsupported = {**price_input, "attrs": {"value": opaque}}
     try:
@@ -2067,6 +2119,38 @@ out["init_false_and_extra_fields_round_trip"] = (
     and decoded_derived == derived
     and decoded_derived.doubled == 6
     and decoded_derived.extra == "kept"
+)
+import enum
+class Level(enum.IntEnum):
+    LOW = 1
+    HIGH = 2
+class Color(str, enum.Enum):
+    RED = "red"
+class Perm(enum.IntFlag):
+    R = 4
+    W = 2
+class Ratio(float, enum.Enum):
+    HALF = 0.5
+# Each member equals its value, and a port that returns the value must not match it.
+for label, member, value in [("int_enum", Level.HIGH, 2), ("str_enum", Color.RED, "red"),
+                             ("int_flag", Perm.R | Perm.W, 6), ("float_enum", Ratio.HALF, 0.5)]:
+    out[f"{label}_member_is_not_its_value"] = (
+        member == value
+        and m.enc(member) != m.enc(value)
+        and m.enc((member, 1)) != m.enc((value, 1))
+        and m.enc(member) == m.enc(member)
+        and m.enc([member], values=True) == m.enc([value])
+    )
+out["int_enum_members_differ"] = m.enc(Level.LOW) != m.enc(Level.HIGH)
+import pathlib
+class Where(str, enum.Enum):
+    TMP = "/tmp"
+    def __fspath__(self):
+        return self.value
+out["path_like_member_is_not_a_path"] = (
+    m.enc(Where.TMP) != m.enc(pathlib.Path("/tmp"))
+    and m.enc(Where.TMP)["$object"] == "Where"
+    and m.enc([Where.TMP], values=True) == ["/tmp"]
 )
 print(json.dumps(out))
 "#;

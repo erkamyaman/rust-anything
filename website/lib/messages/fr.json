@@ -154,7 +154,7 @@
       },
       {
         "title": "Vérifier",
-        "text": "`diff` rejoue chaque cas enregistré contre le Rust, et rien n'est livré tant qu'ils ne correspondent pas tous et que `gate` ne passe pas."
+        "text": "`diff` rejoue chaque cas enregistré contre le Rust et montre où ils diffèrent. `gate` ajoute de nouvelles entrées et des contrôles du code."
       },
       {
         "title": "Lift",

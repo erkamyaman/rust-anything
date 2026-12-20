@@ -30,6 +30,46 @@ Every number `worth-it` gives is a ceiling: the most the whole run could speed u
 
 The workload script itself is never suggested, and neither is time spent waiting on child processes: the same work in Rust still waits.
 
+## Classes
+
+The verdict is about the run. The class says what to do about it, for the run and for each function that [`go`](/docs/concepts/go) would accept:
+
+| Class | When |
+| --- | --- |
+| **recommended** | The run took 300 ms or more, the function's ceiling reaches the target, and `analyze` marks its code ready with nothing to review. |
+| **experimental** | The ceiling reaches the target, but the code needs a review first, or the run took 100 to 300 ms, or only several functions together get there. |
+| **unsuitable** | Even all of the project's own code could not reach the target, or the run mostly waits on child processes, or the code cannot be ported. |
+| **not-measured** | There is no run of the current source, or it took less than 100 ms. |
+
+Recommended means worth trying one port. It is not a promise: the ceiling is the most that is possible, and a real port lands below it. Each class comes with a sentence that has the number behind it.
+
+## Several projects
+
+[`projects`](/docs/reference/cli) lists what is in a folder, so you can decide where to measure:
+
+```sh
+rust-anything projects ~/work
+```
+
+It only reads. It runs no project code, writes nothing and sends nothing. It shows each project's language, how many units look portable and commands it found in the project's files. The scan says nothing about speed, so a project without a run is `not-measured`.
+
+1. **Choose a command for one project.** It should do realistic work, and it runs with your rights. Scripts with names such as `deploy` or `publish` are left out of the suggestions, but a name does not prove that a script is safe: read it first.
+2. **Measure it and keep the answer.**
+
+   ```sh
+   rust-anything worth-it ~/work/shop --json -- python3 bench.py > shop.json
+   ```
+
+3. **List again with the answers you have.** Repeat `--results` for each file.
+
+   ```sh
+   rust-anything projects ~/work --results shop.json
+   ```
+
+An answer counts while the project's source files are the ones that were measured. After a change it is shown as out of date. The list is ordered by class, then by ceiling. A ceiling does not know how often a program runs, so a small gain in a program that runs all day can matter more than a large one in a script that runs once a month.
+
+A project that cannot be read is listed as skipped, with the reason. Saved answers hold folder names, function names and the command line: keep them on your machine. `projects`, `--results` and the classes need a version newer than 6.3.0.
+
 ## Rough cost
 
 When a port could pay off, `worth-it` adds a rough agent cost per function: 0.3M to 3.9M tokens, with a middle of 1.1M, and 21 of 32 recorded ports passed: they matched the original and ran faster. Five more matched and passed the gate but ran slower, so they do not count. That range pools every language from agent ports recorded on 2026-12-18, each porting one function from a file of 53 to 122 lines, not counting blank ones. Nothing larger was recorded, so expect a bigger file to cost something else.

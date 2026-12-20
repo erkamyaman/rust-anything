@@ -30,7 +30,7 @@ halts after two identical full replay failures.`,
 without \`--lang\` or a workload command.`,
 
   'cli-verification': `- Run \`rust-anything next <crate> --json\` to get one suggested step. Inspect \`argv\` first and
-  stop for human review if \`review_required\` is true. At a repository root, \`next\` suggests \`analyze\`.
+  stop for human review if \`review_required\` is true. At a repository root, \`next\` names the most urgent unfinished port. With \`settles: true\`, run \`argv\` and ask again. With \`argv: null\`, stop and ask the user.
 - Use \`rust-anything coverage <crate> --interval ${interval}\` to inspect a numeric
   domain. Replace \`sampleCurve\`, the zero-based argument index and the bounds with your own.
   Run \`rust-anything confidence <crate> --json\` to separate current evidence from stale results.
@@ -69,7 +69,7 @@ sweep. This experiment does not replace the scalar benchmark or approve activati
   Ruby also accepts JSON values, and N-API can return \`Vec<u16>\`. C, PHP, C#, PowerShell
   and Swift refuse \`bridge --batch\`.`,
 
-  'cli-enable-flags': `For TS/JS, Python and PowerShell, \`rust-anything enable <crate>\` switches a gated unit on
+  'cli-enable-flags': `For TS/JS, Python and PowerShell, \`rust-anything enable <crate>\` switches a unit on
 in place. One marked block rebinds the original functions to Rust for every caller.
 For TS/JS and Python, \`--only <fn>\` selects exports and \`--partial\` selects functions whose
 recorded cases all match. \`--partial\` conflicts with \`--only\` and \`--force\`. PowerShell
@@ -103,6 +103,9 @@ ${bound} calls per exported function. Pass keyword arguments in \`--inputs\` via
 app's documented examples, \`--inputs\` and traps twice. Use \`--no-traps\` to skip the traps
 and \`--normalize\` for named noise. \`--fresh <path>\` copies a snapshot into a clean working
 directory before every CLI case or each HTTP server start. \`--no-fresh\` clears this setting.
+If it warns that an error names a path in the repository, record again with the \`--fresh\` values
+it prints: otherwise the port is compared with the original's crashes. If it only lists documented
+examples that failed, check whether they should fail. Files a server writes are compared only through \`--db-dump\`.
 Use \`--sandbox\` to isolate the original. On Linux, \`--sandbox\` cannot run with \`--http\` or
 \`--effects\` because the server and effect sinks need loopback.
 
@@ -116,6 +119,9 @@ Use \`--sandbox\` to isolate the original. On Linux, \`--sandbox\` cannot run wi
 - For email, webhooks or API calls, use \`--effects http,smtp\` with \`--effect-env VAR=KIND\`
   for connection settings and \`--effect-response\` for canned HTTP replies. Use \`--db-reset\`
   and \`--db-dump\` for a database. Ask the user for the commands when it is not a local file.
+- If replay fails only on a SQLite file the CLI writes (\`file data/app.db (binary)\`) and the dump
+  matches, the two sides use different SQLite versions. \`--dumped data/app.db\` compares the file by
+  the dump instead. It drops a comparison, so ask the user first; over MCP only they can set it.
 
 Run \`rust-anything app replay <repo>\` and confirm the original passes ${passRate}% of cases.`,
 

@@ -184,6 +184,14 @@ fn read_package(root: &Path, dir: &str) -> Package {
     }
     if let Ok(text) = std::fs::read_to_string(root.join(join("setup.cfg"))) {
         deps.extend(setup_cfg_requirements(&text));
+        if let Ok(canon) = root.canonicalize() {
+            let mut seen = BTreeSet::new();
+            for path in setup_cfg_requirement_files(&text) {
+                if !Path::new(&path).is_absolute() {
+                    requirements_from(&canon, &root.join(dir).join(path), &mut deps, &mut seen);
+                }
+            }
+        }
     }
     if let Ok(text) = std::fs::read_to_string(root.join(join("setup.py"))) {
         deps.extend(setup_py_requirements(&text));
@@ -266,6 +274,28 @@ fn requirement_name(spec: &str) -> Option<String> {
 /// indented continuation lines, or both. Comments (`#` or `;`) and blank lines inside the block
 /// do not end it; `[options.extras_require]` and other sections are ignored.
 fn setup_cfg_requirements(text: &str) -> Vec<String> {
+    let values = setup_cfg_install_requires(text);
+    if values.first().is_some_and(|v| v.starts_with("file:")) {
+        return Vec::new();
+    }
+    values.iter().filter_map(|v| requirement_name(v)).collect()
+}
+
+/// The files of `install_requires = file: a.txt, b.txt`, which setuptools reads the requirements
+/// from.
+fn setup_cfg_requirement_files(text: &str) -> Vec<String> {
+    setup_cfg_install_requires(text)
+        .join(",")
+        .strip_prefix("file:")
+        .into_iter()
+        .flat_map(|files| files.split(','))
+        .map(|file| file.trim().to_string())
+        .filter(|file| !file.is_empty())
+        .collect()
+}
+
+/// The lines of the `install_requires` value, without its comments and blank lines.
+fn setup_cfg_install_requires(text: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut in_options = false;
     let mut option = None;
@@ -279,7 +309,7 @@ fn setup_cfg_requirements(text: &str) -> Vec<String> {
             && indent > start
         {
             if is_install_requires {
-                out.extend(requirement_name(trimmed));
+                out.push(trimmed.to_string());
             }
             continue;
         }
@@ -294,8 +324,8 @@ fn setup_cfg_requirements(text: &str) -> Vec<String> {
             let is_install_requires = in_options && key.trim() == "install_requires";
             option = Some((indent, is_install_requires));
             let value = value.trim();
-            if is_install_requires && !value.starts_with(['#', ';']) {
-                out.extend(requirement_name(value));
+            if is_install_requires && !value.is_empty() && !value.starts_with(['#', ';']) {
+                out.push(value.to_string());
             }
         } else {
             option = None;
@@ -371,12 +401,17 @@ fn requirements_from(
     };
     let dir = key.parent().unwrap_or(Path::new(""));
     let mut continued = String::new();
-    for physical in super::without_bom(&text).lines() {
+    let mut lines = super::without_bom(&text).lines().peekable();
+    while let Some(mut physical) = lines.next() {
         if !physical.trim_start().starts_with('#')
             && let Some(prefix) = physical.strip_suffix('\\')
         {
-            continued.push_str(prefix);
-            continue;
+            if lines.peek().is_some() {
+                continued.push_str(prefix);
+                continue;
+            }
+            // With no line left to join, pip reads what it has.
+            physical = prefix;
         }
         let joined;
         let line = if continued.is_empty() {
@@ -2465,7 +2500,17 @@ fn python_aliases(root: Node<'_>, source: &str) -> Vec<super::TypeAlias> {
             generic: false,
         })
         .collect();
-    for statement in named_children(root) {
+    // An alias inside a module-level block (`if TYPE_CHECKING:`, `try:`) names its type too; a
+    // name bound in two branches is left out with the other names bound more than once, below.
+    let mut statements = Vec::new();
+    syntax::walk(root, |node| {
+        if matches!(node.kind(), "type_alias_statement" | "expression_statement")
+            && at_module_level(node, root)
+        {
+            statements.push(node);
+        }
+    });
+    for statement in statements {
         if statement.kind() == "type_alias_statement" {
             let (Some(left), Some(right)) = (
                 statement.child_by_field_name("left"),
@@ -3125,6 +3170,60 @@ pub fn exports_in(
             _ => {}
         }
     }
+    // An export's own reason is the one its callers quote, so the two messages name the same read.
+    let stated: HashMap<String, String> = functions
+        .iter()
+        .filter_map(|f| {
+            let reason = f.blocker.as_ref()?;
+            reason
+                .starts_with(MACHINE_READ)
+                .then(|| (f.name.clone(), reason.clone()))
+        })
+        .collect();
+    let module = ModuleCalls::new(root, source, &aliases, &definition_reads, &stated);
+    for f in &mut functions {
+        if f.blocker.is_none() {
+            f.blocker = module.inherited(&f.name);
+        }
+    }
+    // A class's constructor and public methods, like a function, may reach a read through a call.
+    for item in named_children(root) {
+        let (_, definition) = unwrap_decorated(item, source);
+        let Some(c) = (definition.kind() == "class_definition")
+            .then(|| definition.child_by_field_name("name"))
+            .flatten()
+            .and_then(|name| classes.iter_mut().find(|c| c.name == text(name, source)))
+        else {
+            continue;
+        };
+        let Some(body) = definition.child_by_field_name("body") else {
+            continue;
+        };
+        for member in named_children(body) {
+            let (_, method) = unwrap_decorated(member, source);
+            let Some(name) = (method.kind() == "function_definition")
+                .then(|| method.child_by_field_name("name"))
+                .flatten()
+                .map(|name| text(name, source))
+            else {
+                continue;
+            };
+            if name == "__init__" {
+                if let Some(reason) = module.read_through(method, source) {
+                    c.blocker = Some(match c.blocker.take() {
+                        Some(other) => format!("{other}, {reason}"),
+                        None => reason,
+                    });
+                }
+            } else if let Some(m) = c
+                .methods
+                .iter_mut()
+                .find(|m| m.name == name && m.blocker.is_none())
+            {
+                m.blocker = module.read_through(method, source);
+            }
+        }
+    }
     (functions, classes)
 }
 
@@ -3468,6 +3567,227 @@ fn imported_environment_read(
         },
     );
     found
+}
+
+/// What [`ModuleCalls`] binds a name to for one of the module's definitions, followed by its index:
+/// an import path never holds a NUL.
+const MODULE_FUNCTION: &str = "\0module.";
+
+/// How the reason of a function that reads the machine starts.
+const MACHINE_READ: &str = "reads the environment (";
+
+/// The module's own functions as a call reaches them once the module has run, and those that read
+/// the machine, directly or through such a call: posixpath's `realpath` calls `abspath`, which
+/// reads `os.getcwd()`. A private helper counts too.
+struct ModuleCalls<'t> {
+    /// Each `def` of the module, in order, at module level or under its `if`, `try`, `with` or a
+    /// loop; two definitions of one name are two entries.
+    names: Vec<&'t str>,
+    /// The module's imports, and each name bound to the definitions a call of it can reach.
+    bindings: ImportedBindings,
+    /// The definitions that read the machine, by index, with the reason.
+    reads: HashMap<usize, String>,
+    /// Of those, the ones that read it through a call, with the chain as the reason.
+    inherited: HashMap<usize, String>,
+    /// The definitions each name is bound to when the module has run.
+    bound: HashMap<String, BTreeSet<usize>>,
+}
+
+impl<'t> ModuleCalls<'t> {
+    /// `stated` holds the exports' own reasons, which a chain quotes. Only environment reads
+    /// travel, as with `imported_environment_read`: a clock read is not passed on.
+    fn new(
+        root: Node<'t>,
+        source: &'t str,
+        module_aliases: &ImportedBindings,
+        definition_reads: &HashMap<usize, String>,
+        stated: &HashMap<String, String>,
+    ) -> Self {
+        let mut definitions = Vec::new();
+        let mut bound = HashMap::new();
+        bind_module_names(root, source, false, &mut definitions, &mut bound);
+        let mut bindings = module_aliases.clone();
+        for (name, indices) in &bound {
+            if !indices.is_empty() {
+                bindings
+                    .entry(name.clone())
+                    .or_default()
+                    .extend(indices.iter().map(|i| format!("{MODULE_FUNCTION}{i}")));
+            }
+        }
+        let mut reads = HashMap::new();
+        let mut calls = Vec::new();
+        for (i, (name, definition)) in definitions.iter().enumerate() {
+            let mut read = definition_reads
+                .get(&definition.id())
+                .filter(|r| r.starts_with(MACHINE_READ))
+                .cloned();
+            let mut called: Vec<usize> = Vec::new();
+            visit_imported_uses(*definition, source, bindings.clone(), |node, resolved| {
+                if let Some(callee) = module_function(&resolved) {
+                    if node.kind() == "call" && !called.contains(&callee) {
+                        called.push(callee);
+                    }
+                } else if read.is_none() {
+                    read = machine_read_reason(node, &resolved);
+                }
+            });
+            // An export's own message and its callers' chains name the same read.
+            if let Some(read) = read {
+                reads.insert(i, stated.get(*name).cloned().unwrap_or(read));
+            }
+            calls.push(called);
+        }
+        let mut inherited = HashMap::new();
+        loop {
+            let mut changed = false;
+            for (i, called) in calls.iter().enumerate() {
+                if reads.contains_key(&i) {
+                    continue;
+                }
+                let names = definitions
+                    .iter()
+                    .map(|(name, _)| *name)
+                    .collect::<Vec<_>>();
+                if let Some(reason) = chain(&names, called, &reads) {
+                    inherited.insert(i, reason.clone());
+                    reads.insert(i, reason);
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        Self {
+            names: definitions.iter().map(|(name, _)| *name).collect(),
+            bindings,
+            reads,
+            inherited,
+            bound,
+        }
+    }
+
+    /// Why a function the module binds to `name` reads the machine through a call, if it does.
+    fn inherited(&self, name: &str) -> Option<String> {
+        self.bound
+            .get(name)?
+            .iter()
+            .find_map(|i| self.inherited.get(i).cloned())
+    }
+
+    /// The first read that a call in `definition` (a method) reaches through the module's functions.
+    fn read_through(&self, definition: Node, source: &str) -> Option<String> {
+        let mut called = Vec::new();
+        visit_imported_uses(
+            definition,
+            source,
+            self.bindings.clone(),
+            |node, resolved| {
+                if node.kind() == "call"
+                    && let Some(callee) = module_function(&resolved)
+                    && !called.contains(&callee)
+                {
+                    called.push(callee);
+                }
+            },
+        );
+        chain(&self.names, &called, &self.reads)
+    }
+}
+
+/// "calls `x`, which ..." for the first of `called` that reads the machine.
+fn chain(names: &[&str], called: &[usize], reads: &HashMap<usize, String>) -> Option<String> {
+    called.iter().find_map(|callee| {
+        reads
+            .get(callee)
+            .map(|why| format!("calls `{}`, which {why}", names[*callee]))
+    })
+}
+
+/// The definition a resolved name stands for, when it is one of the module's functions.
+fn module_function(resolved: &str) -> Option<usize> {
+    resolved.strip_prefix(MODULE_FUNCTION)?.parse().ok()
+}
+
+/// Binds the names `block`'s statements define, in order: a `def`, a class, or an assignment
+/// (`_alias = _helper` takes the helper's definitions; any other value, none). A binding that
+/// may not run (`maybe`: under an `if`, a `try`, a `with` or a loop) adds to what the name had,
+/// so a call can reach either; one that always runs replaces it.
+fn bind_module_names<'t>(
+    block: Node<'t>,
+    source: &'t str,
+    maybe: bool,
+    definitions: &mut Vec<(&'t str, Node<'t>)>,
+    bound: &mut HashMap<String, BTreeSet<usize>>,
+) {
+    fn bind(
+        bound: &mut HashMap<String, BTreeSet<usize>>,
+        name: &str,
+        to: BTreeSet<usize>,
+        maybe: bool,
+    ) {
+        if maybe {
+            bound.entry(name.to_string()).or_default().extend(to);
+        } else {
+            bound.insert(name.to_string(), to);
+        }
+    }
+    for item in named_children(block) {
+        let (_, statement) = unwrap_decorated(item, source);
+        match statement.kind() {
+            "function_definition" | "class_definition" => {
+                let Some(name) = statement.child_by_field_name("name") else {
+                    continue;
+                };
+                let name = text(name, source);
+                let mut to = BTreeSet::new();
+                if statement.kind() == "function_definition" {
+                    definitions.push((name, statement));
+                    to.insert(definitions.len() - 1);
+                }
+                bind(bound, name, to, maybe);
+            }
+            "expression_statement" => {
+                for assignment in named_children(statement)
+                    .into_iter()
+                    .filter(|n| n.kind() == "assignment")
+                {
+                    let Some(left) = assignment
+                        .child_by_field_name("left")
+                        .filter(|l| l.kind() == "identifier")
+                    else {
+                        continue;
+                    };
+                    let to = assignment
+                        .child_by_field_name("right")
+                        .filter(|r| r.kind() == "identifier")
+                        .and_then(|r| bound.get(text(r, source)))
+                        .cloned()
+                        .unwrap_or_default();
+                    bind(bound, text(left, source), to, maybe);
+                }
+            }
+            _ => bind_nested(statement, source, definitions, bound),
+        }
+    }
+}
+
+/// The blocks of a compound statement at module level (`if`, `try`, `with`, a loop, `match`), and
+/// of its clauses, whose bindings may not run.
+fn bind_nested<'t>(
+    statement: Node<'t>,
+    source: &'t str,
+    definitions: &mut Vec<(&'t str, Node<'t>)>,
+    bound: &mut HashMap<String, BTreeSet<usize>>,
+) {
+    for child in named_children(statement) {
+        if child.kind() == "block" {
+            bind_module_names(child, source, true, definitions, bound);
+        } else if child.kind().ends_with("_clause") {
+            bind_nested(child, source, definitions, bound);
+        }
+    }
 }
 
 /// Resolve imported calls and process values in lexical scope. A nested
@@ -4563,7 +4883,7 @@ fn parameters(
     visible_aliases: &[super::TypeAlias],
     file_aliases: &[super::TypeAlias],
 ) -> (Vec<Param>, Option<String>) {
-    let mut params = Vec::new();
+    let mut params: Vec<Param> = Vec::new();
     let mut blocker = None;
     let mut keyword_only = false;
     for (i, p) in named_children(node).into_iter().enumerate() {
@@ -4655,10 +4975,17 @@ fn parameters(
                 keyword_only = true;
                 continue;
             }
+            "positional_separator" => {
+                for p in &mut params {
+                    p.positional_only = Some(true);
+                }
+                continue;
+            }
             _ => continue,
         };
         params.push(Param {
             keyword_only,
+            positional_only: Some(false),
             ..param
         });
     }
@@ -5174,7 +5501,20 @@ fn split_top(text: &str, sep: char) -> Vec<String> {
     let mut out = Vec::new();
     let mut depth = 0i32;
     let mut current = String::new();
-    for c in text.chars() {
+    let mut skip_to = 0;
+    for (at, c) in text.char_indices() {
+        if at < skip_to {
+            continue;
+        }
+        // The strings of a `Literal[...]` may hold brackets, so it is taken whole.
+        if c == '['
+            && current.trim_end().ends_with("Literal")
+            && let Some(close) = delimiter(&text[at + 1..], ']')
+        {
+            skip_to = at + 1 + close + 1;
+            current.push_str(&text[at..skip_to]);
+            continue;
+        }
         match c {
             '[' | '(' => depth += 1,
             ']' | ')' => depth -= 1,
@@ -5367,6 +5707,39 @@ def local(x: Local) -> Local:
             "from typing import TypeAlias\nA: TypeAlias = list[int]\nif flag:\n    from x import *\ndef f(x: A) -> A: pass\n",
         );
         assert_eq!(star[0].params[0].ts_type, "A");
+    }
+
+    #[test]
+    fn aliases_inside_module_level_blocks_are_read() {
+        let src = r#"from typing import TypeAlias
+TYPE_CHECKING = False
+if TYPE_CHECKING:
+    Guarded: TypeAlias = list[int]
+    type Stated = list[int]
+try:
+    Tried: TypeAlias = list[int]
+except ImportError:
+    pass
+if flag:
+    Both: TypeAlias = list[int]
+else:
+    Both: TypeAlias = list[str]
+Shared = dict
+def f(a: Guarded, b: Stated, c: Tried, d: Both) -> Guarded: pass
+class C:
+    def m(self, a: Guarded) -> Guarded: pass
+def inner() -> None:
+    Shared: TypeAlias = list[int]
+def g(a: Shared) -> None: pass
+"#;
+        let (fns, classes) = exports("guarded.py", src);
+        let types: Vec<&str> = fns[0].params.iter().map(|p| p.ts_type.as_str()).collect();
+        assert_eq!(types, ["int[]", "int[]", "int[]", "Both"]);
+        assert_eq!(fns[0].returns, "int[]");
+        assert_eq!(classes[0].methods[0].params[0].ts_type, "int[]");
+        // An alias inside a function is not the module's, even when the module binds the name once.
+        let g = fns.iter().find(|f| f.name == "g").unwrap();
+        assert_eq!(g.params[0].ts_type, "Shared");
     }
 
     #[test]
@@ -6666,6 +7039,24 @@ def total(xs: collections.abc.Sequence[int], m: collections.abc.Mapping[str, int
             Resolution::External(name) => assert_eq!(name, "yaml"),
             _ => panic!("yaml.loader: not external"),
         }
+    }
+
+    #[test]
+    fn parameters_before_a_slash_are_positional_only() {
+        let source = "def f(a, b: int = 1, /, c=2, *, d=3): return a\n\ndef g(a, b=1): return a\n";
+        let (functions, _) = exports("m.py", source);
+        fn only(f: &ExportedFn) -> Vec<(&str, bool)> {
+            f.params
+                .iter()
+                .map(|p| (p.name.as_str(), p.positional_only == Some(true)))
+                .collect()
+        }
+        assert_eq!(
+            only(&functions[0]),
+            [("a", true), ("b", true), ("c", false), ("d", false)]
+        );
+        assert!(functions[0].params[3].keyword_only);
+        assert_eq!(only(&functions[1]), [("a", false), ("b", false)]);
     }
 
     #[test]
@@ -9648,6 +10039,136 @@ def nested_shadow() -> str:
     }
 
     #[test]
+    fn a_function_that_calls_a_machine_read_of_its_module_stays() {
+        // posixpath: `realpath` and `relpath` call `abspath`, which reads `os.getcwd()`.
+        let source = "import os\n\n\
+            def here(name: str) -> str:\n    return os.path.join(os.getcwd(), name)\n\n\
+            def _home() -> str:\n    return os.environ['HOME']\n\n\
+            def shout(name: str) -> str:\n    return here(name).upper()\n\n\
+            def twice(name: str) -> str:\n    return shout(name) * 2\n\n\
+            def in_home(name: str) -> str:\n    return _home() + name\n\n\
+            def rebound(name: str) -> str:\n    here = str.upper\n    return here(name)\n\n\
+            def nested(name: str) -> str:\n    def inner():\n        return here(name)\n    return inner()\n\n\
+            def plain(name: str) -> str:\n    return name.upper()\n\n\
+            def absolute(path):\n    if isinstance(path, bytes):\n        return os.getcwdb() + path\n    return os.getcwd() + path\n\n\
+            def real(path):\n    return absolute(path)\n";
+        let (fns, _) = exports("paths.py", source);
+        let get = |name: &str| fns.iter().find(|f| f.name == name).unwrap();
+        let env =
+            "reads the environment (`os.getcwd`): the recording would hold this machine's value";
+        assert_eq!(
+            get("shout").blocker.as_deref(),
+            Some(format!("calls `here`, which {env}").as_str())
+        );
+        assert_eq!(
+            get("twice").blocker.as_deref(),
+            Some(format!("calls `shout`, which calls `here`, which {env}").as_str())
+        );
+        assert!(
+            get("in_home")
+                .blocker
+                .as_deref()
+                .is_some_and(|b| b.starts_with("calls `_home`, which reads the environment")),
+            "{:?}",
+            get("in_home").blocker
+        );
+        assert!(
+            get("nested")
+                .blocker
+                .as_deref()
+                .is_some_and(|b| b.starts_with("calls `here`, which")),
+            "{:?}",
+            get("nested").blocker
+        );
+        assert_eq!(get("rebound").blocker, None);
+        assert_eq!(get("plain").blocker, None);
+        // The chain quotes the read the callee's own message names.
+        let absolute = get("absolute").blocker.clone().unwrap();
+        assert!(absolute.starts_with("reads the environment"), "{absolute}");
+        assert_eq!(
+            get("real").blocker,
+            Some(format!("calls `absolute`, which {absolute}"))
+        );
+    }
+
+    #[test]
+    fn a_module_call_resolves_to_what_the_module_binds_when_it_has_run() {
+        let source = "import os\nimport time\n\n\
+            def _cwd():\n    return os.getcwd()\n\n\
+            _alias = _cwd\n\n\
+            def via_alias(name: str) -> str:\n    return _alias() + name\n\n\
+            def shadowed_alias(_alias: str) -> str:\n    return _alias.upper()\n\n\
+            if os.name:\n    def _maybe():\n        return os.environ['HOME']\n\n\
+            try:\n    def _tried():\n        return os.getcwd()\nexcept ImportError:\n    pass\n\n\
+            def via_if(name: str) -> str:\n    return _maybe() + name\n\n\
+            def via_try(name: str) -> str:\n    return _tried() + name\n\n\
+            def _replaced(name):\n    return os.getcwd() + name\n\n\
+            _replaced = str.upper\n\n\
+            def via_replaced(name: str) -> str:\n    return _replaced(name)\n\n\
+            def _redefined():\n    return os.getcwd()\n\n\
+            def _redefined():\n    return 'x'\n\n\
+            def via_redefined(name: str) -> str:\n    return _redefined() + name\n\n\
+            def _pure_first():\n    return 'x'\n\n\
+            def _pure_first():\n    return os.getcwd()\n\n\
+            def via_pure_first(name: str) -> str:\n    return _pure_first() + name\n\n\
+            if os.name:\n    def _either():\n        return 'x'\nelse:\n    def _either():\n        return os.getcwd()\n\n\
+            def via_either(name: str) -> str:\n    return _either() + name\n\n\
+            def _stamp(at=time.time()):\n    return at\n\n\
+            def via_stamp(x: float) -> float:\n    return _stamp(x)\n\n\
+            class Box:\n    def __init__(self, name: str):\n        self._name = _cwd() + name\n\n    def size(self) -> int:\n        return 1\n\n\
+            class Reader:\n    def __init__(self):\n        self._n = 0\n\n    def where(self, name: str) -> str:\n        return _alias() + name\n\n    def size(self) -> int:\n        return 1\n";
+        let (fns, classes) = exports("bound.py", source);
+        let get = |name: &str| fns.iter().find(|f| f.name == name).unwrap().blocker.clone();
+        let reads = |blocker: Option<String>, callee: &str| {
+            blocker.is_some_and(|b| {
+                b.starts_with(&format!("calls `{callee}`, which reads the environment ("))
+                    && crate::lang::holds_state(&b)
+                    && crate::lang::reads_outside_input(&b)
+            })
+        };
+        // An alias, a definition under `if` or `try`, and the later of two definitions are what a
+        // call reaches; when either branch may define it, a read in one of them counts.
+        assert!(reads(get("via_alias"), "_cwd"), "{:?}", get("via_alias"));
+        assert!(reads(get("via_if"), "_maybe"), "{:?}", get("via_if"));
+        assert!(reads(get("via_try"), "_tried"), "{:?}", get("via_try"));
+        assert!(
+            reads(get("via_pure_first"), "_pure_first"),
+            "{:?}",
+            get("via_pure_first")
+        );
+        assert!(
+            reads(get("via_either"), "_either"),
+            "{:?}",
+            get("via_either")
+        );
+        // A parameter that shadows the alias, a helper the module replaced, a definition replaced
+        // by a pure one, and a clock read at definition time pass nothing on.
+        assert_eq!(get("shadowed_alias"), None);
+        assert_eq!(get("via_replaced"), None);
+        assert_eq!(get("via_redefined"), None);
+        assert_eq!(get("via_stamp"), None);
+        // A class whose constructor, or a method whose body, calls such a helper stays too.
+        let class = |name: &str| classes.iter().find(|c| c.name == name).unwrap();
+        let boxed = class("Box").blocker.clone().unwrap_or_default();
+        assert!(
+            boxed.contains("calls `_cwd`, which reads the environment ("),
+            "{boxed}"
+        );
+        let reader = class("Reader");
+        let method = |name: &str| {
+            reader
+                .methods
+                .iter()
+                .find(|m| m.name == name)
+                .unwrap()
+                .blocker
+                .clone()
+        };
+        assert!(reads(method("where"), "_cwd"), "{:?}", method("where"));
+        assert_eq!(method("size"), None);
+    }
+
+    #[test]
     fn logger_creation_uses_the_alias_at_initialization() {
         for (setup, warns) in [
             (
@@ -9869,5 +10390,61 @@ def nested_shadow() -> str:
 
         assert_eq!(pkg.name, "demo");
         assert_eq!(pkg.deps, vec!["requests", "httpx", "click"]);
+    }
+
+    #[test]
+    fn a_trailing_backslash_at_the_end_of_requirements_drops_nothing() {
+        let root = crate::app::temp_dir("requirements-backslash").unwrap();
+        for text in [
+            "flask\nrequests \\",
+            "flask\nrequests \\\n",
+            "flask\nreq\\\nuests\\",
+        ] {
+            std::fs::write(root.join("requirements.txt"), text).unwrap();
+            assert_eq!(
+                read_package(&root, "").deps,
+                ["flask", "requests"],
+                "{text:?}"
+            );
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn setup_cfg_reads_install_requires_from_files() {
+        let root = crate::app::temp_dir("setup-cfg-file").unwrap();
+        std::fs::write(root.join("base.txt"), "requests>=2\n# note\nflask\n").unwrap();
+        std::fs::write(root.join("more.txt"), "click\n").unwrap();
+        for (value, deps) in [
+            ("file: base.txt", &["requests", "flask"][..]),
+            ("file: base.txt, more.txt", &["requests", "flask", "click"]),
+            (
+                "file: base.txt,\n    more.txt",
+                &["requests", "flask", "click"],
+            ),
+            ("file: missing.txt", &[]),
+        ] {
+            std::fs::write(
+                root.join("setup.cfg"),
+                format!("[options]\ninstall_requires = {value}\n"),
+            )
+            .unwrap();
+            assert_eq!(read_package(&root, "").deps, deps, "{value}");
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_bracket_in_a_literal_string_does_not_split_the_hint() {
+        assert_eq!(to_ts_type(r#"Literal["["] | None"#), "'[' | undefined");
+        assert_eq!(
+            to_ts_type(r#"Optional[Literal["]", ","]]"#),
+            "']' | ',' | undefined"
+        );
+        assert_eq!(
+            to_ts_type(r#"dict[str, Literal["(", ")"]]"#),
+            "Record<string, '(' | ')'>"
+        );
+        assert_eq!(to_ts_type("\"int\" | \"str\""), "int | string");
     }
 }

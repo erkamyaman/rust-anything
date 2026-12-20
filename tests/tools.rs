@@ -71,7 +71,7 @@ fn subcommand(tool: &str) -> Vec<String> {
     }
     match tool.strip_prefix("app_") {
         Some(rest) => vec!["app".into(), rest.replace('_', "-")],
-        None => vec![tool.into()],
+        None => vec![tool.replace('_', "-")],
     }
 }
 

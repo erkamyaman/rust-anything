@@ -12,10 +12,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Result, bail};
-use toml_edit::{Array, ArrayOfTables, DocumentMut, Item, Table, value};
+use toml_edit::{Array, ArrayOfTables, DocumentMut, InlineTable, Item, Table, value};
 
 use super::super::evidence::{Opened, open};
-use super::super::{Completeness, Family, stays_inside};
+use super::super::{Completeness, Family, code, stays_inside};
 use super::decisions::{self, DECISIONS_FILE};
 use super::fallbacks::Class;
 use super::{World, adr};
@@ -174,9 +174,9 @@ pub fn waive(repo: &Path, items: &[String], reason: &str) -> Result<Waived> {
         },
         decision: &format!("waived, because {}", reason.trim()),
         consequences: if ids.len() == 1 {
-            "`app lift` no longer stops on it, and nothing proves the lifted program reproduces it; delete the entry from the decisions file to make it block again"
+            "`app lift` no longer stops on it, and nothing proves the lifted program reproduces it; delete the entry from the decisions file to make it block again, which a change in the code of the function it names does too"
         } else {
-            "`app lift` no longer stops on them, and nothing proves the lifted program reproduces them; delete the entry from the decisions file to make them block again"
+            "`app lift` no longer stops on them, and nothing proves the lifted program reproduces them; delete the entry from the decisions file to make them block again, which a change in the code of the function one names does too, for that one"
         },
     };
     let section = adr::with_section(existing.as_deref(), &id, &date, &record);
@@ -191,6 +191,15 @@ pub fn waive(repo: &Path, items: &[String], reason: &str) -> Result<Waived> {
         table["pattern"] = value(p.as_str());
     }
     table["items"] = value(strings(&ids));
+    let code = code::digests(
+        &world.root,
+        world.ledger.language,
+        ids.iter().map(String::as_str),
+    );
+    if !code.is_empty() {
+        let digests: InlineTable = code.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        table["code"] = value(digests);
+    }
     push(&mut doc, "waive", table);
 
     commit(&world.root, &id, &section, &doc)?;
@@ -391,7 +400,7 @@ fn open_doc(root: &Path) -> Result<DocumentMut> {
     match open(root, DECISIONS_FILE) {
         Opened::Absent => Ok(DocumentMut::new()),
         Opened::Refused(why) => bail!("{DECISIONS_FILE} is not opened: {why}"),
-        Opened::Text(text) => text
+        Opened::Text(text) => crate::lang::without_bom(&text)
             .parse::<DocumentMut>()
             .map_err(|e| anyhow::anyhow!("invalid {DECISIONS_FILE}: {e}")),
     }
@@ -695,5 +704,19 @@ mod tests {
         assert_eq!(count(3, "obligation"), "3 obligations");
         assert_eq!(count(1, "family"), "1 family");
         assert_eq!(count(2, "family"), "2 families");
+    }
+
+    #[test]
+    fn open_doc_strips_utf8_bom() {
+        let root = scratch("bom");
+        let path = root.join(DECISIONS_FILE);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, "\u{feff}schema = \"rust-anything/decisions@1\"\n").unwrap();
+        let doc = open_doc(&root).unwrap();
+        assert_eq!(
+            doc.get("schema").and_then(|s| s.as_str()),
+            Some("rust-anything/decisions@1")
+        );
+        let _ = fs::remove_dir_all(&root);
     }
 }

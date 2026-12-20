@@ -119,7 +119,7 @@ Gate passed.
 
 [Misolni noldan ishga tushiring](examples/first-port.md), agentsiz. Yuqoridagi parchalar ikkita yozib olingan chaqiruvni va bitta gate ishga tushirishidagi 100 ta qo'shimcha taqqoslashni ko'rsatadi.
 
-**O'tish nimani anglatadi.** `diff` portni tanlangan qoidalar bo'yicha yozuv bilan taqqoslaydi. O'tgan `gate` port xatti-harakat, build sifati va testlar uchun sozlangan tekshiruvlardan o'tganini anglatadi. Qo'llab-quvvatlanadigan joylarda `gate` yangi kirish ma'lumotlarini ham sinab ko'radi. Hisobotda [qabul qilingan farqlar, ma'lum xatolar va o'tkazib yuborilgan kirishlarni](how-it-works.md#what-loosens-a-verdict) tekshiring. Sinalmagan kirishlar baribir boshqacha ishlashi mumkin.
+**O'tish nimani anglatadi.** `diff` portni tanlangan qoidalar bo'yicha yozuv bilan taqqoslaydi. O'tgan `gate` port xatti-harakat, build sifati va testlar uchun sozlangan tekshiruvlardan o'tganini anglatadi. Qo'llab-quvvatlanadigan joylarda `gate` yangi kirish ma'lumotlarini ham sinab ko'radi. Hisobotda [qabul qilingan farqlar, ma'lum xatolar va o'tkazib yuborilgan kirishlarni](how-it-works.md#what-loosens-a-verdict) tekshiring. O'tganda uning birinchi qatori bu testlar nimani ko'rsatmaganini aytadi, masalan birorta yozib olingan chaqiruv yetib bormagan xato yo'li. Sinalmagan kirishlar baribir boshqacha ishlashi mumkin.
 
 `rust-anything coverage rust/check-rs` bilan [yozuv nimani o'tkazib yuborganini tekshiring](verification-confidence.md). Dalillarni ko'rib chiqish uchun `rust-anything confidence rust/check-rs` ni ishga tushiring.
 
@@ -246,6 +246,7 @@ Bo'shliqlarni topish va taklif qilingan istisnolarni ko'rib chiqish uchun `rust-
 | --- | --- |
 | `rust-anything go -- <workload>` | Yuklamani profillaydi va portni tayyorlaydi. Agentni tekshiruv va benchmark orqali o'tkazish uchun `--agent` qo'shing. |
 | `rust-anything worth-it <repo> -- <workload>` | Portlashga arziydimi? O'lchangan chegara, portlash uchun eng yaxshi funksiya va taxminiy token narxi (`--target 1.5`) |
+| `rust-anything projects <folder>` | Papkadagi loyihalar ro'yxati: tili, nechta birlik portlashga yaroqli ko'rinishi va saqlangan `worth-it` natijalari (`--results`). Faqat o'qiydi, loyiha kodini ishga tushirmaydi |
 | `rust-anything analyze <repo>` | Tartiblangan migratsiya rejasi: birliklar, tayyorlik, xavflar, bog'liqliklar |
 | `rust-anything profile <repo> -- <workload>` | Real yuklama ostida nima eng qaynoq, nimani portlash yoki guruhlash kerak |
 | `rust-anything bridge <repo> <unit>` | Bitta birlik uchun bog'lamalari bor Rust crate, stub'lar `src/port.rs` ichida |
@@ -261,15 +262,17 @@ Bo'shliqlarni topish va taklif qilingan istisnolarni ko'rib chiqish uchun `rust-
 | `rust-anything report <crate>` | `REPORT.md` va pull request uchun karta |
 | `rust-anything contract` | [Asl yozuv va qurilgan ko'prikni](how-it-works.md#check-one-boundary-in-two-jobs) bir-biridan mustaqil tekshiradi |
 | `rust-anything app inspect` | [Oflayn HTTP izlarini](whole-apps.md#inspect-a-capture-offline) status, metod va kechikish bo'yicha filtrlaydi |
-| `rust-anything app shadow-replay` | [Yozib olingan bog'liqlik chaqiruvlarini](shadow-replay.md) tartib bilan qayta ishga tushiradi va birinchi nomuvofiqlikni topadi. Manbadan build qilish kerak. |
-| `rust-anything app client-check` | [Mijoz xatti-harakatini](shadow-replay.md#check-a-client-port) yettita oflayn test rejasiga qarshi tekshiradi. Manbadan build qilish kerak. |
+| `rust-anything app shadow-replay` | [Yozib olingan bog'liqlik chaqiruvlarini](shadow-replay.md) tartib bilan qayta ishga tushiradi va birinchi nomuvofiqlikni topadi. |
+| `rust-anything app client-check` | [Mijoz xatti-harakatini](shadow-replay.md#check-a-client-port) yettita oflayn test rejasiga qarshi tekshiradi. |
 | `rust-anything app shadow` | Asl dastur javob berayotganda [bitta route ostidagi har N-o'qish so'rovini](whole-apps.md#shadow-live-traffic) taqqoslaydi |
 | `rust-anything app capture` | Bitta lokal serverni kuzatadi va ixtiyoriy ravishda qayta ishga tushirish uchun HTTP holatlarini saqlaydi |
 | `rust-anything app record` / `front-door` / `wire` / `replay` / `lift` / `drift` | Butun CLI yoki serverni portlaydi |
+| `rust-anything app handoff <repo> --build <binary>` | Asl kod va port bir-birining fayllarini o'qiy olishini tekshiradi, ishga tushirishdan oldin va orqaga qaytish uchun (CLI) |
 | `rust-anything obligations <repo>` | Asl dastur taklif qiladigan narsalar, `--check` bilan esa `app lift` oldida hali nima to'siq bo'lib turgani |
 | `rust-anything result <id>` | To'liq berish uchun juda katta natijaning bir qismini o'qiydi (`--detail summary` yoki `auto` uni saqlaydi): JSON pointer, `--match` va sahifalar bilan |
 | `rust-anything rules <repo> --add "<rule>"` | Siz tuzatgan xatti-harakat, keyingi har bir port saqlaydi |
 | `rust-anything map <repo>` | Har bir birlik, uning crate'i, holatlari va oxirgi diff |
+| `rust-anything drift <crate>` | Yozib olingan har bir kirishni asl koddan qayta so'raydi va o'zgargan har bir javobni ko'rsatadi: eskisi, yangisi va port qaysi birini berishi |
 | `rust-anything cases <crate>` | Har bir funksiya bo'yicha: holatlar, xato tashlaganlar ulushi, eng ko'p uchraydigan xatolar; `--stats` har bir argument va natija bo'yicha qiymat turlarini qo'shadi; `--minimize` yangi hech narsa qo'shmaydigan holatlarni sanab beradi |
 | `rust-anything log <repo>` | Har bir yoqish yoki o'chirish, har bir wire, lift va gate natijasi, `rust/audit.jsonl` ichidan |
 | `rust-anything setup` / `doctor` / `mcp` | Agentlar uchun o'rnatish, runtime'larni tekshirish, MCP server |

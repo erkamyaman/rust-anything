@@ -119,7 +119,7 @@ Gate passed.
 
 [Jalankan contohnya dari awal](examples/first-port.md) tanpa agent. Cuplikan di atas menunjukkan dua panggilan yang direkam dan 100 perbandingan tambahan dari satu run gate.
 
-**Arti lulus.** `diff` membandingkan port dengan rekaman menurut aturan yang dipilih. `gate` yang lulus berarti port memenuhi pemeriksaan yang dikonfigurasi untuk perilaku, kualitas build, dan tes. Jika didukung, `gate` juga mencoba input baru. Periksa laporan untuk [perbedaan yang diterima, kegagalan yang diketahui, dan input yang dilewati](how-it-works.md#what-loosens-a-verdict). Input yang belum diuji masih bisa berperilaku berbeda.
+**Arti lulus.** `diff` membandingkan port dengan rekaman menurut aturan yang dipilih. `gate` yang lulus berarti port memenuhi pemeriksaan yang dikonfigurasi untuk perilaku, kualitas build, dan tes. Jika didukung, `gate` juga mencoba input baru. Periksa laporan untuk [perbedaan yang diterima, kegagalan yang diketahui, dan input yang dilewati](how-it-works.md#what-loosens-a-verdict). Saat lolos, baris pertamanya menyebutkan apa yang tidak ditunjukkan oleh pengujian ini, misalnya jalur error yang tidak dicapai panggilan terekam mana pun. Input yang belum diuji masih bisa berperilaku berbeda.
 
 [Periksa apa yang terlewat oleh rekaman](verification-confidence.md) dengan `rust-anything coverage rust/check-rs`. Jalankan `rust-anything confidence rust/check-rs` untuk meninjau buktinya.
 
@@ -246,6 +246,7 @@ Jalankan `rust-anything obligations . --check` untuk menemukan celah dan meninja
 | --- | --- |
 | `rust-anything go -- <workload>` | Memprofilkan workload dan menyiapkan port. Tambahkan `--agent` agar agent menjalankannya sampai verifikasi dan benchmark. |
 | `rust-anything worth-it <repo> -- <workload>` | Apakah port sepadan? Batas atas yang diukur, fungsi terbaik untuk di-port, dan perkiraan biaya token (`--target 1.5`) |
+| `rust-anything projects <folder>` | Menampilkan daftar proyek dalam sebuah folder: bahasanya, berapa unit yang tampak bisa di-port, dan hasil `worth-it` yang disimpan (`--results`). Hanya membaca, tidak menjalankan kode proyek |
 | `rust-anything analyze <repo>` | Rencana migrasi berperingkat: unit, kesiapan, risiko, dependensi |
 | `rust-anything profile <repo> -- <workload>` | Apa yang panas di bawah workload nyata, dan apa yang perlu di-port atau di-batch |
 | `rust-anything bridge <repo> <unit>` | Crate Rust dengan binding untuk satu unit, stub di `src/port.rs` |
@@ -261,15 +262,17 @@ Jalankan `rust-anything obligations . --check` untuk menemukan celah dan meninja
 | `rust-anything report <crate>` | `REPORT.md` dan kartu untuk pull request |
 | `rust-anything contract` | Memeriksa [rekaman versi asli dan bridge yang sudah dibuild](how-it-works.md#check-one-boundary-in-two-jobs) secara terpisah |
 | `rust-anything app inspect` | Memfilter [trace HTTP offline](whole-apps.md#inspect-a-capture-offline) berdasarkan status, method, dan latensi |
-| `rust-anything app shadow-replay` | [Memutar ulang panggilan dependensi yang direkam](shadow-replay.md) secara berurutan dan menemukan ketidakcocokan pertama. Build dari source. |
-| `rust-anything app client-check` | [Memeriksa perilaku client](shadow-replay.md#check-a-client-port) terhadap tujuh rencana uji offline. Build dari source. |
+| `rust-anything app shadow-replay` | [Memutar ulang panggilan dependensi yang direkam](shadow-replay.md) secara berurutan dan menemukan ketidakcocokan pertama. |
+| `rust-anything app client-check` | [Memeriksa perilaku client](shadow-replay.md#check-a-client-port) terhadap tujuh rencana uji offline. |
 | `rust-anything app shadow` | Membandingkan [setiap request baca ke-N pada satu route](whole-apps.md#shadow-live-traffic) selagi versi asli menjawab |
 | `rust-anything app capture` | Men-trace satu server lokal dan secara opsional menyimpan kasus HTTP untuk replay |
 | `rust-anything app record` / `front-door` / `wire` / `replay` / `lift` / `drift` | Mem-port seluruh CLI atau server |
+| `rust-anything app handoff <repo> --build <binary>` | Memeriksa bahwa versi asli dan port bisa membaca file satu sama lain, sebelum rollout dan untuk rollback (CLI) |
 | `rust-anything obligations <repo>` | Apa yang ditawarkan versi asli, dan dengan `--check` apa yang masih memblokir `app lift` |
 | `rust-anything result <id>` | Membaca sebagian hasil yang terlalu besar untuk diberikan utuh (`--detail summary` atau `auto` menyimpannya), lewat JSON pointer, `--match`, dan halaman |
 | `rust-anything rules <repo> --add "<rule>"` | Perilaku yang Anda koreksi, dipertahankan oleh setiap port berikutnya |
 | `rust-anything map <repo>` | Setiap unit, crate-nya, kasusnya, dan diff terakhir |
+| `rust-anything drift <crate>` | Menanyakan lagi setiap input yang direkam ke versi asli dan menampilkan setiap jawaban yang berubah: lama, baru, dan mana yang diberikan port |
 | `rust-anything cases <crate>` | Per fungsi: kasus, porsi yang melempar error, error teratas; `--stats` menambahkan jenis nilai per argumen dan hasil; `--minimize` mencantumkan kasus yang tidak menambahkan hal baru |
 | `rust-anything log <repo>` | Setiap pengaktifan atau penonaktifan, hasil wire, lift, dan gate, dari `rust/audit.jsonl` |
 | `rust-anything setup` / `doctor` / `mcp` | Instal untuk agent, periksa runtime, server MCP |

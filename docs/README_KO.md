@@ -119,7 +119,7 @@ Gate passed.
 
 에이전트 없이 [이 예제를 처음부터 실행해 보세요](examples/first-port.md). 위 발췌는 기록된 두 호출과, gate 한 번 실행에서 나온 100개의 추가 비교를 보여 줍니다.
 
-**통과의 의미.** `diff`는 선택한 규칙에 따라 포트를 기록과 비교합니다. `gate` 통과는 포트가 동작, 빌드 품질, 테스트에 대해 설정된 검사를 통과했다는 뜻입니다. 지원되는 경우 `gate`는 새 입력도 시도합니다. 보고서에서 [허용한 차이, 알려진 실패, 건너뛴 입력](how-it-works.md#what-loosens-a-verdict)을 확인하세요. 테스트하지 않은 입력은 여전히 다르게 동작할 수 있습니다.
+**통과의 의미.** `diff`는 선택한 규칙에 따라 포트를 기록과 비교합니다. `gate` 통과는 포트가 동작, 빌드 품질, 테스트에 대해 설정된 검사를 통과했다는 뜻입니다. 지원되는 경우 `gate`는 새 입력도 시도합니다. 보고서에서 [허용한 차이, 알려진 실패, 건너뛴 입력](how-it-works.md#what-loosens-a-verdict)을 확인하세요. 통과하면 첫 줄에 이 테스트가 보여 주지 못한 것을 표시합니다. 예를 들어 기록된 호출이 한 번도 도달하지 않은 오류 경로입니다. 테스트하지 않은 입력은 여전히 다르게 동작할 수 있습니다.
 
 `rust-anything coverage rust/check-rs`로 [기록이 놓친 것을 확인하세요](verification-confidence.md). 증거를 검토하려면 `rust-anything confidence rust/check-rs`를 실행하세요.
 
@@ -246,6 +246,7 @@ CLI나 서버에서는 `app record`가 실제 상호작용을 기록합니다. [
 | --- | --- |
 | `rust-anything go -- <workload>` | 워크로드를 프로파일링하고 포트를 준비합니다. `--agent`를 붙이면 에이전트가 검증과 벤치마크까지 진행합니다. |
 | `rust-anything worth-it <repo> -- <workload>` | 포팅할 가치가 있을까? 측정한 상한, 포팅하기 가장 좋은 함수, 대략적인 토큰 비용(`--target 1.5`) |
+| `rust-anything projects <folder>` | 폴더 안의 프로젝트 목록: 언어, 포팅할 수 있어 보이는 유닛 수, 저장해 둔 `worth-it` 결과(`--results`). 읽기만 하며 프로젝트 코드를 실행하지 않습니다 |
 | `rust-anything analyze <repo>` | 순위를 매긴 마이그레이션 계획: 유닛, 준비도, 위험, 의존성 |
 | `rust-anything profile <repo> -- <workload>` | 실제 워크로드에서 무엇이 뜨거운지, 무엇을 포팅하거나 묶을지 |
 | `rust-anything bridge <repo> <unit>` | 한 유닛의 바인딩을 담은 Rust 크레이트, 스텁은 `src/port.rs`에 |
@@ -261,15 +262,17 @@ CLI나 서버에서는 `app record`가 실제 상호작용을 기록합니다. [
 | `rust-anything report <crate>` | `REPORT.md`와 풀 리퀘스트용 카드 |
 | `rust-anything contract` | [원본 기록과 빌드된 브리지](how-it-works.md#check-one-boundary-in-two-jobs)를 따로따로 확인 |
 | `rust-anything app inspect` | [오프라인 HTTP 트레이스](whole-apps.md#inspect-a-capture-offline)를 상태, 메서드, 지연 시간으로 필터링 |
-| `rust-anything app shadow-replay` | [기록된 의존성 호출을 순서대로 재생](shadow-replay.md)하고 첫 불일치를 찾음. 소스 빌드 전용. |
-| `rust-anything app client-check` | 오프라인 테스트 계획 7개에 대고 [클라이언트 동작을 확인](shadow-replay.md#check-a-client-port). 소스 빌드 전용. |
+| `rust-anything app shadow-replay` | [기록된 의존성 호출을 순서대로 재생](shadow-replay.md)하고 첫 불일치를 찾음. |
+| `rust-anything app client-check` | 오프라인 테스트 계획 7개에 대고 [클라이언트 동작을 확인](shadow-replay.md#check-a-client-port). |
 | `rust-anything app shadow` | 원본이 응답하는 동안 [한 라우트의 읽기 요청을 N번째마다](whole-apps.md#shadow-live-traffic) 비교 |
 | `rust-anything app capture` | 로컬 서버 하나를 추적하고, 원하면 재생용 HTTP 케이스를 저장 |
 | `rust-anything app record` / `front-door` / `wire` / `replay` / `lift` / `drift` | CLI나 서버 전체를 포팅 |
+| `rust-anything app handoff <repo> --build <binary>` | 원본과 포트가 서로의 파일을 읽을 수 있는지 확인. 배포 전과 롤백용 (CLI) |
 | `rust-anything obligations <repo>` | 원본이 제공하는 것, `--check`로는 아직 `app lift`를 막고 있는 것 |
 | `rust-anything result <id>` | 통째로 주기엔 너무 큰 결과의 일부를 읽음 (`--detail summary` 또는 `auto`가 보관), JSON pointer, `--match`, 페이지 단위로 |
 | `rust-anything rules <repo> --add "<rule>"` | 여러분이 바로잡은 동작, 이후 모든 포팅에서 유지 |
 | `rust-anything map <repo>` | 모든 유닛과 그 크레이트, 케이스, 마지막 diff |
+| `rust-anything drift <crate>` | 기록된 모든 입력을 원본에 다시 묻고 바뀐 답을 보여 줌: 이전 답, 새 답, 포트가 어느 쪽을 내는지 |
 | `rust-anything cases <crate>` | 함수별: 케이스 수, 예외를 던진 비율, 자주 나온 오류. `--stats`는 인자와 결과별 값 종류를 더하고, `--minimize`는 새로 더하는 것이 없는 케이스를 나열 |
 | `rust-anything log <repo>` | 모든 켜기와 끄기, wire, lift, gate 결과를 `rust/audit.jsonl`에서 보여 줌 |
 | `rust-anything setup` / `doctor` / `mcp` | 에이전트용 설치, 런타임 점검, MCP 서버 |

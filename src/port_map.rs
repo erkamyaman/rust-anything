@@ -6,6 +6,7 @@ use serde::Serialize;
 
 use crate::analyze::Status;
 use crate::bridge::{MANIFEST, Manifest, SCHEMA};
+use crate::confidence::Status as Standing;
 use crate::front_door::APP_DIR;
 use crate::harness::CASES;
 use crate::recording;
@@ -77,6 +78,14 @@ pub struct Port {
     /// The last `gate`, from `.rust-anything/last-gate.json`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_gate: Option<LastGate>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_diff_status: Option<Standing>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_gate_status: Option<Standing>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub logged_gate: Option<crate::audit::LoggedGate>,
+    #[serde(skip)]
+    pub(crate) gate_failed_unbuilt: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_bench: Option<LastBench>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -205,55 +214,19 @@ pub fn map(root: &Path, extra: &[PathBuf]) -> Result<PortMap> {
     crate_dirs.sort();
     crate_dirs.dedup();
 
-    let log = crate::audit::read(&root)
-        .map(|log| log.entries)
-        .unwrap_or_default();
-    let mut ports = Vec::new();
-    let mut crate_errors = Vec::new();
-    let mut covered_by_broken: Vec<String> = Vec::new();
-    for dir in crate_dirs {
-        let m = match Manifest::load(&dir) {
-            Ok(m) => m,
-            Err(e) => {
-                // The manifest did not load, but its JSON can still say what it covers and where:
-                // a folder that belongs to another repository stays skipped without a word, and a
-                // local one still covers its unit, so the unit is not reported as unported.
-                let raw: Option<serde_json::Value> = std::fs::read_to_string(dir.join(MANIFEST))
-                    .ok()
-                    .and_then(|t| serde_json::from_str(&t).ok());
-                // Foreign only when the root actually resolves somewhere else: a `root` that does
-                // not exist says nothing about ownership, and its unit still belongs here.
-                let foreign = raw
-                    .as_ref()
-                    .and_then(|v| v["root"].as_str())
-                    .and_then(|r| std::fs::canonicalize(dir.join(r)).ok())
-                    .is_some_and(|resolved| resolved != root);
-                let other_schema = raw
-                    .as_ref()
-                    .and_then(|v| v["schema"].as_str())
-                    .is_some_and(|s| s != SCHEMA);
-                if foreign || other_schema {
-                    continue;
-                }
-                if let Some(unit) = raw.as_ref().and_then(|v| v["unit"].as_str()) {
-                    covered_by_broken.push(unit.to_string());
-                }
-                // With `/` on every OS, as a readable port's `crate_dir` is.
-                let shown = dir
-                    .strip_prefix(&root)
-                    .unwrap_or(&dir)
-                    .to_string_lossy()
-                    .replace('\\', "/");
-                crate_errors.push(format!("`{shown}`: {e:#}"));
-                continue;
-            }
-        };
-        if std::fs::canonicalize(&m.root).ok().as_deref() != Some(root.as_path()) {
-            continue;
-        }
-        ports.push(port(&root, &dir, &m, &log));
-    }
-    ports.sort_by(|a, b| a.unit.cmp(&b.unit).then(a.crate_dir.cmp(&b.crate_dir)));
+    let Collected {
+        mut ports,
+        broken,
+        covered_by_broken,
+    } = collect(&root, crate_dirs);
+    let ports: Vec<Port> = {
+        ports.sort_by(|(_, a), (_, b)| a.unit.cmp(&b.unit).then(a.crate_dir.cmp(&b.crate_dir)));
+        ports.into_iter().map(|(_, port)| port).collect()
+    };
+    let crate_errors = broken
+        .into_iter()
+        .map(|(shown, why)| format!("`{shown}`: {why}"))
+        .collect();
 
     let mut no_source = None;
     let (not_ported, broken_units, analyze_error) = match crate::analyze::analyze(&root) {
@@ -317,7 +290,112 @@ fn covers(unit: &str, id: &str, files: &[String]) -> bool {
     unit == id || files.iter().any(|f| f == unit)
 }
 
-fn port(root: &Path, dir: &Path, m: &Manifest, log: &[crate::audit::Entry]) -> Port {
+struct Collected {
+    ports: Vec<(PathBuf, Port)>,
+    broken: Vec<(String, String)>,
+    covered_by_broken: Vec<String>,
+}
+
+pub(crate) struct Unfinished {
+    pub(crate) ports: Vec<(PathBuf, Port)>,
+    pub(crate) broken: Vec<String>,
+}
+
+pub(crate) fn unfinished(root: &Path) -> Result<Unfinished> {
+    let root =
+        std::fs::canonicalize(root).with_context(|| format!("reading {}", root.display()))?;
+    let found = collect(&root, manifests(&root));
+    let mut ports = found.ports;
+    ports.retain(|(dir, p)| {
+        stage(p) != Stage::GatePassed && crate::gate::lifted_into(dir).is_none()
+    });
+    ports.sort_by(|(_, a), (_, b)| {
+        (stage(a).urgency(), &a.unit, &a.crate_dir).cmp(&(
+            stage(b).urgency(),
+            &b.unit,
+            &b.crate_dir,
+        ))
+    });
+    Ok(Unfinished {
+        ports,
+        broken: found.broken.into_iter().map(|(shown, _)| shown).collect(),
+    })
+}
+
+pub(crate) fn status(p: &Port) -> &'static str {
+    stage(p).word()
+}
+
+fn collect(root: &Path, crate_dirs: Vec<PathBuf>) -> Collected {
+    let log = crate::audit::read(root)
+        .map(|log| log.entries)
+        .unwrap_or_default();
+    let mut verifiers = std::collections::HashMap::new();
+    let mut ports = Vec::new();
+    let mut broken = Vec::new();
+    let mut covered_by_broken: Vec<String> = Vec::new();
+    for dir in crate_dirs {
+        let m = match Manifest::load(&dir) {
+            Ok(m) => m,
+            Err(e) => {
+                // The manifest did not load, but its JSON can still say what it covers and where:
+                // a folder that belongs to another repository stays skipped without a word, and a
+                // local one still covers its unit, so the unit is not reported as unported.
+                let raw: Option<serde_json::Value> = std::fs::read_to_string(dir.join(MANIFEST))
+                    .ok()
+                    .and_then(|t| serde_json::from_str(&t).ok());
+                // Foreign only when the root actually resolves somewhere else: a `root` that does
+                // not exist says nothing about ownership, and its unit still belongs here.
+                let foreign = raw
+                    .as_ref()
+                    .and_then(|v| v["root"].as_str())
+                    .and_then(|r| std::fs::canonicalize(dir.join(r)).ok())
+                    .is_some_and(|resolved| resolved != *root);
+                let other_schema = raw
+                    .as_ref()
+                    .and_then(|v| v["schema"].as_str())
+                    .is_some_and(|s| s != SCHEMA);
+                if foreign || other_schema {
+                    continue;
+                }
+                if let Some(unit) = raw.as_ref().and_then(|v| v["unit"].as_str()) {
+                    covered_by_broken.push(unit.to_string());
+                }
+                // With `/` on every OS, as a readable port's `crate_dir` is.
+                let shown = dir
+                    .strip_prefix(root)
+                    .unwrap_or(&dir)
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                broken.push((shown, format!("{e:#}")));
+                continue;
+            }
+        };
+        if std::fs::canonicalize(&m.root).ok().as_deref() != Some(root) {
+            continue;
+        }
+        let found = port(root, &dir, &m, &log, || {
+            verifiers
+                .entry(m.language)
+                .or_insert_with(|| crate::verifier::id_for(m.language))
+                .clone()
+        });
+        ports.push((dir, found));
+    }
+    Collected {
+        ports,
+        broken,
+        covered_by_broken,
+    }
+}
+
+fn port(
+    root: &Path,
+    dir: &Path,
+    m: &Manifest,
+    log: &[crate::audit::Entry],
+    verifier: impl FnOnce() -> Option<String>,
+) -> Port {
     let in_rust = m
         .exports
         .iter()
@@ -347,14 +425,35 @@ fn port(root: &Path, dir: &Path, m: &Manifest, log: &[crate::audit::Entry]) -> P
         Ok(_) => crate_dir.clone(),
         Err(_) => crate::shadow::relative(root, dir),
     };
+    let version = crate::state::port_version(dir);
+    let checked = recording::verify(
+        dir,
+        m,
+        recording::VerifyOptions {
+            per_export: false,
+            accept_dropped: crate::gate::tests_baseline(dir).and_then(|b| b.dropped_accepted),
+            runtime: false,
+        },
+    );
+    let standing =
+        crate::confidence::standing(dir, m, &version, checked.cases, checked.ok(), verifier);
+    let last_diff = recording::last_diff(dir);
+    let last_gate: Option<LastGate> = crate::state::load(dir, crate::state::LAST_GATE);
     Port {
         unit: m.unit.clone(),
+        logged_gate: crate::audit::last_gate(log, &logged_dir)
+            .filter(|g| crate::audit::says_more(g, dir, &version)),
+        last_diff_status: last_diff.map(|_| standing.diff),
+        last_gate_status: last_gate.as_ref().map(|_| standing.gate),
+        gate_failed_unbuilt: last_gate.as_ref().is_some_and(|g| !g.passed)
+            && crate::state::load::<serde_json::Value>(dir, crate::state::LAST_GATE)
+                .is_some_and(|g| g["replay_id"].is_null()),
         last_change: crate::audit::last_switch(log, &logged_dir, &m.crate_name).cloned(),
         crate_dir,
         language: format!("{:?}", m.language).to_lowercase(),
         language_name: m.language.name().to_string(),
         kind: kind_str(m.kind),
-        port: crate::state::port_version(dir),
+        port: version,
         enabled: crate::enable::is_supported(m) && crate::enable::is_enabled(dir).unwrap_or(false),
         in_rust,
         kept_in_original,
@@ -363,26 +462,19 @@ fn port(root: &Path, dir: &Path, m: &Manifest, log: &[crate::audit::Entry]) -> P
         recorded: dir.join(recording::RECORDED_FROM).is_file(),
         can_enable: crate::enable::is_supported(m),
         files,
-        last_diff: recording::last_diff(dir),
+        last_diff,
         last_diff_at: crate::state::load(dir, crate::state::LAST_DIFF),
-        last_gate: crate::state::load(dir, crate::state::LAST_GATE),
+        last_gate,
         last_bench: last_bench(dir),
         changed_upstream: recording::stale(dir, m),
-        recording_problems: recording::verify(
-            dir,
-            m,
-            recording::VerifyOptions {
-                per_export: false,
-                accept_dropped: crate::gate::tests_baseline(dir).and_then(|b| b.dropped_accepted),
-                runtime: false,
-            },
-        )
-        .problems
-        .into_iter()
-        .filter(|p| !recording::is_stale_problem(p))
-        .collect(),
+        recording_problems: checked
+            .problems
+            .into_iter()
+            .filter(|p| !recording::is_stale_problem(p))
+            .collect(),
     }
 }
+
 fn last_bench(dir: &Path) -> Option<LastBench> {
     let card: serde_json::Value = crate::state::load(dir, "report/report.json")?;
     if card["schema"] != crate::card::SCHEMA {
@@ -415,6 +507,16 @@ fn manifests(dir: &Path) -> Vec<PathBuf> {
         .filter(|e| e.file_name() == MANIFEST && e.file_type().is_some_and(|t| t.is_file()))
         .filter_map(|e| e.path().parent().map(Path::to_path_buf))
         .collect()
+}
+
+pub(crate) fn ported_units(root: &Path) -> usize {
+    manifests(root)
+        .iter()
+        .filter_map(|dir| Manifest::load(dir).ok())
+        .filter(|m| std::fs::canonicalize(&m.root).is_ok_and(|r| r == root))
+        .map(|m| m.unit)
+        .collect::<std::collections::BTreeSet<_>>()
+        .len()
 }
 
 fn glue(root: &Path) -> Vec<Glue> {
@@ -754,6 +856,8 @@ enum Stage {
     Matching,
     GateFailed,
     GatePassed,
+    LoggedFailed,
+    LoggedPassed,
 }
 
 impl Stage {
@@ -767,6 +871,8 @@ impl Stage {
             Stage::Matching => "matching",
             Stage::GateFailed => "gate failed",
             Stage::GatePassed => "gate passed",
+            Stage::LoggedFailed => "gate failed in the log",
+            Stage::LoggedPassed => "gate passed in the log",
         }
     }
 
@@ -775,11 +881,13 @@ impl Stage {
             Stage::Untrusted => 0,
             Stage::Changed => 1,
             Stage::GateFailed => 2,
-            Stage::Differs => 3,
-            Stage::Matching => 4,
-            Stage::Recorded => 5,
-            Stage::NotRecorded => 6,
-            Stage::GatePassed => 7,
+            Stage::LoggedFailed => 3,
+            Stage::Differs => 4,
+            Stage::Matching => 5,
+            Stage::Recorded => 6,
+            Stage::NotRecorded => 7,
+            Stage::LoggedPassed => 8,
+            Stage::GatePassed => 9,
         }
     }
 
@@ -791,12 +899,19 @@ impl Stage {
                 | Stage::Matching
                 | Stage::GateFailed
                 | Stage::GatePassed
+                | Stage::LoggedFailed
+                | Stage::LoggedPassed
         )
     }
 }
 
+fn still_holds(status: Option<Standing>) -> bool {
+    status.is_none_or(|s| s == Standing::Current)
+}
+
 fn current_diff(p: &Port) -> Option<(usize, usize)> {
     p.last_diff
+        .filter(|_| still_holds(p.last_diff_status))
         .filter(|_| p.last_diff_at.as_ref().is_none_or(|s| s.port == p.port))
 }
 
@@ -810,16 +925,23 @@ fn stage(p: &Port) -> Stage {
     if p.changed_upstream.is_some() {
         return Stage::Changed;
     }
-    if let Some(gate) = p.last_gate.as_ref().filter(|g| g.port == p.port) {
+    if let Some(gate) = p
+        .last_gate
+        .as_ref()
+        .filter(|g| g.port == p.port && (still_holds(p.last_gate_status) || p.gate_failed_unbuilt))
+    {
         return if gate.passed {
             Stage::GatePassed
         } else {
             Stage::GateFailed
         };
     }
+    let logged = p.logged_gate.as_ref().filter(|g| g.port == p.port);
     match current_diff(p) {
-        Some((matched, total)) if total > 0 && matched == total => Stage::Matching,
-        Some((_, total)) if total > 0 => Stage::Differs,
+        Some((matched, total)) if total > 0 && matched != total => Stage::Differs,
+        _ if logged.is_some_and(|g| !g.passed) => Stage::LoggedFailed,
+        _ if logged.is_some() => Stage::LoggedPassed,
+        Some((_, total)) if total > 0 => Stage::Matching,
         _ => Stage::Recorded,
     }
 }
@@ -847,6 +969,12 @@ fn next_step(p: &Port) -> Option<String> {
                 None => format!("fix the port, then run `rust-anything gate {c}`"),
             }
         }
+        Stage::LoggedFailed => {
+            format!("run `rust-anything gate {c}` here and fix what it names")
+        }
+        Stage::LoggedPassed => {
+            format!("check it on this machine with `rust-anything gate {c}`")
+        }
         Stage::GatePassed if p.can_enable && !p.enabled => {
             format!("switch it on with `rust-anything enable {c}`")
         }
@@ -863,6 +991,27 @@ fn previous(saved_port: &str, p: &Port) -> &'static str {
     } else {
         " (previous port)"
     }
+}
+
+fn age(saved_port: &str, status: Option<Standing>, p: &Port) -> &'static str {
+    match previous(saved_port, p) {
+        "" if !still_holds(status) => " (not current)",
+        previous => previous,
+    }
+}
+
+fn logged(p: &Port) -> Option<String> {
+    p.logged_gate.as_ref().map(|g| {
+        format!(
+            "{} on {} in the log{}",
+            g.word(),
+            g.day(),
+            match previous(&g.port, p) {
+                "" => ", not checked on this machine",
+                previous => previous,
+            }
+        )
+    })
 }
 
 /// `229/229 cases match`, `1/1 case matches`: the noun comes from `report::count` and only the
@@ -884,18 +1033,24 @@ fn diff_cell(p: &Port) -> String {
     p.last_diff.map_or_else(
         || "not run".into(),
         |(m, t)| {
-            let prev = p.last_diff_at.as_ref().map_or("", |s| previous(&s.port, p));
+            let prev = p
+                .last_diff_at
+                .as_ref()
+                .map_or("", |s| age(&s.port, p.last_diff_status, p));
             format!("{m}/{t}{prev}")
         },
     )
 }
 
 fn gate_cell(p: &Port) -> String {
+    if let Some(logged) = logged(p) {
+        return logged;
+    }
     p.last_gate.as_ref().map_or_else(
         || "not run".into(),
         |gate| {
             let outcome = if gate.passed { "passed" } else { "failed" };
-            format!("{outcome}{}", previous(&gate.port, p))
+            format!("{outcome}{}", age(&gate.port, p.last_gate_status, p))
         },
     )
 }
@@ -983,6 +1138,16 @@ fn progress(out: &mut String, map: &PortMap, total: usize) -> std::fmt::Result {
             "port",
             "ports",
         ));
+        let logged = count(&|p| stage(p) == Stage::LoggedPassed);
+        if logged > 0 {
+            rows.push((
+                "Gate passed in the log, not checked here",
+                logged,
+                ports,
+                "port",
+                "ports",
+            ));
+        }
         let switchable = count(&|p| p.can_enable);
         if switchable > 0 {
             rows.push((
@@ -1127,12 +1292,12 @@ fn details(out: &mut String, map: &PortMap, links: &Links) -> std::fmt::Result {
                 "{}, {}{}",
                 matched_cases(m, t),
                 date(&at.at),
-                previous(&at.port, p)
+                age(&at.port, p.last_diff_status, p)
             ),
         };
         writeln!(out, "- **Last diff:** {last_diff}")?;
         let last_gate = p.last_gate.as_ref().map_or_else(
-            || "not run".to_string(),
+            || logged(p).unwrap_or_else(|| "not run".to_string()),
             |g| {
                 let mut s = if g.passed {
                     "passed".to_string()
@@ -1142,9 +1307,17 @@ fn details(out: &mut String, map: &PortMap, links: &Links) -> std::fmt::Result {
                     format!("failed ({})", list(&g.failed))
                 };
                 if let Some(b) = &g.behavior {
-                    let _ = write!(s, ", {}/{} cases match", b.matched, b.total);
+                    let _ = write!(s, ", {}", matched_cases(b.matched, b.total));
                 }
-                let _ = write!(s, ", {}{}", date(&g.at), previous(&g.port, p));
+                let _ = write!(
+                    s,
+                    ", {}{}",
+                    date(&g.at),
+                    age(&g.port, p.last_gate_status, p)
+                );
+                if let Some(logged) = logged(p) {
+                    let _ = write!(s, "; {logged}");
+                }
                 s
             },
         );
@@ -1322,14 +1495,14 @@ mod tests {
             serde_json::json!({"generated": 3, "dropped": 2}),
         )
         .unwrap();
-        let before = port(&dir, &dir, &m, &[]).recording_problems;
+        let before = port(&dir, &dir, &m, &[], || None).recording_problems;
         std::fs::create_dir_all(dir.join(".rust-anything")).unwrap();
         std::fs::write(
             dir.join(".rust-anything/tests.json"),
             "{\"tests\":0,\"asserts\":0,\"ignored\":0,\"should_panic\":0,\"dropped_accepted\":2}\n",
         )
         .unwrap();
-        let after = port(&dir, &dir, &m, &[]).recording_problems;
+        let after = port(&dir, &dir, &m, &[], || None).recording_problems;
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(
             before.iter().any(|p| p.contains("could not record 2")),
@@ -1471,6 +1644,10 @@ mod tests {
                 last_diff: None,
                 last_diff_at: None,
                 last_gate: None,
+                last_diff_status: None,
+                last_gate_status: None,
+                logged_gate: None,
+                gate_failed_unbuilt: false,
                 last_bench: None,
                 changed_upstream: None,
                 recording_problems: Vec::new(),
@@ -1540,6 +1717,10 @@ mod tests {
             last_diff: None,
             last_diff_at: None,
             last_gate: None,
+            last_diff_status: None,
+            last_gate_status: None,
+            logged_gate: None,
+            gate_failed_unbuilt: false,
             last_bench: None,
             changed_upstream: None,
             recording_problems: Vec::new(),
@@ -1746,6 +1927,37 @@ mod tests {
                 .collect();
             assert_eq!(printed, [line], "{text}");
         }
+    }
+
+    #[test]
+    fn one_case_reads_one_case_matches_on_the_last_gate_line_too() {
+        // Issue #2143 fixed the Last diff line. The Last gate line prints the same count, so a
+        // one-case recording still read `1/1 cases match` there.
+        let mut map = empty_map();
+        map.ports = vec![Port {
+            cases: 1,
+            last_gate: Some(LastGate {
+                passed: true,
+                failed: Vec::new(),
+                behavior: Some(crate::audit::Count {
+                    matched: 1,
+                    total: 1,
+                }),
+                at: "2026-12-06T09:00:00Z".into(),
+                port: "now".into(),
+            }),
+            ..sample_port("src/a.ts", "rust/a-rs")
+        }];
+        let text = markdown(&map);
+        let printed: Vec<&str> = text
+            .lines()
+            .filter(|l| l.starts_with("- **Last gate:**"))
+            .collect();
+        assert_eq!(
+            printed,
+            ["- **Last gate:** passed, 1/1 case matches, 2026-12-06"],
+            "{text}"
+        );
     }
 
     #[test]

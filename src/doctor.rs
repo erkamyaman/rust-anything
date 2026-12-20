@@ -1844,6 +1844,7 @@ fn read_entry(agent: Agent, path: &Path) -> Result<Option<Entry>, Unreadable> {
             )));
         }
     };
+    let text = crate::lang::without_bom(&text);
     if text.trim().is_empty() {
         return Ok(None);
     }
@@ -1881,7 +1882,7 @@ fn read_entry(agent: Agent, path: &Path) -> Result<Option<Entry>, Unreadable> {
         }));
     }
     if agent == Agent::OpenCode {
-        let doc = setup::parse_jsonc(&text)
+        let doc = setup::parse_jsonc(text)
             .map_err(|e| Unreadable::Syntax(format!("can't read {}: {e}", path.display())))?;
         // Current OpenCode keeps servers under `mcp.servers`; older files list them in `mcp`.
         let mcp = &doc["mcp"];
@@ -1905,7 +1906,7 @@ fn read_entry(agent: Agent, path: &Path) -> Result<Option<Entry>, Unreadable> {
                 || server["enabled"].as_bool() == Some(false),
         }));
     }
-    let doc = setup::parse_jsonc(&text)
+    let doc = setup::parse_jsonc(text)
         .map_err(|e| Unreadable::Syntax(format!("can't read {}: {e}", path.display())))?;
     let servers = match doc.get("mcpServers") {
         None => return Ok(None),
@@ -3223,5 +3224,22 @@ mod tests {
                 "docs/install.md should name {runtime}"
             );
         }
+    }
+
+    #[test]
+    fn codex_config_with_bom_is_read() {
+        let dir = crate::app::temp_dir("doctor-codex-bom").unwrap();
+        let path = dir.join("config.toml");
+        std::fs::write(
+            &path,
+            format!(
+                "\u{feff}[mcp_servers.{NAME}]\ncommand = \"rust-anything\"\nargs = [\"mcp\"]\n"
+            ),
+        )
+        .unwrap();
+        let entry = read_entry(Agent::Codex, &path).unwrap().unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(entry.command.as_deref(), Some("rust-anything"));
+        assert_eq!(entry.args, vec!["mcp"]);
     }
 }

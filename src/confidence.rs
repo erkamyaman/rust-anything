@@ -17,7 +17,22 @@ pub struct Next {
     /// An argument vector, never a shell string. A missing command means stop and review.
     pub argv: Option<Vec<String>>,
     pub review_required: bool,
+    pub settles: bool,
+    #[serde(rename = "crate", skip_serializing_if = "Option::is_none")]
+    pub crate_dir: Option<String>,
 }
+
+const SETTLES: [&str; 9] = [
+    "record",
+    "verify_recording",
+    "build",
+    "diff",
+    "compare_messages",
+    "original_varies",
+    "gate",
+    "held_out_missing",
+    "mutate",
+];
 
 impl Next {
     pub fn text(&self) -> String {
@@ -50,12 +65,23 @@ fn action(
         args.push(dir.to_string_lossy().into_owned());
         args
     });
+    with_argv(code, why, argv, review)
+}
+
+fn with_argv(
+    code: &'static str,
+    why: impl Into<String>,
+    argv: Option<Vec<String>>,
+    review: bool,
+) -> Next {
     Next {
         schema: state::schema("next"),
         code,
         reason: why.into(),
+        settles: argv.is_some() && SETTLES.contains(&code),
         argv,
         review_required: review,
+        crate_dir: None,
     }
 }
 
@@ -65,6 +91,9 @@ pub fn next(dir: &Path, intervals: &[coverage::Interval]) -> Result<Next> {
     ensure!(dir.is_dir(), "expected a repository or a bridge directory");
     if !dir.join(bridge::MANIFEST).try_exists()? {
         ensure!(intervals.is_empty(), "intervals require a recorded bridge");
+        if let Some(found) = in_repository(&dir)? {
+            return Ok(found);
+        }
         return Ok(action(
             &dir,
             "analyze",
@@ -76,7 +105,50 @@ pub fn next(dir: &Path, intervals: &[coverage::Interval]) -> Result<Next> {
     Ok(inspect(&dir, intervals)?.next)
 }
 
-#[derive(Debug, Serialize, PartialEq, Eq)]
+fn in_repository(root: &Path) -> Result<Option<Next>> {
+    let found = crate::port_map::unfinished(root)?;
+    let broken = found.broken.iter().fold(String::new(), |mut text, krate| {
+        let _ = write!(
+            text,
+            " {krate}/{} could not be read: `rust-anything map` says why.",
+            bridge::MANIFEST
+        );
+        text
+    });
+    let Some((dir, port)) = found.ports.first() else {
+        return Ok((!broken.is_empty()).then(|| {
+            with_argv(
+                "fix_manifest",
+                format!("Fix the manifest or make the crate again.{broken}"),
+                None,
+                true,
+            )
+        }));
+    };
+    let mut next = inspect(dir, &[])?.next;
+    next.reason = format!(
+        "`{}` in {} ({}): {}{}{broken}",
+        port.unit,
+        port.crate_dir,
+        crate::port_map::status(port),
+        next.reason,
+        match found.ports.len() - 1 {
+            0 => String::new(),
+            more => format!(
+                " {} unfinished too: `rust-anything map` lists them.",
+                if more == 1 {
+                    "1 more port is".to_string()
+                } else {
+                    format!("{more} more ports are")
+                }
+            ),
+        }
+    );
+    next.crate_dir = Some(port.crate_dir.clone());
+    Ok(Some(next))
+}
+
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum Status {
     Absent,
@@ -158,6 +230,8 @@ pub struct Report {
     pub build: &'static str,
     pub replay: Saved<Replay>,
     pub gate: Saved<Gate>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub logged_gate: Option<crate::audit::LoggedGate>,
     pub mutation: Saved<Sensitivity>,
     pub assessment: &'static str,
     pub next: Next,
@@ -247,6 +321,99 @@ fn saved<T>(
             data: Some(data),
         },
         None => Saved::empty(Status::Invalid),
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Standing {
+    pub(crate) diff: Status,
+    pub(crate) gate: Status,
+}
+
+pub(crate) fn standing(
+    dir: &Path,
+    m: &bridge::Manifest,
+    port: &str,
+    cases: usize,
+    trusted: bool,
+    verifier: impl FnOnce() -> Option<String>,
+) -> Standing {
+    let of_this_port =
+        |file: &str| state::load::<serde_json::Value>(dir, file).is_some_and(|v| v["port"] == port);
+    let worth_checking = [state::LAST_DIFF, state::DEFAULT_DIFF, state::LAST_GATE]
+        .into_iter()
+        .any(of_this_port);
+    if worth_checking && gate::lifted_into(dir).is_some() {
+        let by_port = |file: &str| {
+            if of_this_port(file) {
+                Status::Current
+            } else if dir.join(file).exists() {
+                Status::Stale
+            } else {
+                Status::Absent
+            }
+        };
+        return Standing {
+            diff: by_port(state::LAST_DIFF),
+            gate: by_port(state::LAST_GATE),
+        };
+    }
+    let id = (worth_checking && trusted && cases > 0 && build(dir, m) == "present")
+        .then(|| state::replay_id(dir))
+        .flatten();
+    let verifier = id.as_ref().and_then(|_| verifier());
+    let (id, verifier) = (id.as_deref(), verifier.as_deref());
+    Standing {
+        diff: saved(dir, state::LAST_DIFF, "diff", port, id, verifier, |v| {
+            replay(v, cases)
+        })
+        .status,
+        gate: current_gate(dir, port, id, verifier, cases, |_| Some(())).status,
+    }
+}
+
+fn current_gate<T>(
+    dir: &Path,
+    port: &str,
+    id: Option<&str>,
+    verifier: Option<&str>,
+    cases: usize,
+    decode: impl FnOnce(serde_json::Value) -> Option<T>,
+) -> Saved<T> {
+    saved(dir, state::LAST_GATE, "gate", port, id, verifier, |v| {
+        gate_record(v.clone(), cases)?;
+        decode(v)
+    })
+}
+
+pub(crate) fn gate_receipt(
+    dir: &Path,
+    m: &bridge::Manifest,
+    cases: usize,
+) -> Option<serde_json::Value> {
+    if build(dir, m) != "present" {
+        return None;
+    }
+    current_gate(
+        dir,
+        &state::port_version(dir),
+        state::replay_id(dir).as_deref(),
+        crate::verifier::id(dir).as_deref(),
+        cases,
+        Some,
+    )
+    .data
+}
+
+fn build(dir: &Path, m: &bridge::Manifest) -> &'static str {
+    match harness::replay_artifact(dir, m) {
+        Some(p) if p.is_file() => match harness::check_freshness(dir, &p) {
+            Ok(true) => "stale",
+            Ok(false) if crate::built_from::require_current(dir, m).is_err() => "stale",
+            Ok(false) => "present",
+            Err(_) => "unverified",
+        },
+        _ => "missing",
     }
 }
 
@@ -378,6 +545,7 @@ pub fn inspect(dir: &Path, intervals: &[coverage::Interval]) -> Result<Report> {
         &m,
         recording::VerifyOptions {
             per_export: true,
+            accept_dropped: gate::tests_baseline(dir).and_then(|b| b.dropped_accepted),
             ..Default::default()
         },
     );
@@ -417,16 +585,8 @@ pub fn inspect(dir: &Path, intervals: &[coverage::Interval]) -> Result<Report> {
     } else {
         (None, None)
     };
-    let build = match harness::replay_artifact(dir, &m) {
-        Some(p) if p.is_file() => match harness::check_freshness(dir, &p) {
-            Ok(true) => "stale",
-            Ok(false) if crate::built_from::require_current(dir, &m).is_err() => "stale",
-            Ok(false) => "present",
-            Err(_) => "unverified",
-        },
-        _ => "missing",
-    };
-    let id = if verified && build == "present" {
+    let build = build(dir, &m);
+    let id = if matches!(recording, "verified" | "legacy") && build == "present" {
         state::replay_id(dir)
     } else {
         None
@@ -469,6 +629,7 @@ pub fn inspect(dir: &Path, intervals: &[coverage::Interval]) -> Result<Report> {
             verifier.as_deref(),
             |value| gate_record(value, v.cases),
         ),
+        logged_gate: crate::audit::last_gate_elsewhere(dir, &m.root, &port),
         mutation: saved(
             dir,
             state::LAST_MUTATION,
@@ -509,6 +670,9 @@ pub fn inspect(dir: &Path, intervals: &[coverage::Interval]) -> Result<Report> {
         return Ok(r);
     }
     let (assessment, mut next) = diagnose(dir, &m, &r, id.is_some())?;
+    if let Some(logged) = r.logged_gate.as_ref().filter(|g| g.port == r.port) {
+        let _ = write!(next.reason, " {}", logged.sentence(&r.port));
+    }
     if let Some(reason) = &r.coverage_unavailable
         && next.code != "coverage_unavailable"
     {
@@ -554,13 +718,41 @@ fn diagnose(
         (status, action(dir, code, why, cmd, review))
     };
     if r.recording != "verified" {
-        return Ok(suggest(
-            "blocked",
-            "verify_recording",
-            "The recording is incomplete, stale or unverified. Inspect the original and the recording before replacing any cases.",
-            &["contract", "--json"],
-            true,
-        ));
+        const WHY: &str = "The recording is incomplete, stale or unverified.";
+        let why = if !m.root.join(&m.unit).exists() {
+            format!(
+                "{WHY} The original `{}` is not there: bring it back.",
+                m.unit
+            )
+        } else if m.exports.is_empty() && m.classes.is_empty() {
+            format!("{WHY} The manifest names nothing to record: run `bridge` on the unit again.")
+        } else if r.comparison.dropped > 0 {
+            format!(
+                "{WHY} `record` left out {}: look at them, then record other inputs or accept \
+                 them with `gate --accept-dropped {}`.",
+                crate::report::count(r.comparison.dropped, "input"),
+                r.comparison.dropped
+            )
+        } else if let Some(argv) = recording::record_again(dir, None) {
+            return Ok((
+                "blocked",
+                with_argv(
+                    "verify_recording",
+                    format!(
+                        "{WHY} Inspect the original, then record it again: the command replaces \
+                         the recorded answers."
+                    ),
+                    Some(argv),
+                    true,
+                ),
+            ));
+        } else {
+            format!(
+                "{WHY} Inspect the original, then run `record` with the inputs it was made from: \
+                 they were not saved, and recording without them loses the cases a person gave."
+            )
+        };
+        return Ok(suggest("blocked", "verify_recording", &why, &[], true));
     }
     if recording::known_diffs(dir).is_err() || crate::known_failures::read(dir).is_err() {
         return Ok(suggest(
@@ -624,8 +816,17 @@ fn diagnose(
     if let Some(g) = &r.gate.data
         && !g.passed
     {
+        let held_out = g.held_out.as_ref();
+        if g.failed.iter().all(|s| s == "held-out")
+            && let Some(h) = held_out
+            && h.failed == 0
+            && h.nondeterministic + h.changed > 0
+        {
+            return Ok(("blocked", original_varies(dir, m, h)));
+        }
         if g.failed.iter().any(|s| s == "held-out")
-            && let Some(h) = &g.held_out
+            && let Some(h) = held_out
+            && h.failed > 0
         {
             return Ok(suggest(
                 "blocked",
@@ -668,6 +869,25 @@ fn diagnose(
             false,
         ));
     };
+    if r.comparison.unchecked_messages > 0
+        && !m.no_messages
+        && let Some(argv) = recording::record_again(dir, Some("--messages"))
+    {
+        return Ok((
+            "review",
+            with_argv(
+                "compare_messages",
+                format!(
+                    "{} matched on the class only, so the port may say something else. Record \
+                     the messages too, then compare again. If no caller reads them, save that \
+                     with `record --no-messages`.",
+                    crate::report::count(r.comparison.unchecked_messages, "recorded error")
+                ),
+                Some(argv),
+                true,
+            ),
+        ));
+    }
     if d.not_rerun > 0
         || d.accepted > 0
         || !r.comparison.is_exact()
@@ -683,8 +903,11 @@ fn diagnose(
         return Ok(suggest(
             "review",
             "review_comparison",
-            "Review excluded cases, exceptions and comparison settings. Check what actually ran before relying on the match count.",
-            &["diff", "--json"],
+            &format!(
+                "Review what the match count leaves out: {}. No command settles this, a person decides whether the port may go without it.",
+                left_out(r, d).join(", ")
+            ),
+            &[],
             true,
         ));
     }
@@ -792,7 +1015,11 @@ fn diagnose(
             "review",
             "review_scope",
             "Review retained exports, effects and input variety. Unit replay does not measure caller fallback rates.",
-            &["coverage", "--json"],
+            if r.coverage.as_ref().is_some_and(|c| c.suggestions > 0) {
+                &["coverage", "--json"]
+            } else {
+                &[]
+            },
             true,
         ));
     }
@@ -803,6 +1030,83 @@ fn diagnose(
         &[],
         true,
     ))
+}
+
+fn original_varies(dir: &Path, m: &bridge::Manifest, h: &gate::HeldOutCounts) -> Next {
+    const CODE: &str = "original_varies";
+    if h.nondeterministic > 0 {
+        let what = format!(
+            "The port failed nothing, but the original answered {} differently when asked twice, \
+             so nothing was compared there.",
+            crate::report::count(h.nondeterministic, "new input")
+        );
+        let argv = crate::pin::would_settle(dir, m)
+            .then(|| recording::record_again(dir, Some("--pin-clock")))
+            .flatten();
+        return if argv.is_some() {
+            with_argv(
+                CODE,
+                format!(
+                    "{what} It reads the clock or random numbers: record it with both pinned, \
+                     and read them from the generated `pinned` helper in the port."
+                ),
+                argv,
+                true,
+            )
+        } else {
+            with_argv(
+                CODE,
+                format!(
+                    "{what} Find what makes it vary and make it answer the same for the same \
+                     input, or keep that function in the original. Pinning the clock does not \
+                     reach what it reads."
+                ),
+                None,
+                true,
+            )
+        };
+    }
+    with_argv(
+        CODE,
+        format!(
+            "The port failed nothing, but the original no longer gives {}. Record it again: the \
+             command replaces the recorded answers.",
+            crate::report::count(h.changed, "recorded answer")
+        ),
+        recording::record_again(dir, None),
+        true,
+    )
+}
+
+fn left_out(r: &Report, d: &Replay) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut add = |n: usize, one: &str| {
+        if n > 0 {
+            out.push(crate::report::count(n, one));
+        }
+    };
+    add(d.not_rerun, "case never run again");
+    add(d.accepted, "accepted difference");
+    add(
+        r.gate
+            .data
+            .as_ref()
+            .and_then(|g| g.held_out.as_ref())
+            .map_or(0, |h| h.accepted),
+        "accepted difference on new inputs",
+    );
+    add(d.untyped_errors, "error without a recorded class");
+    add(
+        r.comparison.unchecked_messages,
+        "error message not compared",
+    );
+    if r.comparison.errors_by_outcome && r.comparison.unchecked_messages == 0 {
+        out.push("error text not compared".into());
+    }
+    if !r.comparison.is_exact() {
+        out.push(r.comparison.line());
+    }
+    out
 }
 
 /// Save only completed experiments. Setup failures cannot establish detection.
@@ -920,6 +1224,9 @@ pub fn text(r: &Report) -> String {
         } else {
             s.push_str("No held-out comparison counts recorded.\n");
         }
+    }
+    if let Some(logged) = &r.logged_gate {
+        let _ = writeln!(s, "{}", logged.sentence(&r.port));
     }
     if let Some(reason) = &r.coverage_unavailable {
         let _ = writeln!(s, "Input coverage unavailable. {reason}");

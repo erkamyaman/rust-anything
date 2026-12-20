@@ -171,7 +171,7 @@
       },
       {
         "title": "Verify",
-        "text": "`diff` record ஆன எல்லா case-ஐயும் Rust மேல replay பண்ணும்; எல்லாம் match ஆகி `gate` pass ஆகுற வரை எதுவும் ship ஆகாது."
+        "text": "`diff` record ஆன ஒவ்வொரு case-ஐயும் Rust-ல replay பண்ணி, எங்க வித்தியாசம்னு காட்டும். `gate` புது inputs-ஐயும் code checks-ஐயும் சேர்க்கும்."
       },
       {
         "title": "Lift",

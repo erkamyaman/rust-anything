@@ -296,26 +296,140 @@ func rustAnythingToErr(msg string) error {
 
 /// JSON helpers shared by the wrapper and the driver.
 pub(crate) const HELPERS_GO: &str = r#"
-// Defined floats share the built-in float kind. Look through named slices
-// and string-keyed maps too, without changing []byte's base64 encoding.
+// Defined floats share the built-in float kind. Look through named slices, arrays,
+// string-keyed maps and structs too, without changing []byte's base64 encoding.
 func rustAnythingFloatType(t reflect.Type) bool {
-	for t.Kind() == reflect.Slice || (t.Kind() == reflect.Map && t.Key().Kind() == reflect.String) {
-		t = t.Elem()
+	seen := map[reflect.Type]bool{}
+	var contains func(reflect.Type) bool
+	contains = func(t reflect.Type) bool {
+		if seen[t] {
+			return false
+		}
+		seen[t] = true
+		switch t.Kind() {
+		case reflect.Float32, reflect.Float64:
+			return true
+		case reflect.Slice, reflect.Array:
+			return contains(t.Elem())
+		case reflect.Map:
+			return t.Key().Kind() == reflect.String && contains(t.Elem())
+		case reflect.Struct:
+			for i := 0; i < t.NumField(); i++ {
+				field := t.Field(i)
+				if field.IsExported() && field.Tag.Get("json") != "-" && contains(field.Type) {
+					return true
+				}
+			}
+		}
+		return false
 	}
-	return t.Kind() == reflect.Float32 || t.Kind() == reflect.Float64
+	return contains(t)
+}
+
+func rustAnythingTrimJSON(raw json.RawMessage) json.RawMessage {
+	for len(raw) > 0 {
+		switch raw[0] {
+		case ' ', '\t', '\r', '\n':
+			raw = raw[1:]
+		default:
+			return raw
+		}
+	}
+	return raw
+}
+
+// Report whether a value can contain a string-keyed map. Go structs that cross this bridge have
+// named exported JSON fields; the signature check rejects hidden, embedded and custom-coded
+// fields before this helper is generated.
+func rustAnythingMapType(t reflect.Type) bool {
+	seen := map[reflect.Type]bool{}
+	var contains func(reflect.Type) bool
+	contains = func(t reflect.Type) bool {
+		if seen[t] {
+			return false
+		}
+		seen[t] = true
+		switch t.Kind() {
+		case reflect.Slice, reflect.Array:
+			return contains(t.Elem())
+		case reflect.Map:
+			return t.Key().Kind() == reflect.String
+		case reflect.Struct:
+			for i := 0; i < t.NumField(); i++ {
+				field := t.Field(i)
+				if field.IsExported() && field.Tag.Get("json") != "-" && contains(field.Type) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	return contains(t)
+}
+
+func rustAnythingJSONField(field reflect.StructField) (string, bool) {
+	tag := field.Tag.Get("json")
+	name, options, _ := strings.Cut(tag, ",")
+	omit := false
+	for _, option := range strings.Split(options, ",") {
+		if option == "omitempty" {
+			omit = true
+		}
+	}
+	if !rustAnythingValidJSONTag(name) {
+		name = field.Name
+	}
+	return name, omit
+}
+
+// rustAnythingValidJSONTag is encoding/json's tag-name rule.
+func rustAnythingValidJSONTag(name string) bool {
+	if name == "" {
+		return false
+	}
+	for _, c := range name {
+		if strings.ContainsRune("!#$%&()*+-./:;<=>?@[]^_{|}~ ", c) {
+			continue
+		}
+		if !rustAnythingUnicode.IsLetter(c) && !rustAnythingUnicode.IsDigit(c) {
+			return false
+		}
+	}
+	return true
+}
+
+// rustAnythingJSONEmpty is encoding/json's omitempty rule. In particular, a zero struct is not
+// empty, while an empty non-nil map or slice is.
+func rustAnythingJSONEmpty(v reflect.Value) bool {
+	switch v.Kind() {
+	case reflect.Array, reflect.Map, reflect.Slice, reflect.String:
+		return v.Len() == 0
+	case reflect.Bool:
+		return !v.Bool()
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		return v.Int() == 0
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
+		return v.Uint() == 0
+	case reflect.Float32, reflect.Float64:
+		return v.Float() == 0
+	case reflect.Interface, reflect.Pointer:
+		return v.IsNil()
+	}
+	return false
 }
 
 // rustAnythingDecode decodes JSON into target; floats may be {"$num": "NaN" | "Infinity" | ...}.
 func rustAnythingDecode(raw json.RawMessage, target any) error {
 	rv := reflect.ValueOf(target).Elem()
-	if len(raw) > 0 && rustAnythingFloatType(rv.Type()) {
+	trimmed := rustAnythingTrimJSON(raw)
+	if len(trimmed) > 0 && rustAnythingFloatType(rv.Type()) {
 		switch rv.Kind() {
 		case reflect.Float32, reflect.Float64:
-			if raw[0] != '{' {
+			if trimmed[0] != '{' {
 				break
 			}
 			var marker map[string]string
-			if err := json.Unmarshal(raw, &marker); err != nil {
+			if err := json.Unmarshal(trimmed, &marker); err != nil {
 				return err
 			}
 			switch marker["$num"] {
@@ -332,11 +446,11 @@ func rustAnythingDecode(raw json.RawMessage, target any) error {
 			}
 			return nil
 		case reflect.Slice:
-			if raw[0] != '[' {
+			if trimmed[0] != '[' {
 				break
 			}
 			var items []json.RawMessage
-			if err := json.Unmarshal(raw, &items); err != nil {
+			if err := json.Unmarshal(trimmed, &items); err != nil {
 				return err
 			}
 			out := reflect.MakeSlice(rv.Type(), len(items), len(items))
@@ -348,11 +462,11 @@ func rustAnythingDecode(raw json.RawMessage, target any) error {
 			rv.Set(out)
 			return nil
 		case reflect.Map:
-			if raw[0] != '{' {
+			if trimmed[0] != '{' {
 				break
 			}
 			var items map[string]json.RawMessage
-			if err := json.Unmarshal(raw, &items); err != nil {
+			if err := json.Unmarshal(trimmed, &items); err != nil {
 				return err
 			}
 			out := reflect.MakeMapWithSize(rv.Type(), len(items))
@@ -365,6 +479,49 @@ func rustAnythingDecode(raw json.RawMessage, target any) error {
 			}
 			rv.Set(out)
 			return nil
+		case reflect.Struct:
+			if trimmed[0] != '{' {
+				break
+			}
+			var items map[string]json.RawMessage
+			if err := json.Unmarshal(trimmed, &items); err != nil {
+				return err
+			}
+			t := rv.Type()
+			claimed := make(map[string]bool, len(items))
+			for i := 0; i < t.NumField(); i++ {
+				field := t.Field(i)
+				if !field.IsExported() || field.Tag.Get("json") == "-" {
+					continue
+				}
+				name, _ := rustAnythingJSONField(field)
+				if item, ok := items[name]; ok {
+					claimed[name] = true
+					if err := rustAnythingDecode(item, rv.Field(i).Addr().Interface()); err != nil {
+						return err
+					}
+				}
+			}
+			for i := 0; i < t.NumField(); i++ {
+				field := t.Field(i)
+				if !field.IsExported() || field.Tag.Get("json") == "-" {
+					continue
+				}
+				name, _ := rustAnythingJSONField(field)
+				if claimed[name] {
+					continue
+				}
+				for k, item := range items {
+					if !claimed[k] && strings.EqualFold(k, name) {
+						claimed[k] = true
+						if err := rustAnythingDecode(item, rv.Field(i).Addr().Interface()); err != nil {
+							return err
+						}
+						break
+					}
+				}
+			}
+			return nil
 		}
 	}
 	// A fixed-size array: encoding/json pads a short list with zero values and drops the items of
@@ -372,10 +529,10 @@ func rustAnythingDecode(raw json.RawMessage, target any) error {
 	// Only a list of exactly its length decodes, item by item for the markers above.
 	if rv.Kind() == reflect.Array {
 		var items []json.RawMessage
-		if len(raw) == 0 || raw[0] != '[' {
+		if len(trimmed) == 0 || trimmed[0] != '[' {
 			return errors.New("a fixed-size array needs a list")
 		}
-		if err := json.Unmarshal(raw, &items); err != nil {
+		if err := json.Unmarshal(trimmed, &items); err != nil {
 			return err
 		}
 		if len(items) != rv.Len() {
@@ -394,29 +551,61 @@ func rustAnythingDecode(raw json.RawMessage, target any) error {
 	return json.Unmarshal(raw, target)
 }
 
-// rustAnythingEncode marks the floats JSON cannot carry.
+// rustAnythingEncode marks the floats JSON cannot carry and turns nil string-keyed maps into
+// empty maps, as the binary wire does for Rust's non-optional maps.
 func rustAnythingEncode(v any) any {
+	return rustAnythingEncodeWithNilMaps(v, true)
+}
+
+// rustAnythingEncodeWithNilMaps keeps nil maps as null for recordings, but turns them into empty
+// objects on the Rust-bound path, where a Go map has a non-nullable object type.
+func rustAnythingEncodeWithNilMaps(v any, emptyNilMaps bool) any {
 	rv := reflect.ValueOf(v)
-	if !rv.IsValid() || (rv.Kind() != reflect.Array && !rustAnythingFloatType(rv.Type())) {
+	if !rv.IsValid() || (rv.Kind() != reflect.Array && !rustAnythingFloatType(rv.Type()) &&
+		!rustAnythingMapType(rv.Type())) {
 		return v
 	}
-	switch rv.Kind() {
+	kind := rv.Kind()
+	switch kind {
 	case reflect.Array, reflect.Slice:
-		if rv.Kind() == reflect.Slice && rv.IsNil() {
+		if kind == reflect.Slice && rv.IsNil() {
 			return v
 		}
 		items := make([]any, rv.Len())
 		for i := range items {
-			items[i] = rustAnythingEncode(rv.Index(i).Interface())
+			items[i] = rustAnythingEncodeWithNilMaps(rv.Index(i).Interface(), emptyNilMaps)
 		}
 		return items
 	case reflect.Map:
 		if rv.IsNil() {
+			if emptyNilMaps {
+				return map[string]any{}
+			}
 			return v
 		}
 		items := make(map[string]any, rv.Len())
 		for iter := rv.MapRange(); iter.Next(); {
-			items[iter.Key().String()] = rustAnythingEncode(iter.Value().Interface())
+			items[iter.Key().String()] = rustAnythingEncodeWithNilMaps(iter.Value().Interface(), emptyNilMaps)
+		}
+		return items
+	case reflect.Struct:
+		if !emptyNilMaps {
+			return v
+		}
+		items := map[string]any{}
+		t := rv.Type()
+		for i := 0; i < t.NumField(); i++ {
+			field := t.Field(i)
+			tag := field.Tag.Get("json")
+			if !field.IsExported() || tag == "-" {
+				continue
+			}
+			name, omit := rustAnythingJSONField(field)
+			value := rv.Field(i)
+			if omit && rustAnythingJSONEmpty(value) {
+				continue
+			}
+			items[name] = rustAnythingEncodeWithNilMaps(value.Interface(), emptyNilMaps)
 		}
 		return items
 	}
@@ -449,9 +638,9 @@ pub fn wrapper(m: &Manifest, api: &crate::codegen::PortApi) -> String {
         .iter()
         .any(crate::codegen::PortFn::has_effects);
     let extra_imports = match (sentinels.is_empty(), any_effects) {
-        (true, false) => "",
+        (true, false) => "\t\"strings\"\n",
         (false, false) => "\t\"fmt\"\n\t\"strings\"\n",
-        (true, true) => "\t\"os\"\n",
+        (true, true) => "\t\"os\"\n\t\"strings\"\n",
         (false, true) => "\t\"fmt\"\n\t\"os\"\n\t\"strings\"\n",
     };
     let mut out = format!(
@@ -463,7 +652,7 @@ pub fn wrapper(m: &Manifest, api: &crate::codegen::PortApi) -> String {
          char *rust_anything_call(const char *name, const char *args);\n\
          void rust_anything_free(char *ptr);\n\
          void rust_anything_take(void *held, uint8_t *out);\n{typed_c}*/\nimport \"C\"\n\n\
-         import (\n\t\"encoding/binary\"\n\t\"encoding/json\"\n\t\"errors\"\n{extra_imports}\t\"math\"\n\t\"reflect\"\n\t\"runtime\"\n\t\"sync\"\n\t\"unsafe\"\n)\n\nvar _ = binary.LittleEndian\nvar _ = runtime.KeepAlive\nvar _ sync.RWMutex\n\n\
+         import (\n\t\"encoding/binary\"\n\t\"encoding/json\"\n\t\"errors\"\n{extra_imports}\t\"math\"\n\t\"reflect\"\n\t\"runtime\"\n\t\"sync\"\n\trustAnythingUnicode \"unicode\"\n\t\"unsafe\"\n)\n\nvar _ = binary.LittleEndian\nvar _ = runtime.KeepAlive\nvar _ sync.RWMutex\n\n\
          var RustAnythingStdout interface{{ Write([]byte) (int, error) }}\n",
         pkg = package_name(m),
         unit = m.unit,
@@ -1483,8 +1672,47 @@ pub fn driver(m: &Manifest, import_path: &str) -> String {
     let sentinels = sentinel_errors_for(m);
     let mut cases = String::new();
     let mut prepares = String::new();
+    let mut diff_types = String::from(
+        "func rustAnythingNormalizeDiffCase(name string, values map[string]any) {\n\tswitch name {\n",
+    );
     for f in &m.exports {
         let (results, fallible) = results(f);
+        let _ = writeln!(diff_types, "\tcase {:?}:", f.name);
+        if results.len() == 1 {
+            let ty = qualify(&results[0]);
+            let _ = writeln!(
+                diff_types,
+                "\t\tif value, ok := values[\"ok\"]; ok {{\n\t\t\tdeclared := reflect.TypeOf((*{ty})(nil)).Elem()\n\t\t\tif rustAnythingTypeHasStringMap(declared) {{ values[\"ok\"] = rustAnythingNormalizeMapNulls(value, declared) }}\n\t\t}}"
+            );
+        } else if !results.is_empty() {
+            let types = results
+                .iter()
+                .map(|result| {
+                    let ty = qualify(result);
+                    format!("reflect.TypeOf((*{ty})(nil)).Elem()")
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            let _ = writeln!(
+                diff_types,
+                "\t\tif value, ok := values[\"ok\"]; ok {{\n\t\t\tdeclared := []reflect.Type{{{types}}}\n\t\t\tif rustAnythingTypesHaveStringMap(declared...) {{ values[\"ok\"] = rustAnythingNormalizeMapNullList(value, declared...) }}\n\t\t}}"
+            );
+        }
+        if !f.params.is_empty() {
+            let types = f
+                .params
+                .iter()
+                .map(|param| {
+                    let ty = qualify(param.native_type.as_deref().unwrap_or("any"));
+                    format!("reflect.TypeOf((*{ty})(nil)).Elem()")
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            let _ = writeln!(
+                diff_types,
+                "\t\tif value, ok := values[\"args_after\"]; ok {{\n\t\t\tdeclared := []reflect.Type{{{types}}}\n\t\t\tif rustAnythingTypesHaveStringMap(declared...) {{ values[\"args_after\"] = rustAnythingNormalizeMapNullList(value, declared...) }}\n\t\t}}"
+            );
+        }
         let _ = writeln!(cases, "\tcase \"{}\":", f.name);
         let mut args = Vec::new();
         for (i, p) in f.params.iter().enumerate() {
@@ -1550,6 +1778,7 @@ pub fn driver(m: &Manifest, import_path: &str) -> String {
             "\t\treturn map[string]any{{\"ok\": {ok}, \"fx\": fx, \"now\": now}}"
         );
     }
+    diff_types.push_str("\t}\n}\n");
     let mut sentinel_fn =
         String::from("func rustAnythingSentinelName(err error) (string, bool) {\n");
     if !sentinels.is_empty() {
@@ -1583,6 +1812,7 @@ pub fn driver(m: &Manifest, import_path: &str) -> String {
         .replace("// CASES\n", &cases)
         .replace("// PREPARES\n", &prepares)
         .replace("// SENTINELS\n", &sentinel_fn)
+        .replace("// DIFF TYPES\n", &diff_types)
         .replace("// HELPERS\n", HELPERS_GO)
 }
 
@@ -1601,6 +1831,7 @@ import (
 	"reflect"
 	"strings"
 	"time"
+	rustAnythingUnicode "unicode"
 	"unicode/utf8"
 
 	pkg "IMPORT_PATH"
@@ -1614,7 +1845,7 @@ var _ = errors.New
 // {"$bytes": [...]}. Values json.Marshal already carries are returned untouched, so their key
 // order and shape stay as before.
 func driverEncode(v any) any {
-	v = rustAnythingEncode(v)
+	v = rustAnythingEncodeWithNilMaps(v, false)
 	text, err := json.Marshal(v)
 	// An invalid byte is written as the six characters \ufffd by encoding/json, and as a literal
 	// U+FFFD by newer Go versions: look for both, or the string is carried as U+FFFD without a
@@ -1793,6 +2024,9 @@ func encodeStruct(v reflect.Value, depth int, out orderedObject) orderedObject {
 		if tag == "-" || (!field.IsExported() && !field.Anonymous) {
 			continue
 		}
+		if !rustAnythingValidJSONTag(name) {
+			name = ""
+		}
 		if field.Anonymous && name == "" && field.Type.Kind() == reflect.Struct {
 			out = encodeStruct(v.Field(i), depth+1, out)
 			continue
@@ -1819,6 +2053,143 @@ func encodeStruct(v reflect.Value, depth int, out orderedObject) orderedObject {
 // SENTINELS
 
 // HELPERS
+
+func rustAnythingJSONValue(value any) (any, bool) {
+	text, err := json.Marshal(value)
+	if err != nil {
+		return value, false
+	}
+	decoder := json.NewDecoder(bytes.NewReader(text))
+	decoder.UseNumber()
+	var decoded any
+	if err := decoder.Decode(&decoded); err != nil {
+		return value, false
+	}
+	return decoded, true
+}
+
+func rustAnythingTypeHasStringMap(declared reflect.Type) bool {
+	return rustAnythingTypeHasStringMapSeen(declared, map[reflect.Type]bool{})
+}
+
+func rustAnythingTypeHasStringMapSeen(declared reflect.Type, seen map[reflect.Type]bool) bool {
+	for declared.Kind() == reflect.Pointer {
+		declared = declared.Elem()
+	}
+	if seen[declared] {
+		return false
+	}
+	seen[declared] = true
+	switch declared.Kind() {
+	case reflect.Map:
+		return declared.Key().Kind() == reflect.String
+	case reflect.Slice, reflect.Array:
+		return rustAnythingTypeHasStringMapSeen(declared.Elem(), seen)
+	case reflect.Struct:
+		for i := 0; i < declared.NumField(); i++ {
+			field := declared.Field(i)
+			if field.IsExported() && field.Tag.Get("json") != "-" && rustAnythingTypeHasStringMapSeen(field.Type, seen) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func rustAnythingTypesHaveStringMap(declared ...reflect.Type) bool {
+	for _, item := range declared {
+		if rustAnythingTypeHasStringMap(item) {
+			return true
+		}
+	}
+	return false
+}
+
+func rustAnythingCopyDiffCase(values map[string]any) map[string]any {
+	out := make(map[string]any, len(values))
+	for key, value := range values {
+		out[key] = value
+	}
+	return out
+}
+
+// rustAnythingNormalizeMapNulls applies the bridge's map representation while diffing. Go nil
+// maps record as null, but their Rust HashMap counterparts return {}.
+func rustAnythingNormalizeMapNulls(value any, declared reflect.Type) any {
+	decoded, ok := rustAnythingJSONValue(value)
+	if !ok {
+		return value
+	}
+	return rustAnythingNormalizeMapNullsValue(decoded, declared)
+}
+
+func rustAnythingNormalizeMapNullList(value any, declared ...reflect.Type) any {
+	decoded, ok := rustAnythingJSONValue(value)
+	if !ok {
+		return value
+	}
+	items, ok := decoded.([]any)
+	if !ok || len(items) != len(declared) {
+		return decoded
+	}
+	for i, item := range items {
+		items[i] = rustAnythingNormalizeMapNullsValue(item, declared[i])
+	}
+	return items
+}
+
+func rustAnythingNormalizeMapNullsValue(value any, declared reflect.Type) any {
+	for declared.Kind() == reflect.Pointer {
+		if value == nil {
+			return nil
+		}
+		declared = declared.Elem()
+	}
+	switch declared.Kind() {
+	case reflect.Map:
+		if declared.Key().Kind() != reflect.String {
+			return value
+		}
+		if value == nil {
+			return map[string]any{}
+		}
+		items, ok := value.(map[string]any)
+		if !ok {
+			return value
+		}
+		for key, item := range items {
+			items[key] = rustAnythingNormalizeMapNullsValue(item, declared.Elem())
+		}
+		return items
+	case reflect.Slice, reflect.Array:
+		items, ok := value.([]any)
+		if !ok {
+			return value
+		}
+		for i, item := range items {
+			items[i] = rustAnythingNormalizeMapNullsValue(item, declared.Elem())
+		}
+		return items
+	case reflect.Struct:
+		items, ok := value.(map[string]any)
+		if !ok {
+			return value
+		}
+		for i := 0; i < declared.NumField(); i++ {
+			field := declared.Field(i)
+			if !field.IsExported() || field.Tag.Get("json") == "-" {
+				continue
+			}
+			name, _ := rustAnythingJSONField(field)
+			if item, ok := items[name]; ok {
+				items[name] = rustAnythingNormalizeMapNullsValue(item, field.Type)
+			}
+		}
+	}
+	return value
+}
+
+// DIFF TYPES
 
 var invalid = map[string]any{"invalid": true}
 
@@ -2127,32 +2498,41 @@ func diff(cases, out string) {
 				got["error"] = c["error"]
 			}
 		}
-		if e, ok := got["error"]; ok && os.Getenv("RUST_ANYTHING_ERROR_TEXT") == "ignore" {
-			if want, ok := expected["error"]; ok && !strings.Contains(fmt.Sprint(e), "Rust panic:") {
-				got["error"] = want
-				if canon(expected) == canon(got) {
+		compExpected := rustAnythingCopyDiffCase(expected)
+		compGot := rustAnythingCopyDiffCase(got)
+		rustAnythingNormalizeDiffCase(name, compExpected)
+		rustAnythingNormalizeDiffCase(name, compGot)
+		if e, ok := compGot["error"]; ok && os.Getenv("RUST_ANYTHING_ERROR_TEXT") == "ignore" {
+			if want, ok := compExpected["error"]; ok && !strings.Contains(fmt.Sprint(e), "Rust panic:") {
+				compGot["error"] = want
+				if canon(compExpected) == canon(compGot) {
 					passed++
 					continue
 				}
-				got["error"] = e
+				compGot["error"] = e
 			}
 		}
 		same := false
-		if p, panicked := got["panic"]; panicked {
-			if want, ok := expected["panic"]; ok && !strings.Contains(fmt.Sprint(p), "Rust panic:") {
+		if p, panicked := compGot["panic"]; panicked {
+			if want, ok := compExpected["panic"]; ok && !strings.Contains(fmt.Sprint(p), "Rust panic:") {
 				// Ignore panic text for comparison, while keeping it in mismatch reports.
-				got["panic"] = want
-				same = canon(expected) == canon(got)
-				got["panic"] = p
+				compGot["panic"] = want
+				same = canon(compExpected) == canon(compGot)
+				compGot["panic"] = p
 			}
 		} else {
-			same = canon(expected) == canon(got)
+			same = canon(compExpected) == canon(compGot)
 		}
 		if same {
 			passed++
 		} else {
 			failed++
-			mismatches = append(mismatches, map[string]any{"fn": name, "args": args, "expected": expected, "actual": got})
+			mismatch := map[string]any{"fn": name, "args": args, "expected": expected, "actual": got}
+			if canon(compExpected) != canon(expected) || canon(compGot) != canon(got) {
+				mismatch["compare_expected"] = compExpected
+				mismatch["compare_actual"] = compGot
+			}
+			mismatches = append(mismatches, mismatch)
 		}
 	}
 	if progress != nil {
@@ -2975,6 +3355,191 @@ func Lookup(id int) (string, error) {
     }
 
     #[test]
+    fn diff_reports_keep_recorded_struct_order_and_null_maps() {
+        if !std::process::Command::new("perl")
+            .args(["-e", "alarm 900; exec @ARGV", "go", "version"])
+            .output()
+            .is_ok_and(|output| output.status.success())
+        {
+            return;
+        }
+        let dir = crate::app::temp_dir("go-diff-original-values").unwrap();
+        std::fs::create_dir_all(dir.join("values")).unwrap();
+        std::fs::create_dir_all(dir.join("drv")).unwrap();
+        let src = r#"package values
+
+type Result struct {
+	Z int `json:"z"`
+	A map[string]int `json:"a"`
+}
+
+func Value() Result { return Result{Z: 1, A: nil} }
+func Filled() Result { return Result{Z: 1, A: map[string]int{"x": 3}} }
+"#;
+        std::fs::write(dir.join("go.mod"), "module example.com/app\n\ngo 1.22\n").unwrap();
+        std::fs::write(dir.join("values/values.go"), src).unwrap();
+        let manifest = Manifest {
+            schema: String::new(),
+            root: dir.clone(),
+            root_written: None,
+            unit: "values/".into(),
+            language: crate::lang::Lang::Go,
+            kind: crate::bridge::Kind::Ffi,
+            crate_name: "values-rs".into(),
+            exports: crate::lang::go::exports("values/values.go", src),
+            classes: vec![],
+            js_only: vec![],
+            batches: vec![],
+            allocator: Default::default(),
+            float_tolerance: None,
+            ignore_key_order: false,
+            messages: false,
+            no_messages: false,
+            end_state: None,
+            domain: Default::default(),
+        };
+        std::fs::write(
+            dir.join("drv/main.go"),
+            driver(&manifest, "example.com/app/values"),
+        )
+        .unwrap();
+        let cases = dir.join("cases.jsonl");
+        let out = dir.join("out.json");
+        std::fs::write(
+            &cases,
+            concat!(
+                "{\"fn\":\"Value\",\"args\":[],\"ok\":{\"z\":2,\"a\":null}}\n",
+                "{\"fn\":\"Filled\",\"args\":[],\"ok\":{\"z\":2,\"a\":{\"x\":3}}}\n"
+            ),
+        )
+        .unwrap();
+        let status = std::process::Command::new("perl")
+            .current_dir(&dir)
+            .args([
+                "-e",
+                "alarm 900; exec @ARGV",
+                "go",
+                "run",
+                "./drv",
+                "diff",
+                cases.to_str().unwrap(),
+                out.to_str().unwrap(),
+            ])
+            .status()
+            .unwrap();
+        assert!(status.success(), "go driver diff failed to run");
+        let report = std::fs::read_to_string(out).unwrap();
+        assert!(
+            report.contains(r#""expected":{"ok":{"z":2,"a":null}}"#),
+            "{report}"
+        );
+        assert!(
+            report.contains(r#""actual":{"ok":{"z":1,"a":null}}"#),
+            "{report}"
+        );
+        assert!(
+            report.contains(r#""compare_expected":{"ok":{"a":{},"z":2}}"#),
+            "{report}"
+        );
+        assert!(
+            report.contains(r#""compare_actual":{"ok":{"a":{},"z":1}}"#),
+            "{report}"
+        );
+        let summary: serde_json::Value = serde_json::from_str(&report).unwrap();
+        let filled = summary["mismatches"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|mismatch| mismatch["fn"] == "Filled")
+            .unwrap();
+        assert!(filled.get("compare_expected").is_none(), "{filled}");
+        assert!(filled.get("compare_actual").is_none(), "{filled}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn diff_normalizes_nil_maps_in_args_after() {
+        if !std::process::Command::new("perl")
+            .args(["-e", "alarm 900; exec @ARGV", "go", "version"])
+            .output()
+            .is_ok_and(|output| output.status.success())
+        {
+            return;
+        }
+        let dir = crate::app::temp_dir("go-diff-args-after-maps").unwrap();
+        std::fs::create_dir_all(dir.join("values")).unwrap();
+        std::fs::create_dir_all(dir.join("drv")).unwrap();
+        let src = r#"package values
+
+import "os"
+
+func SortWithNilMap(values []map[string]int) {
+	if os.Getenv("RUST_ANYTHING_DIFF_EMPTY") != "" {
+		values[0] = map[string]int{}
+	}
+}
+"#;
+        std::fs::write(dir.join("go.mod"), "module example.com/app\n\ngo 1.22\n").unwrap();
+        std::fs::write(dir.join("values/values.go"), src).unwrap();
+        let manifest = Manifest {
+            schema: String::new(),
+            root: dir.clone(),
+            root_written: None,
+            unit: "values/".into(),
+            language: crate::lang::Lang::Go,
+            kind: crate::bridge::Kind::Ffi,
+            crate_name: "values-rs".into(),
+            exports: crate::lang::go::exports("values/values.go", src),
+            classes: vec![],
+            js_only: vec![],
+            batches: vec![],
+            allocator: Default::default(),
+            float_tolerance: None,
+            ignore_key_order: false,
+            messages: false,
+            no_messages: false,
+            end_state: None,
+            domain: Default::default(),
+        };
+        std::fs::write(
+            dir.join("drv/main.go"),
+            driver(&manifest, "example.com/app/values"),
+        )
+        .unwrap();
+        let cases = dir.join("cases.jsonl");
+        let out = dir.join("out.json");
+        std::fs::write(
+            &cases,
+            "{\"fn\":\"SortWithNilMap\",\"args\":[[null]],\"ok\":null,\"post\":true,\"args_after\":[[null]]}\n",
+        )
+        .unwrap();
+        let status = std::process::Command::new("perl")
+            .current_dir(&dir)
+            .env("RUST_ANYTHING_DIFF_EMPTY", "1")
+            .args([
+                "-e",
+                "alarm 900; exec @ARGV",
+                "go",
+                "run",
+                "./drv",
+                "diff",
+                cases.to_str().unwrap(),
+                out.to_str().unwrap(),
+            ])
+            .status()
+            .unwrap();
+        assert!(status.success(), "go driver diff failed to run");
+        let summary: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(out).unwrap()).unwrap();
+        assert_eq!(
+            (summary["failed"].as_u64(), summary["passed"].as_u64()),
+            (Some(0), Some(1)),
+            "{summary}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn typed_rs_avoids_redundant_closure_for_zero_arg_fallible_functions() {
         let src = r#"package ping
 
@@ -3365,6 +3930,106 @@ func FOo(r Row) Row { return r }
         assert!(
             rs.contains("static S_F_OO_OUT"),
             "wire schemas collide after uppercasing:\n{rs}"
+        );
+    }
+
+    #[test]
+    fn struct_float_markers_and_whitespace_round_trip() {
+        if !std::process::Command::new("go")
+            .arg("version")
+            .output()
+            .is_ok_and(|output| output.status.success())
+        {
+            return;
+        }
+        let dir = crate::app::temp_dir("go-struct-float-markers").unwrap();
+        std::fs::write(dir.join("go.mod"), "module example.com/check\n\ngo 1.22\n").unwrap();
+        let main_go = format!(
+            r#"package main
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math"
+	"os"
+	"reflect"
+	"strings"
+	rustAnythingUnicode "unicode"
+)
+
+{HELPERS_GO}
+
+type Pair struct {{
+	A float64
+	B string `json:"b"`
+	R []byte `json:"r"`
+}}
+
+type Holder struct {{
+	Coords [2]float64
+	Pairs  []Pair
+}}
+
+func main() {{
+	in := Pair{{A: math.NaN(), B: "x", R: []byte{{1, 2}}}}
+	encoded, err := json.Marshal(rustAnythingEncode(in))
+	if err != nil {{
+		fmt.Fprintf(os.Stderr, "encode NaN struct: %v\n", err)
+		os.Exit(1)
+	}}
+	if string(encoded) != `{{"A":{{"$num":"NaN"}},"b":"x","r":"AQI="}}` {{
+		fmt.Fprintf(os.Stderr, "bad NaN struct JSON: %s\n", encoded)
+		os.Exit(1)
+	}}
+
+	neg := Pair{{A: math.Copysign(0, -1), B: "y"}}
+	encoded, err = json.Marshal(rustAnythingEncode(neg))
+	if err != nil || !strings.Contains(string(encoded), `"-0"`) {{
+		fmt.Fprintf(os.Stderr, "lost -0 in struct: %s (err=%v)\n", encoded, err)
+		os.Exit(1)
+	}}
+
+	var out Pair
+	if err := rustAnythingDecode(json.RawMessage(`  {{"a":{{"$num":"Infinity"}},"b":"ok","r":"AQI="}}`), &out); err != nil {{
+		fmt.Fprintf(os.Stderr, "decode struct: %v\n", err)
+		os.Exit(1)
+	}}
+	if !math.IsInf(out.A, 1) || out.B != "ok" || string(out.R) != "\x01\x02" {{
+		fmt.Fprintf(os.Stderr, "wrong decoded struct: %+v\n", out)
+		os.Exit(1)
+	}}
+
+	var f float64
+	if err := rustAnythingDecode(json.RawMessage(`  {{"$num":"NaN"}}`), &f); err != nil || !math.IsNaN(f) {{
+		fmt.Fprintf(os.Stderr, "decode spaced NaN: %v %v\n", f, err)
+		os.Exit(1)
+	}}
+
+	var h Holder
+	if err := rustAnythingDecode(json.RawMessage(`{{"Coords":[{{"$num":"-0"}},{{"$num":"-Infinity"}}],"Pairs":[{{"A":{{"$num":"NaN"}},"b":"z"}}]}}`), &h); err != nil {{
+		fmt.Fprintf(os.Stderr, "decode holder: %v\n", err)
+		os.Exit(1)
+	}}
+	if h.Coords[0] != 0 || !math.Signbit(h.Coords[0]) || !math.IsInf(h.Coords[1], -1) || len(h.Pairs) != 1 || !math.IsNaN(h.Pairs[0].A) || h.Pairs[0].B != "z" {{
+		fmt.Fprintf(os.Stderr, "wrong decoded holder: %+v\n", h)
+		os.Exit(1)
+	}}
+}}
+"#
+        );
+        std::fs::write(dir.join("main.go"), main_go).unwrap();
+        let output = std::process::Command::new("go")
+            .current_dir(&dir)
+            .args(["run", "."])
+            .output()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            output.status.success(),
+            "stdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
         );
     }
 }

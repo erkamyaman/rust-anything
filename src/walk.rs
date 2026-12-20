@@ -235,6 +235,10 @@ fn port_folder(entry: &DirEntry) -> bool {
 /// discovery leaves most of them to ignore rules, so a walk without those rules skips them itself.
 const NEVER: [&str; 6] = ["node_modules", "target", "vendor", ".git", "dist", "build"];
 
+pub(crate) fn never_holds_source(name: &str) -> bool {
+    NEVER.contains(&name)
+}
+
 /// Whether `path`, an entry of a walk of `root`, is inside a folder that never holds source. Only
 /// the part below `root` counts: no walk filters its own root, so a repository in a folder called
 /// `build` is walked, and counting the root's own name would make every file under it look

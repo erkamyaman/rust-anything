@@ -4,6 +4,8 @@
 //! twice, marks what differs between the two runs as noise, and writes each case as trycmd files
 //! in `rust/app-cases/`. `replay` runs any build against those files and reports what differs.
 
+pub mod handoff;
+
 use crate::walk::Canonical;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::Write;
@@ -461,6 +463,7 @@ struct Run {
     removed: Vec<PathBuf>,
     fallback: Option<bool>,
     effects: Option<Vec<u8>>,
+    dump_probes: Vec<crate::dumped::Probe>,
 }
 
 impl Run {
@@ -478,6 +481,7 @@ pub(crate) struct Normalizers {
     key_order: bool,
     float_tolerance: Option<f64>,
     float_files: BTreeMap<PathBuf, usize>,
+    dumped: BTreeSet<PathBuf>,
     unordered: BTreeMap<String, Vec<String>>,
     pub(crate) stderr: ErrorText,
     pub(crate) error_bodies: ErrorText,
@@ -524,6 +528,11 @@ impl Normalizers {
             key_order,
             float_tolerance,
             float_files,
+            dumped: config
+                .effects
+                .iter()
+                .flat_map(|e| e.dumped.iter().map(PathBuf::from))
+                .collect(),
             unordered: config.unordered.clone(),
             stderr: config.stderr,
             error_bodies: config.error_bodies,
@@ -534,6 +543,10 @@ impl Normalizers {
     /// floats of this width, never as text.
     pub(crate) fn float_file(&self, path: &Path) -> Option<usize> {
         self.float_files.get(path).copied()
+    }
+
+    pub(crate) fn dumped(&self, path: &Path) -> bool {
+        self.dumped.contains(path)
     }
 
     /// Whether the original's runs disagreed on the line order of this case's `field`.
@@ -804,6 +817,10 @@ fn run_in(
             Some((path.strip_prefix(&work).ok()?.to_path_buf(), stamp))
         })
         .collect();
+    let dumped = effects.map_or(&[][..], |e| e.dumped.as_slice());
+    let held = effects
+        .filter(|e| e.probe_dump)
+        .map(|_| crate::dumped::hold(&work, dumped));
     let log = sandbox.join("fallback.log");
     let (program, rest) = command.split_first().context("empty command")?;
     let mut cmd = Command::new(resolve_word(repo, program));
@@ -930,13 +947,27 @@ fn run_in(
         }
         files.insert(rel, redact(bytes));
     }
-    let removed = before
+    let mut removed = before
         .keys()
         .filter(|rel| !present.contains(*rel))
         .cloned()
         .collect();
     let fallback = std::fs::metadata(&log).ok().map(|m| m.len() > 0);
-    let effects = sinks.map(|s| redact(s.take(&work, repo)));
+    crate::dumped::fold(&work, dumped, &mut files, &mut removed);
+    let mut dump_probes = Vec::new();
+    let effects = match (sinks, held) {
+        (Some(sinks), Some(before)) => {
+            let after = crate::dumped::hold(&work, dumped);
+            let (mut text, dump) = sinks.take_parts(&work, repo);
+            let dump = dump.unwrap_or_default();
+            dump_probes =
+                crate::dumped::probe(&work, repo, &sinks, &files, &before, &after, &dump)?;
+            text.push_str("db\n");
+            text.push_str(&dump);
+            Some(redact(text.into_bytes()))
+        }
+        (sinks, _) => sinks.map(|s| redact(s.take(&work, repo))),
+    };
     Ok(Run {
         stdout: redact(stdout),
         stderr: redact(stderr),
@@ -945,6 +976,7 @@ fn run_in(
         removed,
         fallback,
         effects,
+        dump_probes,
     })
 }
 
@@ -1784,7 +1816,7 @@ fn app_names(repo: &Path, run: &[String], explicit: Option<&str>) -> Vec<String>
         }
     }
     if let Ok(text) = std::fs::read_to_string(repo.join("pyproject.toml"))
-        && let Ok(doc) = text.parse::<DocumentMut>()
+        && let Ok(doc) = crate::lang::without_bom(&text).parse::<DocumentMut>()
     {
         for table in [
             doc.get("project").and_then(|p| p.get("scripts")),
@@ -2266,6 +2298,9 @@ pub(crate) fn given_slug(text: &str) -> String {
 
 fn slug_max(text: &str, max: usize) -> String {
     let mut out = String::new();
+    if crate::personal_data::likely(text) {
+        return out;
+    }
     for c in text.chars() {
         if c.is_ascii_alphanumeric() {
             out.push(c.to_ascii_lowercase());
@@ -2355,13 +2390,22 @@ pub struct RecordOutcome {
     pub noise: Vec<Noise>,
     /// Cases whose exit code or written files differed between the two runs.
     pub unstable: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dumped: Vec<crate::dumped::Dumped>,
     /// Every case (two or more) failed with the same exit code and the same standard error: the
     /// original most likely never ran (a missing module, a wrong path in the command). The last
     /// line of that error.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub same_failure: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fresh_missing: Option<crate::fresh_missing::FreshMissing>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub failed_examples: Vec<String>,
     /// Cases not written: the original timed out or did not answer.
     pub timed_out: Vec<String>,
+    /// The cases made from `--inputs`.
+    #[serde(skip)]
+    pub supplied: Vec<String>,
     /// The cases this recording wrote.
     pub recorded: Vec<String>,
     /// `curl` lines in the README or scripts the recorder could not read (an option it does not
@@ -2497,7 +2541,7 @@ fn bases_read(dir: &Path, going: &BTreeSet<&str>) -> BTreeSet<PathBuf> {
                     .is_some_and(|stem| !going.contains(stem))
         })
         .filter_map(|path| std::fs::read_to_string(path).ok())
-        .filter_map(|text| text.parse::<DocumentMut>().ok())
+        .filter_map(|text| crate::lang::without_bom(&text).parse::<DocumentMut>().ok())
         .filter_map(|doc| {
             doc.get("fs")
                 .and_then(|f| f.get("base"))
@@ -2646,7 +2690,11 @@ fn settle(norm: &Normalizers, case: &Case, one: &Run, two: &Run) -> Recorded {
     let mut written = BTreeMap::new();
     for (path, a) in &w1 {
         let b = pairs.get(path).and_then(|other| w2.get(other)).unwrap_or(a);
-        let (bytes, file_noise, file_bin) = settle_text(norm, a, b);
+        let (bytes, file_noise, file_bin) = if norm.dumped(path) {
+            (a.clone(), None, true)
+        } else {
+            settle_text(norm, a, b)
+        };
         if !file_bin && norm.crosses_lines(a, b) {
             across.push(format!("file {}", path.display()));
         }
@@ -3261,6 +3309,27 @@ fn remove_created(created: &[PathBuf]) {
     }
 }
 
+const PASS_GAP: Duration = Duration::from_millis(1100);
+
+pub(crate) fn wait_between_passes() -> Result<()> {
+    let end = Instant::now() + PASS_GAP;
+    while let Some(left) = end
+        .checked_duration_since(Instant::now())
+        .filter(|left| !left.is_zero())
+    {
+        ensure!(
+            !crate::mcp::cancelled(),
+            "the recording was stopped: the call was cancelled"
+        );
+        std::thread::sleep(left.min(Duration::from_millis(50)));
+    }
+    ensure!(
+        !crate::mcp::cancelled(),
+        "the recording was stopped: the call was cancelled"
+    );
+    Ok(())
+}
+
 fn record_locked(opts: &RecordOptions, repo: &Path) -> Result<RecordOutcome> {
     let repo = repo.to_path_buf();
     let _record_lock = AppRecordLock::take(&repo)?;
@@ -3380,6 +3449,7 @@ fn record_locked(opts: &RecordOptions, repo: &Path) -> Result<RecordOutcome> {
     } else if let Some(c) = &existing {
         config.fresh = c.fresh.clone();
     }
+    crate::dumped::check(config.effects.as_ref(), config.http.is_some())?;
     let norm = Normalizers::new(&config)?;
     // Even a partial recording publishes its new name and unordered cases. Refresh the lifted
     // test at the same point for CLI and HTTP, before a timeout or snapshot error is returned.
@@ -3494,32 +3564,32 @@ fn record_locked(opts: &RecordOptions, repo: &Path) -> Result<RecordOutcome> {
     )?;
     let snapshot = PendingSnapshot::take(&repo, &config.fresh, staged.dir.join(FRESH_DIR))?;
     let base = snapshot.path();
-    let run_twice = |(_, case): &(String, Case)| -> Result<(Run, Run)> {
-        let one = run_case(
-            &config.run,
-            &repo,
-            case,
-            timeout,
-            effects,
-            base,
-            opts.sandbox,
-        )?;
-        let two = run_case(
-            &config.run,
-            &repo,
-            case,
-            timeout,
-            effects,
-            base,
-            opts.sandbox,
-        )?;
-        Ok((one, two))
+    let run_pass = |effects: Option<&crate::effects::EffectsConfig>| -> Result<Vec<Run>> {
+        let run = |(_, case): &(String, Case)| {
+            run_case(
+                &config.run,
+                &repo,
+                case,
+                timeout,
+                effects,
+                base,
+                opts.sandbox,
+            )
+        };
+        if effects.is_some_and(crate::effects::EffectsConfig::serial) {
+            planned.iter().map(run).collect()
+        } else {
+            par_map(&planned, stack_for(0), run).into_iter().collect()
+        }
     };
-    let runs = if effects.is_some_and(crate::effects::EffectsConfig::serial) {
-        planned.iter().map(run_twice).collect()
-    } else {
-        par_map(&planned, stack_for(0), run_twice)
-    };
+    let probing = effects.filter(|e| !e.dumped.is_empty()).map(|e| {
+        let mut probing = e.clone();
+        probing.probe_dump = true;
+        probing
+    });
+    let first = run_pass(probing.as_ref().or(effects))?;
+    wait_between_passes()?;
+    let second = run_pass(effects)?;
     let dir = staged.dir.clone();
     std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
     let mut outcome = RecordOutcome {
@@ -3536,8 +3606,15 @@ fn record_locked(opts: &RecordOptions, repo: &Path) -> Result<RecordOutcome> {
         noisy: Vec::new(),
         noise: Vec::new(),
         unstable: Vec::new(),
+        dumped: Vec::new(),
         same_failure: None,
+        fresh_missing: None,
+        failed_examples: Vec::new(),
         timed_out: Vec::new(),
+        supplied: planned[counts[0]..counts[0] + counts[1]]
+            .iter()
+            .map(|(name, _)| name.clone())
+            .collect(),
         recorded: Vec::new(),
         skipped_examples: Vec::new(),
         stale: Vec::new(),
@@ -3545,8 +3622,8 @@ fn record_locked(opts: &RecordOptions, repo: &Path) -> Result<RecordOutcome> {
     };
     let mut settled = Vec::new();
     let mut literal = Vec::new();
-    for ((name, case), runs) in planned.iter().zip(runs) {
-        let (one, two) = runs?;
+    let mut probes = Vec::new();
+    for (((name, case), one), two) in planned.iter().zip(first).zip(second) {
         for effects in [&one.effects, &two.effects].into_iter().flatten() {
             if let Some(failure) = crate::effects::dump_failure(effects) {
                 bail!(
@@ -3568,7 +3645,13 @@ fn record_locked(opts: &RecordOptions, repo: &Path) -> Result<RecordOutcome> {
                 .map(|field| format!("{name} ({field})")),
         );
         settled.push((name, case, rec));
+        probes.push((name.as_str(), one.dump_probes));
     }
+    let probes: Vec<_> = probes
+        .iter()
+        .map(|(name, found)| (*name, found.as_slice()))
+        .collect();
+    outcome.dumped = crate::dumped::judge(effects, &probes)?;
     ensure!(
         literal.is_empty(),
         "the original prints `[..]` or a `...` line itself in {}, and its two runs also differ there: the recording would read that text as a wildcard. Make the runs agree (`--normalize name=regex` for the part that changes) and record again",
@@ -3588,6 +3671,47 @@ fn record_locked(opts: &RecordOptions, repo: &Path) -> Result<RecordOutcome> {
         leaked.join(", ")
     );
     outcome.same_failure = same_failure(settled.iter().map(|(_, _, rec)| rec));
+    if config.fresh.is_empty() {
+        let documented: BTreeSet<&String> = planned
+            .iter()
+            .take(counts[0])
+            .map(|(name, _)| name)
+            .collect();
+        let failed: Vec<_> = settled
+            .iter()
+            .filter(|(_, _, rec)| rec.status != Status::Code(0))
+            .map(|(name, case, rec)| {
+                let said = if rec.stderr.trim_ascii().is_empty() {
+                    &rec.stdout
+                } else {
+                    &rec.stderr
+                };
+                (*name, case, rec, String::from_utf8_lossy(said))
+            })
+            .collect();
+        outcome.failed_examples = failed
+            .iter()
+            .filter(|(name, ..)| documented.contains(name))
+            .map(|(name, ..)| (*name).clone())
+            .collect();
+        outcome.fresh_missing = crate::fresh_missing::find(
+            &repo,
+            &config.run,
+            failed
+                .iter()
+                .map(|(name, case, rec, error)| crate::fresh_missing::Failed {
+                    name,
+                    error,
+                    held: case
+                        .files
+                        .keys()
+                        .chain(rec.written.keys())
+                        .chain(case.remove.iter())
+                        .map(PathBuf::as_path)
+                        .collect(),
+                }),
+        );
+    }
     let mut meta = CaseMeta::load(&dir).unwrap_or_default().unwrap_or_default();
     meta.original = original_runtime(&repo, &config.run);
     let mut across_lines: BTreeMap<String, Vec<String>> = BTreeMap::new();
@@ -3679,7 +3803,7 @@ fn literal_wildcards(case: &Case, one: &Run, two: &Run, rec: &Recorded) -> Vec<S
 }
 
 /// Parts of an environment variable's name that say its value is a secret.
-const SECRET_NAME_PARTS: [&str; 8] = [
+pub(crate) const SECRET_NAME_PARTS: [&str; 8] = [
     "SECRET",
     "TOKEN",
     "PASSWORD",
@@ -3923,8 +4047,8 @@ fn read_files(base: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
         .collect()
 }
 
-/// The recorded cases that wrote a file whose name a normalizer matches (a file named by a
-/// time or an id). `app replay` pairs such a file by its normalized name; a comparison by
+/// The recorded cases that wrote a `--dumped` file, or one whose name a normalizer matches (a
+/// file named by a time or an id). `app replay` pairs such a file by its normalized name; a comparison by
 /// exact path, as trycmd does for the lifted `cargo test`, cannot.
 pub(crate) fn cases_with_normalized_file_names(
     repo: &Path,
@@ -3943,7 +4067,7 @@ pub(crate) fn cases_with_normalized_file_names(
         };
         let renamed = read_files(&entry.path()).keys().any(|path| {
             let written = path.to_string_lossy();
-            norm.apply(&written) != written
+            norm.dumped(path) || norm.apply(&written) != written
         });
         if renamed {
             cases.push(case.to_string());
@@ -4821,6 +4945,8 @@ pub struct ReplayOutcome {
     /// The distinct differences among the failing cases, most cases first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub groups: Vec<crate::mismatch::Group>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dumped: Vec<String>,
 }
 
 impl ReplayOutcome {
@@ -4988,6 +5114,7 @@ fn check(
                     Problem::new(field, "not written\n")
                         .at(crate::mismatch::At::new("not written")),
                 ),
+                Some(_) if norm.dumped(&path) => {}
                 Some(actual) => {
                     let unordered = norm.unordered(&spec.name, &field);
                     let width = norm.float_file(&path);
@@ -5150,6 +5277,9 @@ fn report_body(outcome: &ReplayOutcome) -> String {
         out += &format!("Skipped: {}\n\n", outcome.skipped);
     }
     out += &format!("{}\n\n", outcome.fallback_summary());
+    if let Some(line) = crate::dumped::replay_line(&outcome.dumped) {
+        out += &format!("{line}\n\n");
+    }
     if outcome.failures.is_empty() {
         out += if outcome.selection.is_some() {
             "All selected comparisons match.\n"
@@ -5427,6 +5557,7 @@ fn replay_cases(opts: &ReplayOptions) -> Result<ReplayOutcome> {
         "--timeout must be at least 1 second (saved timeout_secs in {CONFIG_FILE} is 0; pass --timeout 1 or higher)"
     );
     let timeout = Duration::from_secs(timeout_secs);
+    crate::dumped::check(config.effects.as_ref(), config.http.is_some())?;
     ensure!(
         opts.port.is_none() || config.http.is_some(),
         "--port is for server recordings (`app record --http`), but the recording in {} is a CLI's",
@@ -5554,6 +5685,7 @@ fn replay_cases(opts: &ReplayOptions) -> Result<ReplayOutcome> {
         fallback: None,
         report: dir.join(REPORT_FILE),
         groups: Vec::new(),
+        dumped: effects.map(|e| e.dumped.clone()).unwrap_or_default(),
     };
     let mut reports = FallbackReports::default();
     for (spec, result) in specs.iter().zip(results) {
@@ -6211,8 +6343,12 @@ mod tests {
             noisy: Vec::new(),
             noise: Vec::new(),
             unstable: Vec::new(),
+            dumped: Vec::new(),
             same_failure: None,
+            fresh_missing: None,
+            failed_examples: Vec::new(),
             timed_out: Vec::new(),
+            supplied: Vec::new(),
             recorded: vec!["no-args".to_string()],
             skipped_examples: Vec::new(),
             stale: Vec::new(),
@@ -6437,6 +6573,7 @@ mod tests {
             fallback: None,
             report: PathBuf::new(),
             groups: Vec::new(),
+            dumped: Vec::new(),
         };
         let text = report_markdown(&outcome);
         assert!(text.contains("\nArguments: `` 'a`b c' ``\n"), "{text}");
@@ -7166,8 +7303,17 @@ mod tests {
             std::fs::write(path, text).unwrap();
         }
         let found = cases_with_normalized_file_names(&repo, &config).unwrap();
+        let dumping = Config {
+            effects: Some(crate::effects::EffectsConfig {
+                dumped: vec!["result.txt".into()],
+                ..Default::default()
+            }),
+            ..Config::new("app")
+        };
+        let dumped = cases_with_normalized_file_names(&repo, &dumping).unwrap();
         std::fs::remove_dir_all(&repo).unwrap();
         assert_eq!(found, ["named", "plain"]);
+        assert_eq!(dumped, ["plain"]);
         config.normalize.push("nope".into());
         assert!(Normalizers::new(&config).is_err());
     }
@@ -7333,6 +7479,7 @@ mod tests {
             removed: Vec::new(),
             fallback: None,
             effects: None,
+            dump_probes: Vec::new(),
         };
         let case = Case::new(Vec::new());
         let text = run(b"id=abc\nnext x\n");
@@ -7374,8 +7521,12 @@ mod tests {
             noisy: Vec::new(),
             noise: Vec::new(),
             unstable: Vec::new(),
+            dumped: Vec::new(),
             same_failure: None,
+            fresh_missing: None,
+            failed_examples: Vec::new(),
             timed_out: Vec::new(),
+            supplied: Vec::new(),
             recorded: vec!["new".to_string()],
             skipped_examples: Vec::new(),
             stale: Vec::new(),
@@ -7995,6 +8146,7 @@ mod tests {
             fallback: None,
             report: PathBuf::from("r.md"),
             groups: Vec::new(),
+            dumped: Vec::new(),
         };
         let cli = outcome(vec![
             failure("stderr", Some("error message; exit code 2 matches")),
@@ -8042,6 +8194,29 @@ mod tests {
                 Some("error text on one side only; exit code 2 matches")
             )]))
             .is_empty()
+        );
+    }
+
+    #[test]
+    fn pyproject_and_case_toml_strip_utf8_bom() {
+        let scratch = crate::harness::Scratch(temp_dir("app-toml-bom").unwrap());
+        std::fs::write(
+            scratch.path().join("pyproject.toml"),
+            "\u{feff}[project]\nname = \"a\"\n[project.scripts]\ncli = \"a:main\"\n",
+        )
+        .unwrap();
+        let names = app_names(scratch.path(), &[], None);
+        assert!(names.contains(&"cli".to_string()), "{names:?}");
+
+        std::fs::write(
+            scratch.path().join("c.toml"),
+            "\u{feff}[fs]\nbase = \"fixtures\"\n",
+        )
+        .unwrap();
+        let bases = bases_read(scratch.path(), &std::collections::BTreeSet::new());
+        assert!(
+            bases.contains(&scratch.path().join("fixtures")),
+            "{bases:?}"
         );
     }
 }

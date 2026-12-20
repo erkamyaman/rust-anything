@@ -796,6 +796,8 @@ fn pinned_clock_and_random_numbers_are_recorded_and_matched_by_a_python_port() {
          today = date.today().isoformat()\n    \
          return f\"{utc}@{t1}/{t2}|{dt_utc}|{dt_naive}|{today}#{n}\"\n\n\n\
          def roll(low: int, high: int) -> int:\n    \
+         if not all(-(2**63) <= n < 2**63 for n in (low, high)):\n        \
+         raise OverflowError('a range fits in 64 bits')\n    \
          if low < 0 or high < low or high > 1_000_000:\n        \
          return 0\n    \
          span = high - low + 1\n    \

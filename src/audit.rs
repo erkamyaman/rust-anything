@@ -575,6 +575,79 @@ pub fn last_switch<'a>(
     })
 }
 
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct LoggedGate {
+    pub source: &'static str,
+    pub passed: bool,
+    pub failed: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub not_run: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub behavior: Option<Count>,
+    pub at: String,
+    pub port: String,
+    pub version: String,
+}
+
+impl LoggedGate {
+    pub fn day(&self) -> &str {
+        let day = self.at.get(..10).unwrap_or_default();
+        let shaped = day.len() == 10
+            && day.bytes().enumerate().all(|(i, b)| match i {
+                4 | 7 => b == b'-',
+                _ => b.is_ascii_digit(),
+            });
+        if shaped { day } else { "an unknown date" }
+    }
+
+    pub fn word(&self) -> &'static str {
+        if self.passed { "passed" } else { "failed" }
+    }
+
+    pub fn sentence(&self, port: &str) -> String {
+        format!(
+            "The audit log says the gate {} on {} for {} version of the port. That was not \
+             checked on this machine.",
+            self.word(),
+            self.day(),
+            if self.port == port {
+                "this"
+            } else {
+                "an earlier"
+            }
+        )
+    }
+}
+
+pub fn last_gate(entries: &[Entry], crate_dir: &str) -> Option<LoggedGate> {
+    let (entry, gate) = entries
+        .iter()
+        .filter(|e| e.crate_dir.as_deref() == Some(crate_dir))
+        .filter_map(|e| Some((e, e.gate.as_ref().filter(|_| e.change == "gate")?)))
+        .max_by(|(a, _), (b, _)| a.time.cmp(&b.time))?;
+    Some(LoggedGate {
+        source: FILE,
+        passed: gate.passed && gate.failed.is_empty(),
+        failed: gate.failed.clone(),
+        not_run: gate.not_run.clone(),
+        behavior: entry.cases,
+        at: entry.time.clone(),
+        port: entry.port.clone().unwrap_or_default(),
+        version: entry.version.clone(),
+    })
+}
+
+pub fn last_gate_elsewhere(crate_dir: &Path, root: &Path, port: &str) -> Option<LoggedGate> {
+    let repo = root.canonical().ok()?;
+    let entries = read(&repo).ok()?.entries;
+    last_gate(&entries, &relative(&repo, crate_dir)).filter(|g| says_more(g, crate_dir, port))
+}
+
+pub(crate) fn says_more(logged: &LoggedGate, crate_dir: &Path, port: &str) -> bool {
+    crate::state::load::<serde_json::Value>(crate_dir, crate::state::LAST_GATE)
+        .is_none_or(|here| here["port"] != port && logged.port == port)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

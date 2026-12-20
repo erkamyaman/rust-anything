@@ -261,6 +261,24 @@ mod tests {
     }
 
     #[test]
+    fn a_row_with_a_measured_difference_shows_an_input() {
+        for (lang, name, input) in [
+            ("ts", "ignore", "`Foo.TXT`"),
+            ("ts", "fast-glob", "`+(a|b).js`"),
+            ("ts", "diff", "`@@ -1,1 +1,1 @@`"),
+            ("python", "tomli", "`a = {b = 1,}`"),
+            ("ruby", "json", "`[18446744073709551616]`"),
+            ("c", "<stdio.h>", "`printf(\"%g\", 1e20)`"),
+            ("c", "<iconv.h>", "`CP437`"),
+            ("c", "<zlib.h>", "at the default level"),
+        ] {
+            let m = find(lang, name).unwrap_or_else(|| panic!("{lang}: {name}"));
+            assert_eq!(m.fit, Fit::Good, "{lang}: {name}");
+            assert!(m.note.contains(input), "{lang}: {name}: {:?}", m.note);
+        }
+    }
+
+    #[test]
     fn the_first_match_wins() {
         assert_eq!(find("ts", "json5").map(|m| m.crates), Some("json5"));
         assert_eq!(
@@ -593,5 +611,36 @@ mod tests {
         );
         assert_eq!(find("python", "pillow").map(|m| m.crates), Some("image"));
         assert!(find("python", "left-pad").is_none());
+    }
+
+    #[test]
+    fn psycopg2_binary_is_psycopg2() {
+        let row = |name| find("python", name).map(|m| m.row);
+        assert!(row("psycopg2").is_some());
+        assert_eq!(row("psycopg2-binary"), row("psycopg2"));
+    }
+
+    #[test]
+    fn mysql_drivers_are_mapped_in_every_language_that_has_one() {
+        for (lang, name) in [
+            ("ts", "mysql2"),
+            ("python", "pymysql"),
+            ("python", "mysqlclient"),
+            ("go", "github.com/go-sql-driver/mysql"),
+            ("java", "com.mysql:mysql-connector-j"),
+            ("java", "com.mysql.cj.jdbc.Driver"),
+            ("java", "mysql:mysql-connector-java"),
+            ("ruby", "mysql2"),
+            ("python", "mysql-connector-python"),
+            ("python", "aiomysql"),
+        ] {
+            let found = find(lang, name).map(|m| m.crates);
+            assert_eq!(found, Some("mysql_async, sqlx"), "{lang}: {name}");
+        }
+        for name in ["mysql:mysql-connector-java", "com.mysql:mysql-connector-j"] {
+            let found = crate::lang::java::lookup(name).map(|m| m.crates);
+            assert_eq!(found, Some("mysql_async, sqlx"), "{name}");
+        }
+        assert!(find("java", "com.mysqltools").is_none());
     }
 }

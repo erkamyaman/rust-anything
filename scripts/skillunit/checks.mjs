@@ -133,7 +133,7 @@ unit('cli-contract', skill, { contract: ['--check'] }, (text) => {
 unit('cli-app-record', app, {
   'app record': ['--inputs', '--no-traps', '--normalize', '--fresh', '--no-fresh', '--stderr',
     '--sandbox', '--http', '--port', '--arg', '--ready', '--ready-timeout', '--error-bodies',
-    '--effects', '--effect-env', '--effect-response', '--db-reset', '--db-dump'],
+    '--effects', '--effect-env', '--effect-response', '--db-reset', '--db-dump', '--dumped'],
   'app replay': [],
 }, (text) => {
   assert.match(text, /On Linux, `--sandbox` cannot run with `--http` or `--effects`/);

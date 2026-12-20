@@ -272,6 +272,7 @@ pub(crate) fn replay_unwritten(
         fallback: None,
         report: app_dir.join(crate::app::REPORT_FILE),
         groups: Vec::new(),
+        dumped: Vec::new(),
     };
     let units = crate::app::only_case(state.units.iter().collect(), unit, |u| &u.name)?;
     outcome.selection = unit.map(|_| crate::app::ReplaySelection::Units {

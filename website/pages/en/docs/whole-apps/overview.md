@@ -5,7 +5,7 @@ description: From the first recording to a pure Rust binary. The goal is a Rust 
 
 # Port a whole app
 
-The goal is a pure Rust app that behaves like the original, with the original kept as reference. Your agent writes the Rust; rust-anything orders the work, scaffolds it, and proves every step. CLIs, HTTP servers and libraries.
+The goal is a pure Rust app that behaves like the original, with the original kept as reference. Your agent writes the Rust; rust-anything orders the work, scaffolds it, and checks every step against the original. CLIs, HTTP servers and libraries.
 
 ```
 analyze --whole-app ──> app record ──> app front-door ──> per unit: the loop, then app wire ──> app lift
@@ -24,7 +24,7 @@ rust-anything analyze . --whole-app
 
 ## 2. Record the whole app, then move the entry point
 
-1. [`app record` and `app replay`](/docs/whole-apps/record-replay) prove the program from the outside, as a black box.
+1. [`app record` and `app replay`](/docs/whole-apps/record-replay) check the program from the outside, as a black box.
 2. [`app front-door`](/docs/whole-apps/front-door) puts a Rust binary in front of the original; every command still runs the original.
 3. Each unit goes through [the loop](/docs/concepts/the-loop), then `app wire` hands its commands to Rust.
 4. [`app lift`](/docs/whole-apps/lift) removes the front door's fallback to the original once replay passes with fallback rate 0 and every unit passes gate; the original's source stays where it is.
@@ -44,7 +44,7 @@ Grilling, research and these practices are adapted from [Matt Pocock's skills](h
 
 ## Won't it lock the Rust into the old design?
 
-Only while both run side by side. The recordings check behavior at the app's edges (a CLI's output, a server's responses, a module's exported functions), not its internals. Mirror the old structure while units still cross the bridge; once `app lift` has removed the fallback to the original, restructure the Rust freely, and `app replay` still proves the behavior.
+Only while both run side by side. The recordings check behavior at the app's edges (a CLI's output, a server's responses, a module's exported functions), not its internals. Mirror the old structure while units still cross the bridge; once `app lift` has removed the fallback to the original, restructure the Rust freely, and `app replay` still checks the recorded behavior.
 
 ## A real one
 

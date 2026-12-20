@@ -15,6 +15,7 @@ use serde_json::Value;
 
 use crate::lang::Lang;
 
+pub mod nesting;
 pub mod pprof;
 
 pub const SCHEMA: &str = "rust-anything/profile@1";
@@ -47,6 +48,8 @@ pub struct Hot {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ns_per_call: Option<f64>,
     pub callers: Vec<Caller>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub above: Option<Vec<nesting::Above>>,
     pub advice: String,
     /// The unit may move to Rust (not marked keep or blocked).
     pub portable: bool,
@@ -71,6 +74,45 @@ pub struct Hot {
     /// (Amdahl's law), with time spent waiting on child processes left in place. Capped at 100.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ceiling: Option<f64>,
+    #[serde(skip)]
+    pub code: Option<CodeState>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CodeState {
+    pub status: crate::analyze::Status,
+    pub action: Option<crate::analyze::Action>,
+    pub parse_error: bool,
+}
+
+impl CodeState {
+    pub fn of_file(analysis: &crate::analyze::Report, file: &str) -> Option<Self> {
+        let unit = analysis
+            .units
+            .iter()
+            .find(|u| u.files.iter().any(|f| f == file))?;
+        Some(Self::of_unit(analysis.language, unit, file))
+    }
+
+    fn of_unit(lang: Lang, unit: &crate::analyze::UnitReport, file: &str) -> Self {
+        let whole = lang == Lang::Go || unit.id == file || unit.merged.iter().any(|m| m == file);
+        Self {
+            status: unit.status,
+            action: unit.action,
+            parse_error: if whole {
+                unit.parse_errors > 0
+            } else {
+                unit.parse_error_files.iter().any(|f| f == file)
+            },
+        }
+    }
+}
+
+pub fn runs_live(lang: Lang) -> bool {
+    matches!(
+        lang,
+        Lang::Ts | Lang::Python | Lang::Go | Lang::Java | Lang::Ruby
+    )
 }
 
 /// `1 / (1 - p)` for the movable share `p` of the run, rounded to 2 decimals and capped at 100.
@@ -147,6 +189,7 @@ pub struct Report {
     /// are reported at, or why they stay at the compiled file.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub source_maps: Vec<ScriptMap>,
+    pub nesting: nesting::Nesting,
 }
 
 /// A script the run executed that names a source map (`//# sourceMappingURL=`).
@@ -553,8 +596,12 @@ pub(crate) fn profile_analyzed(
              `perf record -g` on Linux) and port the hot functions it shows"
         ),
     };
+    let graph = (lang == Lang::Python).then(|| python_graph(work.path()));
     drop(work);
     let (mut r, analysis) = report_analyzed(&root, lang, command, functions, unowned_ms, total_ms);
+    if let Some(graph) = graph {
+        nesting::apply(&root, &mut r, graph);
+    }
     r.source_maps = source_maps;
     Ok((r, analysis))
 }
@@ -1046,7 +1093,7 @@ fn merge_cpuprofile_mapped(
 // ---- Python cProfile ------------------------------------------------------------------------
 
 const CPROFILE_RUN_PY: &str = r#"
-import cProfile, importlib.machinery, io, os, runpy, sys
+import cProfile, importlib.machinery, io, marshal, os, runpy, sys
 
 out = os.path.abspath(sys.argv[1])
 args = sys.argv[2:]
@@ -1054,6 +1101,35 @@ if not args:
     sys.exit(2)
 
 prof = cProfile.Profile()
+
+def save():
+    prof.dump_stats(out)
+    try:
+        save_graph()
+    except Exception:
+        if os.path.exists(out + ".graph"):
+            os.remove(out + ".graph")
+
+def save_graph():
+    entries = prof.getstats()
+    ids, nodes, edges = {}, [], []
+    def node(code):
+        key = code if isinstance(code, str) else id(code)
+        if key not in ids:
+            ids[key] = len(nodes)
+            if isinstance(code, str):
+                nodes.append(["~", 0, code, 0])
+            else:
+                nodes.append([code.co_filename, code.co_firstlineno, code.co_name, 0])
+        return ids[key]
+    for entry in entries:
+        nodes[node(entry.code)][3] += entry.callcount
+    for entry in entries:
+        for callee in entry.calls or ():
+            edges.append((node(entry.code), node(callee.code), callee.callcount))
+    with open(out + ".graph", "wb") as fp:
+        marshal.dump((nodes, edges, "greenlet" in sys.modules), fp)
+
 if args[0] == "-m":
     if len(args) < 2:
         sys.exit(2)
@@ -1067,7 +1143,7 @@ if args[0] == "-m":
     try:
         prof.runcall(runpy.run_module, modname, run_name="__main__", alter_sys=True)
     finally:
-        prof.dump_stats(out)
+        save()
 else:
     progname = args[0]
     prog_dir = os.path.dirname(os.path.abspath(progname))
@@ -1089,11 +1165,11 @@ else:
     try:
         prof.runctx(code, globs, None)
     finally:
-        prof.dump_stats(out)
+        save()
 "#;
 
 const PSTATS_PY: &str = r#"
-import json, os, pstats, sys, sysconfig
+import json, marshal, os, pstats, sys, sysconfig
 stats = pstats.Stats(sys.argv[1]).stats
 workload_root = sys.argv[3]
 stdlib = os.path.normcase(os.path.realpath(sysconfig.get_paths()["stdlib"]))
@@ -1118,7 +1194,23 @@ for (file, line, name), (cc, nc, tt, ct, callers) in stats.items():
         "callers": [{"file": f, "line": l, "name": n, "calls": c[1], "total": c[3] * 1000} for (f, l, n), c in callers.items()],
     })
 json.dump(out, open(sys.argv[2], "w"))
+if os.path.exists(sys.argv[1] + ".graph"):
+    try:
+        with open(sys.argv[1] + ".graph", "rb") as fp:
+            nodes, edges, greenlet = marshal.load(fp)
+        text = json.dumps({
+            "nodes": [{"file": f, "line": l, "name": n, "calls": c} for f, l, n, c in nodes],
+            "edges": edges, "greenlet": greenlet,
+        })
+        with open(sys.argv[2] + ".graph", "w") as fp:
+            fp.write(text)
+    except Exception:
+        pass
 "#;
+
+fn python_graph(work: &Path) -> Option<nesting::Graph> {
+    serde_json::from_str(&std::fs::read_to_string(work.join("profile.json.graph")).ok()?).ok()
+}
 
 fn python(root: &Path, command: &[String], work: &Path, rerun: &str) -> Result<Waited> {
     let program = Path::new(&command[0])
@@ -2523,7 +2615,12 @@ fn report_analyzed(
                 (Some((u, false)), _) => format!("Hot, but `{u}` must stay in the source language (see `rust-anything analyze`)."),
                 (None, _) => "Hot, outside the analyzed units.".into(),
             };
+            let code = unit.as_ref().zip(analysis.as_ref()).and_then(|((id, _), a)| {
+                let i = a.units.binary_search_by(|u| u.id.cmp(id)).ok()?;
+                Some(CodeState::of_unit(a.language, &a.units[i], &file))
+            });
             Hot {
+                code,
                 portable: unit.as_ref().is_some_and(|(_, p)| *p),
                 js_only,
                 params,
@@ -2542,6 +2639,7 @@ fn report_analyzed(
                 calls: a.calls,
                 ns_per_call,
                 callers,
+                above: None,
                 advice,
             }
         })
@@ -2579,6 +2677,7 @@ fn report_analyzed(
         child_pct,
         child_processes,
         source_maps: Vec::new(),
+        nesting: nesting::Nesting::unproven(lang),
     };
     (report, analysis)
 }
@@ -3111,6 +3210,7 @@ mod tests {
         );
         let hot = |name: &str, line: u32| Hot {
             ceiling: None,
+            code: None,
             name: name.into(),
             file: "sim/physics.py".into(),
             line,
@@ -3122,6 +3222,7 @@ mod tests {
             calls: None,
             ns_per_call: None,
             callers: Vec::new(),
+            above: None,
             advice: "Port it.".into(),
             portable: true,
             js_only: None,
@@ -5180,6 +5281,7 @@ assert not in_stdlib(r"D:\Python\Lib\subprocess.py")
     fn markdown_what_to_port_deduplicates_by_function_identity() {
         let hot = |file: &str, name: &str, line, advice: &str| Hot {
             ceiling: None,
+            code: None,
             name: name.into(),
             file: file.into(),
             line,
@@ -5191,6 +5293,7 @@ assert not in_stdlib(r"D:\Python\Lib\subprocess.py")
             calls: None,
             ns_per_call: None,
             callers: Vec::new(),
+            above: None,
             advice: advice.into(),
             portable: true,
             js_only: None,
@@ -5226,6 +5329,7 @@ assert not in_stdlib(r"D:\Python\Lib\subprocess.py")
             child_pct: 0.0,
             child_processes: Vec::new(),
             source_maps: Vec::new(),
+            nesting: nesting::Nesting::unproven(Lang::Ts),
         };
 
         let md = markdown(&r);

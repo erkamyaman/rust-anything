@@ -152,7 +152,7 @@ fn custom_batches<'a>(manifest: &'a Manifest, api: &'a PortApi) -> Vec<CustomBat
 
 pub(crate) fn crate_ident(crate_dir: &Path, manifest: &Manifest) -> String {
     if let Ok(cargo) = std::fs::read_to_string(crate_dir.join("Cargo.toml"))
-        && let Ok(doc) = cargo.parse::<toml_edit::DocumentMut>()
+        && let Ok(doc) = crate::lang::without_bom(&cargo).parse::<toml_edit::DocumentMut>()
     {
         if let Some(name) = doc
             .get("lib")
@@ -176,7 +176,7 @@ pub(crate) fn crate_has_unbounded_depth(crate_dir: &Path) -> bool {
     let Ok(cargo) = std::fs::read_to_string(crate_dir.join("Cargo.toml")) else {
         return false;
     };
-    let Ok(doc) = cargo.parse::<toml_edit::DocumentMut>() else {
+    let Ok(doc) = crate::lang::without_bom(&cargo).parse::<toml_edit::DocumentMut>() else {
         return false;
     };
     doc.get("dependencies")
@@ -2118,7 +2118,14 @@ fn sync_generated_tests(
     ignore_key_order: bool,
     inputs: Option<(&str, &[Value])>,
 ) -> Result<Vec<GeneratedTest>> {
-    let manifest = Manifest::load(crate_dir)?;
+    let manifest = match Manifest::load(crate_dir) {
+        Ok(manifest) => manifest,
+        Err(e) => {
+            // Manifest errors keep the old pre-clean: a stale generated test must not survive.
+            remove_generated_test(crate_dir);
+            return Err(e);
+        }
+    };
     if manifest.batches.is_empty() {
         remove_generated_test(crate_dir);
         return Ok(Vec::new());
@@ -2128,10 +2135,19 @@ fn sync_generated_tests(
         remove_generated_test(crate_dir);
         return Ok(Vec::new());
     }
-    let Ok(port) = std::fs::read_to_string(crate_dir.join("src/port.rs")) else {
-        remove_generated_test(crate_dir);
-        return Ok(Vec::new());
+    let port_path = crate_dir.join("src/port.rs");
+    let port = match std::fs::read_to_string(&port_path) {
+        Ok(port) => port,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            remove_generated_test(crate_dir);
+            return Ok(Vec::new());
+        }
+        Err(e) => return Err(e).with_context(|| format!("reading {}", port_path.display())),
     };
+    // The port source is readable: a generated test from a previous run is stale now and is
+    // cleared before any later failure (manifest fields, cases, write) can return. A port read
+    // error returned above leaves it untouched.
+    remove_generated_test(crate_dir);
     let mut api = crate::codegen::parse_port(&port);
     crate::bridge::match_export_names(&manifest, &mut api);
     let custom = custom_batches(&manifest, &api);
@@ -2158,12 +2174,8 @@ fn sync_generated_tests(
         (stored.as_str(), permissions.as_slice())
     };
     let mut cases = Vec::new();
-    for (i, line) in text
-        .lines()
-        .enumerate()
-        .filter(|(_, l)| !l.trim().is_empty())
-    {
-        cases.push(crate::harness::parse_recorded(&cases_path, i + 1, line)?);
+    for (number, line) in crate::recording::case_lines(text) {
+        cases.push(crate::harness::parse_recorded(&cases_path, number, line)?);
     }
     let tol = float_tolerance.or(manifest.float_tolerance);
     let sort_keys = ignore_key_order || manifest.ignore_key_order;
@@ -2394,7 +2406,6 @@ fn run_with(
     private_target: Option<&Path>,
 ) -> Result<Vec<BatchDiff>> {
     with_crate_lock(crate_dir, || {
-        remove_generated_test(crate_dir);
         let tests = sync_generated_tests(crate_dir, float_tolerance, ignore_key_order, inputs)?;
         if tests.is_empty() {
             return Ok(Vec::new());
@@ -5271,5 +5282,180 @@ fn main() {{\n\
                 r#"{"a":{"$object":{"$repr":2}},"b":{"$tuple":[1,2]}}"#
             )
         );
+    }
+
+    #[test]
+    fn an_unreadable_port_file_skips_no_batch_check() {
+        let dir = std::env::temp_dir().join(format!(
+            "rust-anything-batch-unreadable-port-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::create_dir_all(dir.join("tests")).unwrap();
+        std::fs::write(
+            dir.join(crate::bridge::MANIFEST),
+            json!({
+                "schema": "rust-anything/bridge@1",
+                "root": "",
+                "unit": "a.ts",
+                "kind": "wasm",
+                "crate_name": "demo",
+                "exports": [{
+                    "name": "count",
+                    "file": "a.ts",
+                    "line": 1,
+                    "params": [{
+                        "name": "items",
+                        "ts_type": "string",
+                        "optional": false,
+                        "rest": false,
+                    }],
+                    "returns": "number",
+                    "is_async": false,
+                }],
+                "batches": [{ "function": "count", "param": "items" }],
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let port = dir.join("src/port.rs");
+        // Not UTF-8: `read_to_string` fails whatever the process can read, so the test runs as
+        // root and on non-Unix targets too.
+        std::fs::write(&port, b"pub fn count(items: &str) -> i64 { 0 }\xff").unwrap();
+        std::fs::write(
+            dir.join(CASES),
+            "{\"fn\": \"count\", \"args\": [\"a\"], \"results\": [{\"ok\": 1}]}\n",
+        )
+        .unwrap();
+        let test_path = dir.join(TEST_FILE);
+        let generated = format!("{GENERATED_HEADER}\n#[test]\nfn old() {{}}\n");
+        std::fs::write(&test_path, &generated).unwrap();
+        let result = run(&dir, None, false);
+        let retained = std::fs::read(&test_path);
+        let _ = std::fs::remove_dir_all(&dir);
+        let err = match result {
+            Err(error) => format!("{error:#}"),
+            Ok(tests) => format!(
+                "the batch check was skipped ({} generated tests)",
+                tests.len()
+            ),
+        };
+        assert!(
+            err.contains("src/port.rs"),
+            "an unreadable src/port.rs was treated as no port.rs: {err}"
+        );
+        assert_eq!(
+            retained.expect("the generated batch test was removed"),
+            generated.as_bytes(),
+            "the generated batch test was changed"
+        );
+    }
+
+    #[test]
+    fn a_failed_recording_read_removes_the_stale_generated_batch_test() {
+        let dir = std::env::temp_dir().join(format!(
+            "rust-anything-batch-bad-cases-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::create_dir_all(dir.join("tests")).unwrap();
+        std::fs::write(
+            dir.join(crate::bridge::MANIFEST),
+            json!({
+                "schema": "rust-anything/bridge@1",
+                "root": "",
+                "unit": "a.ts",
+                "kind": "wasm",
+                "crate_name": "demo",
+                "exports": [{
+                    "name": "count",
+                    "file": "a.ts",
+                    "line": 1,
+                    "params": [{
+                        "name": "items",
+                        "ts_type": "string",
+                        "optional": false,
+                        "rest": false,
+                    }],
+                    "returns": "number",
+                    "is_async": false,
+                }],
+                "batches": [{ "function": "count", "param": "items" }],
+            })
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("src/port.rs"),
+            "pub struct CountIndex;\n\
+             /// Port of `count`.\n\
+             pub fn count(items: &str) -> i64 { 0 }\n",
+        )
+        .unwrap();
+        // The port is readable; the recording is not. Cleanup of a stale generated test must
+        // still happen on this later failure path.
+        std::fs::write(dir.join(CASES), b"{not json}\xff").unwrap();
+        let test_path = dir.join(TEST_FILE);
+        let generated = format!("{GENERATED_HEADER}\n#[test]\nfn old() {{}}\n");
+        std::fs::write(&test_path, &generated).unwrap();
+        let result = run(&dir, None, false);
+        let kept = test_path.exists();
+        let _ = std::fs::remove_dir_all(&dir);
+        let err = match result {
+            Err(error) => format!("{error:#}"),
+            Ok(tests) => format!("run succeeded ({} batch results)", tests.len()),
+        };
+        assert!(err.contains("cases.jsonl"), "{err}");
+        assert!(
+            !kept,
+            "a stale generated batch test survived a failed recording read"
+        );
+    }
+
+    #[test]
+    fn a_manifest_error_still_removes_the_stale_generated_batch_test() {
+        let dir = std::env::temp_dir().join(format!(
+            "rust-anything-batch-bad-manifest-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::create_dir_all(dir.join("tests")).unwrap();
+        std::fs::write(dir.join(crate::bridge::MANIFEST), "{not json").unwrap();
+        std::fs::write(
+            dir.join("src/port.rs"),
+            b"pub fn count(items: &str) -> i64 { 0 }\xff",
+        )
+        .unwrap();
+        let test_path = dir.join(TEST_FILE);
+        let generated = format!("{GENERATED_HEADER}\n#[test]\nfn old() {{}}\n");
+        std::fs::write(&test_path, &generated).unwrap();
+        let result = run(&dir, None, false);
+        let kept = test_path.exists();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(result.is_err(), "a manifest error was not reported");
+        assert!(
+            !kept,
+            "a stale generated batch test survived a manifest error"
+        );
+    }
+
+    #[test]
+    fn cargo_toml_helpers_strip_utf8_bom() {
+        let scratch = crate::harness::Scratch(crate::app::temp_dir("batch-check-bom").unwrap());
+        std::fs::write(
+            scratch.path().join("Cargo.toml"),
+            "\u{feff}[package]\nname = \"my-crate\"\nversion = \"0.1.0\"\n[dependencies]\nserde_json = { version = \"1\", features = [\"unbounded_depth\"] }\n",
+        )
+        .unwrap();
+        let manifest: Manifest = serde_json::from_value(json!({
+            "schema": "x", "root": ".", "unit": "u.ts", "language": "ts", "kind": "napi",
+            "crate_name": "other-name", "exports": [],
+        }))
+        .unwrap();
+        assert_eq!(crate_ident(scratch.path(), &manifest), "my_crate");
+        assert!(crate_has_unbounded_depth(scratch.path()));
     }
 }

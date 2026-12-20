@@ -54,11 +54,13 @@ note = "Check brace and extglob edge cases."
 names = ["tinyglobby", "fast-glob", "globby", "glob"]
 crates = "ignore, globset"
 fit = "good"
+note = '''globset has no extglobs: `+(a|b).js` finds `a.js` and `b.js` with fast-glob and nothing with globset. Its `*.js` also matches `.hidden.js`, and `sub/a.js` unless `GlobBuilder::literal_separator(true)` is set.'''
 
 [[ts]]
 names = ["ignore"]
 crates = "ignore"
 fit = "good"
+note = '''npm `ignore` compares without letter case: the pattern `Foo.TXT` ignores `foo.txt`. The crate does that only with `GitignoreBuilder::case_insensitive(true)`. `Gitignore::matched` does not look at parent folders: `node_modules/` does not match `node_modules/a.js`. `{a,b}.js` matches `a.js` in the crate; in npm the braces are ordinary characters.'''
 
 [[ts]]
 names = ["chokidar"]
@@ -164,6 +166,7 @@ note = "Format tokens, lenient non-ISO parsing, locales and (moment, dayjs) muta
 names = ["diff", "jsdiff"]
 crates = "similar"
 fit = "good"
+note = '''Hunk headers differ for a hunk of one line: `diff` writes `@@ -1,1 +1,1 @@`, similar writes `@@ -1 +1 @@`.'''
 
 [[ts]]
 names = ["lru-cache", "quick-lru"]
@@ -385,6 +388,7 @@ fit = "good"
 names = ["toml", "tomli", "tomli-w"]
 crates = "toml"
 fit = "good"
+note = '''The crate reads TOML 1.1: `a = {b = 1,}` parses, and is an error in Python 3.12's `tomllib`. An integer above i64 (`a = 9223372036854775808`) is an error in the crate and parses in Python.'''
 
 [[python]]
 names = ["pydantic", "attrs", "marshmallow"]
@@ -434,7 +438,12 @@ crates = "image"
 fit = "partial"
 
 [[python]]
-names = ["sqlalchemy", "psycopg2", "psycopg"]
+names = ["pymysql", "mysqlclient", "mysqldb", "mysql-connector-python", "mysql.connector", "aiomysql"]
+crates = "mysql_async, sqlx"
+fit = "good"
+
+[[python]]
+names = ["sqlalchemy", "psycopg2", "psycopg2-binary", "psycopg"]
 crates = "sqlx"
 fit = "partial"
 note = "ORM layers port by hand."
@@ -571,6 +580,7 @@ note = "a server is an application rewrite, not a port"
 names = ["<zlib.h>"]
 crates = "flate2"
 fit = "good"
+note = '''Both sides read each other's output, but the compressed bytes can differ: 300 times `a` gives 13 bytes from zlib and 23 from flate2 at the default level.'''
 
 [[c]]
 prefixes = ["<openssl/"]
@@ -643,11 +653,13 @@ fit = "partial"
 names = ["<iconv.h>"]
 crates = "encoding_rs"
 fit = "good"
+note = '''The labels follow the web: `ISO-8859-1` is read as windows-1252, so the byte 0x80 gives `€` and not U+0080. `CP437` and `CP850` do not exist in the crate.'''
 
 [[c]]
 names = ["<math.h>", "<string.h>", "<stdlib.h>", "<stdio.h>", "<ctype.h>", "<stdint.h>", "<stdbool.h>", "<stddef.h>", "<limits.h>", "<errno.h>", "<assert.h>"]
 crates = "std"
 fit = "good"
+note = '''std has no `%g` or C-style `%e`: `printf("%g", 1e20)` prints `1e+20`, and `{}` prints `100000000000000000000`. `atoi("12ab")` is 12, and `"12ab".parse::<i32>()` is an error.'''
 
 [[c]]
 prefixes = ["<libavcodec/", "<libavformat/", "<libavutil/", "<libswscale/", "<libswresample/", "<libavfilter/"]
@@ -811,6 +823,11 @@ prefixes = ["github.com/go-playground/validator"]
 crates = "validator"
 fit = "good"
 
+[[go]]
+prefixes = ["github.com/go-sql-driver/mysql"]
+crates = "mysql_async, sqlx"
+fit = "good"
+
 [[ruby]]
 names = ["rails", "sinatra", "roda", "hanami", "action_controller", "action_view", "action_mailer", "action_cable", "action_dispatch", "active_job", "active_storage", "railties"]
 crates = "axum"
@@ -838,6 +855,7 @@ fit = "partial"
 names = ["json", "oj", "multi_json"]
 crates = "serde_json"
 fit = "good"
+note = '''`[18446744073709551616]` keeps every digit in Ruby and becomes a float in serde_json. `{"b":1,"a":2}` comes back with its keys sorted unless the `preserve_order` feature is on. Floats can print differently: json 2.1.0 writes `1.0e+20`, serde_json `1e+20`.'''
 
 [[ruby]]
 names = ["httparty", "faraday", "rest-client", "http"]
@@ -909,6 +927,11 @@ names = ["zeitwerk", "bootsnap"]
 crates = "(none)"
 fit = "none"
 note = "Ruby loading machinery: drop it"
+
+[[ruby]]
+names = ["mysql2"]
+crates = "mysql_async, sqlx"
+fit = "good"
 
 [[java]]
 prefixes = ["com.google.guava", "com.google.common"]
@@ -1003,6 +1026,12 @@ note = "librdkafka bindings; the client API differs"
 [[java]]
 prefixes = ["redis.clients", "io.lettuce"]
 crates = "redis"
+fit = "good"
+
+[[java]]
+names = ["mysql", "com.mysql"]
+prefixes = ["com.mysql.", "com.mysql:", "mysql:"]
+crates = "mysql_async, sqlx"
 fit = "good"
 
 [[php]]

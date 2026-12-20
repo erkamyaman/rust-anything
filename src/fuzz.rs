@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, bail};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::answers::{Answers, Given};
@@ -584,9 +584,8 @@ pub(crate) fn case_keys(c: &Value) -> Vec<String> {
 }
 
 pub(crate) fn lines(text: &str) -> impl Iterator<Item = (&str, Value)> {
-    text.lines()
-        .filter(|l| !l.trim().is_empty())
-        .filter_map(|l| harness::parse_deep(l).ok().map(|v| (l, v)))
+    crate::recording::case_lines(text)
+        .filter_map(|(_, line)| harness::parse_deep(line).ok().map(|v| (line, v)))
 }
 
 /// The options `record_with` and `diff_text` take for a round of `count` cases per function.
@@ -767,34 +766,53 @@ impl<'a> Sides<'a> {
         Ok(())
     }
 
-    fn recheck(&self, recorded: &[(Value, Value)]) -> Result<Recheck> {
-        let inputs: Vec<Value> = recorded.iter().map(|(input, _)| input.clone()).collect();
-        let language = self.manifest.language;
-        let mut first = Given::of(&self.ask(&inputs)?, language);
-        let now: Vec<Option<Value>> = inputs.iter().map(|c| first.take(c)).collect();
-        let changed: Vec<usize> = (0..recorded.len())
+    fn ask_in_order(&self, asked: &[Asked]) -> Result<Vec<Option<Value>>> {
+        let inputs: Vec<Value> = asked.iter().map(|a| a.input.clone()).collect();
+        let text = self.ask(&inputs);
+        self.point.rewind()?;
+        let mut given = Given::of(&text?, self.manifest.language);
+        Ok(inputs.iter().map(|c| given.take(c)).collect())
+    }
+
+    fn recheck(&self, asked: &[Asked], limit: Option<Duration>) -> Result<Option<Recheck>> {
+        let started = Instant::now();
+        let first = {
+            let _deadline = limit.map(|limit| harness::Deadline::at(started + limit));
+            let first = self.ask_in_order(asked);
+            if harness::Deadline::passed() && !crate::mcp::cancelled() {
+                return Ok(None);
+            }
+            first?
+        };
+        let moved: Vec<usize> = (0..asked.len())
             .filter(|&i| {
-                now[i]
+                first[i]
                     .as_ref()
-                    .is_none_or(|n| !self.answers.same(&recorded[i].1, n))
+                    .is_none_or(|now| !self.answers.same(&asked[i].recorded, now))
             })
             .collect();
-        let mut out = Recheck::default();
-        if !changed.is_empty() {
-            let mut second = Given::of(&self.ask(&inputs)?, language);
-            let then: Vec<Option<Value>> = inputs.iter().map(|c| second.take(c)).collect();
-            for i in changed {
-                let steady = match (&now[i], &then[i]) {
-                    (Some(a), Some(b)) => self.answers.same(a, b),
-                    (None, None) => true,
-                    _ => false,
-                };
-                out.changed += usize::from(steady);
-                out.varies += usize::from(!steady);
-            }
+        let mut out = Recheck {
+            now: first,
+            moved: Vec::new(),
+        };
+        if moved.is_empty() {
+            return Ok(Some(out));
         }
-        self.point.rewind()?;
-        Ok(out)
+        crate::app::wait_between_passes()?;
+        let second = self.ask_in_order(asked)?;
+        for at in moved {
+            let steady = match (&out.now[at], &second[at]) {
+                (Some(a), Some(b)) => self.answers.same(a, b),
+                (None, None) => true,
+                _ => false,
+            };
+            out.moved.push(Moved {
+                at,
+                then: second[at].clone(),
+                steady,
+            });
+        }
+        Ok(Some(out))
     }
 
     fn smaller(&self, failures: &Failures, time: Duration) -> Result<Vec<Smaller>> {
@@ -897,10 +915,199 @@ fn case_index(mismatch: &Value) -> Option<usize> {
         .checked_sub(1)
 }
 
-#[derive(Default)]
-struct Recheck {
-    changed: usize,
-    varies: usize,
+pub(crate) struct Asked {
+    pub(crate) line: usize,
+    input: Value,
+    pub(crate) recorded: Value,
+}
+
+pub(crate) struct Moved {
+    pub(crate) at: usize,
+    pub(crate) then: Option<Value>,
+    pub(crate) steady: bool,
+}
+
+pub(crate) struct Recheck {
+    pub(crate) now: Vec<Option<Value>>,
+    pub(crate) moved: Vec<Moved>,
+}
+
+impl Recheck {
+    pub(crate) fn changed(&self) -> usize {
+        self.moved.iter().filter(|m| m.steady).count()
+    }
+
+    pub(crate) fn varies(&self) -> usize {
+        self.moved.len() - self.changed()
+    }
+}
+
+/// What the original answers now to the inputs in the recording.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct OriginalNow {
+    /// Recorded inputs of the functions this crate ports.
+    pub recorded: usize,
+    /// How many of them were asked again.
+    pub asked: usize,
+    /// Answers that differ from the recorded one, the same on two runs.
+    pub changed: usize,
+    /// Answers that differ from the recorded one and from one run to the next.
+    pub unstable: usize,
+}
+
+impl OriginalNow {
+    pub(crate) fn of(recheck: &Recheck) -> Self {
+        Self {
+            recorded: recheck.now.len(),
+            asked: recheck.now.len(),
+            changed: recheck.changed(),
+            unstable: recheck.varies(),
+        }
+    }
+
+    pub fn changed_line(&self) -> Option<String> {
+        (self.changed > 0).then(|| {
+            format!(
+                "the original changed since it was recorded: {} of the {} recorded {} different now",
+                crate::report::count(self.changed, "answer"),
+                self.recorded,
+                if self.changed == 1 { "is" } else { "are" }
+            )
+        })
+    }
+
+    pub fn asked_line(&self) -> Option<String> {
+        if self.recorded == 0 {
+            None
+        } else if self.asked < self.recorded {
+            Some(format!(
+                "asked again {} of {} recorded inputs, because the original was too slow to ask \
+                 them all in {} seconds (`rust-anything drift` asks them all)",
+                self.asked,
+                self.recorded,
+                ASK_AGAIN_TIME.as_secs()
+            ))
+        } else if self.changed + self.unstable == 0 {
+            Some(format!(
+                "asked again, the original gives the recorded answer to all {}",
+                crate::report::count(self.recorded, "recorded input")
+            ))
+        } else {
+            None
+        }
+    }
+}
+
+pub(crate) struct AskOptions<'a> {
+    pub(crate) crate_dir: &'a Path,
+    pub(crate) resolve_from: Option<&'a Path>,
+    pub(crate) node_args: &'a [String],
+    pub(crate) sandbox: bool,
+    pub(crate) limit: Option<Duration>,
+}
+
+pub(crate) struct AskedAgain {
+    pub(crate) cases: usize,
+    pub(crate) asked: Vec<Asked>,
+    pub(crate) recheck: Option<Recheck>,
+    pub(crate) port: Option<Result<PortAnswers>>,
+}
+
+/// For each line of the recording asked again, whether the port fails the recorded answer and
+/// whether it fails the new one.
+pub(crate) struct PortAnswers(HashMap<usize, (bool, bool)>);
+
+impl PortAnswers {
+    pub(crate) fn gives(&self, line: usize) -> Option<&'static str> {
+        Some(match self.0.get(&line)? {
+            (false, true) => "old",
+            (true, false) => "new",
+            (false, false) => "both",
+            (true, true) => "neither",
+        })
+    }
+}
+
+/// Asks the original every recorded input again, in recorded order, and puts the recording back
+/// as it was. With `port`, the built port is compared with both answers when one changed.
+pub(crate) fn ask_again(opts: &AskOptions, port: bool) -> Result<AskedAgain> {
+    let crate_dir = std::path::absolute(opts.crate_dir)?;
+    let manifest = Manifest::load(&crate_dir)?;
+    harness::check_node_flags(None, opts.resolve_from, opts.node_args, &manifest)?;
+    let _lock = RecordingLock::take_recovered(&crate_dir)?;
+    let text = harness::readable_recording(&crate_dir)?;
+    let recorded: Vec<Value> = lines(&text).map(|(_, c)| c).collect();
+    let (record_opts, diff_opts) = drivers(
+        &crate_dir,
+        1,
+        opts.resolve_from,
+        opts.node_args,
+        opts.sandbox,
+    );
+    let asked = recorded_inputs(&record_opts, &manifest, &recorded)?;
+    if asked.is_empty() {
+        return Ok(AskedAgain {
+            cases: recorded.len(),
+            asked,
+            recheck: None,
+            port: None,
+        });
+    }
+    let point = RestorePoint::save(&crate_dir)?;
+    let sides = Sides::new(&record_opts, &diff_opts, &manifest, None, &point);
+    let recheck = sides.recheck(&asked, opts.limit)?;
+    point.restore()?;
+    let _ = std::fs::remove_dir_all(crate_dir.join(WORK_DIR).join("coverage"));
+    let port = recheck
+        .as_ref()
+        .filter(|r| port && r.changed() > 0)
+        .map(|r| port_answers(&diff_opts, &manifest, &text, &asked, r));
+    Ok(AskedAgain {
+        cases: recorded.len(),
+        asked,
+        recheck,
+        port,
+    })
+}
+
+fn port_answers(
+    diff_opts: &DiffOptions,
+    manifest: &Manifest,
+    text: &str,
+    asked: &[Asked],
+    recheck: &Recheck,
+) -> Result<PortAnswers> {
+    harness::ensure_built(diff_opts.crate_dir, manifest)?;
+    let _leftovers = Leftovers::of(diff_opts.crate_dir);
+    let fails = |text: &str| -> Result<Vec<bool>> {
+        let limit = crate::process::limit(harness::case_timeout() * 12);
+        let count = lines(text).count();
+        let d = diff_recorded(diff_opts, manifest, text, count, None, limit)?;
+        let mut failures = harness::ReplayFailures::new(&d, "replay")?;
+        lines(text).map(|(_, c)| failures.take(&c)).collect()
+    };
+    let old = fails(text)?;
+    let answered: Vec<(usize, &Value)> = asked
+        .iter()
+        .zip(&recheck.now)
+        .filter_map(|(a, now)| Some((a.line, now.as_ref()?)))
+        .collect();
+    let now: String = answered.iter().map(|(_, c)| format!("{c}\n")).collect();
+    let new = if answered.is_empty() {
+        Vec::new()
+    } else {
+        fails(&now)?
+    };
+    let mut out: HashMap<usize, (bool, bool)> = asked
+        .iter()
+        .filter_map(|a| Some((a.line, (*old.get(a.line)?, true))))
+        .collect();
+    for ((line, _), failed) in answered.iter().zip(new) {
+        if let Some(entry) = out.get_mut(line) {
+            entry.1 = failed;
+        }
+    }
+    Ok(PortAnswers(out))
 }
 
 const SHRINK_TIME: Duration = Duration::from_secs(30);
@@ -1480,6 +1687,12 @@ pub struct Problem {
 pub fn original_problems(o: &HeldOutOutcome) -> Vec<Problem> {
     let count = crate::report::count;
     let mut out = Vec::new();
+    if let Some(reason) = o.original_now().changed_line() {
+        out.push(Problem {
+            scope: "recorded answers",
+            reason,
+        });
+    }
     if o.nondeterministic > 0 {
         out.push(Problem {
             scope: "new inputs the original varies on",
@@ -1493,17 +1706,8 @@ pub fn original_problems(o: &HeldOutOutcome) -> Vec<Problem> {
         out.push(Problem {
             scope: "recorded answers the original varies on",
             reason: format!(
-                "the original answers {} differently from one run to the next",
+                "the original is unstable: it answers {} differently from one run to the next",
                 count(o.varies, "recorded input")
-            ),
-        });
-    }
-    if o.changed > 0 {
-        out.push(Problem {
-            scope: "recorded answers",
-            reason: format!(
-                "the recording holds {} the original does not give, asked again in recorded order",
-                count(o.changed, "answer")
             ),
         });
     }
@@ -1518,19 +1722,31 @@ pub fn problem_text(problems: &[Problem]) -> String {
     )
 }
 
+pub fn changed_fix(crate_dir: &Path) -> String {
+    let dir = crate::app::quoted_cli_path(crate_dir);
+    format!(
+        "run `rust-anything drift {dir}` to see each input with its old and new answer. Its own \
+         source, a package, the runtime version, the time zone, a file it reads or the \
+         rust-anything version that recorded it can be the cause. To follow the original, run `rust-anything record {dir}` and then `rust-anything \
+         diff {dir}`; to keep the old answers, put back what changed"
+    )
+}
+
 pub fn problem_fix(o: &HeldOutOutcome, crate_dir: &Path) -> String {
     let dir = crate::app::quoted_cli_path(crate_dir);
     if o.changed > 0 {
-        format!(
-            "run `rust-anything record {dir}` so the recording holds what the original answers \
-             here, then `rust-anything diff {dir}`. If the answers are the same again, look for \
-             what differs on this machine (runtime version, time zone, files it reads)"
-        )
-    } else {
+        changed_fix(crate_dir)
+    } else if crate::bridge::Manifest::load(crate_dir)
+        .is_ok_and(|m| crate::pin::would_settle(crate_dir, &m))
+    {
         format!(
             "find what makes the original vary (the clock, random numbers, a file). \
              `rust-anything record {dir} --pin-clock` fixes the clock and the random numbers"
         )
+    } else {
+        "find what makes the original vary and make it answer the same for the same input, or \
+         keep that function in the original. Pinning the clock does not reach what it reads"
+            .into()
     }
 }
 
@@ -1627,6 +1843,7 @@ pub struct HeldOutOutcome {
     pub domains: Vec<CompleteDomain>,
     pub nondeterministic: usize,
     pub unanswered: usize,
+    pub recorded: usize,
     pub asked_again: usize,
     pub changed: usize,
     pub varies: usize,
@@ -1650,6 +1867,15 @@ pub struct HeldOutOutcome {
 impl HeldOutOutcome {
     pub fn total(&self) -> usize {
         self.fresh + self.boundary + self.explored + self.perturbed
+    }
+
+    pub fn original_now(&self) -> OriginalNow {
+        OriginalNow {
+            recorded: self.recorded,
+            asked: self.asked_again,
+            changed: self.changed,
+            unstable: self.varies,
+        }
     }
 
     pub fn failed(&self) -> usize {
@@ -2012,12 +2238,20 @@ fn perturbed_cases(
 ///
 /// `cases.jsonl` is put back as it was before the port runs, and nothing is kept.
 pub fn held_out(opts: &HeldOutOptions) -> Result<HeldOutOutcome> {
-    held_out_reviewed(opts, &crate::recording::known_diffs(opts.crate_dir)?)
+    held_out_within(opts, ASK_AGAIN_TIME)
+}
+
+/// [`held_out`], with `ask_again` as the time the original gets to answer every recorded input
+/// again. Past it, only the sample counts as asked.
+pub fn held_out_within(opts: &HeldOutOptions, ask_again: Duration) -> Result<HeldOutOutcome> {
+    let entries = crate::recording::known_diffs(opts.crate_dir)?;
+    held_out_reviewed(opts, &entries, ask_again)
 }
 
 pub(crate) fn held_out_reviewed(
     opts: &HeldOutOptions,
     entries: &[Value],
+    ask_again: Duration,
 ) -> Result<HeldOutOutcome> {
     let crate_dir = std::path::absolute(opts.crate_dir)?;
     let manifest = Manifest::load(&crate_dir)?;
@@ -2103,26 +2337,30 @@ pub(crate) fn held_out_reviewed(
         point.restore()?;
         return Ok(outcome);
     }
-    let inputs: Vec<Value> = sample.iter().map(|&i| asked[i].0.clone()).collect();
+    let inputs: Vec<Value> = sample.iter().map(|&i| asked[i].input.clone()).collect();
     let round = sides.round(&cases, &inputs)?;
     if !cases.is_empty() && round.ran.is_empty() && round.nondeterministic == 0 {
         return Err(nothing_recorded(&crate_dir, cases.len(), seed));
     }
-    outcome.asked_again = sample.len();
     outcome.nondeterministic = round.nondeterministic;
     outcome.unanswered = cases
         .len()
         .saturating_sub(lines(&round.ran).count() + round.nondeterministic);
     let mut again = Given::of(&round.again, manifest.language);
-    if sample.iter().any(|&i| {
-        let (input, line) = &asked[i];
+    let moved = sample.iter().any(|&i| {
         again
-            .take(input)
-            .is_none_or(|now| !sides.answers.same(line, &now))
-    }) {
-        let Recheck { changed, varies } = sides.recheck(&asked)?;
-        outcome.depends_on_order = changed + varies == 0;
-        (outcome.changed, outcome.varies) = (changed, varies);
+            .take(&asked[i].input)
+            .is_none_or(|now| !sides.answers.same(&asked[i].recorded, &now))
+    });
+    outcome.recorded = asked.len();
+    outcome.asked_again = sample.len();
+    if moved || asked.len() > sample.len() {
+        let limit = (!moved).then_some(ask_again);
+        if let Some(all) = sides.recheck(&asked, limit)? {
+            outcome.asked_again = asked.len();
+            (outcome.changed, outcome.varies) = (all.changed(), all.varies());
+            outcome.depends_on_order = moved && all.moved.is_empty();
+        }
     }
     let mut shown = Failures::default();
     shown.add(&round, &cases, manifest.language);
@@ -2177,6 +2415,7 @@ pub(crate) fn held_out_reviewed(
 }
 
 const ASKED_AGAIN: usize = 50;
+pub(crate) const ASK_AGAIN_TIME: Duration = Duration::from_secs(20);
 
 fn sample(n: usize, seed: u64) -> Vec<usize> {
     let mut pick = Pick(splitmix(seed ^ 0xA5C_A6A1));
@@ -2194,7 +2433,7 @@ fn recorded_inputs(
     opts: &RecordOptions,
     manifest: &Manifest,
     recorded: &[Value],
-) -> Result<Vec<(Value, Value)>> {
+) -> Result<Vec<Asked>> {
     let mut files: HashMap<(&str, &str), String> = HashMap::new();
     for f in &manifest.exports {
         let module = harness::module_path(opts, manifest, &f.file)?;
@@ -2205,7 +2444,7 @@ fn recorded_inputs(
         files.insert(("class", c.name.as_str()), module);
     }
     let mut out = Vec::new();
-    for case in recorded {
+    for (line, case) in recorded.iter().enumerate() {
         let module = ["fn", "class"]
             .iter()
             .find_map(|kind| files.get(&(*kind, case[kind].as_str()?)));
@@ -2216,7 +2455,11 @@ fn recorded_inputs(
                 input[key] = v.clone();
             }
         }
-        out.push((input, case.clone()));
+        out.push(Asked {
+            line,
+            input,
+            recorded: case.clone(),
+        });
     }
     Ok(out)
 }
@@ -2269,7 +2512,9 @@ fn append_kept(
     }
     let mut text = original;
     if !text.is_empty() && !text.ends_with('\n') {
-        text.push('\n');
+        // A lone CR is part of the hashed last row. Give it a separate
+        // CRLF so str::lines still sees that CR as data after the append.
+        text.push_str(if text.ends_with('\r') { "\r\n" } else { "\n" });
     }
     text.push_str(keep);
     std::fs::write(recording, text)?;
@@ -2703,6 +2948,16 @@ mod tests {
             std::fs::read_to_string(&recording).unwrap(),
             format!("{original}{clean}")
         );
+
+        // A lone trailing CR is JSON whitespace and part of the recorded hash.
+        let prior = format!("\u{feff}{}\r", original.trim_end());
+        append_kept(&recording, prior.clone(), clean, Vec::new()).unwrap();
+        let after = std::fs::read_to_string(&recording).unwrap();
+        assert_eq!(
+            crate::recording::cases_hash(&after, 1),
+            crate::recording::cases_hash(&prior, 1)
+        );
+        assert_eq!(lines(&after).count(), 2);
 
         std::fs::remove_dir_all(&dir).unwrap();
     }

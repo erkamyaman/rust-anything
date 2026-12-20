@@ -290,6 +290,10 @@ pub(super) fn rank(r: &mut Report, steps: &mut [Step]) -> Vec<String> {
         }
     }
 
+    for (unit, step) in r.units.iter_mut().zip(steps.iter()) {
+        unit.action = Some(step.action());
+    }
+
     let eligible = |i: usize| steps[i].action() != Action::Defer && r.units[i].bridgeable > 0;
     let large = |i: usize| eligible(i) && r.units[i].loc >= MIN_CANDIDATE_LOC;
     let ready = order

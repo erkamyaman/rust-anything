@@ -154,7 +154,7 @@
       },
       {
         "title": "Comprobar",
-        "text": "`diff` reproduce cada caso registrado contra el Rust, y no se publica nada hasta que todos coinciden y `gate` pasa."
+        "text": "`diff` reproduce cada caso grabado contra el Rust y muestra dónde difieren. `gate` añade entradas nuevas y comprobaciones del código."
       },
       {
         "title": "Lift",

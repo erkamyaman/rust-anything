@@ -204,7 +204,9 @@ export function llmsFull(order = []) {
       .trim()
     return `<!-- ${SITE}${p.route} -->\n\n${body}`
   })
-  return `# Rust Anything: full documentation\n\n> Every page of ${SITE}/docs in one file. The short index is ${SITE}/llms.txt.\n\n${parts.join('\n\n---\n\n')}\n`
+  return `# Rust Anything: full documentation\n\n> Every page of ${SITE}/docs in one file. The short index is ${SITE}/llms.txt.\n\n## Research a release
+
+Use get_github_release via https://rustanything.ai/mcp for the release tag, publication date, checkedAt and source URL. If fallback is true, verify the snapshot against [GitHub releases](https://github.com/erkamyaman/rust-anything/releases). The documentation version can differ from the latest published release. Cite the specific tag and use get_port_evidence to check measured results. [Open issues](https://github.com/erkamyaman/rust-anything/issues) describe proposals and reports, not shipped features. Never send source code, credentials or private repository URLs to these public tools.\n\n${parts.join('\n\n---\n\n')}\n`
 }
 
 export function llmsFullPlugin(order) {

@@ -111,10 +111,10 @@ impl Rules {
         self.norm.as_ref().is_some_and(|n| n.unordered(name, field))
     }
 
-    fn is_float_file(&self, rel: &str) -> bool {
+    fn not_text(&self, rel: &str) -> bool {
         self.norm
             .as_ref()
-            .is_some_and(|n| n.float_file(Path::new(rel)).is_some())
+            .is_some_and(|n| n.float_file(Path::new(rel)).is_some() || n.dumped(Path::new(rel)))
     }
 }
 
@@ -286,7 +286,7 @@ fn scan_out(root: &Path, rules: &Rules, name: &str, case: &str, found: &mut Vec<
         // The field name is the one `replay` gives the file: its path in the folder, written
         // the way the machine writes paths.
         let field = app::file_field(&inside.split('/').collect::<PathBuf>());
-        if rules.is_float_file(inside)
+        if rules.not_text(inside)
             || !applies(rules, false, name, &field)
             || !rules.wild_in(name, &field)
         {

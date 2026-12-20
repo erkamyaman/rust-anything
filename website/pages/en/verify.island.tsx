@@ -290,7 +290,7 @@ export default function Verify() {
                   With <code>--from-tests</code>, every call the project’s own tests make
                 </li>
               </ul>
-              <p>Whatever the original returned or threw is the answer the Rust has to give.</p>
+              <p>The value the original returned, or the class of the error it threw, is the answer the Rust has to give.</p>
             </div>
           </div>
         </section>

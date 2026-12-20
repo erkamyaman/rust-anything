@@ -151,6 +151,95 @@ impl Drop for TestCall {
     }
 }
 
+/// The longest request line the server reads. A line is held in memory whole before it is
+/// parsed, so a client (or a prompt that drives one) must not be able to make it unbounded.
+const MAX_REQUEST_BYTES: usize = 32 * 1024 * 1024;
+
+/// How many tool calls run at once, one thread each. The next one is refused until one finishes.
+const MAX_RUNNING_CALLS: usize = 32;
+
+enum RequestLine {
+    End,
+    Text(String),
+    TooLong,
+    NotUtf8,
+}
+
+/// A scratch buffer that grew past this is handed to the request instead of being kept.
+const KEEP_SCRATCH_BYTES: usize = 64 * 1024;
+
+/// One line of input without its line ending (`\n` or `\r\n`), reading at most
+/// `MAX_REQUEST_BYTES` of it: the ending does not count against the limit. The rest of a longer
+/// line is read and dropped without being kept.
+fn read_request_line(input: &mut impl BufRead, raw: &mut Vec<u8>) -> std::io::Result<RequestLine> {
+    // Room for the longest line ending, so the limit applies to the payload alone.
+    const KEPT: usize = MAX_REQUEST_BYTES + 2;
+    raw.clear();
+    let mut seen = 0usize;
+    let mut too_long = false;
+    let mut saw_lf = false;
+    loop {
+        let (used, newline) = {
+            let buf = match input.fill_buf() {
+                Ok(buf) => buf,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e),
+            };
+            if buf.is_empty() {
+                if seen == 0 {
+                    return Ok(RequestLine::End);
+                }
+                (0, true)
+            } else {
+                let end = buf.iter().position(|b| *b == b'\n');
+                let take = end.map_or(buf.len(), |i| i + 1);
+                seen = seen.saturating_add(take);
+                saw_lf = end.is_some();
+                if seen > KEPT {
+                    too_long = true;
+                    raw.clear();
+                } else if !too_long {
+                    raw.extend_from_slice(&buf[..take]);
+                }
+                (take, end.is_some())
+            }
+        };
+        input.consume(used);
+        if newline {
+            break;
+        }
+    }
+    if too_long {
+        // The line is refused, so do not keep the buffer that grew to the limit for it.
+        raw.shrink_to(KEEP_SCRATCH_BYTES);
+        return Ok(RequestLine::TooLong);
+    }
+    if saw_lf {
+        // Remove exactly the LF that ended the line and a CR just before it. At EOF without an
+        // LF there is no ending to remove, so every byte counts against the limit.
+        raw.pop();
+        if matches!(raw.last(), Some(b'\r')) {
+            raw.pop();
+        }
+    }
+    if raw.len() > MAX_REQUEST_BYTES {
+        raw.clear();
+        raw.shrink_to(KEEP_SCRATCH_BYTES);
+        return Ok(RequestLine::TooLong);
+    }
+    if raw.capacity() > KEEP_SCRATCH_BYTES {
+        // Move the bytes into the request instead of copying them and keeping a large buffer.
+        return Ok(match String::from_utf8(std::mem::take(raw)) {
+            Ok(text) => RequestLine::Text(text),
+            Err(_) => RequestLine::NotUtf8,
+        });
+    }
+    Ok(match std::str::from_utf8(raw) {
+        Ok(text) => RequestLine::Text(text.to_string()),
+        Err(_) => RequestLine::NotUtf8,
+    })
+}
+
 fn serve_io(
     input: impl BufRead,
     output: impl Write + Send + 'static,
@@ -172,8 +261,31 @@ fn serve_io(
     });
     let running = Running::default();
     let mut workers: Vec<(Arc<Cancel>, JoinHandle<()>)> = Vec::new();
-    for line in input.lines() {
-        let line = line?;
+    let mut input = input;
+    let mut raw = Vec::new();
+    loop {
+        let line = match read_request_line(&mut input, &mut raw)? {
+            RequestLine::End => break,
+            RequestLine::TooLong => {
+                let _ = tx.send(error(
+                    Value::Null,
+                    -32600,
+                    &format!(
+                        "request too large: a request line is at most {MAX_REQUEST_BYTES} bytes"
+                    ),
+                ));
+                continue;
+            }
+            RequestLine::Text(line) => line,
+            RequestLine::NotUtf8 => {
+                let _ = tx.send(error(
+                    Value::Null,
+                    -32700,
+                    "parse error: the request is not UTF-8",
+                ));
+                continue;
+            }
+        };
         if line.trim().is_empty() {
             continue;
         }
@@ -187,6 +299,16 @@ fn serve_io(
         match request["method"].as_str() {
             Some("tools/call") if request.get("id").is_some() => {
                 workers.retain(|(_, worker)| !worker.is_finished());
+                if workers.len() >= MAX_RUNNING_CALLS {
+                    let _ = tx.send(error(
+                        request["id"].clone(),
+                        -32000,
+                        &format!(
+                            "too many tool calls are running ({MAX_RUNNING_CALLS}); retry when one has finished"
+                        ),
+                    ));
+                    continue;
+                }
                 workers.push(spawn_call(
                     request,
                     tx.clone(),
@@ -351,6 +473,7 @@ fn verdict_failed(name: &str, value: &Value) -> Option<bool> {
         "app_replay" => value["failures"].as_array().is_some_and(|f| !f.is_empty()),
         "app_lift" => value["lifted"] == false,
         "app_drift" => value["drifted"] == true,
+        "drift" => value["drifted"] == true || value["unstable"].as_u64().is_some_and(|n| n > 0),
         "go" => matches!(
             value["stage"].as_str(),
             Some("mismatch" | "gate_failed" | "slower" | "thin" | "setup")
@@ -588,10 +711,32 @@ fn error(id: Value, code: i64, message: &str) -> Value {
 const OWNER_DECIDES: &str = "goes past a check, and only the user decides that";
 
 fn loosens(key: &str) -> bool {
-    key == "force" || key.starts_with("accept_")
+    key == "force" || key == "dumped" || key.starts_with("accept_")
+}
+
+fn changes_the_dump(args: &Value) -> Option<String> {
+    let given = args["db_dump"].as_str()?;
+    if args["dumped"].as_array().is_some_and(Vec::is_empty) {
+        return None;
+    }
+    let repo = crate::walk::resolve_root(Path::new(args["repo"].as_str()?)).ok()?;
+    let effects = app::Config::load(&repo).ok()??.effects?;
+    (!effects.dumped.is_empty() && effects.db_dump.as_deref() != Some(given))
+        .then(|| effects.dumped.join("`, `"))
 }
 
 fn refuse_loosening(tool: &str, args: &Value) -> Result<()> {
+    if tool == "app_record"
+        && let Some(files) = changes_the_dump(args)
+    {
+        anyhow::bail!(
+            "`db_dump` {OWNER_DECIDES} here: it is the only comparison of `{files}`, which this \
+             recording does not compare byte for byte (`dumped`). Ask the user first, and say what \
+             the new command leaves out. If they agree, `rust-anything app record` takes \
+             `--db-dump` in a terminal, or they can start this server as `rust-anything mcp \
+             --allow-loosening`"
+        );
+    }
     let asked: Vec<&str> = args
         .as_object()
         .into_iter()
@@ -600,6 +745,7 @@ fn refuse_loosening(tool: &str, args: &Value) -> Result<()> {
             loosens(key)
                 && !matches!(value, Value::Null | Value::Bool(false))
                 && value.as_u64() != Some(0)
+                && value.as_array().is_none_or(|items| !items.is_empty())
         })
         .map(|(key, _)| key.as_str())
         .collect();
@@ -612,9 +758,10 @@ fn refuse_loosening(tool: &str, args: &Value) -> Result<()> {
         .collect();
     anyhow::bail!(
         "`{}` {OWNER_DECIDES}. Ask the user first, and say what it covers. If they agree, \
-         `rust-anything {tool}` takes {} in a terminal, or they can start this server as \
+         `rust-anything {}` takes {} in a terminal, or they can start this server as \
          `rust-anything mcp --allow-loosening`",
         asked.join("`, `"),
+        tool.replacen("app_", "app ", 1),
         flags.join(", ")
     )
 }
@@ -962,7 +1109,9 @@ const TOOL_META: &[ToolMeta] = &[
         [false, false, true, true],
     )
     .note("Runs the built port against recorded cases"),
+    meta("projects", "List projects", [true, false, true, false]),
     meta("profile", "Profile workload", [false, false, true, true]),
+    meta("worth_it", "Is Rust worth it?", [false, false, true, true]),
     meta(
         "go",
         "Port the hot path end to end",
@@ -994,6 +1143,7 @@ const TOOL_META: &[ToolMeta] = &[
         "Check that diff and gate catch planted bugs",
         [false, false, true, true],
     ),
+    meta("drift", "Check unit drift", [false, false, true, true]),
     meta("map", "Map the port", [true, false, true, false]),
     meta(
         "coverage",
@@ -1122,7 +1272,7 @@ fn tool_schemas() -> Value {
         },
         {
             "name": "bridge",
-            "description": "Scaffold a Rust crate with stubs to port in src/port.rs. Generates napi-rs or wasm-bindgen bindings for TS/JS (with UTF-16 helpers for string offsets), PyO3 for Python, the C ABI for C, cgo for Go, a magnus extension for Ruby, JNI for Java and Kotlin, and a JSON dispatcher with wrappers for PHP, C#, PowerShell, and Swift. Never overwrites an existing folder. `kept` lists the exports that stay in the original, each with its file, line and reason: tell the user which stayed and why. Read the repository's port rules (`rules`) before writing the port.",
+            "description": "Scaffold a Rust crate with stubs to port in src/port.rs. Generates napi-rs or wasm-bindgen bindings for TS/JS (with UTF-16 helpers for string offsets), PyO3 for Python, the C ABI for C, cgo for Go, a magnus extension for Ruby, JNI for Java and Kotlin, and a JSON dispatcher with wrappers for PHP, C#, PowerShell, and Swift. Never overwrites an existing folder. `kept` lists the exports that stay in the original, each with its file, line and reason, and `left_out` the other exports this crate does not have (constants, and names defined only under a condition; TS/JS and Python): tell the user which stayed and why. Read the repository's port rules (`rules`) before writing the port.",
             "inputSchema": { "type": "object", "properties": {
                 "root": { "type": "string", "description": "Repository root." },
                 "unit": { "type": "string", "description": "Unit id from analyze, or a source file inside a unit to bridge on its own." },
@@ -1148,7 +1298,7 @@ fn tool_schemas() -> Value {
         },
         {
             "name": "record",
-            "description": "Run the original functions on generated edge-case inputs (non-ASCII, emoji, -0, NaN, ...), for TS/JS and Python also inputs around the constants in the source, plus optional extra inputs, and save the results as cases.jsonl: the behavior the port must match.",
+            "description": "Run the original functions on generated edge-case inputs (non-ASCII, emoji, -0, NaN, ...), for TS/JS and Python also inputs around the constants in the source and inputs searched for conditions no other input reached, plus optional extra inputs, and save the results as cases.jsonl: the behavior the port must match. `reach` lists the conditions of the original that no recorded input reached (TS/JS and Python): the port is not compared there. `personal_data` appears when the supplied inputs hold what looks like an email address, card number, private key or access key (kinds and counts, never values): tell the user. Its absence proves nothing.",
             "inputSchema": { "type": "object", "properties": {
                 "crate": crate_dir,
                 "count": { "type": "integer", "description": "Generated cases per function (default 200)." },
@@ -1220,7 +1370,7 @@ fn tool_schemas() -> Value {
         },
         {
             "name": "profile",
-            "description": "Run a real workload (a command: node or python3 script, `go test -bench`, java, ruby) under the language's profiler and rank the repository's hot functions by inclusive time, with their callers, call counts and advice: what to port together, and which loops to batch (`bridge` with `batch`). Compiled JavaScript whose script names a source map (`//# sourceMappingURL=`, tsc's `sourceMap`) is reported at the TypeScript source and line the map gives; `source_maps` lists each such script with its sources, why one could not be used, and sources edited since the build. With `pprof`, import a local symbolized CPU profile exported by Pyroscope or Go (protobuf, optionally gzip) instead of running a workload. Profile before porting: leaf functions called one at a time are slower in Rust.",
+            "description": "Run a real workload (a command: node or python3 script, `go test -bench`, java, ruby) under the language's profiler and rank the repository's hot functions by inclusive time, with their callers, call counts and advice: what to port together, and which loops to batch (`bridge` with `batch`). For Python, `nesting` says whether the run proves which functions can run inside which, and `above` lists them per function: add two shares only when `nesting.status` is `complete` and neither function is in the other's `above`. Compiled JavaScript whose script names a source map (`//# sourceMappingURL=`, tsc's `sourceMap`) is reported at the TypeScript source and line the map gives; `source_maps` lists each such script with its sources, why one could not be used, and sources edited since the build. With `pprof`, import a local symbolized CPU profile exported by Pyroscope or Go (protobuf, optionally gzip) instead of running a workload. Profile before porting: leaf functions called one at a time are slower in Rust.",
             "inputSchema": { "type": "object", "properties": {
                 "root": { "type": "string", "description": "Repository root." },
                 "command": { "type": "array", "items": { "type": "string" }, "description": "The workload, run in root: [\"node\", \"bench.mjs\"]. Required unless `pprof` is given." },
@@ -1228,6 +1378,26 @@ fn tool_schemas() -> Value {
                 "pprof": { "type": "string", "description": "Path to a regular file containing a symbolized pprof CPU profile (protobuf, optionally gzip). MCP uses stdin for JSON-RPC. Use the CLI to import from stdin." },
                 "strip_prefix": { "type": "string", "description": "Map this profile source directory (for example `/app`) to the repository root. Only with `pprof`." },
             }, "required": ["root"] },
+        },
+        {
+            "name": "worth_it",
+            "description": "Is a Rust port worth it for this project? Runs a real workload once under the profiler and answers from the ceiling: the most the whole run could speed up if a function took no time at all (a real port lands below it). `class` is `recommended` (worth trying one port), `experimental`, `unsuitable` or `not-measured`, and `why` has the number behind it. `candidates` lists every function `go` would accept, highest ceiling first, each with its own class; `profile` is the whole `profile` answer of the same run. Save the answer as a file and pass it to `projects` as `results`. Ask the user before running a command you found in the project: it runs their code.",
+            "inputSchema": { "type": "object", "properties": {
+                "root": { "type": "string", "description": "Repository root." },
+                "command": { "type": "array", "items": { "type": "string" }, "description": "The workload, run in root: [\"python3\", \"bench.py\"]." },
+                "target": { "type": "number", "description": "How much faster the whole run has to get to be worth it: above 1, at most 100 (default 1.3)." },
+                "lang": { "type": "string", "enum": ["ts", "python", "go", "java", "ruby"], "description": "Detected from the command and the repository when omitted." },
+            }, "required": ["root", "command"] },
+        },
+        {
+            "name": "projects",
+            "description": "List the projects in one or more folders, to see where to look first. Reads only: it runs no project code, writes nothing and sends nothing. A project is a folder with `.git` or a project file (package.json, pyproject.toml, go.mod...). Each has its language, commit, unit counts from `analyze`, the number of units ported, a `class` with its `why`, `commands` found in its files (suggestions: ask the user before you run one) and the `next` step. Without a measured run a project is `not-measured`, or `unsuitable` when none of its code can be ported: the scan says nothing about speed. Pass saved `worth_it` answers as `results` for the measured classes; one counts only while the source is the one that was measured. `skipped` names what could not be read, and why. The list holds local paths: keep it on the user's machine.",
+            "inputSchema": { "type": "object", "properties": {
+                "folder": { "type": "array", "items": { "type": "string" }, "description": "Folders to look in." },
+                "depth": { "type": "integer", "description": "How many folders deep to look (default 3)." },
+                "results": { "type": "array", "items": { "type": "string" }, "description": "Files saved from `worth_it` or `rust-anything worth-it --json`." },
+                "target": { "type": "number", "description": "How much faster the whole run has to get to be worth it: above 1, at most 100 (default 1.3)." },
+            }, "required": ["folder"] },
         },
         {
             "name": "go",
@@ -1246,7 +1416,7 @@ fn tool_schemas() -> Value {
         },
         {
             "name": "enable",
-            "description": "Switch a ported TS/JS, Python or PowerShell unit on: one marked block in each original source file rebinds the unit's functions to the built Rust module, for every caller, with no import changed. `RUST_ANYTHING_MODE=old` or `RUST_ANYTHING_UNIT_<NAME>=original` runs the original for one run. Refuses while recorded cases differ unless `force`, `partial`, or `only` names functions that match, and, as `gate` does, while the recording is stale, edited, empty or missing cases for an export, or the port runs the original or holds recorded values; `force` goes past those too and says so in the result `notes` and the audit log.",
+            "description": "Switch a ported TS/JS, Python or PowerShell unit on: one marked block in each original source file rebinds the unit's functions to the built Rust module, for every caller, with no import changed. `RUST_ANYTHING_MODE=old` or `RUST_ANYTHING_UNIT_<NAME>=original` runs the original for one run. Refuses while recorded cases differ unless `force`, `partial`, or `only` names functions that match, and, as `gate` does, while the recording is stale, edited, empty or missing cases for an export, or the port runs the original or holds recorded values; also when the last `gate` of this port failed on `behavior`, `batch`, `canary` or `held-out` (a note with `only` or `partial`). `force` goes past those too and says so in the result `notes` and the audit log. While the unit is on, edits to the original functions have no effect.",
             "inputSchema": { "type": "object", "properties": {
                 "crate": crate_dir,
                 "only": { "type": "array", "items": { "type": "string" }, "description": "Switch on only these exported functions." },
@@ -1256,12 +1426,12 @@ fn tool_schemas() -> Value {
         },
         {
             "name": "disable",
-            "description": "Switch a unit off: removes exactly the lines enable added, leaving the source files byte for byte as they were.",
+            "description": "Switch a unit off: removes exactly the lines enable added, leaving the source files byte for byte as they were. Refuses, without changing a file, when the block was edited or lost a marker line, and names the line.",
             "inputSchema": { "type": "object", "properties": { "crate": crate_dir }, "required": ["crate"] },
         },
         {
             "name": "report",
-            "description": "Write `<crate>/report/REPORT.md` and `card.svg` for a pull request or README: the unit, recorded cases matched (diff), speedup call included (bench), fallback rate, on or off, and the machine with its core count. Builds first; every number comes from this run.",
+            "description": "Write `<crate>/report/REPORT.md` and `card.svg` for a pull request or README: the unit, recorded cases matched (diff), speedup call included (bench), fallback rate, on or off, and the machine with its core count. Accepted differences are named by hash and line in known-diffs.jsonl, not by input. What was checked and what is not known come from the last `gate` of this version of the port; without one the page says so, and this tool does not run it. Builds first; every number comes from this run.",
             "inputSchema": { "type": "object", "properties": {
                 "crate": crate_dir,
                 "out": { "type": "string", "description": "Output folder; defaults to `<crate>/report`." },
@@ -1306,7 +1476,7 @@ fn tool_schemas() -> Value {
         },
         {
             "name": "shadow",
-            "description": "Generate a drop-in shadow (a TS or Python module, Go package, Ruby file, Java classes or C file) that runs the original and the Rust port side by side and reports mismatches. TS, Python, Go and Ruby read RUST_ANYTHING_MODE=old|shadow|new at runtime; Java and Kotlin read the JVM property -Drust-anything.mode=old|shadow|new; a C shadow has no switch and always returns the original's result. RUST_ANYTHING_UNIT_<NAME>=original sends one unit to the original, in every shadow but C. TS/JS and Python shadows append each mismatching function call to the file RUST_ANYTHING_SHADOW_JOURNAL names, which fuzz's `journal` turns into cases; a class method or constructor mismatch is reported but not journaled.",
+            "description": "Generate a drop-in shadow (a TS or Python module, Go package, Ruby file, Java classes or C file) that runs the original and the Rust port side by side and reports mismatches. TS, Python, Go and Ruby read RUST_ANYTHING_MODE=old|shadow|new at runtime; Java and Kotlin read the JVM property -Drust-anything.mode=old|shadow|new; a C shadow has no switch and always returns the original's result. RUST_ANYTHING_UNIT_<NAME>=original sends one unit to the original, in every shadow but C. TS/JS and Python shadows append each mismatching function call to the file RUST_ANYTHING_SHADOW_JOURNAL names, which fuzz's `journal` turns into cases; a class method or constructor mismatch is reported but not journaled. While a TS/JS or Python unit is on (`enable`), its original runs Rust itself: those calls are not compared, and `notes` says so. `disable` it first.",
             "inputSchema": { "type": "object", "properties": { "crate": crate_dir, "out": { "type": "string", "description": "Where to write the module. The default depends on the language: `<crate>/shadow/<name>.shadow.ts` (TypeScript), `<crate>/shadow/<name>_shadow.py` (Python), `<crate>/shadow/<name>_shadow.c` (C), `<crate>/go/shadow/<pkg>.go` (Go), `<crate>/ruby/<lib>_shadow.rb` (Ruby), and a folder, `<crate>/java/`, for Java and Kotlin. PHP, C#, PowerShell and Swift have no shadow module yet and stop with an error." },
                 "sample": { "type": "number", "description": "TS/JS and Python: compare this share of calls (above 0, at most 1); the rest run the original alone. Every call when omitted." },
                 "until": { "type": "string", "description": "TS/JS and Python: compare until the end of this UTC day (YYYY-MM-DD); after it the original runs alone." },
@@ -1314,8 +1484,19 @@ fn tool_schemas() -> Value {
             }, "required": ["crate"] },
         },
         {
+            "name": "drift",
+            "description": "Whether the original still gives the recorded answers: asks it every recorded input of one unit again and lists each answer that is different now in `cases`, with the input, `was`, `now` and `port` (`old`, `new` or `neither`: which of the two the built port gives; `port_not_checked` says why when it was not asked). Finds what a file check cannot: a package update, another runtime version, a data file. `drifted` is true when an answer changed; `unstable` counts inputs the original answers differently from one run to the next, which is not a change. Writes no file of the recording, so one that is out of date stays so (`recording_problems`): `record` again to follow the original. No change found means no recorded answer changed, not that the original is the same. For a whole CLI or server use `app_drift`.",
+            "inputSchema": { "type": "object", "properties": {
+                "crate": crate_dir,
+                "resolve_from": { "type": "string", "description": "Resolve npm packages the original imports from this folder's node_modules." },
+                "sandbox": { "type": "boolean", "description": "Run the original as record's sandbox does: no network, its repository read-only and a CPU limit and, on Linux only, a memory limit." },
+                "all": { "type": "boolean", "description": "List every case, not only the first 20." },
+                "node_args": { "type": "array", "items": { "type": "string" }, "description": "Extra arguments for node, e.g. [\"--import=tsx\"]." },
+            }, "required": ["crate"] },
+        },
+        {
             "name": "map",
-            "description": "Port map of a repository: each unit of the original with the crate that ports it, its functions in Rust and kept in the original, its cases and last diff, the whole app's glue (Rust only, or still handing cases to the original), the units not ported yet in the order analyze suggests, every port whose original changed since it was recorded (`changed_upstream`: re-record it and diff), and each port's last switch from the audit log (`last_change`). Read-only; the CLI's `map --write` saves it as rust/PORT_MAP.md.",
+            "description": "Port map of a repository: each unit of the original with the crate that ports it, its functions in Rust and kept in the original, its cases and last diff, the whole app's glue (Rust only, or still handing cases to the original), the units not ported yet in the order analyze suggests, every port whose original changed since it was recorded (`changed_upstream`: re-record it and diff), and each port's last switch from the audit log (`last_change`). `logged_gate` is a gate result from the committed audit log that nobody checked on this machine: run `gate` before relying on it. Read-only; the CLI's `map --write` saves it as rust/PORT_MAP.md.",
             "inputSchema": { "type": "object", "properties": {
                 "repo": { "type": "string", "description": "Repository root, or a crate folder made by `bridge`." },
                 "crates": { "type": "array", "items": { "type": "string" }, "description": "Folders with crates kept outside the repository." }
@@ -1335,12 +1516,12 @@ fn tool_schemas() -> Value {
         },
         {
             "name": "confidence",
-            "description": "Summarize current evidence and limits for one bridge. A successful inspection never authorizes rollout.",
+            "description": "Summarize current evidence and limits for one bridge. `logged_gate` comes from the committed audit log and was not checked here. A successful inspection never authorizes rollout.",
             "inputSchema": { "type":"object", "properties":{"crate":crate_dir,"intervals":intervals}, "required":["crate"] }
         },
         {
             "name": "next",
-            "description": "Diagnose one next step without executing it. Honor review_required and inspect argv before use.",
+            "description": "Diagnose one next step without executing it. At a repository root it picks the most urgent unfinished port. `settles` says whether `argv` changes the answer; no `argv` means a person decides. Honor review_required and inspect argv before use.",
             "inputSchema": { "type":"object", "properties":{"crate":{"type":"string","description":"Repository root or generated bridge."},"intervals":intervals}, "required":["crate"] }
         },
         {
@@ -1381,7 +1562,7 @@ fn tool_schemas() -> Value {
         },
         {
             "name": "gate",
-            "description": "Definition of done: fmt, clippy -D warnings, cargo test, unsafe with SAFETY comments only (with Anneal installed and anneal/request.json in the crate, an `anneal` line says what it proved: a warning unless gate-settings.json sets \"anneal\": \"require\"), no unimplemented functions, build, API present, recorded behavior matches, up to 8 recorded calls per function replayed with a changed answer are each reported as different (`canary`: a port that matches one returns what the replay expects instead of computing it; skipped when no function returns plain text, a number or a boolean), held-out inputs (fresh ones from a new seed, ones around the constants in the source and the port, recorded ones with one change, and each TS/JS or Python class explored again with values drawn from the seed) match the original (TypeScript/JavaScript napi and Python PyO3 ports; other languages skip the check with a note, and `held_out_cases: 0` turns it off), no recorded values hard-coded in the port, the port neither runs the original, starts any other program nor reads the recording, no tests or assertions removed since the last passing gate, and a recording that is the one `record` wrote (fingerprint present, original unchanged, no case edited, removed, dropped or missing for an export). `comparison` and `notes` say what the verdict leaned on (float tolerance, key order, known differences, known failures, accept_* flags, escape-hatch comments). `progress` counts passing, known-failing (listed in known-failures.txt) and failing cases; a listed case that no longer fails fails the gate with the line to delete. A failed gate sets isError and `verdict: \"fail\"`. `say` is the answer in words, to pass on to the user as it is; `claims` holds its parts, each with an `outcome` and an evidence `level` (`tested` is the most a replay gives, `unknown` means it did not run).",
+            "description": "Definition of done: fmt, clippy -D warnings, cargo test, unsafe with SAFETY comments only (with Anneal installed and anneal/request.json in the crate, an `anneal` line says what it proved: a warning unless gate-settings.json sets \"anneal\": \"require\"), no unimplemented functions, build, API present, recorded behavior matches, up to 8 recorded calls per function replayed with a changed answer are each reported as different (`canary`: a port that matches one returns what the replay expects instead of computing it; skipped when no function returns plain text, a number or a boolean), held-out inputs (fresh ones from a new seed, ones around the constants in the source and the port, recorded ones with one change, and each TS/JS or Python class explored again with values drawn from the seed) match the original (TypeScript/JavaScript napi and Python PyO3 ports; other languages skip the check with a note, and `held_out_cases: 0` turns it off), no recorded values hard-coded in the port, the port neither runs the original, starts any other program nor reads the recording, no tests or assertions removed since the last passing gate, and a recording that is the one `record` wrote (fingerprint present, original unchanged, no case edited, removed, dropped or missing for an export). `comparison` and `notes` say what the verdict leaned on (float tolerance, key order, known differences, known failures, accept_* flags, escape-hatch comments). Warnings that do not fail the gate name what no comparison covers: `error cases` an error path no recorded call reached, `side effects` a direct call that changes a file, uses the network or starts a program (TypeScript, JavaScript and Python, direct calls only). A recorded result that is itself a function fails `function results`. `progress` counts passing, known-failing (listed in known-failures.txt) and failing cases; a listed case that no longer fails fails the gate with the line to delete. A failed gate sets isError and `verdict: \"fail\"`. `say` is the answer in words, to pass on to the user as it is; `claims` holds its parts, each with an `outcome` and an evidence `level` (`tested` is the most a replay gives, `unknown` means it did not run).",
             "inputSchema": { "type": "object", "properties": {
                 "crate": crate_dir,
                 "node_args": { "type": "array", "items": { "type": "string" }, "description": "Extra arguments for node, e.g. [\"--import=tsx\"]." },
@@ -1397,7 +1578,7 @@ fn tool_schemas() -> Value {
         },
         {
             "name": "selftest",
-            "description": "Check the checking: bridge and record a tiny built-in original in a scratch folder (TS/JS and Python, each when node or python is on PATH; other languages are listed as `not_run`), then plant deliberately wrong ports and tamper with the recording, and require `diff` or `gate` to refuse each one: a no-op port, an always-throws port, the wrong error type, a hard-coded table of the recorded results (also with every line marked `// recorded-literal:`), a port that exits the process, shells out to the original, includes cases.jsonl or prints extra output, a port that looks for the answers in the replay's arguments, writes its own result or is put in place with an old file date, a port that differs only outside the recording, deleted recorded-from.json or cases (also under a `legacy_recording` mark), added known-diffs entries and a raised float tolerance; one correct port must pass. Returns one row per planted bug (`caught`, `not-caught`, `known-gap`, `passed`, `failed` or `unexpected`, with the check that refused it) and `passed`; a documented known gap is reported but only fails the run with `strict`. Takes minutes: it builds real ports.",
+            "description": "Check the checking: bridge and record a tiny built-in original in a scratch folder (TS/JS and Python, each when node or python is on PATH; other languages are listed as `not_run`), then plant deliberately wrong ports and tamper with the recording, and require `diff` or `gate` to refuse each one: a no-op port, an always-throws port, the wrong error type, a hard-coded table of the recorded results (also with every line marked `// recorded-literal:`), a port that exits the process, shells out to the original, includes cases.jsonl or prints extra output, a port that looks for the answers in the replay's arguments, writes its own result or is put in place with an old file date, a port that differs only outside the recording, a port without an error the original throws on one rare input, deleted recorded-from.json or cases (also under a `legacy_recording` mark), added known-diffs entries and a raised float tolerance; one correct port must pass. Returns one row per planted bug (`caught`, `not-caught`, `known-gap`, `passed`, `failed` or `unexpected`, with the check that refused it) and `passed`; a documented known gap is reported but only fails the run with `strict`. Takes minutes: it builds real ports.",
             "inputSchema": { "type": "object", "properties": {
                 "lang": { "type": "array", "items": { "type": "string" }, "description": "Languages to test (`ts`, `python`); every supported one whose toolchain is on PATH when omitted." },
                 "keep": { "type": "boolean", "description": "Leave the scratch folder in place and return where it is." },
@@ -1407,7 +1588,7 @@ fn tool_schemas() -> Value {
         },
         {
             "name": "app_record",
-            "description": "Record a whole CLI or server's behavior (with optional HTTP, SMTP and database effects): run the original on its own documented examples, an inputs file and semantic traps (non-ASCII and emoji, negative division, overflow, float extremes, map order), twice each. What differs between runs is reported by kind in `noise`: values (now [..] wildcards), order (lines compared in any order) and lines (a ... that matches anything): show every one to the user. Cases are trycmd files in `<repo>/rust/app-cases/` for CLIs (argv, stdin, env, files in; stdout, stderr, exit code, files out) or HTTP cases in `<repo>/rust/app-cases/http/`, with recorded effects alongside.",
+            "description": "Record a whole CLI or server's behavior (with optional HTTP, SMTP and database effects): run the original on its own documented examples, an inputs file and semantic traps (non-ASCII and emoji, negative division, overflow, float extremes, map order), in two passes more than a second apart. What differs between runs is reported by kind in `noise`: values (now [..] wildcards), order (lines compared in any order) and lines (a ... that matches anything): show every one to the user. Cases are trycmd files in `<repo>/rust/app-cases/` for CLIs (argv, stdin, env, files in; stdout, stderr, exit code, files out) or HTTP cases in `<repo>/rust/app-cases/http/`, with recorded effects alongside. For a CLI recorded without `fresh`, `fresh_missing` names repository files that errors point at and the `fresh` values to record again with, and `failed_examples` names documented examples that failed: check both before porting. `personal_data` appears when the supplied inputs hold what looks like an email address, card number, private key or access key (kinds and counts, never values): tell the user. Its absence proves nothing.",
             "inputSchema": { "type": "object", "properties": {
                 "repo": { "type": "string", "description": "Repository root." },
                 "run": { "type": "array", "items": { "type": "string" }, "description": "Command that runs the original, paths relative to repo: [\"python3\", \"cli.py\"]. Optional after the first record." },
@@ -1424,7 +1605,8 @@ fn tool_schemas() -> Value {
                 "effect_env": { "type": "array", "items": { "type": "string" }, "description": "Point the app's own settings at a sink: VAR=http-url, VAR=smtp-host, VAR=smtp-port or VAR=smtp-url." },
                 "effect_response": { "type": "array", "items": { "type": "string" }, "description": "Canned responses for the HTTP effect sink: \"METHOD /path=STATUS [BODY|@FILE]\" (e.g. \"POST /v1/charges=201 @fixtures/charge.json\", \"POST /hooks/*=500\"). Matched in order with `*` wildcards, falling back to `200 {}`. Enables the outbound HTTP effect (`effects: [\"http\"]`, not server mode); saved for replay." },
                 "db_reset": { "type": "string", "description": "Shell command that resets the database before each case (each start for servers), run in the folder the case runs in; a script it names by a relative path with a script extension (.py, .sh, .js, .ts, .rb, .php, .pl, .ps1, .bat, .cmd, .sql and similar) is the repository's, while other relative paths, extensionless scripts included, are the case folder's. Cases then run one at a time." },
-                "db_dump": { "type": "string", "description": "Shell command that prints the database's state (e.g. `sqlite3 app.db .dump`), run after each case or request in the folder the case runs in, and recorded with the effects." },
+                "db_dump": { "type": "string", "description": "Shell command that prints the database's state (e.g. `sqlite3 app.db .dump`), run after each case or request in the folder the case runs in, and recorded with the effects. While `dumped` files are saved, only the user may change it." },
+                "dumped": { "type": "array", "items": { "type": "string" }, "description": "CLIs: SQLite files the cases write (`data/app.db`, relative to the folder the case runs in), compared by what `db_dump` prints instead of byte for byte, since another SQLite version writes another header for the same rows. Needs `db_dump`; refused when it does not show what the cases changed in the file. `dumped` in the result lists the files, and in `dump_unchanged` the cases whose write the dump did not show. Saved. Pass `[]` to compare the bytes again." },
                 "args": { "type": "array", "items": { "type": "string" }, "description": "Servers: arguments every start gets after its command, the original's and every build's ([\"db.json\"]). Non-empty implies http; saved. Pass `[]` to clear saved args." },
                 "fresh": { "type": "array", "items": { "type": "string" }, "description": "Repository files or folders the app reads or writes (a project tree, a database file), snapshotted and copied into a fresh working directory before every case (CLIs) or start (servers); a CLI's removed files are compared too. Saved. Pass `[]` to clear saved paths." },
                 "pace": { "type": "integer", "description": "Servers: milliseconds to wait after each response, for work the server does after answering (a file watcher). Implies http; saved and used by replay; 0 removes it." },
@@ -1518,7 +1700,7 @@ fn tool_schemas() -> Value {
         },
         {
             "name": "app_drift",
-            "description": "Check that the recording still describes the original and the port still matches: replays the original against rust/app-cases (cases it no longer matches changed upstream, listed in `changed`; cases whose recording was edited, skipped or removed are listed apart in `recording`), lists examples in its docs that no case records (`new`), and replays the build (`failing`, each with a verdict: \"original changed, port still old\" or \"port regression\"). Writes rust/app-cases/drift-report.md and leaves replay-report.md as it was. For CLIs and servers; for units, `map` lists every port whose original changed (`changed_upstream`).",
+            "description": "Check that the recording still describes the original and the port still matches: replays the original against rust/app-cases (cases it no longer matches changed upstream, listed in `changed`; cases whose recording was edited, skipped or removed are listed apart in `recording`), lists examples in its docs that no case records (`new`), and replays the build (`failing`, each with a verdict: \"original changed, port still old\" or \"port regression\"). Writes rust/app-cases/drift-report.md and leaves replay-report.md as it was. For CLIs and servers; for one unit, `drift` asks the original its recorded inputs again, and `map` lists every port whose source changed (`changed_upstream`).",
             "inputSchema": { "type": "object", "properties": {
                 "repo": { "type": "string", "description": "Repository root." },
                 "build": { "type": "string", "description": "Build to check; defaults to rust/app, built with cargo, when it exists." },
@@ -1683,6 +1865,15 @@ fn positive_u64(args: &Value, key: &str) -> Result<Option<u64>> {
     let value = opt_u64(args, key)?;
     anyhow::ensure!(value != Some(0), "`{key}` must be at least 1, not 0");
     Ok(value)
+}
+
+fn target_arg(args: &Value) -> Result<f64> {
+    match args.get("target") {
+        None | Some(Value::Null) => Ok(crate::worth_it::DEFAULT_TARGET),
+        Some(v) => v
+            .as_f64()
+            .with_context(|| format!("`target` must be a number, not {v}")),
+    }
 }
 
 fn positive_usize(args: &Value, key: &str) -> Result<Option<usize>> {
@@ -2035,6 +2226,27 @@ fn call(name: &str, args: &Value) -> Result<Value> {
                 }
             }
         }
+        "worth_it" => {
+            let command = strings("command")?;
+            anyhow::ensure!(!command.is_empty(), "`command` must be a nonempty array");
+            serde_json::to_value(crate::worth_it::run(
+                &path("root")?,
+                &command,
+                lang_arg(args)?,
+                target_arg(args)?,
+            )?)?
+        }
+        "projects" => {
+            let paths = |key: &str| -> Result<Vec<PathBuf>> {
+                Ok(strings(key)?.into_iter().map(PathBuf::from).collect())
+            };
+            serde_json::to_value(crate::projects::list(&crate::projects::Options {
+                folders: &paths("folder")?,
+                depth: opt_usize(args, "depth")?.unwrap_or(crate::projects::DEFAULT_DEPTH),
+                results: &paths("results")?,
+                target: target_arg(args)?,
+            })?)?
+        }
         "build" => {
             let crate_dir = path("crate")?;
             match profile_arg(args)? {
@@ -2329,6 +2541,19 @@ fn call(name: &str, args: &Value) -> Result<Value> {
                 },
             )?)?
         }
+        "drift" => {
+            let resolve_from = opt_path("resolve_from")?;
+            let mut outcome = crate::ask_again::drift(&crate::ask_again::Options {
+                crate_dir: &path("crate")?,
+                resolve_from: resolve_from.as_deref(),
+                node_args: &strings("node_args")?,
+                sandbox: opt_bool(args, "sandbox")?.unwrap_or(false),
+            })?;
+            if !opt_bool(args, "all")?.unwrap_or(false) {
+                outcome.cases.truncate(crate::ask_again::SHOWN);
+            }
+            serde_json::to_value(outcome)?
+        }
         "map" => {
             let crates: Vec<std::path::PathBuf> =
                 strings("crates")?.into_iter().map(Into::into).collect();
@@ -2521,7 +2746,7 @@ fn call(name: &str, args: &Value) -> Result<Value> {
         "gate" if opt_bool(args, "history")?.unwrap_or(false) => {
             let crate_dir = path("crate")?;
             bridge::Manifest::load(&crate_dir)?;
-            serde_json::to_value(crate::known_failures::history_report(&crate_dir))?
+            serde_json::to_value(crate::known_failures::history_report(&crate_dir)?)?
         }
         "gate" => serde_json::to_value(gate::gate_with(
             Path::new(&path("crate")?),
@@ -2555,6 +2780,10 @@ fn call(name: &str, args: &Value) -> Result<Value> {
                 db_reset.as_deref(),
                 db_dump.as_deref(),
             )?;
+            let effects = crate::effects::EffectsConfig::with_dumped(
+                effects,
+                opt_string_list(args, "dumped")?.as_deref(),
+            )?;
             let server_args = opt_string_list(args, "args")?;
             let fresh = opt_string_list(args, "fresh")?;
             let allow_large = opt_bool(args, "allow_large_tolerance")?.unwrap_or(false);
@@ -2572,7 +2801,7 @@ fn call(name: &str, args: &Value) -> Result<Value> {
                         .with_context(|| format!("`{key}` must be \"exact\" or \"status-only\""))?;
                 }
             }
-            let outcome = app::record(&app::RecordOptions {
+            let mut outcome = app::record(&app::RecordOptions {
                 repo: &repo,
                 run: &strings("run")?,
                 inputs: inputs.as_deref(),
@@ -2594,7 +2823,11 @@ fn call(name: &str, args: &Value) -> Result<Value> {
             })?;
             let error_text =
                 app::save_error_text(&repo, stderr.as_deref(), error_bodies.as_deref())?;
+            let personal_data = crate::personal_data::in_app_recording(&mut outcome);
             let mut value = serde_json::to_value(outcome)?;
+            if let Some(found) = personal_data {
+                value["personal_data"] = serde_json::to_value(found)?;
+            }
             if !error_text.is_empty() {
                 value["error_text"] = json!(error_text);
             }
@@ -2925,6 +3158,8 @@ mod tests {
             ("app_replay", json!({ "failures": [{ "case": "a" }] })),
             ("app_lift", json!({ "lifted": false })),
             ("app_drift", json!({ "drifted": true })),
+            ("drift", json!({ "drifted": true, "unstable": 0 })),
+            ("drift", json!({ "drifted": false, "unstable": 1 })),
             ("go", json!({ "stage": "gate_failed" })),
             ("go", json!({ "stage": "thin" })),
             ("go", json!({ "stage": "setup" })),
@@ -2938,6 +3173,7 @@ mod tests {
             ("fuzz", json!({ "failed": 0 })),
             ("selftest", json!({ "passed": true })),
             ("spec_check", json!({ "done": true })),
+            ("drift", json!({ "drifted": false, "unstable": 0 })),
             ("app_front_door", json!({ "replay": null })),
             ("app_wire", json!({ "replay": { "failures": [] } })),
             ("go", json!({ "stage": "on" })),
@@ -3765,6 +4001,8 @@ mod tests {
                 "build",
                 "diff",
                 "profile",
+                "worth_it",
+                "projects",
                 "go",
                 "enable",
                 "disable",
@@ -3772,6 +4010,7 @@ mod tests {
                 "bench",
                 "fuzz",
                 "shadow",
+                "drift",
                 "map",
                 "log",
                 "coverage",
@@ -4038,6 +4277,8 @@ mod tests {
             |n: &str| tools.iter().find(|t| t["name"] == n).unwrap()["annotations"].clone();
         assert_eq!(by_name("analyze")["readOnlyHint"], true);
         assert_eq!(by_name("analyze")["openWorldHint"], false);
+        assert_eq!(by_name("projects")["readOnlyHint"], true);
+        assert_eq!(by_name("projects")["openWorldHint"], false);
         for n in [
             "record",
             "diff",
@@ -4045,7 +4286,9 @@ mod tests {
             "shadow",
             "bench",
             "fuzz",
+            "drift",
             "profile",
+            "worth_it",
             "app_record",
             "app_replay",
         ] {
@@ -4713,8 +4956,10 @@ mod tests {
             ("gate", "accept_missing_baseline", json!("PRIVATE reason")),
             ("enable", "force", json!(true)),
             ("bridge", "force", json!(true)),
+            ("app_record", "dumped", json!(["data/app.db"])),
         ] {
-            let arguments = json!({ "crate": &dir, "root": &dir, "unit": "a", key: value });
+            let arguments =
+                json!({ "crate": &dir, "root": &dir, "repo": &dir, "unit": "a", key: value });
             let request = json!({
                 "jsonrpc": "2.0", "id": 1, "method": "tools/call",
                 "params": { "name": tool, "arguments": arguments },
@@ -4742,6 +4987,42 @@ mod tests {
             assert_ne!(
                 allowed["structuredContent"]["code"], "owner_decision_required",
                 "{tool} {key}: {allowed}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_dump_that_judges_a_dumped_file_is_the_users_to_change() {
+        let dir = scratch_repo("loosening-dump");
+        let cases = app::cases_dir(&dir);
+        std::fs::create_dir_all(&cases).unwrap();
+        let refused = |dump: &str, dumped: Value| {
+            let args = json!({ "repo": &dir, "db_dump": dump, "dumped": dumped });
+            tool_call("app_record", args)["structuredContent"]["code"] == "owner_decision_required"
+        };
+        for (saved, dump, given, expected) in [
+            (json!(["app.db"]), "echo ok", Value::Null, true),
+            (json!(["app.db"]), "echo ok", json!([]), false),
+            (
+                json!(["app.db"]),
+                "sqlite3 app.db .dump",
+                Value::Null,
+                false,
+            ),
+            (json!(["app.db"]), "sqlite3 app.db .dump", json!([]), false),
+            (json!([]), "echo ok", json!([]), false),
+            (json!([]), "echo ok", json!(["app.db"]), true),
+        ] {
+            let config = json!({
+                "schema": "rust-anything/app-cases@1", "name": "a", "run": [],
+                "effects": { "db_dump": "sqlite3 app.db .dump", "dumped": saved },
+            });
+            std::fs::write(cases.join(app::CONFIG_FILE), config.to_string()).unwrap();
+            assert_eq!(
+                refused(dump, given.clone()),
+                expected,
+                "{saved} {dump} {given}"
             );
         }
         let _ = std::fs::remove_dir_all(&dir);
@@ -4786,6 +5067,7 @@ mod tests {
         assert_eq!(
             named,
             [
+                "app_record.dumped",
                 "bridge.force",
                 "enable.force",
                 "gate.accept_dropped",
@@ -5076,6 +5358,167 @@ mod tests {
         );
         assert!(messages.iter().all(|m| m["id"] != 1), "{messages:?}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_request_line_over_the_limit_is_refused_and_the_next_one_is_answered() {
+        let mut input = vec![b'x'; MAX_REQUEST_BYTES + 10];
+        input.push(b'\n');
+        input.extend_from_slice(
+            format!(
+                "{}\n",
+                json!({ "jsonrpc": "2.0", "id": 7, "method": "ping" })
+            )
+            .as_bytes(),
+        );
+        let out = Shared::default();
+        serve_io(std::io::Cursor::new(input), out.clone(), false).unwrap();
+        let text = String::from_utf8(lock(&out.0).clone()).unwrap();
+        let messages: Vec<Value> = text
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(messages[0]["error"]["code"], -32600, "{text}");
+        assert!(
+            messages
+                .iter()
+                .any(|m| m["id"] == 7 && m.get("result").is_some()),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_line_at_the_limit_and_one_without_a_final_newline_are_read() {
+        let mut raw = Vec::new();
+        let mut input = std::io::Cursor::new(b"abc\r\nlast".to_vec());
+        let mut next = |input: &mut std::io::Cursor<Vec<u8>>| match read_request_line(
+            input, &mut raw,
+        )
+        .unwrap()
+        {
+            RequestLine::Text(t) => Some(t),
+            RequestLine::End => None,
+            _ => panic!("unexpected"),
+        };
+        assert_eq!(next(&mut input).as_deref(), Some("abc"));
+        assert_eq!(next(&mut input).as_deref(), Some("last"));
+        assert_eq!(next(&mut input), None);
+    }
+
+    #[test]
+    fn the_line_ending_does_not_count_against_the_request_limit() {
+        for ending in [&b""[..], b"\n", b"\r\n"] {
+            let mut line = vec![b' '; MAX_REQUEST_BYTES];
+            line.extend_from_slice(ending);
+            let mut raw = Vec::new();
+            let mut input = std::io::Cursor::new(line);
+            match read_request_line(&mut input, &mut raw).unwrap() {
+                RequestLine::Text(t) => assert_eq!(t.len(), MAX_REQUEST_BYTES, "{ending:?}"),
+                _ => panic!("a line of exactly the limit was refused with {ending:?}"),
+            }
+            let mut line = vec![b' '; MAX_REQUEST_BYTES + 1];
+            line.extend_from_slice(ending);
+            let mut input = std::io::Cursor::new(line);
+            assert!(
+                matches!(
+                    read_request_line(&mut input, &mut raw).unwrap(),
+                    RequestLine::TooLong
+                ),
+                "one byte over the limit was read with {ending:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_over_long_line_is_drained_across_many_small_reads() {
+        // The newline must arrive more than one reader buffer after the provisional limit, so a
+        // regression that stopped draining as soon as the limit was crossed would be caught.
+        const CHUNK_BYTES: usize = 4096;
+        let mut data = vec![b'x'; MAX_REQUEST_BYTES + CHUNK_BYTES + 100];
+        data.push(b'\n');
+        data.extend_from_slice(b"next\n");
+        let mut input = std::io::BufReader::with_capacity(CHUNK_BYTES, std::io::Cursor::new(data));
+        let mut raw = Vec::new();
+        assert!(matches!(
+            read_request_line(&mut input, &mut raw).unwrap(),
+            RequestLine::TooLong
+        ));
+        assert!(
+            raw.capacity() <= KEEP_SCRATCH_BYTES,
+            "the refused line left {} bytes of scratch",
+            raw.capacity()
+        );
+        match read_request_line(&mut input, &mut raw).unwrap() {
+            RequestLine::Text(t) => assert_eq!(t, "next"),
+            _ => panic!("the line after the refused one was not read"),
+        }
+    }
+
+    #[test]
+    fn a_carriage_return_at_the_end_of_the_input_counts_against_the_limit() {
+        // Without a final LF there is no line ending to remove, so a trailing CR is payload.
+        let mut raw = Vec::new();
+        let mut line = vec![b' '; MAX_REQUEST_BYTES];
+        line.push(b'\r');
+        let mut input = std::io::Cursor::new(line);
+        assert!(
+            matches!(
+                read_request_line(&mut input, &mut raw).unwrap(),
+                RequestLine::TooLong
+            ),
+            "a trailing CR past the limit was read as a request"
+        );
+        // The same bytes followed by LF are a CRLF ending, which does not count.
+        let mut line = vec![b' '; MAX_REQUEST_BYTES];
+        line.extend_from_slice(b"\r\n");
+        let mut input = std::io::Cursor::new(line);
+        match read_request_line(&mut input, &mut raw).unwrap() {
+            RequestLine::Text(t) => assert_eq!(t.len(), MAX_REQUEST_BYTES),
+            _ => panic!("an exact-limit request with CRLF was refused"),
+        }
+    }
+
+    #[test]
+    fn a_large_request_does_not_leave_a_large_scratch_buffer() {
+        let mut data = vec![b' '; 1 << 20];
+        data.extend_from_slice(b"\nping\n");
+        let mut input = std::io::Cursor::new(data);
+        let mut raw = Vec::new();
+        assert!(matches!(
+            read_request_line(&mut input, &mut raw).unwrap(),
+            RequestLine::Text(_)
+        ));
+        assert!(raw.capacity() <= KEEP_SCRATCH_BYTES, "{}", raw.capacity());
+        assert!(matches!(
+            read_request_line(&mut input, &mut raw).unwrap(),
+            RequestLine::Text(_)
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn calls_over_the_limit_are_refused_while_the_others_run() {
+        let call = |id: usize| {
+            (
+                None,
+                json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call",
+                    "params": { "name": "test_child", "arguments": { "sh": "sleep 30" } } }),
+            )
+        };
+        let mut lines: Vec<(Option<&Path>, Value)> =
+            (1..=MAX_RUNNING_CALLS + 1).map(call).collect();
+        for id in 1..=MAX_RUNNING_CALLS {
+            lines.push((
+                None,
+                json!({ "jsonrpc": "2.0", "method": "notifications/cancelled", "params": { "requestId": id } }),
+            ));
+        }
+        let (messages, _) = serve_lines(&lines);
+        let refused = messages
+            .iter()
+            .find(|m| m["id"] == MAX_RUNNING_CALLS + 1)
+            .unwrap_or_else(|| panic!("no answer to the call over the limit: {messages:?}"));
+        assert_eq!(refused["error"]["code"], -32000, "{refused}");
     }
 
     #[test]
@@ -5564,6 +6007,21 @@ mod tests {
             prefix["structuredContent"]["code"], "invalid_arguments",
             "{prefix}"
         );
+    }
+
+    #[test]
+    fn every_command_next_says_settles_something_is_a_tool() {
+        let tools = tools();
+        let names: Vec<&str> = tools
+            .as_array()
+            .or_else(|| tools["tools"].as_array())
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap())
+            .collect();
+        for command in ["record", "build", "diff", "gate", "bench", "mutate"] {
+            assert!(names.contains(&command), "{command}: {names:?}");
+        }
     }
 
     #[test]

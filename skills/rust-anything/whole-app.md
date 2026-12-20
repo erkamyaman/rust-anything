@@ -29,7 +29,8 @@ reading `MAP.md`, then `HANDOFF.md` when there is one.
 
 `rust-anything map --write` generates `rust/PORT_MAP.md` from the crates themselves: functions in
 Rust and kept in the original, cases, last `diff`, glue that still falls back, units not ported,
-and ports whose original changed upstream. Run it at each checkpoint and check `MAP.md` against
+and ports whose original changed upstream. A gate that "passed in the log" was not checked on this
+machine: run `gate` before you rely on it. Run it at each checkpoint and check `MAP.md` against
 it; the generated file is the measured state, `MAP.md` is the plan and the claims.
 
 ## 1. Grill the user
@@ -129,6 +130,9 @@ Run `rust-anything app record <repo> -- <command that runs the original>`. It ru
 app's documented examples, `--inputs` and traps twice. Use `--no-traps` to skip the traps
 and `--normalize` for named noise. `--fresh <path>` copies a snapshot into a clean working
 directory before every CLI case or each HTTP server start. `--no-fresh` clears this setting.
+If it warns that an error names a path in the repository, record again with the `--fresh` values
+it prints: otherwise the port is compared with the original's crashes. If it only lists documented
+examples that failed, check whether they should fail. Files a server writes are compared only through `--db-dump`.
 Use `--sandbox` to isolate the original. On Linux, `--sandbox` cannot run with `--http` or
 `--effects` because the server and effect sinks need loopback.
 
@@ -142,6 +146,9 @@ Use `--sandbox` to isolate the original. On Linux, `--sandbox` cannot run with `
 - For email, webhooks or API calls, use `--effects http,smtp` with `--effect-env VAR=KIND`
   for connection settings and `--effect-response` for canned HTTP replies. Use `--db-reset`
   and `--db-dump` for a database. Ask the user for the commands when it is not a local file.
+- If replay fails only on a SQLite file the CLI writes (`file data/app.db (binary)`) and the dump
+  matches, the two sides use different SQLite versions. `--dumped data/app.db` compares the file by
+  the dump instead. It drops a comparison, so ask the user first; over MCP only they can set it.
 
 Run `rust-anything app replay <repo>` and confirm the original passes 100% of cases.
 <!-- skillunit:end cli-app-record -->
@@ -296,6 +303,11 @@ release are yours), then report them to the user.
 case matches to the bar in `DECISIONS.md`. A library is proved before its lift: every unit's
 `app replay` at 100%; after it, `cargo test` and the Rust tests you added. A mismatch is a bug in the port, never in the cases;
 change a case only with the user's approval, and record why in `DECISIONS.md`.
+
+Before a CLI command that writes files goes live, run `rust-anything app handoff <repo> --build
+<binary>`: the build reads what the original wrote, and the original reads what the build wrote (a
+rollback). First run it without `--build`, which must find no difference. Tell the user which
+writes it lists as not checked.
 
 To keep up with the original after that, run `rust-anything app drift <repo>` (in CI too): it
 replays the original and the build against the cases and lists documented examples no case

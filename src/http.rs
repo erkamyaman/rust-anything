@@ -72,8 +72,8 @@ pub(crate) fn is_unknown_route_trap(args: &[String]) -> bool {
 /// parameter names in any letter case, the charset's value too, spaces around `;` and `=` and the
 /// order of the parameters ignored, a quoted value read as RFC 9110 reads it (a `;` inside quotes
 /// is part of the value, `\x` is `x`), and `charset=utf-8` on JSON the same as no charset (JSON is UTF-8).
-pub(crate) fn same_media_type(expected: &str, actual: &str) -> bool {
-    fn parse(value: &str) -> (String, BTreeMap<String, String>) {
+pub(crate) fn same_media_type(expected: &str, actual: &str) -> Option<bool> {
+    fn parse(value: &str) -> Option<(String, BTreeMap<String, String>)> {
         let mut parts = split_form_segments(value).into_iter();
         let essence = parts.next().unwrap_or_default().trim().to_ascii_lowercase();
         let mut params = BTreeMap::new();
@@ -86,15 +86,24 @@ pub(crate) fn same_media_type(expected: &str, actual: &str) -> bool {
             } else {
                 val
             };
-            params.insert(name, val);
+            // A repeated name makes the media type ambiguous, so it is not read as the last value.
+            if params.insert(name, val).is_some() {
+                return None;
+            }
         }
         let json = essence == "application/json" || essence.ends_with("+json");
         if json && params.get("charset").is_some_and(|c| c == "utf-8") {
             params.remove("charset");
         }
-        (essence, params)
+        Some((essence, params))
     }
-    expected == actual || parse(expected) == parse(actual)
+    if expected == actual {
+        return Some(true);
+    }
+    match (parse(expected), parse(actual)) {
+        (Some(expected), Some(actual)) => Some(expected == actual),
+        _ => None,
+    }
 }
 
 /// A parameter value as RFC 9110 reads it: a quoted string loses its quotes and each
@@ -550,7 +559,16 @@ fn read_chunked(
     loop {
         let line_end = chunk_line_end(stream, &mut buf, deadline)?;
         let size_text = String::from_utf8_lossy(&buf[..line_end]).into_owned();
-        let size = usize::from_str_radix(size_text.split(';').next().unwrap_or("").trim(), 16)
+        let raw_size = match size_text.split_once(';') {
+            Some((digits, _)) => digits,
+            None => size_text.as_str(),
+        }
+        .trim_end_matches([' ', '\t']);
+        ensure!(
+            !raw_size.is_empty() && raw_size.bytes().all(|b| b.is_ascii_hexdigit()),
+            "bad chunk size `{size_text}`"
+        );
+        let size = usize::from_str_radix(raw_size, 16)
             .with_context(|| format!("bad chunk size `{size_text}`"))?;
         buf.drain(..line_end + 2);
         if size == 0 {
@@ -626,8 +644,26 @@ fn read_response(
     let chunked = headers
         .get("transfer-encoding")
         .is_some_and(|t| t.to_ascii_lowercase().contains("chunked"));
+    let bodyless = head_only || status == 204 || status == 304 || (100..200).contains(&status);
+    let transfer_codings = if bodyless {
+        Vec::new()
+    } else {
+        headers
+            .get("transfer-encoding")
+            .map(|value| transfer_codings(std::slice::from_ref(value)))
+            .transpose()?
+            .unwrap_or_default()
+    };
+    let chunked = transfer_codings.len() == 1
+        && transfer_codings
+            .first()
+            .is_some_and(|coding| coding == "chunked");
+    ensure!(
+        transfer_codings.is_empty() || chunked,
+        "unsupported HTTP response transfer coding"
+    );
     let mut trailers = BTreeMap::new();
-    let body = if head_only || status == 204 || status == 304 || (100..200).contains(&status) {
+    let body = if bodyless {
         Vec::new()
     } else if chunked {
         let (body, parsed_trailers) = read_chunked(stream, rest, deadline)?;
@@ -1030,8 +1066,8 @@ pub(crate) fn read_request<S: TimedRead + Write>(stream: &mut S) -> Result<Incom
     );
     let mut fields = BTreeMap::<String, (&str, String)>::new();
     let mut framing = BTreeMap::new();
-    let mut transfer_encoding = Vec::new();
     let mut content_lengths = Vec::new();
+    let mut transfer_encoding = Vec::new();
     let mut nominated = BTreeSet::new();
     for line in lines {
         let Some((k, v)) = line.split_once(':') else {
@@ -1077,13 +1113,37 @@ pub(crate) fn read_request<S: TimedRead + Write>(stream: &mut S) -> Result<Incom
             headers.insert(name.to_string(), value);
         }
     }
+
+    // Validate every framing header before sending an interim 100 response.
+    let content_length = if content_lengths.is_empty() {
+        None
+    } else {
+        let parse = |value: &str| -> Result<usize> {
+            let value = value.trim();
+            ensure!(
+                !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit()),
+                "invalid Content-Length"
+            );
+            value.parse().context("invalid Content-Length")
+        };
+        let mut values = content_lengths.iter().flat_map(|value| value.split(','));
+        let length = parse(values.next().unwrap_or_default())?;
+        for other in values {
+            ensure!(
+                parse(other)? == length,
+                "conflicting Content-Length headers"
+            );
+        }
+        Some(length)
+    };
+
     let transfer_codings = transfer_codings(&transfer_encoding)?;
     ensure!(
         transfer_codings.is_empty() || version != "HTTP/1.0",
         "Transfer-Encoding is not valid for HTTP/1.0"
     );
     ensure!(
-        transfer_codings.is_empty() || content_lengths.is_empty(),
+        transfer_codings.is_empty() || content_length.is_none(),
         "Transfer-Encoding with Content-Length"
     );
     if let Some(last) = transfer_codings.last() {
@@ -1103,33 +1163,21 @@ pub(crate) fn read_request<S: TimedRead + Write>(stream: &mut S) -> Result<Incom
             return Err(UnsupportedTransferCoding.into());
         }
     }
+
     if framing
         .get("expect")
-        .is_some_and(|e| e.eq_ignore_ascii_case("100-continue"))
+        .is_some_and(|value| value.eq_ignore_ascii_case("100-continue"))
     {
         stream.write_all(b"HTTP/1.1 100 Continue\r\n\r\n")?;
     }
-    let chunked = !transfer_codings.is_empty();
-    let body = if chunked {
+
+    let body = if !transfer_codings.is_empty() {
         let (body, _) = read_chunked(stream, rest, None)?;
         Some(body)
-    } else if !content_lengths.is_empty() {
-        let parse = |value: &str| -> Result<usize> {
-            let value = value.trim();
-            ensure!(
-                !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit()),
-                "invalid Content-Length"
-            );
-            value.parse().context("invalid Content-Length")
-        };
-        let mut values = content_lengths.iter().flat_map(|value| value.split(','));
-        let len = parse(values.next().unwrap_or_default())?;
-        for other in values {
-            ensure!(parse(other)? == len, "conflicting Content-Length headers");
-        }
+    } else if let Some(length) = content_length {
         let mut rest = rest;
-        fill(stream, &mut rest, len, None)?;
-        rest.truncate(len);
+        fill(stream, &mut rest, length, None)?;
+        rest.truncate(length);
         Some(rest)
     } else {
         None
@@ -1917,6 +1965,7 @@ fn parse_curl(line: &str, repo: &Path, doc_dir: &Path) -> Option<Req> {
     let mut headers = BTreeMap::new();
     let mut data: Vec<Vec<u8>> = Vec::new();
     let mut form_parts: Vec<FormPart> = Vec::new();
+    let mut json = false;
     let mut url: Option<String> = None;
     let mut i = 0;
     let repo_canon = repo.canonicalize().unwrap_or_else(|_| repo.to_path_buf());
@@ -1970,12 +2019,7 @@ fn parse_curl(line: &str, repo: &Path, doc_dir: &Path) -> Option<Req> {
                     d.into_bytes()
                 };
                 data.push(bytes);
-                headers
-                    .entry("Content-Type".to_string())
-                    .or_insert_with(|| "application/json".to_string());
-                headers
-                    .entry("Accept".to_string())
-                    .or_insert_with(|| "application/json".to_string());
+                json = true;
             }
             "-F" | "--form" => {
                 let spec = next()?;
@@ -2028,6 +2072,13 @@ fn parse_curl(line: &str, repo: &Path, doc_dir: &Path) -> Option<Req> {
     }
     if !data.is_empty() && !form_parts.is_empty() {
         return None;
+    }
+    if json {
+        for name in ["Content-Type", "Accept"] {
+            if !headers.keys().any(|k| k.eq_ignore_ascii_case(name)) {
+                headers.insert(name.to_string(), "application/json".to_string());
+            }
+        }
     }
     let url = url?;
     let (scheme, rest) = url.split_once("://").unwrap_or(("http", &url));
@@ -2274,7 +2325,10 @@ fn case_slug(req: &Req) -> String {
         .split(['/', '?'])
         .find(|s| !s.is_empty())
         .unwrap_or("root");
-    app::slug(&format!("{} {first}", req.method))
+    match app::slug(&format!("{} {first}", req.method)) {
+        name if name.is_empty() => app::slug(&req.method),
+        name => name,
+    }
 }
 
 /// The headers a case expects, whether the original's runs disagreed on any, and the headers one
@@ -2431,6 +2485,7 @@ pub(crate) fn record(
     let mut taken = BTreeSet::new();
     let mut counts = [0usize; 3];
     let mut bases = Vec::new();
+    let mut supplied = Vec::new();
     let mut push = |kind: usize, given: Option<String>, req: Req, flow: Option<Flow>| -> bool {
         // Requests run in name order against one server, so state carries from case to case:
         // an input repeating an earlier request (a read after a write) is a case of its own.
@@ -2445,6 +2500,9 @@ pub(crate) fn record(
             None => format!("{prefix}-{:03}-{}", counts[kind], case_slug(&req)),
         };
         let name = app::reserve_case_name(&mut taken, name, counts[kind]);
+        if kind == 1 {
+            supplied.push(name.clone());
+        }
         planned.push((name, req, flow));
         true
     };
@@ -2498,6 +2556,7 @@ pub(crate) fn record(
         sandbox: opts.sandbox,
     };
     let one = run_all(&config.run, &launch, repo, fixed, &reqs, timeout)?;
+    app::wait_between_passes()?;
     let two = run_all(&config.run, &launch, repo, fixed, &reqs, timeout)?;
 
     let dir = cases.join(HTTP_DIR);
@@ -2515,8 +2574,12 @@ pub(crate) fn record(
         noisy: Vec::new(),
         noise: Vec::new(),
         unstable: Vec::new(),
+        dumped: Vec::new(),
         same_failure: None,
+        fresh_missing: None,
+        failed_examples: Vec::new(),
         timed_out: Vec::new(),
+        supplied,
         recorded: Vec::new(),
         skipped_examples: skipped_lines,
         stale: Vec::new(),
@@ -3214,6 +3277,7 @@ pub(crate) fn replay(
         fallback: None,
         report: dir.join(app::REPORT_FILE),
         groups: Vec::new(),
+        dumped: Vec::new(),
     };
     let mut reports = crate::app::FallbackReports::default();
     for (spec, (answer, fallback, effects, _)) in specs.iter().zip(answers) {
@@ -3269,21 +3333,34 @@ pub(crate) fn replay(
                             let wild = e.contains("[..]")
                                 && !spec.literals.contains(&format!("header {key}"));
                             let same = if wild {
-                                app::line_matches(&e, &a)
+                                Some(app::line_matches(&e, &a))
                             } else if key == "content-type" {
                                 same_media_type(&e, &a)
                             } else {
-                                e == a
+                                Some(e == a)
                             };
-                            if !same {
-                                let literal = if wild {
-                                    e.split("[..]").next().unwrap_or_default()
-                                } else {
-                                    &e
-                                };
-                                let at = crate::mismatch::text_at("text", literal, &a);
-                                problems
-                                    .push(Problem::new(field, format!("- {e}\n+ {a}\n")).at(at));
+                            match same {
+                                Some(true) => {}
+                                Some(false) => {
+                                    let literal = if wild {
+                                        e.split("[..]").next().unwrap_or_default()
+                                    } else {
+                                        &e
+                                    };
+                                    let at = crate::mismatch::text_at("text", literal, &a);
+                                    problems.push(
+                                        Problem::new(field, format!("- {e}\n+ {a}\n")).at(at),
+                                    );
+                                }
+                                None => problems.push(
+                                    Problem::new(
+                                        field,
+                                        format!(
+                                            "invalid Content-Type: duplicate parameter names\n- {e}\n+ {a}\n"
+                                        ),
+                                    )
+                                    .at(crate::mismatch::At::new("duplicate parameter")),
+                                ),
                             }
                         }
                     }
@@ -3498,7 +3575,31 @@ mod tests {
 
     #[test]
     fn content_types_compare_as_media_types() {
-        let same = |e: &str, a: &str| same_media_type(e, a);
+        let same = |e: &str, a: &str| same_media_type(e, a) == Some(true);
+        // A repeated parameter name is ambiguous: only the same bytes match it.
+        assert_eq!(
+            same_media_type(
+                "text/plain; profile=first; profile=second",
+                "text/plain; profile=second"
+            ),
+            None
+        );
+        assert!(!same(
+            "text/plain; profile=first; profile=second",
+            "text/plain; profile=second"
+        ));
+        assert!(!same(
+            "text/plain; profile=same; profile=same",
+            "text/plain; profile=same"
+        ));
+        assert!(same(
+            "text/plain; profile=first; PROFILE=second",
+            "text/plain; profile=first; PROFILE=second"
+        ));
+        assert!(same(
+            "text/plain; profile=first; profile=second",
+            "text/plain; profile=first; profile=second"
+        ));
         assert!(same("application/json; charset=utf-8", "application/json"));
         assert!(same("application/json", "application/json;charset=UTF-8"));
         assert!(same("Text/HTML;Charset=UTF-8", "text/html; charset=utf-8"));
@@ -4342,6 +4443,26 @@ binary = true
     }
 
     #[test]
+    fn response_transfer_encoding_requires_the_supported_chunked_coding() {
+        for header in [
+            "Transfer-Encoding: notchunked",
+            "Transfer-Encoding: gzip",
+            "Transfer-Encoding: gzip, chunked",
+            "Transfer-Encoding: chunked, gzip",
+            "Transfer-Encoding: chunked;foo=bar",
+        ] {
+            let raw = format!("HTTP/1.1 200 OK\r\n{header}\r\n\r\n0\r\n\r\n");
+            assert!(
+                read_response(&mut raw.as_bytes(), false, None).is_err(),
+                "response should reject unsupported transfer encoding: {header}"
+            );
+        }
+
+        let valid = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n";
+        assert!(read_response(&mut &valid[..], false, None).is_ok());
+    }
+
+    #[test]
     fn fixed_body_rejects_malformed_lengths_and_accepts_equal_duplicates() {
         let response = |lengths| {
             let msg = format!("HTTP/1.1 200 OK\r\n{lengths}\r\n\r\nabc trailing");
@@ -4351,6 +4472,50 @@ binary = true
         assert!(response("Content-Length: 3\r\nContent-Length: 4").is_err());
         let matching = response("Content-Length: 3\r\nContent-Length: 03").unwrap();
         assert_eq!(matching.body, b"abc");
+    }
+
+    #[test]
+    fn invalid_request_framing_is_rejected_before_100_continue() {
+        let requests = [
+            "Content-Length: invalid",
+            "Content-Length: 3\r\nContent-Length: 4",
+            "Content-Length: 3, 4",
+            "Content-Length: 3\r\nTransfer-Encoding: chunked",
+            "Transfer-Encoding:",
+            "Transfer-Encoding: gzip, chunked",
+            "Transfer-Encoding: chunked, gzip",
+            "Transfer-Encoding: chunked;foo=bar",
+            "Transfer-Encoding: chunked\r\nTransfer-Encoding: chunked",
+        ];
+        for headers in requests {
+            let raw = format!("POST /upload HTTP/1.1\r\nExpect: 100-continue\r\n{headers}\r\n\r\n");
+            let mut c = client(raw.as_bytes());
+            assert!(
+                read_request(&mut c).is_err(),
+                "request should be rejected: {headers}"
+            );
+            assert!(
+                c.heard.is_empty(),
+                "sent 100 Continue for invalid framing: {headers}"
+            );
+        }
+    }
+
+    #[test]
+    fn valid_content_length_expectation_receives_100_continue() {
+        let mut c = client(
+            b"POST /upload HTTP/1.1\r\nExpect: 100-continue\r\nContent-Length: 3\r\n\r\nabc",
+        );
+        let req = read_request(&mut c).unwrap().req;
+        assert_eq!(req.body.as_deref(), Some("abc"));
+        assert_eq!(c.heard, b"HTTP/1.1 100 Continue\r\n\r\n");
+
+        let mut c = client(
+            b"POST /upload HTTP/1.1\r\nExpect: 100-continue\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n0\r\n\r\n",
+        );
+        let req = read_request(&mut c).unwrap().req;
+        assert_eq!(req.body_bytes().unwrap().unwrap(), b"abc");
+        assert_eq!(c.heard, b"HTTP/1.1 100 Continue\r\n\r\n");
     }
 
     #[test]
@@ -5198,6 +5363,79 @@ binary = true
         assert_eq!(unquote_form_value("x.txt"), "x.txt");
         for kept in [r#""abc"#, r#""a"b"#, r#""a\"#] {
             assert_eq!(unquote_form_value(kept), kept);
+        }
+    }
+
+    #[test]
+    fn parse_curl_json_respects_case_insensitive_headers() {
+        let here = Path::new(".");
+        let req = parse_curl(
+            "curl -H 'content-type: application/vnd.api+json' -H 'accept: text/plain' --json '{\"a\":1}' http://127.0.0.1:8080/items",
+            here,
+            here,
+        )
+        .unwrap();
+        assert_eq!(req.headers.len(), 2, "{:?}", req.headers);
+        assert_eq!(
+            req.headers.get("content-type").map(String::as_str),
+            Some("application/vnd.api+json")
+        );
+        assert_eq!(
+            req.headers.get("accept").map(String::as_str),
+            Some("text/plain")
+        );
+        let after = parse_curl(
+            "curl --json '{\"a\":1}' -H 'content-type: text/plain' http://127.0.0.1:8080/items",
+            here,
+            here,
+        )
+        .unwrap();
+        assert_eq!(
+            after.headers.get("content-type").map(String::as_str),
+            Some("text/plain")
+        );
+        assert_eq!(after.headers.get("Content-Type"), None);
+        assert_eq!(
+            after.headers.get("Accept").map(String::as_str),
+            Some("application/json")
+        );
+        let default_req = parse_curl(
+            "curl --json '{\"a\":1}' http://127.0.0.1:8080/items",
+            here,
+            here,
+        )
+        .unwrap();
+        assert_eq!(
+            default_req.headers.get("Content-Type").map(String::as_str),
+            Some("application/json")
+        );
+        assert_eq!(
+            default_req.headers.get("Accept").map(String::as_str),
+            Some("application/json")
+        );
+    }
+
+    #[test]
+    fn read_chunked_rejects_plus_and_invalid_whitespace_in_chunk_size() {
+        for bad in [
+            b"+5\r\nhello\r\n0\r\n\r\n".as_slice(),
+            b" 5\r\nhello\r\n0\r\n\r\n".as_slice(),
+            b"0x5\r\nhello\r\n0\r\n\r\n".as_slice(),
+        ] {
+            let mut empty: &[u8] = &[];
+            assert!(
+                read_chunked(&mut empty, bad.to_vec(), None).is_err(),
+                "expected error for {:?}",
+                String::from_utf8_lossy(bad)
+            );
+        }
+        for padded in [
+            b"5 ;ext=1\r\nhello\r\n0\r\n\r\n".as_slice(),
+            b"5  \r\nhello\r\n0 \r\n\r\n".as_slice(),
+        ] {
+            let mut empty: &[u8] = &[];
+            let (body, _) = read_chunked(&mut empty, padded.to_vec(), None).unwrap();
+            assert_eq!(body, b"hello");
         }
     }
 }

@@ -608,7 +608,7 @@ pub(crate) fn path_crates(roots: Vec<PathBuf>) -> Vec<PathBuf> {
             continue;
         }
         if let Ok(text) = std::fs::read_to_string(dir.join("Cargo.toml"))
-            && let Ok(doc) = text.parse::<toml_edit::DocumentMut>()
+            && let Ok(doc) = crate::lang::without_bom(&text).parse::<toml_edit::DocumentMut>()
         {
             for table in ["dependencies", "build-dependencies"] {
                 for (_, dep) in doc
@@ -656,4 +656,30 @@ pub fn record(crate_dir: &Path) -> Result<()> {
             library_sha256: Some(digest(&library)?),
         },
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn path_crates_reads_cargo_toml_with_utf8_bom() {
+        let scratch = crate::harness::Scratch(crate::app::temp_dir("built-from-bom").unwrap());
+        let root = scratch.path().join("app");
+        let dep = scratch.path().join("dep");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&dep).unwrap();
+        std::fs::write(
+            root.join("Cargo.toml"),
+            "\u{feff}[package]\nname = \"app\"\nversion = \"0.1.0\"\n[dependencies]\ndep = { path = \"../dep\" }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dep.join("Cargo.toml"),
+            "[package]\nname = \"dep\"\nversion = \"0.1.0\"\n",
+        )
+        .unwrap();
+        let found = path_crates(vec![root.canonicalize().unwrap()]);
+        assert!(found.contains(&dep.canonicalize().unwrap()), "{found:?}");
+    }
 }

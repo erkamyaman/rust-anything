@@ -169,7 +169,7 @@ export const en = {
       },
       {
         title: 'Verify',
-        text: '`diff` replays every recorded case against the Rust, and nothing ships until they all match and `gate` passes.',
+        text: '`diff` replays every recorded case against the Rust and shows where they differ. `gate` adds new inputs and code checks. `enable` refuses a port that differs on a recorded case or failed its last gate on the answers, unless you force it.',
       },
       {
         title: 'Lift',
@@ -186,7 +186,7 @@ export const en = {
       "Passing tests show the port does what the tests check. Rust Anything checks what the original does: it records every value the original returns or throws, on the tests' own calls and on generated and real inputs, and replays each one against the Rust.",
     vsHead: ['Check', 'Port until the tests pass', 'Rust Anything'],
     vsRows: [
-      ['What is compared', 'The assertions someone wrote', 'Every value the original returned or threw, on every recorded input'],
+      ['What is compared', 'The assertions someone wrote', 'Every value the original returned and the class of every error it threw, on every recorded input'],
       ['Inputs', 'The test suite', "The test suite's own calls, generated edge cases, traps (UTF-16, -0, NaN, 32-bit overflow) and your real inputs"],
       ['Inputs nobody wrote down', 'Not checked', 'Supported ports can run additional comparisons on fresh inputs'],
       ['A port that hard-codes the expected answers', 'Can pass', '`gate` looks for suspicious copies of recorded values'],
@@ -298,7 +298,7 @@ export const en = {
       ['Runs the original on generated edge cases', 'Adds the calls your real run makes', 'Saves every return, throw and side effect'],
       ['Generates the crate and a wrapper', 'Keeps the original API for callers', 'Your agent writes src/port.rs'],
       ['Replays every recorded case', 'Names the spot where outputs differ', 'Gate blocks copied answers'],
-      ['Switches each port on behind the wrapper', 'One command switches it back', 'Whole apps become one Rust binary'],
+      ['Switches each port on behind the wrapper', 'One command switches a TS/JS, Python or PowerShell port back', 'Whole apps become one Rust binary'],
     ],
     howExample: [
       '{"fn":"wordCount","args":["a\\u00a0b"],"ok":1}',
@@ -315,12 +315,12 @@ export const en = {
       { cmd: 'rust-anything go', tag: 'Ports', text: 'Profiles a real run and ports the slow part end to end' },
       { cmd: 'rust-anything record', tag: 'Records', text: 'Saves what the original returns, throws and does' },
       { cmd: 'rust-anything diff', tag: 'Checks', text: 'Replays every case against the port' },
-      { cmd: 'rust-anything gate', tag: 'Blocks', text: 'Fails ports with copied answers, unsafe code or missing tests' },
+      { cmd: 'rust-anything gate', tag: 'Blocks', text: 'Fails ports that differ from the original, hold copied answers, use unexplained unsafe code or lost tests' },
       { cmd: 'rust-anything app lift', tag: 'Ships', text: 'Turns a whole server into one Rust binary' },
     ],
     ctaTitle1: 'Try it on',
     ctaTitle2: 'your own slow code.',
-    ctaSub: 'Free and open source. Your original stays the judge, and one command switches any port back.',
+    ctaSub: 'Free and open source. Your original stays the judge, and you can switch a port back to it.',
     ctaDocs: 'Read the docs',
     domainSponsor: 'Domain sponsor',
     peopleSponsors: 'Individual sponsors',

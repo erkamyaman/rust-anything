@@ -588,13 +588,13 @@ fn parse_signature(signature: &str, is_async: bool, js_name: Option<String>) -> 
     let rust_name = signature[..open].trim().to_string();
     let mut depth = 0i32;
     let mut close = None;
-    for (i, c) in signature.char_indices().skip(open) {
+    for (i, c) in signature[open..].char_indices() {
         match c {
             '(' | '<' | '[' => depth += 1,
             ')' | '>' | ']' => {
                 depth -= 1;
                 if depth == 0 && c == ')' {
-                    close = Some(i);
+                    close = Some(open + i);
                     break;
                 }
             }
@@ -1541,6 +1541,21 @@ pub fn index_cjs(m: &Manifest, api: &PortApi) -> String {
         classes.join("\n"),
         effects.join("\n")
     )
+}
+
+pub fn whole_module_cjs(m: &Manifest) -> &'static str {
+    if m.exports.iter().any(|f| f.whole_module) {
+        "{\n  const inner = module.exports.default\n  \
+         const whole = function (...args) { return inner.apply(this, args) }\n  \
+         for (const key of ['name', 'length']) \
+         Object.defineProperty(whole, key, { value: inner[key], configurable: true })\n  \
+         for (const [key, value] of Object.entries(module.exports)) \
+         if (key === 'prototype') whole.prototype = value\n  \
+         else Object.defineProperty(whole, key, { value, writable: true, enumerable: true, configurable: true })\n  \
+         module.exports = whole\n}\n"
+    } else {
+        ""
+    }
 }
 
 #[derive(Clone, Debug)]

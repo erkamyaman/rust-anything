@@ -119,7 +119,7 @@ Gate passed.
 
 [รันตัวอย่างตั้งแต่ต้น](examples/first-port.md) โดยไม่ใช้เอเจนต์ ข้อความที่ยกมาด้านบนแสดงการเรียกที่บันทึกไว้สองครั้ง และการเปรียบเทียบเพิ่มเติม 100 ครั้งจากการรัน gate หนึ่งครั้ง
 
-**ผ่านหมายความว่าอะไร** `diff` เปรียบเทียบพอร์ตกับการบันทึกตามกฎที่เลือก `gate` ที่ผ่านหมายความว่าพอร์ตผ่านการตรวจที่ตั้งค่าไว้ด้านพฤติกรรม คุณภาพการบิลด์ และเทสต์ ในที่ที่รองรับ `gate` จะลองอินพุตใหม่ด้วย ดูในรายงานว่ามี [ความต่างที่ยอมรับ ความล้มเหลวที่ทราบอยู่แล้ว และอินพุตที่ข้ามไป](how-it-works.md#what-loosens-a-verdict) อะไรบ้าง อินพุตที่ยังไม่ได้ทดสอบอาจยังทำงานต่างกันได้
+**ผ่านหมายความว่าอะไร** `diff` เปรียบเทียบพอร์ตกับการบันทึกตามกฎที่เลือก `gate` ที่ผ่านหมายความว่าพอร์ตผ่านการตรวจที่ตั้งค่าไว้ด้านพฤติกรรม คุณภาพการบิลด์ และเทสต์ ในที่ที่รองรับ `gate` จะลองอินพุตใหม่ด้วย ดูในรายงานว่ามี [ความต่างที่ยอมรับ ความล้มเหลวที่ทราบอยู่แล้ว และอินพุตที่ข้ามไป](how-it-works.md#what-loosens-a-verdict) อะไรบ้าง เมื่อผ่าน บรรทัดแรกจะบอกสิ่งที่การทดสอบเหล่านี้ไม่ได้แสดง เช่น เส้นทางข้อผิดพลาดที่ไม่มีการเรียกที่บันทึกไว้ไปถึง อินพุตที่ยังไม่ได้ทดสอบอาจยังทำงานต่างกันได้
 
 [ตรวจว่าการบันทึกพลาดอะไรไป](verification-confidence.md) ด้วย `rust-anything coverage rust/check-rs` รัน `rust-anything confidence rust/check-rs` เพื่อทบทวนหลักฐาน
 
@@ -246,6 +246,7 @@ rust-anything app inspect trace-01 --status 404
 | --- | --- |
 | `rust-anything go -- <workload>` | โปรไฟล์งานและเตรียมพอร์ต เพิ่ม `--agent` เพื่อให้เอเจนต์ทำต่อจนถึงการตรวจสอบและเบนช์มาร์ก |
 | `rust-anything worth-it <repo> -- <workload>` | การพอร์ตคุ้มไหม? เพดานที่วัดได้ ฟังก์ชันที่ควรพอร์ตที่สุด และค่า token โดยประมาณ (`--target 1.5`) |
+| `rust-anything projects <folder>` | แสดงรายการโปรเจกต์ในโฟลเดอร์: ภาษา จำนวนยูนิตที่ดูเหมือนพอร์ตได้ และผล `worth-it` ที่บันทึกไว้ (`--results`) อ่านอย่างเดียว ไม่รันโค้ดของโปรเจกต์ |
 | `rust-anything analyze <repo>` | แผนย้ายที่จัดลำดับแล้ว: ยูนิต ความพร้อม ความเสี่ยง dependency |
 | `rust-anything profile <repo> -- <workload>` | ส่วนไหนร้อนภายใต้งานจริง และอะไรควรพอร์ตหรือรวมเป็นชุด |
 | `rust-anything bridge <repo> <unit>` | crate ของ Rust พร้อม binding สำหรับหนึ่งยูนิต และ stub ใน `src/port.rs` |
@@ -261,15 +262,17 @@ rust-anything app inspect trace-01 --status 404
 | `rust-anything report <crate>` | `REPORT.md` และการ์ดสำหรับ pull request |
 | `rust-anything contract` | ตรวจ [การบันทึกต้นฉบับและบริดจ์ที่บิลด์แล้ว](how-it-works.md#check-one-boundary-in-two-jobs) แยกจากกัน |
 | `rust-anything app inspect` | กรอง [trace HTTP แบบออฟไลน์](whole-apps.md#inspect-a-capture-offline) ตามสถานะ เมธอด และ latency |
-| `rust-anything app shadow-replay` | [เล่นการเรียก dependency ที่บันทึกไว้ซ้ำตามลำดับ](shadow-replay.md) และหาจุดที่ไม่ตรงกันจุดแรก เฉพาะบิลด์จากซอร์ส |
-| `rust-anything app client-check` | [ตรวจพฤติกรรมของไคลเอนต์](shadow-replay.md#check-a-client-port) เทียบกับแผนทดสอบออฟไลน์เจ็ดแผน เฉพาะบิลด์จากซอร์ส |
+| `rust-anything app shadow-replay` | [เล่นการเรียก dependency ที่บันทึกไว้ซ้ำตามลำดับ](shadow-replay.md) และหาจุดที่ไม่ตรงกันจุดแรก |
+| `rust-anything app client-check` | [ตรวจพฤติกรรมของไคลเอนต์](shadow-replay.md#check-a-client-port) เทียบกับแผนทดสอบออฟไลน์เจ็ดแผน |
 | `rust-anything app shadow` | เปรียบเทียบ [คำขออ่านทุกลำดับที่ N ของเส้นทางหนึ่ง](whole-apps.md#shadow-live-traffic) ขณะที่ต้นฉบับเป็นฝ่ายตอบ |
 | `rust-anything app capture` | trace เซิร์ฟเวอร์ในเครื่องหนึ่งตัว และเลือกบันทึกเคส HTTP ไว้เล่นซ้ำได้ |
 | `rust-anything app record` / `front-door` / `wire` / `replay` / `lift` / `drift` | พอร์ตทั้ง CLI หรือทั้งเซิร์ฟเวอร์ |
+| `rust-anything app handoff <repo> --build <binary>` | ตรวจว่าต้นฉบับกับพอร์ตอ่านไฟล์ของกันและกันได้ ก่อนปล่อยใช้งานและเผื่อย้อนกลับ (CLI) |
 | `rust-anything obligations <repo>` | สิ่งที่ต้นฉบับมีให้ และเมื่อใช้ `--check` จะบอกว่าอะไรยังขวาง `app lift` อยู่ |
 | `rust-anything result <id>` | อ่านบางส่วนของผลลัพธ์ที่ใหญ่เกินกว่าจะให้ทั้งหมด (`--detail summary` หรือ `auto` เก็บไว้) ด้วย JSON pointer, `--match` และเป็นหน้า |
 | `rust-anything rules <repo> --add "<rule>"` | พฤติกรรมที่คุณแก้ไว้ ถูกเก็บไว้ในการพอร์ตทุกครั้งหลังจากนั้น |
 | `rust-anything map <repo>` | ทุกยูนิต พร้อม crate เคส และ diff ล่าสุด |
+| `rust-anything drift <crate>` | ถามต้นฉบับด้วยทุกอินพุตที่บันทึกไว้อีกครั้ง และแสดงทุกคำตอบที่เปลี่ยนไป: เก่า ใหม่ และพอร์ตให้คำตอบไหน |
 | `rust-anything cases <crate>` | ต่อฟังก์ชัน: จำนวนเคส สัดส่วนที่โยนข้อผิดพลาด ข้อผิดพลาดที่พบบ่อย; `--stats` เพิ่มชนิดของค่าต่ออาร์กิวเมนต์และผลลัพธ์; `--minimize` แสดงเคสที่ไม่ได้เพิ่มอะไรใหม่ |
 | `rust-anything log <repo>` | ทุกการเปิดหรือปิด และผลของ wire, lift และ gate ทุกครั้ง จาก `rust/audit.jsonl` |
 | `rust-anything setup` / `doctor` / `mcp` | ติดตั้งให้เอเจนต์ ตรวจรันไทม์ เซิร์ฟเวอร์ MCP |

@@ -102,8 +102,12 @@ fn main_pattern(lang: Lang) -> Option<&'static str> {
         Lang::Python => return None,
         Lang::Go => r"^func\s+main\s*\(\s*\)",
         Lang::C => r"\bint\s+main\s*\(",
-        Lang::Ruby => r"^#!.*\bruby\b|\bARGV\b|__FILE__\s*==\s*\$0",
-        Lang::Java => r"public\s+static\s+void\s+main\s*\(",
+        Lang::Ruby => {
+            r"^#!.*\bruby\b|\bARGV\b|__FILE__\s*==\s*\$(?:0|PROGRAM_NAME)\b|\$(?:0|PROGRAM_NAME)\s*==\s*__FILE__\b"
+        }
+        Lang::Java => {
+            r"\b(?:public\s+(?:(?:final|synchronized|strictfp)\s+)*static|static\s+(?:(?:final|synchronized|strictfp)\s+)*public)\s+(?:(?:final|synchronized|strictfp)\s+)*void\s+main\s*\("
+        }
         Lang::Kotlin => r"\bfun\s+main\s*\(",
         Lang::Php => r#"^#!.*\bphp\b|\$argv\b|PHP_SAPI\s*===?\s*['"]cli['"]"#,
         Lang::Csharp => r"\bstatic\s+(?:async\s+)?(?:void|int|Task(?:<int>)?)\s+Main\s*\(",
@@ -126,10 +130,54 @@ fn read(root: &Path, file: &str) -> String {
     crate::lang::without_bom(&text).to_string()
 }
 
+/// A source file's text as `analyze` decodes it (UTF-16 by byte-order mark, lossy otherwise): the
+/// entry-point scan must see the same text as the report. Structured manifests keep the strict
+/// UTF-8 `read` above (TOML/JSON manifest parsing does not accept UTF-16).
+fn read_code(root: &Path, file: &str) -> String {
+    let text = crate::analyze::read_source(&root.join(file))
+        .map(|(text, _)| text)
+        .unwrap_or_default();
+    crate::lang::without_bom(&text).to_string()
+}
+
 /// Whether a .csproj (without its comments) sets `<OutputType>` to `Exe`; MSBuild reads the
 /// value without regard to case.
 fn output_type_is_exe(csproj: &str) -> bool {
-    Regex::new(r"(?i)<OutputType>\s*Exe\s*</OutputType>").is_ok_and(|re| re.is_match(csproj))
+    Regex::new(r#"(?i)<OutputType(?:\s(?:[^>"']|"[^"]*"|'[^']*')*)?>\s*Exe\s*</OutputType\s*>"#)
+        .is_ok_and(|re| re.is_match(csproj))
+}
+
+/// Whether a project file names the SDK `Microsoft.NET.Sdk.<name>`, and not a longer name that
+/// starts with it: `Microsoft.NET.Sdk.WebAssembly` builds for the browser.
+fn uses_sdk(csproj: &str, name: &str) -> bool {
+    Regex::new(&format!(r"Microsoft\.NET\.Sdk\.{name}\b")).is_ok_and(|re| re.is_match(csproj))
+}
+
+/// Whether a folder's own Go files are a `main` package: `cmd/internal` holds helpers.
+fn is_go_command(dir: &Path) -> bool {
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "go"))
+        .filter(|p| !p.to_string_lossy().ends_with("_test.go"))
+        .filter_map(|p| std::fs::read_to_string(p).ok())
+        .any(|source| crate::lang::go::package_name(&source).as_deref() == Some("main"))
+}
+
+/// What a script entry of pyproject.toml runs: a string, or the `reference` (`callable` in older
+/// Poetry) of a table.
+fn script_target(item: &toml_edit::Item) -> &str {
+    item.as_str()
+        .or_else(|| {
+            let table = item.as_table_like()?;
+            table
+                .get("reference")
+                .or_else(|| table.get("callable"))?
+                .as_str()
+        })
+        .unwrap_or_default()
 }
 
 /// Entry points named by the manifests.
@@ -138,7 +186,7 @@ fn manifest_entries(root: &Path, lang: Lang) -> Vec<EntryPoint> {
     if let Ok(pkg) = serde_json::from_str::<Value>(&read(root, "package.json")) {
         let name = pkg["name"].as_str().unwrap_or("app");
         match &pkg["bin"] {
-            Value::String(path) => out.push(EntryPoint {
+            Value::String(path) if !path.is_empty() => out.push(EntryPoint {
                 kind: "cli",
                 path: path.trim_start_matches("./").to_string(),
                 name: Some(name.rsplit('/').next().unwrap_or(name).to_string()),
@@ -161,7 +209,8 @@ fn manifest_entries(root: &Path, lang: Lang) -> Vec<EntryPoint> {
             _ => {}
         }
     }
-    if let Ok(doc) = read(root, "pyproject.toml").parse::<DocumentMut>() {
+    let pyproject = read(root, "pyproject.toml");
+    if let Ok(doc) = crate::lang::without_bom(&pyproject).parse::<DocumentMut>() {
         let tables = [
             doc.get("project")
                 .and_then(|p| p.get("scripts"))
@@ -180,7 +229,7 @@ fn manifest_entries(root: &Path, lang: Lang) -> Vec<EntryPoint> {
                 for (name, target) in t.iter() {
                     out.push(EntryPoint {
                         kind: "cli",
-                        path: target.as_str().unwrap_or_default().to_string(),
+                        path: script_target(target).to_string(),
                         name: Some(name.to_string()),
                         evidence: evidence.into(),
                     });
@@ -193,7 +242,7 @@ fn manifest_entries(root: &Path, lang: Lang) -> Vec<EntryPoint> {
     {
         let mut dirs: Vec<String> = entries
             .flatten()
-            .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+            .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()) && is_go_command(&e.path()))
             .map(|e| e.file_name().to_string_lossy().into_owned())
             .collect();
         dirs.sort();
@@ -249,12 +298,20 @@ fn manifest_entries(root: &Path, lang: Lang) -> Vec<EntryPoint> {
                 .unwrap_or(&project)
                 .trim_end_matches(".csproj")
                 .to_string();
-            if text.contains("Microsoft.NET.Sdk.Web") {
+            if uses_sdk(&text, "Web") {
                 out.push(EntryPoint {
                     kind: "server",
                     path: dir,
                     name: Some(name),
                     evidence: format!("`{project}` uses the web SDK"),
+                });
+            } else if uses_sdk(&text, "Worker") {
+                // The SDK sets `OutputType` to `Exe`, so the project file does not say it.
+                out.push(EntryPoint {
+                    kind: "cli",
+                    path: dir,
+                    name: Some(name),
+                    evidence: format!("`{project}` uses the worker SDK"),
                 });
             } else if output_type_is_exe(&text) {
                 out.push(EntryPoint {
@@ -274,18 +331,31 @@ fn manifest_entries(root: &Path, lang: Lang) -> Vec<EntryPoint> {
             .find(|e| e.path().extension().is_some_and(|x| x == "gemspec"))
             .map(|e| std::fs::read_to_string(e.path()).unwrap_or_default())
             .unwrap_or_default();
-        let list = Regex::new(r#"executables\s*=\s*(?:\[([^\]]*)\]|%w[\[(]([^\])]*)[\])])"#)
-            .expect("valid regex");
+        let list = Regex::new(
+            r"(?m)^[^#\n]*executables\s*=\s*(?:\[([^\]]*)\]|%w(?:\[([^\]]*)\]|\(([^)]*)\)|\{([^}]*)\}|<([^>]*)>|\|([^|]*)\|))",
+        )
+        .expect("valid regex");
+        // RubyGems looks in `bin` unless the gemspec sets `bindir`.
+        let bindir = Regex::new(r#"(?m)^[^#\n]*\.bindir\s*=\s*['"]([^'"]+)['"]"#)
+            .expect("valid regex")
+            .captures(&gemspec)
+            .map_or("bin".to_string(), |c| {
+                c[1].trim_end_matches('/').to_string()
+            });
         if let Some(c) = list.captures(&gemspec) {
-            let names = c.get(1).or(c.get(2)).map_or("", |m| m.as_str());
+            let names = c.iter().skip(1).flatten().next().map_or("", |m| m.as_str());
+            let array = c.get(1).is_some();
             for name in names
-                .split([',', ' ', '\n'])
-                .map(|n| n.trim().trim_matches(['"', '\'']))
+                .split(|ch: char| ch.is_whitespace() || (array && ch == ','))
+                .map(|n| match array {
+                    true => n.trim_end_matches(".freeze").trim_matches(['"', '\'']),
+                    false => n,
+                })
                 .filter(|n| !n.is_empty())
             {
                 out.push(EntryPoint {
                     kind: "cli",
-                    path: format!("exe/{name}"),
+                    path: format!("{bindir}/{name}"),
                     name: Some(name.to_string()),
                     evidence: "gemspec `executables`".into(),
                 });
@@ -396,7 +466,13 @@ fn code_entries(root: &Path, report: &Report) -> Vec<EntryPoint> {
     files.dedup();
     let mut out = Vec::new();
     for file in files {
-        let text = read(root, file);
+        // Go requires UTF-8 (`analyze` reads Go sources strictly and warns "unable to read …
+        // as UTF-8"); other languages are decoded the same way `analyze` decodes them.
+        let text = if report.language == Lang::Go {
+            read(root, file)
+        } else {
+            read_code(root, file)
+        };
         // Blank comments and string contents while keeping byte offsets and line breaks, then
         // reject a regex match that starts in a blanked region. The raw text still supplies the
         // match, so patterns that name a string literal (`if __name__ == "__main__"`) still work.
@@ -1301,5 +1377,276 @@ mod tests {
         let paths: Vec<&str> = plan.entry_points.iter().map(|e| e.path.as_str()).collect();
         assert_eq!(paths, ["."], "unexpected duplicate entry points: {paths:?}");
         std::fs::remove_dir_all(&web_dir).unwrap();
+    }
+
+    #[test]
+    fn a_cmd_folder_without_a_main_package_is_not_an_entry_point() {
+        let dir = repo(&[
+            ("go.mod", "module example.com/m\n"),
+            (
+                "cmd/tool/main.go",
+                "// The tool.\npackage main\n\nfunc main() {}\n",
+            ),
+            ("cmd/internal/flags.go", "package internal\n"),
+            ("cmd/docs/notes.md", "package main\n"),
+        ]);
+        let found: Vec<String> = manifest_entries(&dir, Lang::Go)
+            .into_iter()
+            .map(|e| e.path)
+            .collect();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(found, ["cmd/tool"]);
+    }
+
+    #[test]
+    fn pyproject_scripts_work_with_utf8_bom() {
+        let dir = repo(&[
+            (
+                "pyproject.toml",
+                "\u{feff}[project]\nname = \"app\"\n[project.scripts]\nrun = \"app.cli:main\"\n",
+            ),
+            ("app/__init__.py", ""),
+            ("app/cli.py", "def main():\n    return 1\n"),
+        ]);
+        let report = crate::analyze::analyze(&dir).unwrap();
+        let plan = whole_app(&dir, &report);
+        assert!(
+            plan.entry_points
+                .iter()
+                .any(|e| e.name.as_deref() == Some("run")),
+            "{:?}",
+            plan.entry_points
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_java_main_takes_its_modifiers_in_any_order() {
+        let main = Regex::new(main_pattern(Lang::Java).unwrap()).unwrap();
+        for source in [
+            "public static void main(String[] args)",
+            "static public void main(String... args)",
+            "public static final void main(String[] args)",
+            "final public synchronized static void main(String[] args)",
+        ] {
+            assert!(main.is_match(source), "{source}");
+        }
+        for source in [
+            "static void main(String[] args)",
+            "public void main(String[] args)",
+            "public static int main(String[] args)",
+        ] {
+            assert!(!main.is_match(source), "{source}");
+        }
+    }
+
+    #[test]
+    fn a_poetry_script_table_names_its_target() {
+        let dir = repo(&[(
+            "pyproject.toml",
+            r#"[tool.poetry.scripts]
+plain = "demo.cli:main"
+file = { reference = "bin/run.sh", type = "file" }
+extra = { callable = "demo.extra:main", extras = ["x"] }
+"#,
+        )]);
+        let found: Vec<String> = manifest_entries(&dir, Lang::Python)
+            .into_iter()
+            .map(|e| e.path)
+            .collect();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(found, ["demo.cli:main", "bin/run.sh", "demo.extra:main"]);
+    }
+
+    #[test]
+    fn a_ruby_main_guard_is_an_entry_point_however_it_is_written() {
+        for guard in [
+            "__FILE__ == $0",
+            "$0 == __FILE__",
+            "__FILE__ == $PROGRAM_NAME",
+            "$PROGRAM_NAME == __FILE__",
+        ] {
+            let dir = repo(&[(
+                "tool.rb",
+                &format!("def double(x)\n  x * 2\nend\n\nputs double(2) if {guard}\n"),
+            )]);
+            let report = crate::analyze::analyze(&dir).unwrap();
+            let plan = whole_app(&dir, &report);
+            std::fs::remove_dir_all(&dir).unwrap();
+            assert_eq!(plan.shape, "cli", "{guard}");
+        }
+    }
+
+    fn gem_executables(spec: &str) -> Vec<String> {
+        let dir = repo(&[(
+            "demo.gemspec",
+            &format!("Gem::Specification.new do |s|\n{spec}\nend\n"),
+        )]);
+        let found = manifest_entries(&dir, Lang::Ruby);
+        std::fs::remove_dir_all(&dir).unwrap();
+        found.into_iter().map(|e| e.path).collect()
+    }
+
+    #[test]
+    fn gemspec_executables_are_in_bin_unless_bindir_says_otherwise() {
+        let list = "  s.executables = [\"demo\"]";
+        assert_eq!(gem_executables(list), ["bin/demo"]);
+        assert_eq!(
+            gem_executables(&format!("  # s.bindir = \"old\"\n{list}")),
+            ["bin/demo"]
+        );
+        assert_eq!(
+            gem_executables(&format!("  s.bindir = \"exe\"\n{list}")),
+            ["exe/demo"]
+        );
+    }
+
+    #[test]
+    fn frozen_gemspec_executables_keep_their_names() {
+        assert_eq!(
+            gem_executables("  s.executables = [\"one\".freeze, 'two'.freeze]"),
+            ["bin/one", "bin/two"]
+        );
+    }
+
+    #[test]
+    fn gemspec_executables_take_every_word_list_delimiter() {
+        assert_eq!(
+            gem_executables("  # s.executables = %w{old}\n  s.executables = %w[demo.freeze]"),
+            ["bin/demo.freeze"]
+        );
+        for list in [
+            "%w[a b]", "%w(a b)", "%w{a b}", "%w<a b>", "%w|a b|", "%w{a\tb}",
+        ] {
+            assert_eq!(
+                gem_executables(&format!("  s.executables = {list}")),
+                ["bin/a", "bin/b"],
+                "{list}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_csproj_output_type_may_have_a_condition() {
+        for (csproj, exe) in [
+            (
+                r#"<OutputType Condition="'$(TargetFramework)' == 'net8.0'">Exe</OutputType>"#,
+                true,
+            ),
+            (
+                r#"<OutputType Condition="'$(Major)' > '5'">Exe</OutputType>"#,
+                true,
+            ),
+            (
+                r#"<OutputType Condition="'$(X)' == 'Exe'">Library</OutputType>"#,
+                false,
+            ),
+            ("<OutputTypeName>Exe</OutputTypeName>", false),
+        ] {
+            assert_eq!(output_type_is_exe(csproj), exe, "{csproj}");
+        }
+    }
+
+    #[test]
+    fn a_webassembly_project_is_not_a_server() {
+        let kinds = |project: &str| {
+            let dir = repo(&[("App.csproj", project)]);
+            let found = manifest_entries(&dir, Lang::Csharp);
+            std::fs::remove_dir_all(&dir).unwrap();
+            found.into_iter().map(|e| e.kind).collect::<Vec<_>>()
+        };
+        assert!(kinds(r#"<Project Sdk="Microsoft.NET.Sdk.WebAssembly"></Project>"#).is_empty());
+        for web in [
+            r#"<Project Sdk="Microsoft.NET.Sdk.Web"></Project>"#,
+            r#"<Project Sdk="Microsoft.NET.Sdk.Web/8.0.100"></Project>"#,
+            r#"<Project><Sdk Name="Microsoft.NET.Sdk.Web" /></Project>"#,
+        ] {
+            assert_eq!(kinds(web), ["server"], "{web}");
+        }
+    }
+
+    #[test]
+    fn a_worker_service_is_an_entry_point() {
+        let dir = repo(&[(
+            "src/Jobs/Jobs.csproj",
+            r#"<Project Sdk="Microsoft.NET.Sdk.Worker"></Project>"#,
+        )]);
+        let found = manifest_entries(&dir, Lang::Csharp);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!((found[0].kind, found[0].path.as_str()), ("cli", "src/Jobs"));
+    }
+
+    #[test]
+    fn a_utf16_source_file_still_names_its_entry_point() {
+        // analyze decodes UTF-16 by its byte-order mark (PowerShell saves scripts that way);
+        // whole_app reading the same file must find the entry point too.
+        let dir = repo(&[("tool.ps1", "")]);
+        let source = "param([string]$Name)\nWrite-Output $Name\n";
+        let mut bytes = vec![0xff, 0xfe];
+        bytes.extend(source.encode_utf16().flat_map(u16::to_le_bytes));
+        std::fs::write(dir.join("tool.ps1"), bytes).unwrap();
+        let report = crate::analyze::analyze(&dir).unwrap();
+        assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+        let plan = whole_app(&dir, &report);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(plan.shape, "cli", "{:?}", plan.entry_points);
+        assert!(
+            plan.entry_points
+                .iter()
+                .any(|e| e.kind == "cli" && e.path == "tool.ps1"),
+            "{:?}",
+            plan.entry_points
+        );
+    }
+    #[test]
+    fn a_utf16_go_file_is_not_a_cli_entry() {
+        // Go requires UTF-8; analyze reports "unable to read main.go as UTF-8", so whole_app must
+        // not decode the file and classify it as a CLI entry either.
+        let dir = repo(&[("main.go", "")]);
+        let source = "package main\nfunc main() {}\n";
+        let mut bytes = vec![0xff, 0xfe];
+        bytes.extend(source.encode_utf16().flat_map(u16::to_le_bytes));
+        std::fs::write(dir.join("main.go"), bytes).unwrap();
+        let report = crate::analyze::analyze(&dir).unwrap();
+        let plan = whole_app(&dir, &report);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(
+            !plan.entry_points.iter().any(|e| e.kind == "cli"),
+            "{:?}",
+            plan.entry_points
+        );
+    }
+
+    #[test]
+    fn a_utf16_pyproject_is_not_a_cli_manifest() {
+        // TOML is UTF-8; a UTF-16 pyproject.toml is not a valid manifest and must not add scripts.
+        let dir = repo(&[(
+            "src/lib.py",
+            "def add(a: int, b: int) -> int:\n    return a + b\n",
+        )]);
+        let source = "[project]\nname = \"x\"\n[project.scripts]\nx = \"lib:add\"\n";
+        let mut bytes = vec![0xff, 0xfe];
+        bytes.extend(source.encode_utf16().flat_map(u16::to_le_bytes));
+        std::fs::write(dir.join("pyproject.toml"), bytes).unwrap();
+        let report = crate::analyze::analyze(&dir).unwrap();
+        let plan = whole_app(&dir, &report);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_ne!(plan.shape, "cli", "{:?}", plan.entry_points);
+    }
+
+    #[test]
+    fn a_lossy_package_bin_path_is_not_a_cli_entry() {
+        let dir = repo(&[("index.js", "")]);
+        let mut bytes = b"{\"name\":\"app\",\"bin\":\"bin/caf".to_vec();
+        bytes.push(0xe9);
+        bytes.extend_from_slice(b"\"}");
+        std::fs::write(dir.join("package.json"), bytes).unwrap();
+        let entries = manifest_entries(&dir, Lang::Ts);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(
+            entries.iter().all(|e| !e.evidence.contains("package.json")),
+            "{entries:?}"
+        );
     }
 }

@@ -154,7 +154,7 @@
       },
       {
         "title": "Kontrol et",
-        "text": "`diff`, kaydedilen her vakayı Rust'a karşı yeniden oynatır; hepsi eşleşip `gate` geçene kadar hiçbir şey yayınlanmaz."
+        "text": "`diff` kaydedilen her vakayı Rust'a karşı yeniden oynatır ve nerede ayrıştıklarını gösterir. `gate` yeni girdiler ve kod kontrolleri ekler."
       },
       {
         "title": "Lift",

@@ -113,13 +113,29 @@ pub struct Outcome {
     pub next: String,
 }
 
+fn crosses(h: &Hot) -> bool {
+    h.unit.is_some() && h.portable && h.js_only.is_none() && h.exported && !h.params.is_empty()
+}
+
+fn parse_error(h: &Hot) -> Option<String> {
+    h.code.is_some_and(|c| c.parse_error).then(|| {
+        format!(
+            "`{}` has a syntax error or is not UTF-8, so its list of functions may be incomplete \
+             (see `rust-anything analyze`)",
+            h.file
+        )
+    })
+}
+
+pub fn accepts(h: &Hot) -> bool {
+    crosses(h) && !h.defer_port() && parse_error(h).is_none()
+}
+
 /// The function to port: the first hot one (most time, so the outermost loop) that is exported
 /// by a portable unit, can cross the bridge, and takes arguments to record.
 pub fn pick(report: &Report, function: Option<&str>) -> Result<Pick> {
-    let crosses = |h: &&Hot| {
-        h.unit.is_some() && h.portable && h.js_only.is_none() && h.exported && !h.params.is_empty()
-    };
-    let eligible = |h: &&Hot| crosses(h) && !h.defer_port();
+    let crosses = |h: &&Hot| crosses(h);
+    let eligible = |h: &&Hot| accepts(h);
     if function.is_none()
         && report.child_pct >= 50.0
         && let Some(summary) = report.child_summary()
@@ -160,6 +176,9 @@ pub fn pick(report: &Report, function: Option<&str>) -> Result<Pick> {
                     crate::profile::CHILD_ADVICE
                 );
             }
+            if let Some(why) = report.hot.iter().filter(|h| crosses(h)).find_map(parse_error) {
+                return format!("no hot function to port: {why}. Fix the file and run `go` again.");
+            }
             format!(
                 "no hot function to port: none of the {} is exported by a portable \
                  unit, can cross the bridge and takes arguments. `rust-anything profile` shows why.",
@@ -185,6 +204,9 @@ pub fn pick(report: &Report, function: Option<&str>) -> Result<Pick> {
                 hot.child_pct.unwrap_or_default(),
                 crate::profile::CHILD_ADVICE
             );
+        }
+        if let Some(why) = parse_error(hot).filter(|_| crosses(&hot)) {
+            bail!("`{}` cannot be bridged: {why}", hot.name);
         }
         bail!("`{}` cannot be bridged: {}", hot.name, hot.advice);
     }
@@ -273,7 +295,47 @@ fn others(root: &Path, lang: Lang, file: &str, function: &str) -> Result<Vec<Str
         .collect())
 }
 
+fn without_local_paths(text: &str, root: &Path, home: Option<&Path>) -> String {
+    let mut out = text.to_string();
+    for (folder, short) in [(Some(root), "."), (home, "~")] {
+        let Some(folder) = folder.filter(|f| f.parent().is_some()) else {
+            continue;
+        };
+        for full in [Some(folder.to_path_buf()), folder.canonical().ok()]
+            .into_iter()
+            .flatten()
+        {
+            let full = full.to_string_lossy();
+            let mut kept = String::with_capacity(out.len());
+            let mut rest = out.as_str();
+            while let Some(at) = rest.find(&*full) {
+                let after = &rest[at + full.len()..];
+                kept.push_str(&rest[..at]);
+                let before = kept
+                    .rsplit(|c: char| c.is_whitespace() || "\"'`=:,;()[]{}".contains(c))
+                    .next()
+                    .unwrap_or_default();
+                let flag = before.starts_with('-') && !before.contains('/');
+                let starts =
+                    flag || !before.contains(|c: char| c.is_alphanumeric() || "-_.~".contains(c));
+                let whole = starts
+                    && !after.starts_with(|c: char| c.is_alphanumeric() || "-_.".contains(c));
+                kept.push_str(if whole { short } else { &full });
+                rest = after;
+            }
+            kept.push_str(rest);
+            out = kept;
+        }
+    }
+    out
+}
+
 pub fn task(crate_dir: &Path, pick: &Pick, command: &[String]) -> String {
+    let root = crate_dir
+        .parent()
+        .and_then(Path::parent)
+        .unwrap_or(crate_dir);
+    let local = |text: &str| without_local_paths(text, root, std::env::home_dir().as_deref());
     let batch = pick.batch.as_ref().map_or_else(String::new, |spec| {
         let function = spec.split(':').next().unwrap_or(&pick.function);
         format!(
@@ -318,8 +380,13 @@ pub fn task(crate_dir: &Path, pick: &Pick, command: &[String]) -> String {
         file = pick.file,
         line = pick.line,
         pct = pick.total_pct,
-        command = command.join(" "),
-        dir = crate_dir.display(),
+        command = local(&command.join(" ")),
+        dir = crate_dir
+            .strip_prefix(root)
+            .map_or_else(
+                |_| local(&crate_dir.to_string_lossy()),
+                |dir| dir.to_string_lossy().replace('\\', "/"),
+            ),
     )
 }
 
@@ -571,6 +638,9 @@ pub fn go_with_repeat_stop(opts: &Options, stop_on_repeat: bool) -> Result<Outco
             threw: recorded.errors,
         };
         say(&mut steps, recorded_line(&facts));
+        if let Some(found) = &recorded.personal_data {
+            say(&mut steps, format!("warning: {}", found.warning));
+        }
     } else {
         // A recording kept from an earlier run is believed only while it is the one `record`
         // wrote: a missing fingerprint file or an edited case is not "kept", it is refused.
@@ -1018,7 +1088,7 @@ struct Baseline {
 impl Baseline {
     fn read(crate_dir: &Path) -> Option<Self> {
         let text = std::fs::read_to_string(crate_dir.join(crate::gate::TESTS_BASELINE)).ok()?;
-        let counts = serde_json::from_str(&text).ok()?;
+        let counts = serde_json::from_str(crate::lang::without_bom(&text)).ok()?;
         Some(Self { text, counts })
     }
 
@@ -1283,7 +1353,7 @@ fn failed_check(c: &crate::gate::Check) -> String {
 /// The Python script the workload runs, from the repository root (`app.py` for `python3 app.py`).
 /// `None` for `-m module` and for pytest, which import the files they run instead of running one
 /// as `__main__`.
-fn entry_script(root: &Path, command: &[String]) -> Option<String> {
+pub(crate) fn entry_script(root: &Path, command: &[String]) -> Option<String> {
     for word in command {
         let base = word.rsplit(['/', '\\']).next().unwrap_or(word);
         if word == "-m" || base == "pytest" || base == "py.test" {
@@ -1808,6 +1878,7 @@ mod tests {
     fn hot(name: &str, pct: f64, unit: bool, params: &[&str], batch: Option<&str>) -> Hot {
         Hot {
             ceiling: None,
+            code: None,
             name: name.into(),
             file: "app.py".into(),
             line: 1,
@@ -1825,6 +1896,7 @@ mod tests {
                 ms: pct,
                 calls: None,
             }],
+            above: None,
             advice: "Hot, outside the analyzed units.".into(),
             portable: unit,
             js_only: None,
@@ -1848,6 +1920,7 @@ mod tests {
             child_pct: 0.0,
             child_processes: Vec::new(),
             source_maps: Vec::new(),
+            nesting: crate::profile::nesting::Nesting::unproven(Lang::Python),
         }
     }
 
@@ -1941,6 +2014,23 @@ mod tests {
         assert!(pick(&r, Some("load")).is_err());
         assert!(pick(&r, Some("missing")).is_err());
         assert!(pick(&r, None).is_err());
+    }
+
+    #[test]
+    fn a_function_in_a_file_that_does_not_parse_is_passed_over() {
+        let mut broken = hot("parse", 90.0, true, &["s"], None);
+        broken.code = Some(crate::profile::CodeState {
+            status: crate::analyze::Status::Caution,
+            action: Some(crate::analyze::Action::Defer),
+            parse_error: true,
+        });
+        let mut r = report(vec![broken]);
+        for name in [None, Some("parse")] {
+            let reason = pick(&r, name).unwrap_err().to_string();
+            assert!(reason.contains("`app.py` has a syntax error"), "{reason}");
+        }
+        r.hot.push(hot("render", 40.0, true, &["s"], None));
+        assert_eq!(pick(&r, None).unwrap().function, "render");
     }
 
     #[test]
@@ -2425,6 +2515,56 @@ mod tests {
     }
 
     #[test]
+    fn the_task_file_names_no_folder_of_this_machine() {
+        let home = std::env::home_dir().unwrap();
+        let root = home.join("work").join("shop");
+        let pick = Pick {
+            function: "score".into(),
+            file: "src/score.ts".into(),
+            line: 3,
+            total_pct: 60.0,
+            batch: None,
+            caller: None,
+            why: String::new(),
+        };
+        let command = [
+            "node".to_string(),
+            root.join("bench.mjs").display().to_string(),
+            home.join("data.json").display().to_string(),
+        ];
+        let text = task(&root.join("rust").join("score-rs"), &pick, &command);
+        assert!(!text.contains(&*home.to_string_lossy()), "{text}");
+        assert!(text.contains("of this crate (rust/score-rs)"), "{text}");
+        assert!(
+            text.replace('\\', "/")
+                .contains("node ./bench.mjs ~/data.json"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn only_whole_folder_names_are_shortened_in_the_task() {
+        let short =
+            |text: &str| without_local_paths(text, Path::new("/w/shop"), Some(Path::new("/h/ann")));
+        assert_eq!(
+            short("/w/shop/a /w/shop-old/b /h/ann/c /h/anna/d"),
+            "./a /w/shop-old/b ~/c /h/anna/d"
+        );
+        assert_eq!(
+            short("/mnt/h/ann/x -I/h/ann/lib --out=/h/ann/o file:///h/ann/f"),
+            "/mnt/h/ann/x -I~/lib --out=~/o file://~/f"
+        );
+        assert_eq!(
+            short("node backup/w/shop/a.mjs ../w/shop/b -L/w/shop @/w/shop/c"),
+            "node backup/w/shop/a.mjs ../w/shop/b -L. @./c"
+        );
+        assert_eq!(
+            without_local_paths("node /a/b", Path::new("/"), Some(Path::new("/"))),
+            "node /a/b"
+        );
+    }
+
+    #[test]
     fn waiting_for_the_port_after_agent_turns_does_not_ask_for_an_agent() {
         let port = Path::new("rust/fx-rs/src/port.rs");
         let task = Path::new("rust/fx-rs/TASK.md");
@@ -2606,5 +2746,23 @@ mod tests {
             failed_check(&check),
             "gate check `fmt` fails: src/port.rs is not formatted"
         );
+    }
+
+    #[test]
+    fn baseline_read_strips_utf8_bom() {
+        let scratch = crate::harness::Scratch(crate::app::temp_dir("go-baseline-bom").unwrap());
+        let path = scratch.path().join(crate::gate::TESTS_BASELINE);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let counts = crate::gate::TestCounts {
+            tests: 2,
+            asserts: 3,
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&counts).unwrap();
+        std::fs::write(&path, format!("\u{feff}{json}")).unwrap();
+        let baseline = Baseline::read(scratch.path()).unwrap();
+        assert_eq!(baseline.counts.tests, 2);
+        assert_eq!(baseline.counts.asserts, 3);
+        assert!(crate::gate::tests_baseline(scratch.path()).is_some());
     }
 }

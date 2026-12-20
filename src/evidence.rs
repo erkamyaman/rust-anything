@@ -20,6 +20,16 @@ impl Outcome {
     pub fn skipped(self) -> bool {
         matches!(self, Self::NotRun | Self::Unsupported)
     }
+
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Passed => "passed",
+            Self::Failed => "failed",
+            Self::Warning => "warning",
+            Self::NotRun => "not run",
+            Self::Unsupported => "not supported",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -56,7 +66,7 @@ pub enum Against {
     Spec,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Inputs {
     pub count: usize,
     pub source: String,
@@ -84,6 +94,46 @@ pub struct BoundedRun {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Next {
+    pub argv: Option<Vec<String>>,
+    pub why: String,
+}
+
+impl Next {
+    pub fn run(argv: Vec<String>, why: impl Into<String>) -> Self {
+        Self {
+            argv: Some(argv),
+            why: why.into(),
+        }
+    }
+
+    pub fn person(why: impl Into<String>) -> Self {
+        Self {
+            argv: None,
+            why: why.into(),
+        }
+    }
+
+    pub fn command(&self, from: &std::path::Path) -> Option<String> {
+        let words: Vec<String> = self
+            .argv
+            .as_ref()?
+            .iter()
+            .map(|arg| {
+                let path = std::path::Path::new(arg);
+                let shown = match path.strip_prefix(from) {
+                    Ok(rest) if rest.as_os_str().is_empty() => ".".into(),
+                    Ok(rest) if path.is_absolute() => rest.to_string_lossy().replace('\\', "/"),
+                    _ => arg.clone(),
+                };
+                crate::app::cli_arg(&shown)
+            })
+            .collect();
+        Some(words.join(" "))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Claim {
     id: String,
     against: Against,
@@ -95,6 +145,33 @@ pub struct Claim {
     tool: Option<Tool>,
     reason: Option<String>,
     rests_on: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    next: Option<Next>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedClaim {
+    pub id: String,
+    pub against: Against,
+    pub outcome: Outcome,
+    pub level: Level,
+    pub scope: String,
+    pub inputs: Option<Inputs>,
+    pub reason: Option<String>,
+    #[serde(default)]
+    pub rests_on: Vec<String>,
+}
+
+impl SavedClaim {
+    pub fn is_plausible(&self) -> bool {
+        match self.level {
+            Level::Unknown => self.outcome.skipped() || self.outcome == Outcome::Warning,
+            Level::Proven | Level::Bounded => self.against == Against::Spec,
+            Level::Measured | Level::Inferred | Level::Tested => {
+                matches!(self.outcome, Outcome::Passed | Outcome::Failed)
+            }
+        }
+    }
 }
 
 impl Claim {
@@ -116,6 +193,7 @@ impl Claim {
             tool: None,
             reason: None,
             rests_on: Vec::new(),
+            next: None,
         }
     }
 
@@ -238,6 +316,16 @@ impl Claim {
             }
         }
         self
+    }
+
+    #[must_use]
+    pub fn next(mut self, step: Next) -> Self {
+        self.next = Some(step);
+        self
+    }
+
+    pub fn next_step(&self) -> Option<&Next> {
+        self.next.as_ref()
     }
 
     pub fn id(&self) -> &str {

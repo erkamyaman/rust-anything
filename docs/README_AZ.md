@@ -119,7 +119,7 @@ Gate passed.
 
 [Nümunəni sıfırdan işə salın](examples/first-port.md), agentsiz. Yuxarıdakı parçalar iki qeydə alınmış çağırışı və bir gate icrasından 100 əlavə müqayisəni göstərir.
 
-**Keçmək nə deməkdir.** `diff` portu seçilmiş qaydalara əsasən qeydlə müqayisə edir. Keçən `gate` portun davranış, build keyfiyyəti və testlər üçün qurulmuş yoxlamalardan keçdiyini bildirir. Dəstəklənən yerlərdə `gate` yeni girişləri də sınayır. Hesabatda [qəbul edilmiş fərqləri, məlum uğursuzluqları və ötürülmüş girişləri](how-it-works.md#what-loosens-a-verdict) yoxlayın. Test edilməmiş girişlər yenə də fərqli davrana bilər.
+**Keçmək nə deməkdir.** `diff` portu seçilmiş qaydalara əsasən qeydlə müqayisə edir. Keçən `gate` portun davranış, build keyfiyyəti və testlər üçün qurulmuş yoxlamalardan keçdiyini bildirir. Dəstəklənən yerlərdə `gate` yeni girişləri də sınayır. Hesabatda [qəbul edilmiş fərqləri, məlum uğursuzluqları və ötürülmüş girişləri](how-it-works.md#what-loosens-a-verdict) yoxlayın. Keçdikdə ilk sətri bu testlərin göstərmədiyini adlandırır, məsələn heç bir qeydə alınmış çağırışın çatmadığı xəta yolu. Test edilməmiş girişlər yenə də fərqli davrana bilər.
 
 [Qeydin nəyi qaçırdığını yoxlayın](verification-confidence.md): `rust-anything coverage rust/check-rs`. Sübutlara baxmaq üçün `rust-anything confidence rust/check-rs` işə salın.
 
@@ -246,6 +246,7 @@ Boşluqları tapmaq və təklif edilən istisnaları nəzərdən keçirmək üç
 | --- | --- |
 | `rust-anything go -- <workload>` | Yükün profilini çıxarır və port hazırlayır. Agentin onu yoxlama və benchmark-dan keçirməsi üçün `--agent` əlavə edin. |
 | `rust-anything worth-it <repo> -- <workload>` | Portlamağa dəyərmi? Ölçülmüş tavan, portlanacaq ən yaxşı funksiya və təxmini token xərci (`--target 1.5`) |
+| `rust-anything projects <folder>` | Qovluqdakı layihələri sıralayır: dili, neçə vahidin portlana bilən göründüyü və saxlanmış `worth-it` nəticələri (`--results`). Yalnız oxuyur, layihə kodunu işə salmır |
 | `rust-anything analyze <repo>` | Sıralanmış miqrasiya planı: vahidlər, hazırlıq, risklər, asılılıqlar |
 | `rust-anything profile <repo> -- <workload>` | Real yük altında nəyin isti olduğu, nəyin portlanacağı və ya qruplaşdırılacağı |
 | `rust-anything bridge <repo> <unit>` | Bir vahid üçün binding-ləri olan Rust crate-i, stub-lar `src/port.rs` içində |
@@ -261,15 +262,17 @@ Boşluqları tapmaq və təklif edilən istisnaları nəzərdən keçirmək üç
 | `rust-anything report <crate>` | `REPORT.md` və pull request üçün kart |
 | `rust-anything contract` | [Orijinalın qeydini və qurulmuş körpünü](how-it-works.md#check-one-boundary-in-two-jobs) bir-birindən asılı olmadan yoxlayır |
 | `rust-anything app inspect` | [Oflayn HTTP trace-ləri](whole-apps.md#inspect-a-capture-offline) status, metod və gecikməyə görə filtrləyir |
-| `rust-anything app shadow-replay` | [Qeydə alınmış asılılıq çağırışlarını](shadow-replay.md) ardıcıllıqla təkrar işə salır və ilk uyğunsuzluğu tapır. Mənbədən build. |
-| `rust-anything app client-check` | [Müştəri davranışını](shadow-replay.md#check-a-client-port) yeddi oflayn test planına qarşı yoxlayır. Mənbədən build. |
+| `rust-anything app shadow-replay` | [Qeydə alınmış asılılıq çağırışlarını](shadow-replay.md) ardıcıllıqla təkrar işə salır və ilk uyğunsuzluğu tapır. |
+| `rust-anything app client-check` | [Müştəri davranışını](shadow-replay.md#check-a-client-port) yeddi oflayn test planına qarşı yoxlayır. |
 | `rust-anything app shadow` | Orijinal cavab verərkən [bir route altında hər N-ci oxuma sorğusunu](whole-apps.md#shadow-live-traffic) müqayisə edir |
 | `rust-anything app capture` | Bir lokal serveri izləyir və istəyə görə replay üçün HTTP hallarını saxlayır |
 | `rust-anything app record` / `front-door` / `wire` / `replay` / `lift` / `drift` | Bütöv CLI və ya serveri portlayır |
+| `rust-anything app handoff <repo> --build <binary>` | Orijinalın və portun bir-birinin fayllarını oxuya bildiyini yoxlayır, buraxılışdan əvvəl və geri qayıdış üçün (CLI) |
 | `rust-anything obligations <repo>` | Orijinalın təqdim etdiklərini, `--check` ilə isə `app lift` qarşısında hələ nəyin maneə olduğunu sadalayır |
 | `rust-anything result <id>` | Tam verilə bilməyəcək qədər böyük nəticənin bir hissəsini oxuyur (`--detail summary` və ya `auto` onu saxlayır): JSON pointer, `--match` və səhifələrlə |
 | `rust-anything rules <repo> --add "<rule>"` | Düzəltdiyiniz davranış, sonrakı hər port tərəfindən saxlanılır |
 | `rust-anything map <repo>` | Hər vahid, onun crate-i, halları və son diff-i |
+| `rust-anything drift <crate>` | Hər yazılmış girişi orijinaldan yenidən soruşur və dəyişən hər cavabı göstərir: köhnə, yeni və portun hansını verdiyi |
 | `rust-anything cases <crate>` | Hər funksiya üzrə: hallar, xəta atanların payı, ən çox rast gəlinən xətalar; `--stats` hər arqument və nəticə üçün dəyər növlərini əlavə edir; `--minimize` yeni heç nə əlavə etməyən halları sadalayır |
 | `rust-anything log <repo>` | Hər işə salma və ya söndürmə, hər wire, lift və gate nəticəsi, `rust/audit.jsonl`-dən |
 | `rust-anything setup` / `doctor` / `mcp` | Agentlər üçün quraşdırma, runtime yoxlaması, MCP server |

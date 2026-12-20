@@ -20,7 +20,7 @@ rust-anything app lift .
 
 The units have no bindings any more. On json-server, each crate's `tests/recorded.rs` replays its recorded cases on the port: all 3,399 run with `cargo test`, next to the 514 HTTP cases.
 
-Once the original is gone, restructure the Rust freely; `app replay` still proves the behavior.
+Once the original is gone, restructure the Rust freely; `app replay` still checks the recorded behavior.
 
 ## Then cut over
 

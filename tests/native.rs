@@ -211,6 +211,11 @@ fn pyo3_bytes_bridge_accepts_bytes_bytearray_memoryview_and_returns_bytes() {
     std::fs::write(&port_path, ported).unwrap();
 
     harness::build(&dir).unwrap();
+    std::fs::write(
+        dir.join(rust_anything::recording::KNOWN_DIFFS),
+        r#"{"fn":"xor_bytes","when":"int-beyond-i64","reason":"this fixture covers byte inputs with i64 masks"}"#,
+    )
+    .unwrap();
     let outcome = harness::diff(&DiffOptions {
         crate_dir: &dir,
         module: None,
@@ -4027,6 +4032,11 @@ fn python_errors_of_a_module_the_original_imports_keep_their_class() {
     assert!(port.contains("struct.error"), "{port}");
     std::fs::write(&port_path, port).unwrap();
     harness::build(&dir).unwrap();
+    std::fs::write(
+        dir.join(rust_anything::recording::KNOWN_DIFFS),
+        r#"{"fn":"pack_u16","when":"int-beyond-i64","reason":"this fixture covers the imported exception for i64 input"}"#,
+    )
+    .unwrap();
     let outcome = harness::diff(&DiffOptions {
         crate_dir: &dir,
         module: None,
@@ -4825,6 +4835,49 @@ fn jni_library_changes_the_callers_collection_and_prints_through_the_caller() {
     assert_eq!(
         names_failing(&bad),
         ["say", "sortInPlace"],
+        "{:#?}",
+        bad.mismatches
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// A typed JNI result used to be cast with `as jint`, so a port that forgot Java's `int` wrap
+/// returned a number outside the range that Java then truncated to the recorded value, and the
+/// wrong port passed.
+#[test]
+fn jni_int_result_outside_the_java_range_is_a_mismatch() {
+    if !common::have("java") || !common::have("javac") {
+        return;
+    }
+    let root = project(
+        "java-int-range",
+        &[
+            (
+                "pom.xml",
+                "<project><modelVersion>4.0.0</modelVersion><groupId>com.acme</groupId><artifactId>twice</artifactId><version>1</version></project>",
+            ),
+            (
+                "src/main/java/com/acme/Twice.java",
+                "package com.acme;\n\npublic final class Twice {\n    \
+                 public static int twice(int n) { return n * 2; }\n}\n",
+            ),
+        ],
+    );
+    let port = |body: &str| {
+        format!(
+            "#![forbid(unsafe_code)]\n\n/// Port of `twice` (`Twice.java:4`).\n\
+             pub fn twice(n: i64) -> Result<i64, String> {{\n    {body}\n}}\n"
+        )
+    };
+    let faithful = port("Ok(i64::from((n as i32).wrapping_mul(2)))");
+    let unwrapped = port("Ok(n * 2)");
+    let unit = "src/main/java/com/acme/Twice.java";
+    let ok = build_and_diff(&root, unit, "twice-jni-rs", Kind::Ffi, &faithful);
+    assert_eq!(ok.failed, 0, "{:#?}", ok.mismatches);
+    let bad = build_and_diff(&root, unit, "twice-jni-rs", Kind::Ffi, &unwrapped);
+    assert_eq!(names_failing(&bad), ["twice"], "{:#?}", bad.mismatches);
+    assert!(
+        format!("{:?}", bad.mismatches).contains("outside the range of a Java int"),
         "{:#?}",
         bad.mismatches
     );

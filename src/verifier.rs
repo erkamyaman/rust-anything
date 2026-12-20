@@ -76,7 +76,10 @@ impl Parts {
 /// The id for a result about the crate in `crate_dir`, `None` when a part of it cannot be read.
 /// Cargo takes its settings and toolchain from the folder the command runs in, so this does too.
 pub(crate) fn id(crate_dir: &Path) -> Option<String> {
-    let manifest = Manifest::load(crate_dir).ok()?;
+    id_for(Manifest::load(crate_dir).ok()?.language)
+}
+
+pub(crate) fn id_for(language: crate::lang::Lang) -> Option<String> {
     let cwd = std::env::current_dir().ok()?;
     let rustc = std::env::var_os("RUSTC")
         .filter(|program| !program.is_empty())
@@ -85,7 +88,7 @@ pub(crate) fn id(crate_dir: &Path) -> Option<String> {
         let program = scope.spawn(program);
         let rustc = scope.spawn(|| answer(&rustc, "-vV"));
         let cargo = scope.spawn(|| answer("cargo".as_ref(), "-V"));
-        let runtime = crate::recording::runtime_identity(manifest.language);
+        let runtime = crate::recording::runtime_identity(language);
         (program.join(), rustc.join(), cargo.join(), runtime)
     });
     let parts = Parts {
@@ -171,7 +174,7 @@ fn configs(cwd: &Path, home: Option<&Path>) -> Option<Vec<Vec<u8>>> {
 }
 
 fn with_included(path: &Path, bytes: Vec<u8>, found: &mut Vec<Vec<u8>>) -> Option<()> {
-    if found.len() == MAX_CONFIG_FILES {
+    if found.len() >= MAX_CONFIG_FILES {
         return None;
     }
     let doc: toml_edit::DocumentMut = std::str::from_utf8(&bytes).ok()?.parse().ok()?;
@@ -192,7 +195,12 @@ fn with_included(path: &Path, bytes: Vec<u8>, found: &mut Vec<Vec<u8>>) -> Optio
         let included = path.parent()?.join(file);
         match read(&included)? {
             Some(bytes) => with_included(&included, bytes, found)?,
-            None => found.push(Vec::new()),
+            None => {
+                if found.len() >= MAX_CONFIG_FILES {
+                    return None;
+                }
+                found.push(Vec::new());
+            }
         }
     }
     Some(())
@@ -340,5 +348,24 @@ mod tests {
     #[test]
     fn a_missing_tool_gives_no_answer() {
         assert_eq!(answer("rust-anything-no-such-program".as_ref(), "-V"), None);
+    }
+
+    #[test]
+    fn missing_includes_still_respect_the_config_file_limit() {
+        let scratch = crate::harness::Scratch(crate::app::temp_dir("verifier-limit").unwrap());
+        let root = scratch.path().canonicalize().unwrap();
+        let cargo = root.join(".cargo");
+        fs::create_dir_all(&cargo).unwrap();
+        let mut includes: Vec<String> = (0..MAX_CONFIG_FILES)
+            .map(|i| format!("\"missing-{i}.toml\""))
+            .collect();
+        includes.push("\"extra.toml\"".into());
+        fs::write(
+            cargo.join("config.toml"),
+            format!("include = [{}]\n", includes.join(", ")),
+        )
+        .unwrap();
+        fs::write(cargo.join("extra.toml"), "[build]\n").unwrap();
+        assert!(configs(&root, None).is_none());
     }
 }

@@ -119,7 +119,7 @@ Gate passed.
 
 エージェントなしで[この例を最初から実行する](examples/first-port.md)こともできます。上の抜粋は、記録された 2 つの呼び出しと、1 回の gate 実行で行われた 100 件の追加比較を示しています。
 
-**合格の意味。** `diff` は、選んだルールのもとで移植を記録と比較します。`gate` の合格は、移植が振る舞い、ビルド品質、テストについて設定されたチェックを通ったことを意味します。対応している場合、`gate` は新しい入力も試します。レポートで[許容した差分、既知の失敗、スキップした入力](how-it-works.md#what-loosens-a-verdict)を確認してください。テストしていない入力では、まだ違う振る舞いをする可能性があります。
+**合格の意味。** `diff` は、選んだルールのもとで移植を記録と比較します。`gate` の合格は、移植が振る舞い、ビルド品質、テストについて設定されたチェックを通ったことを意味します。対応している場合、`gate` は新しい入力も試します。レポートで[許容した差分、既知の失敗、スキップした入力](how-it-works.md#what-loosens-a-verdict)を確認してください。合格した場合は、記録したどの呼び出しも到達しなかったエラーパスなど、これらのテストで確認できなかったことが最初の行に表示されます。テストしていない入力では、まだ違う振る舞いをする可能性があります。
 
 `rust-anything coverage rust/check-rs` で[記録が見逃したものを確認できます](verification-confidence.md)。証拠を見直すには `rust-anything confidence rust/check-rs` を実行します。
 
@@ -246,6 +246,7 @@ CLI やサーバーでは、`app record` が実際のやり取りを記録しま
 | --- | --- |
 | `rust-anything go -- <workload>` | ワークロードをプロファイルし、移植を準備する。`--agent` を付けると、エージェントに検証とベンチマークまで実行させる。 |
 | `rust-anything worth-it <repo> -- <workload>` | 移植する価値はあるか？ 計測した上限、移植に最適な関数、おおよそのトークンコスト（`--target 1.5`） |
+| `rust-anything projects <folder>` | フォルダー内のプロジェクトを一覧表示：言語、移植できそうなユニットの数、保存済みの `worth-it` の結果（`--results`）。読み取るだけで、プロジェクトのコードは実行しません |
 | `rust-anything analyze <repo>` | 優先順位付きの移行プラン: ユニット、準備状況、リスク、依存関係 |
 | `rust-anything profile <repo> -- <workload>` | 実際のワークロードで何がホットか、何を移植またはバッチ化するか |
 | `rust-anything bridge <repo> <unit>` | 1 つのユニット用のバインディング付き Rust クレート、スタブは `src/port.rs` |
@@ -261,15 +262,17 @@ CLI やサーバーでは、`app record` が実際のやり取りを記録しま
 | `rust-anything report <crate>` | `REPORT.md` とプルリクエスト用のカード |
 | `rust-anything contract` | [オリジナルの記録とビルドしたブリッジ](how-it-works.md#check-one-boundary-in-two-jobs)を個別に確認 |
 | `rust-anything app inspect` | [オフラインの HTTP トレース](whole-apps.md#inspect-a-capture-offline)をステータス、メソッド、レイテンシーで絞り込む |
-| `rust-anything app shadow-replay` | [記録した依存先への呼び出しを順に再生](shadow-replay.md)し、最初の不一致を特定する。ソースビルドのみ。 |
-| `rust-anything app client-check` | 7 つのオフラインのテストプランに対して[クライアントの振る舞いを確認](shadow-replay.md#check-a-client-port)する。ソースビルドのみ。 |
+| `rust-anything app shadow-replay` | [記録した依存先への呼び出しを順に再生](shadow-replay.md)し、最初の不一致を特定する。 |
+| `rust-anything app client-check` | 7 つのオフラインのテストプランに対して[クライアントの振る舞いを確認](shadow-replay.md#check-a-client-port)する。 |
 | `rust-anything app shadow` | オリジナルが応答している間に、[1 つのルートの読み取りリクエストを N 件ごとに](whole-apps.md#shadow-live-traffic)比較 |
 | `rust-anything app capture` | ローカルサーバー 1 台をトレースし、必要なら再生用に HTTP ケースを保存 |
 | `rust-anything app record` / `front-door` / `wire` / `replay` / `lift` / `drift` | CLI やサーバー全体を移植 |
+| `rust-anything app handoff <repo> --build <binary>` | 元のコードと移植版が互いのファイルを読めるかを確認。公開前とロールバックのため（CLI） |
 | `rust-anything obligations <repo>` | オリジナルが提供するもの。`--check` では、まだ `app lift` を止めているもの |
 | `rust-anything result <id>` | 大きすぎて丸ごと返せない結果の一部を読む（`--detail summary` または `auto` が保存）。JSON pointer、`--match`、ページ単位で |
 | `rust-anything rules <repo> --add "<rule>"` | あなたが直した振る舞い、以降のすべての移植で保持 |
 | `rust-anything map <repo>` | すべてのユニット、そのクレート、ケース、最後の diff |
+| `rust-anything drift <crate>` | 記録したすべての入力を元のコードにもう一度尋ね、変わった答えを表示：以前の答え、新しい答え、移植版がどちらを返すか |
 | `rust-anything cases <crate>` | 関数ごと: ケース数、例外を投げた割合、多いエラー。`--stats` は引数と結果ごとの値の種類を追加し、`--minimize` は何も新しく加えないケースを一覧にする |
 | `rust-anything log <repo>` | すべての有効化と無効化、wire、lift、gate の結果を `rust/audit.jsonl` から表示 |
 | `rust-anything setup` / `doctor` / `mcp` | エージェント向けインストール、ランタイム確認、MCP サーバー |

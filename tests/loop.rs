@@ -6784,6 +6784,105 @@ fn csharp_nullable_list_items_are_recorded_with_null() {
 }
 
 #[test]
+fn python_record_catches_ports_that_reject_int_arguments_beyond_i64() {
+    if common::python().is_none() {
+        return;
+    }
+    let root = common::Scratch::unique("rust-anything-pywide");
+    std::fs::create_dir_all(root.join("src/widekit")).unwrap();
+    std::fs::write(
+        root.join("pyproject.toml"),
+        "[project]\nname = \"widekit\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("src/widekit/__init__.py"),
+        "def remainder(n: int, *, offset: int = 0) -> int:\n    return (n + offset) % 100\n",
+    )
+    .unwrap();
+    let dir = root.join("crate");
+    let bridge = bridge::bridge(&bridge::Options {
+        root: &root,
+        unit: "src/widekit/",
+        kind: None,
+        out: Some(dir.clone()),
+        name: None,
+        force: false,
+        keep: Vec::new(),
+        lang: None,
+        batch: Vec::new(),
+        as_json: Vec::new(),
+        allocator: Default::default(),
+    })
+    .unwrap();
+    assert_eq!(bridge.kind, Kind::Pyo3);
+    harness::record(&RecordOptions {
+        crate_dir: &dir,
+        count: 20,
+        inputs: None,
+        module: None,
+        resolve_from: None,
+        node_args: &[],
+        sandbox: false,
+    })
+    .unwrap();
+
+    // Simulate the i64 boundary of a compiled PyO3 port while keeping the Rust result in range.
+    let manifest = Manifest::load(&dir).unwrap();
+    let package = dir
+        .join("python")
+        .join(manifest.crate_name.replace('-', "_"));
+    std::fs::create_dir_all(&package).unwrap();
+    std::fs::write(
+        package.join("__init__.py"),
+        "def remainder(n, *, offset=0):\n    for arg in (n, offset):\n        if not -(2**63) <= arg < 2**63:\n            raise OverflowError('Python int too large to convert to C long')\n    return (n + offset) % 100\n",
+    )
+    .unwrap();
+    common::mark_built(&dir);
+    let opts = DiffOptions {
+        crate_dir: &dir,
+        module: None,
+        ignore_key_order: false,
+        float_tolerance: None,
+        node_args: &[],
+    };
+    let diff = harness::diff(&opts).unwrap();
+
+    for value in [
+        "9223372036854775808",
+        "-9223372036854775809",
+        "18446744073709551616",
+    ] {
+        let wide = serde_json::json!({"$int": value});
+        for keyword_only in [false, true] {
+            assert!(
+                diff.mismatches.iter().any(|m| {
+                    m["expected"]["ok"].is_i64()
+                        && m["actual"]["error"]
+                            .as_str()
+                            .is_some_and(|e| e.contains("OverflowError"))
+                        && if keyword_only {
+                            m["args"][1]["offset"] == wide
+                        } else {
+                            m["args"][0] == wide
+                        }
+                }),
+                "missing mismatch for {value} (keyword_only={keyword_only}): {:?}",
+                diff.mismatches
+            );
+        }
+    }
+
+    std::fs::write(
+        dir.join("known-diffs.jsonl"),
+        r#"{"fn":"remainder","when":"int-beyond-i64","reason":"the caller uses signed 64-bit integers"}"#,
+    )
+    .unwrap();
+    let reviewed = harness::diff(&opts).unwrap();
+    assert_eq!((reviewed.failed, reviewed.accepted), (0, diff.failed));
+}
+
+#[test]
 fn python_float_subclass_records_as_its_float_value() {
     // NumPy 2's `repr(np.float64(0.0))` is "np.float64(0.0)"; a float subclass with that kind of
     // repr must record as the float it is, or a port returning a plain float can never match.

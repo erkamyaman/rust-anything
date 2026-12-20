@@ -1,3 +1,4 @@
+import { softwareOffers, PLANS } from '../lib/pro.ts'
 import { defineMiddleware } from 'void'
 import monaSans from '@fontsource-variable/mona-sans/files/mona-sans-latin-wdth-normal.woff2?url'
 import { DESCRIPTION, REPO_URL, SITE_ORIGIN } from '../lib/site.ts'
@@ -79,11 +80,23 @@ function structuredData(path: string, title: string, description: string): strin
       },
     })
   }
+  if (rest === '/pro') {
+    return jsonLd({
+      '@context': 'https://schema.org',
+      '@graph': [
+        { '@type': 'SoftwareApplication', name: PLANS.free.name, url: PLANS.free.url,
+          license: 'https://opensource.org/licenses/MIT',
+          offers: { '@type': 'Offer', price: PLANS.free.price, priceCurrency: PLANS.currency } },
+        ...softwareOffers(),
+      ],
+    })
+  }
   if (rest === '/' || rest === '') {
     return jsonLd({
       '@context': 'https://schema.org',
       '@graph': [
         ORGANIZATION,
+        ...(path === '/' ? softwareOffers() : []),
         {
           '@type': 'WebSite',
           '@id': `${SITE_ORIGIN}/#website`,

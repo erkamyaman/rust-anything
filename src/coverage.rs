@@ -708,8 +708,11 @@ fn scan_rows(m: &Manifest, mut reader: impl BufRead, intervals: &[Interval]) -> 
             ))
             .into());
         }
-        let line = std::str::from_utf8(&buf)
+        let mut line = std::str::from_utf8(&buf)
             .with_context(|| format!("{CASES} line {n}: invalid UTF-8"))?;
+        if n == 1 {
+            line = crate::lang::without_bom(line);
+        }
         if line.trim().is_empty() {
             continue;
         }

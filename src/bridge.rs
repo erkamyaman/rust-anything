@@ -1201,8 +1201,8 @@ impl Manifest {
     /// caller that opens the file itself.
     pub fn parse(text: &str, crate_dir: &Path) -> Result<Self> {
         let path = crate_dir.join(MANIFEST);
-        let mut raw: serde_json::Value =
-            serde_json::from_str(text).with_context(|| format!("parsing {}", path.display()))?;
+        let mut raw: serde_json::Value = serde_json::from_str(crate::lang::without_bom(text))
+            .with_context(|| format!("parsing {}", path.display()))?;
         // Read by `recording::verify` straight from the file.
         if let Some(fields) = raw.as_object_mut() {
             fields.remove("legacy_recording");
@@ -1277,6 +1277,8 @@ pub struct Outcome {
     /// The exports that stay in the original, each with where it is and why, as facts a caller
     /// can read without parsing `notes` (which say the same in sentences).
     pub kept: Vec<JsOnly>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub left_out: Vec<crate::export_gaps::LeftOut>,
     pub notes: Vec<String>,
 }
 
@@ -2509,7 +2511,8 @@ pub(crate) fn loader_file(m: &Manifest, api: &codegen::PortApi) -> (String, Stri
                 )
                 + &adapter_guard(m).map_or_else(String::new, |file| {
                     codegen::adapter_guard_cjs(api, &guard_require(m, &file))
-                }),
+                })
+                + codegen::whole_module_cjs(m),
         ),
     }
 }
@@ -3241,6 +3244,13 @@ fn bridge_selected(
             reason: MULTI_DEFAULT_REASON.to_string(),
         }));
     }
+    let named: Vec<(&str, &str)> = exports
+        .iter()
+        .map(|f| (f.file.as_str(), f.name.as_str()))
+        .chain(classes.iter().map(|c| (c.file.as_str(), c.name.as_str())))
+        .chain(js_only.iter().map(|j| (j.file.as_str(), j.name.as_str())))
+        .collect();
+    let mut gaps = crate::export_gaps::account(&root, lang, &named, &unit.files);
     let mut defined: Vec<(&str, String)> = exports
         .iter()
         .map(|f| (f.name.as_str(), format!("{}:{}", f.file, f.line)))
@@ -3256,9 +3266,30 @@ fn bridge_selected(
         )
         .collect();
     defined.sort();
+    if let Some(left) = gaps
+        .functions()
+        .filter(|l| l.conditional && keep_reason(&opts.keep, &l.name).is_some())
+        .find(|l| !defined.iter().any(|(name, _)| *name == l.name))
+    {
+        bail!(
+            "--keep `{}`: it is defined only under a condition ({}:{}), so it stays in the original \
+             and cannot get an entry of its own",
+            left.name,
+            left.file,
+            left.line
+        );
+    }
     check_keep(
         &opts.keep,
-        &defined.iter().map(|(name, _)| *name).collect::<Vec<_>>(),
+        &defined
+            .iter()
+            .map(|(name, _)| *name)
+            .chain(
+                gaps.functions()
+                    .filter(|l| !l.conditional)
+                    .map(|l| l.name.as_str()),
+            )
+            .collect::<Vec<_>>(),
         &unit.id,
     )?;
     if lang != crate::lang::Lang::Ts && !opts.as_json.is_empty() {
@@ -3288,6 +3319,26 @@ fn bridge_selected(
             pair[1].1
         );
     }
+    let taken: std::collections::HashSet<String> =
+        defined.iter().map(|(name, _)| name.to_string()).collect();
+    let mut rows = Vec::new();
+    gaps.left_out.retain(|l| {
+        let kept = !l.constant
+            && !l.conditional
+            && !taken.contains(&l.name)
+            && !rows.iter().any(|r: &JsOnly| r.name == l.name);
+        if kept {
+            rows.push(JsOnly {
+                name: l.name.clone(),
+                file: l.file.clone(),
+                line: l.line,
+                reason: keep_reason(&opts.keep, &l.name)
+                    .unwrap_or_else(|| crate::export_gaps::kept_reason(l)),
+            });
+        }
+        !kept
+    });
+    js_only.extend(rows);
     // The C ABI keeps the C names; every other kind names the port function `snake_case(name)`.
     if kind != Kind::CAbi
         && let Some((a, b)) = rust_name_clash(&exports)
@@ -3321,8 +3372,12 @@ fn bridge_selected(
     }
     if exports.is_empty() && classes.is_empty() {
         bail!(
-            "unit `{}` exports no functions; bridge a unit with an exported function API",
-            unit.id
+            "unit `{}` exports no functions; bridge a unit with an exported function API{}",
+            unit.id,
+            gaps.notes(lang)
+                .iter()
+                .map(|note| format!(". {}", note.trim_end_matches('.')))
+                .collect::<String>()
         );
     }
 
@@ -3387,11 +3442,14 @@ fn bridge_selected(
         manifest.root_written = Some(relative);
     }
     if kind == Kind::CAbi {
-        return bridge_c(&manifest, &on_disk, &crate_dir, &js_only)
-            .map(|outcome| with_parse_warning(outcome, unit.parse_errors));
+        return bridge_c(&manifest, &on_disk, &crate_dir, &js_only).map(|mut outcome| {
+            outcome.notes.extend(gaps.notes(lang));
+            with_parse_warning(outcome, unit.parse_errors)
+        });
     }
     if kind == Kind::Ffi {
         let mut outcome = bridge_ffi(&manifest, &on_disk, &crate_dir, &js_only)?;
+        outcome.notes.extend(gaps.notes(lang));
         outcome.notes.extend(skipped_go);
         return Ok(with_parse_warning(outcome, unit.parse_errors));
     }
@@ -3468,6 +3526,7 @@ fn bridge_selected(
             j.reason
         ));
     }
+    notes.extend(gaps.notes(lang));
     for f in &exports {
         notes.extend(
             f.warnings
@@ -3501,6 +3560,7 @@ fn bridge_selected(
             .chain(classes.iter().map(|c| format!("class {}", c.name)))
             .collect(),
         kept: js_only,
+        left_out: gaps.left_out,
         notes,
     })
 }
@@ -3562,7 +3622,7 @@ pub(crate) fn write_if_changed(path: &Path, text: &str) -> std::io::Result<()> {
 /// is when it has a `[workspace]` table already, or when the workspace above lists or globs it as
 /// a member.
 pub(crate) fn own_workspace(crate_dir: &Path, cargo: &str) -> String {
-    let has_table = cargo
+    let has_table = crate::lang::without_bom(cargo)
         .parse::<toml_edit::DocumentMut>()
         .map_or(true, |doc| doc.contains_key("workspace"));
     if has_table || member_of_workspace(crate_dir) {
@@ -3579,7 +3639,7 @@ fn member_of_workspace(crate_dir: &Path) -> bool {
         let Ok(text) = std::fs::read_to_string(above.join("Cargo.toml")) else {
             continue;
         };
-        let Ok(doc) = text.parse::<toml_edit::DocumentMut>() else {
+        let Ok(doc) = crate::lang::without_bom(&text).parse::<toml_edit::DocumentMut>() else {
             continue;
         };
         let Some(workspace) = doc.get("workspace").and_then(|w| w.as_table_like()) else {
@@ -3871,6 +3931,7 @@ fn bridge_ffi(
         files: files.into_iter().map(|(p, _)| p).collect(),
         exports: manifest.exports.iter().map(|f| f.name.clone()).collect(),
         kept: kept.to_vec(),
+        left_out: Vec::new(),
         notes,
     })
 }
@@ -3976,6 +4037,7 @@ fn bridge_c(
         files: files.into_iter().map(|(p, _)| p).collect(),
         exports: manifest.exports.iter().map(|f| f.name.clone()).collect(),
         kept: kept.to_vec(),
+        left_out: Vec::new(),
         notes,
     })
 }
@@ -6126,5 +6188,28 @@ mod tests {
             format!("{err:#}").contains("both become `str_length` in Rust"),
             "{err:#}"
         );
+    }
+
+    #[test]
+    fn manifest_parse_strips_utf8_bom() {
+        let bom_manifest = format!(
+            "\u{feff}{}",
+            r#"{"schema":"rust-anything/bridge/1","root":".","language":"ts","kind":"napi","unit":"src/a.ts","crate_name":"a_rs","exports":[]}"#
+        );
+        let parsed = Manifest::parse(&bom_manifest, Path::new("/tmp/a_rs")).unwrap();
+        assert_eq!(parsed.crate_name, "a_rs");
+    }
+
+    #[test]
+    fn member_of_workspace_reads_parent_cargo_toml_with_utf8_bom() {
+        let scratch = crate::harness::Scratch(crate::app::temp_dir("bridge-ws-bom").unwrap());
+        let child = scratch.path().join("rust/unit");
+        std::fs::create_dir_all(&child).unwrap();
+        std::fs::write(
+            scratch.path().join("Cargo.toml"),
+            "\u{feff}[workspace]\nmembers = [\"rust/*\"]\n",
+        )
+        .unwrap();
+        assert!(member_of_workspace(&child));
     }
 }

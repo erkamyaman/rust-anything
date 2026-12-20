@@ -154,7 +154,7 @@
       },
       {
         "title": "Periksa",
-        "text": "`diff` memutar ulang setiap kasus rekaman terhadap Rust, dan tidak ada yang dirilis sebelum semuanya cocok dan `gate` lulus."
+        "text": "`diff` memutar ulang setiap kasus yang direkam terhadap Rust dan menunjukkan di mana keduanya berbeda. `gate` menambahkan input baru dan pemeriksaan kode."
       },
       {
         "title": "Lift",

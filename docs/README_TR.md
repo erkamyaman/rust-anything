@@ -119,7 +119,7 @@ Gate passed.
 
 [Örneği sıfırdan çalıştırın](examples/first-port.md), ajan olmadan. Yukarıdaki alıntılar iki kayıtlı çağrıyı ve tek bir gate çalıştırmasındaki 100 ek karşılaştırmayı gösteriyor.
 
-**Geçmek ne anlama gelir.** `diff`, port'u seçilen kurallar altında kayıtla karşılaştırır. Geçen bir `gate`, port'un davranış, derleme kalitesi ve testler için yapılandırılmış kontrolleri geçtiği anlamına gelir. Desteklenen yerlerde `gate` yeni girdileri de dener. Raporda [kabul edilmiş farkları, bilinen hataları ve atlanan girdileri](how-it-works.md#what-loosens-a-verdict) kontrol edin. Test edilmemiş girdiler yine de farklı davranabilir.
+**Geçmek ne anlama gelir.** `diff`, port'u seçilen kurallar altında kayıtla karşılaştırır. Geçen bir `gate`, port'un davranış, derleme kalitesi ve testler için yapılandırılmış kontrolleri geçtiği anlamına gelir. Desteklenen yerlerde `gate` yeni girdileri de dener. Raporda [kabul edilmiş farkları, bilinen hataları ve atlanan girdileri](how-it-works.md#what-loosens-a-verdict) kontrol edin. Geçtiğinde ilk satırı, bu testlerin göstermediklerini söyler; örneğin kaydedilen hiçbir çağrının ulaşmadığı bir hata yolu. Test edilmemiş girdiler yine de farklı davranabilir.
 
 `rust-anything coverage rust/check-rs` ile [kaydın neyi kaçırdığını kontrol edin](verification-confidence.md). Kanıtı gözden geçirmek için `rust-anything confidence rust/check-rs` çalıştırın.
 
@@ -246,6 +246,7 @@ Boşlukları bulmak ve önerilen muafiyetleri gözden geçirmek için `rust-anyt
 | --- | --- |
 | `rust-anything go -- <workload>` | Bir iş yükünün profilini çıkarır ve bir port hazırlar. Bir ajanı doğrulama ve benchmark adımlarından geçirmek için `--agent` ekleyin. |
 | `rust-anything worth-it <repo> -- <workload>` | Bir port'a değer mi? Ölçülen tavan, port edilecek en iyi fonksiyon ve kabaca token maliyeti (`--target 1.5`) |
+| `rust-anything projects <folder>` | Bir klasördeki projeleri listeler: dili, kaç birimin port edilebilir göründüğü ve kaydedilmiş `worth-it` sonuçları (`--results`). Yalnızca okur, proje kodu çalıştırmaz |
 | `rust-anything analyze <repo>` | Sıralı taşıma planı: birimler, hazırlık, riskler, bağımlılıklar |
 | `rust-anything profile <repo> -- <workload>` | Gerçek bir iş yükü altında neyin sıcak olduğu, neyin port edileceği ya da toplu çağrılacağı |
 | `rust-anything bridge <repo> <unit>` | Bir birim için bağlamaları olan Rust crate'i, stub'lar `src/port.rs` içinde |
@@ -261,15 +262,17 @@ Boşlukları bulmak ve önerilen muafiyetleri gözden geçirmek için `rust-anyt
 | `rust-anything report <crate>` | `REPORT.md` ve bir pull request için kart |
 | `rust-anything contract` | [Orijinal kaydı ve derlenmiş köprüyü](how-it-works.md#check-one-boundary-in-two-jobs) birbirinden bağımsız kontrol eder |
 | `rust-anything app inspect` | [Çevrimdışı HTTP izlerini](whole-apps.md#inspect-a-capture-offline) duruma, metoda ve gecikmeye göre filtreler |
-| `rust-anything app shadow-replay` | [Kaydedilmiş bağımlılık çağrılarını](shadow-replay.md) sırayla yeniden oynatır ve ilk uyuşmazlığı bulur. Kaynaktan derleme gerekir. |
-| `rust-anything app client-check` | [İstemci davranışını](shadow-replay.md#check-a-client-port) yedi çevrimdışı test planına karşı kontrol eder. Kaynaktan derleme gerekir. |
+| `rust-anything app shadow-replay` | [Kaydedilmiş bağımlılık çağrılarını](shadow-replay.md) sırayla yeniden oynatır ve ilk uyuşmazlığı bulur. |
+| `rust-anything app client-check` | [İstemci davranışını](shadow-replay.md#check-a-client-port) yedi çevrimdışı test planına karşı kontrol eder. |
 | `rust-anything app shadow` | Orijinal cevap verirken [bir route altındaki her N. okuma isteğini](whole-apps.md#shadow-live-traffic) karşılaştırır |
 | `rust-anything app capture` | Tek bir yerel sunucuyu izler ve isteğe bağlı olarak replay için HTTP vakalarını saklar |
 | `rust-anything app record` / `front-door` / `wire` / `replay` / `lift` / `drift` | Bütün bir CLI'ı ya da sunucuyu port eder |
+| `rust-anything app handoff <repo> --build <binary>` | Orijinal ile port'un birbirinin dosyalarını okuyabildiğini kontrol eder, yayına almadan önce ve geri dönüş için (CLI) |
 | `rust-anything obligations <repo>` | Orijinalin sundukları, `--check` ile de `app lift`'i hâlâ neyin engellediği |
 | `rust-anything result <id>` | Tamamı verilemeyecek kadar büyük bir sonucun bir kısmını okur (`--detail summary` ya da `auto` onu saklar): JSON pointer, `--match` ve sayfalarla |
 | `rust-anything rules <repo> --add "<rule>"` | Düzelttiğiniz davranış, sonraki her port'ta korunur |
 | `rust-anything map <repo>` | Her birim, crate'i, vakaları ve son diff'i |
+| `rust-anything drift <crate>` | Kaydedilen her girdiyi orijinale yeniden sorar ve değişen her cevabı gösterir: eskisi, yenisi ve port'un hangisini verdiği |
 | `rust-anything cases <crate>` | Fonksiyon başına: vakalar, hata fırlatanların oranı, en sık hatalar; `--stats` argüman ve sonuç başına değer türlerini ekler; `--minimize` yeni bir şey katmayan vakaları listeler |
 | `rust-anything log <repo>` | Her devreye alma ya da kapatma, her wire, lift ve gate sonucu, `rust/audit.jsonl` dosyasından |
 | `rust-anything setup` / `doctor` / `mcp` | Ajanlar için kurulum, çalışma ortamı kontrolü, MCP sunucusu |

@@ -133,8 +133,12 @@ fn map_markdown_shows_the_last_gate_and_whether_it_matches_the_port() {
     );
 
     for (passed, port, expected) in [
-        (true, initial.ports[0].port.as_str(), "passed"),
-        (false, initial.ports[0].port.as_str(), "failed"),
+        (true, initial.ports[0].port.as_str(), "passed (not current)"),
+        (
+            false,
+            initial.ports[0].port.as_str(),
+            "failed (not current)",
+        ),
         (true, "previous-version", "passed (previous port)"),
         (false, "previous-version", "failed (previous port)"),
     ] {
@@ -806,7 +810,9 @@ fn the_written_map_reads_as_progress_a_status_table_and_a_section_per_port() {
         }),
     );
 
-    let map = port_map::map(&repo, &[]).unwrap();
+    let mut map = port_map::map(&repo, &[]).unwrap();
+    assert!(port_map::markdown(&map).contains("| Gate passed | 0 of 1 port |"));
+    map.ports[0].last_gate_status = Some(rust_anything::confidence::Status::Current);
     let json = serde_json::to_value(&map).unwrap();
     assert_eq!(
         json["ports"][0]["files"],

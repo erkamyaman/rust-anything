@@ -40,15 +40,41 @@ jobs:
           node-version: "24"
           cache: npm
           cache-dependency-path: website/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: website/agent
+      - run: cargo install worker-build --version 0.9.0 --locked
       - run: npm ci --ignore-scripts
       - run: npm run build
+      - run: sh scripts/agents/verify.sh
       - run: npx playwright install --with-deps --only-shell chromium
       - run: npm test
+
+  agent:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: website/agent
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: website/agent
+      - run: cargo fmt --all --check
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - run: cargo test --locked --workspace
 
   # Deploys only from main, and only when the CLOUDFLARE_API_TOKEN secret exists.
   # Without the secret this job skips the deploy step and succeeds.
   deploy:
-    needs: build
+    needs: [build, agent]
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -79,4 +105,4 @@ jobs:
       - if: steps.secret.outputs.present == 'true'
         run: npm run build
       - if: steps.secret.outputs.present == 'true'
-        run: npx void deploy
+        run: npx --yes wrangler@4.171.1 deploy --config dist/ssr/wrangler.json

@@ -2,12 +2,84 @@
 
 ## Unreleased
 
+- `app record --http` and replay refuse a server response whose `Transfer-Encoding` is anything but `chunked`. Before this, a value that only contained the word, such as `notchunked`, was read as chunked (#2761).
+- **Python, may fail a port that passed:** `record` now tries three integers outside the signed 64-bit range for each `int` parameter, so a port that takes `i64` fails `diff` and `gate` after the next `record`. Use a wider type, or accept it for a function with one `int-beyond-i64` line in `known-diffs.jsonl`, which now also covers arguments the port refuses with an `OverflowError` (#2754).
+- `gate --history` reports a `progress.jsonl` it cannot read as an error. It used to say there were no runs (#2720).
+- Go: structs and fixed-size arrays that hold `NaN`, infinities or `-0` cross the bridge. A struct with such a field and no map used to fail to encode (#2748).
+- TypeScript: a field that two parts of an intersection type both declare is one field, required when either part requires it (#2749).
+- C#: the bridge reads `PackageReference` items as MSBuild does, with single quotes, `>` inside a value and the word `Condition` in other attributes (#2747).
+- Python: a default such as `1E-5` becomes a Rust literal (#2739), and a closed `%...%` pair is read once when looking for environment variables (#2742).
+- `curl` examples: a header given with `--json` replaces the default whatever its letter case and its place on the line (#2736). A chunk size with a sign or a leading space is refused (#2737).
+- `analyze` finds entry points in UTF-16 sources (#2719), `explore` reads a class file that is not valid UTF-8 (#2746), and Swift regex literals count as regex use wherever they sit (#2745).
+- More files that start with a UTF-8 byte order mark are read: `mise.toml` (#2722), case TOML files in the approval hash (#2723), `pyproject.toml` entry points (#2724), the decisions file (#2725), a workspace `Cargo.toml` (#2726) and a saved front door (#2752).
+- Type names: PHP generics match in any letter case (#2744), a YARD `Hash{A => B}` next to another type is read whole (#2743), a port function with a non-ASCII name is found (#2735), and a number with two signs is not a number (#2738).
+- Swift: `clock_gettime_nsec_np` counts as a clock read (#2753).
+- Two `app front-door` runs at once no longer write the same folder: the second waits, then says it already exists (#2757).
+- New `rust-anything drift <crate>` (MCP tool `drift`) asks the original every recorded input
+  again and lists each answer that is different now: the input, the old answer, the new one, and
+  whether the built port gives the old one, the new one or neither. It finds what a file check
+  cannot see, such as a package update, another runtime version or a changed data file. It exits 1
+  when an answer changed or when the original is unstable (it answers differently from one run to
+  the next). It never changes the recording, so a recording that is out of date stays out of date.
+  On a recording made by an old rust-anything it says that a difference can come from the tool.
+  It asks only the recorded inputs. For a whole CLI or server, use `app drift`.
+- `gate` asks the original every recorded input again, not a sample of 50, for TypeScript,
+  JavaScript (napi) and Python (PyO3) ports. Before this, a package update that changed one
+  recorded answer passed `gate` on some runs and failed on others. **A port that passed can fail
+  for this, when its original no longer gives a recorded answer.** The first line then names the
+  original, not the port, also when `behavior` is the check that fails. A slow original gets 20
+  seconds; past them the verdict says `asked again 50 of 1144 recorded inputs` and lists the rest
+  as not known. `gate --json` has the counts in `original` (`recorded`, `asked`, `changed`,
+  `unstable`).
+- `map` in a fresh clone shows the newest gate line of `rust/audit.jsonl`: "passed on 2026-12-19 in
+  the log, not checked on this machine". It never counts as "Gate passed". In the JSON `last_gate`
+  stays absent and the line is in the new field `logged_gate`, which `confidence --json` has too.
+- `map --json` has `last_diff_status` and `last_gate_status` (`absent`, `stale`, `invalid`,
+  `current`), the words `confidence` uses.
+- `next` at a repository root names the most urgent unfinished port and its next step. `crate` in
+  the JSON says which port. With no unfinished port it still suggests `analyze`.
+- `next --json` has `settles`: true when the suggested command changes the answer. Two new codes:
+  `compare_messages` and `original_varies`.
+- Every unknown claim of `gate --json` can carry `next`: `argv` with the command that settles it,
+  or null when a person has to, and `why`. The text of `gate` prints the commands.
+- `REPORT.md` has "What was checked", "Not known" and "Data", and `report.json` has `checked` and
+  `data`. The claims come from the last gate, and only when it ran on this version of the port,
+  this build and this toolchain. Otherwise the page says the gate has not run for this version.
+- A saved diff or gate made with another build, toolchain or rust-anything no longer counts in
+  `map`: it reads "(not current)", as in `confidence`. A gate run with `--node-arg` reads so too.
+- When `report` refuses, it says that the page written earlier is out of date. The page stays as it
+  was.
+- `next` suggested `diff` for error messages that were not compared, a replay for an original that
+  varies, and `record --pin-clock` for a clock that pinning does not reach. It now suggests
+  `record --messages`, `record --pin-clock` only where that helps, and no command where a person
+  has to decide.
+- `next` suggested `contract --json` for a recording that cannot be trusted, which changes nothing
+  and has no MCP tool. It suggests `record` now, and no command when that would lose inputs.
+- Eight rows of the crate table say where the crate behaves differently from the library, with an input that shows it: npm `ignore`, `fast-glob` and `diff`, Python `toml` and `tomli`, Ruby `json`, and C `<stdio.h>`, `<iconv.h>` and `<zlib.h>`. The fit of each row is unchanged.
+- `analyze` says under each crate table that fit is a judgement and that no row was tested.
+- `analyze` says how to get the `js::` helpers it recommends when the crate has no `src/js.rs`: create the file empty and run `rust-anything refresh <crate>`.
+- New example port `demo/fixtures/ts-ignore-rs`: npm `ignore` on the `ignore` crate. CI runs its gate, and a test checks that a case-sensitive version fails.
+- `app record --dumped data/app.db` compares a SQLite file a CLI writes by what `--db-dump` prints, not by its bytes. Two SQLite versions write another header for the same rows, so a correct port with its own SQLite used to fail every case that writes. Recording refuses the setting without `--db-dump`, for a file that is not SQLite, and when the dump never shows what the cases changed (it prints a constant, lists the folder or only counts). It names the cases whose write the dump did not show. `app replay` says which files it did not compare byte for byte. `--no-dumped` clears it.
+- Over MCP, `dumped` is refused like `force` and `accept_*`: only the user can set it, or change `db_dump` while it is set. The refusal for the app tools now prints the command as `rust-anything app record`, not `rust-anything app_record`.
+- New command `app handoff`: the build reads the files the original wrote, and the original reads the files the build wrote (a rollback). It uses the recorded cases of a CLI, counts only pairs where the original's answer shows the write, names the writes nothing reads back, and exits 1 on a difference. It is a sample, not a proof. CLIs with their data in the case folder only.
+- Go analysis now honors build tags from `GOFLAGS` and `-tags` when matching file names. It also recognizes historical architecture suffixes such as `_sparc64.go`, so files excluded by Go no longer cause false duplicate declarations.
+- Python: `record`, `held-out` and `fuzz` pass the arguments after a left-out positional parameter that has a default by name, as a Python caller writes the call (`pad(text, fill="a")`). Before this, the driver passed `None` for the left-out one, so those cases tested `width=None`, which the port's bindings refuse and `diff` accepts against any recorded error: 34 of a three-parameter function's 157 cases and 74 of `pprint.pformat`'s 124 tested nothing. A positional-only parameter (before `/`) cannot be named and still gets `None`, as does every left-out argument of a crate bridged before this change, whose manifest does not say which parameters are positional-only; bridge it again to get the named calls (#2740).
+- Python: the shadow module compares a result that is an object (a dataclass, a class instance, an `Enum` member) as `diff` does, and `record --from-tests` records a call with an object argument. Before this, the `enc` both take from the recorder lacked `import dataclasses` and `instance_fields`: the shadow reported every such call as a mismatch, even from a right port, and the hook dropped it. The hook also wraps a unit that was loaded before it installed its import finder (by its own imports, or before the hook ran), whose calls it did not record (#2730).
+- Python: `bridge` and `analyze` keep a function in Python when it reads the machine through another function of its module, a private helper included: "calls `abspath`, which reads the environment (`os.getcwd`)". Before this, posixpath's `realpath`, `relpath` and `ismount` were bridged while `abspath` stayed, and `record` stored this machine's working folder as their answers. A call is resolved to what the module binds once it has run (an alias, a helper defined under `if` or `try`, the later of two definitions), and a class stays when its constructor or a public method makes such a call (#2721).
+- Python: `record` and `shadow` keep a member of an `IntEnum`, `IntFlag`, `StrEnum` or any other enum with a value type (a `float` mix-in, a path-like `str` enum) as an object, as they already kept a member of a plain `Enum`. Before this, `level(20)` returning `Level.HIGH` was recorded as `2`, and a port returning `2` passed `diff` while callers read `.name`. Arguments that go back to the original, captured by `record --from-tests`, written to the shadow's journal or saved as an initialized snapshot for `diff`, keep the member's value (#2729).
+- Go `diff` treats nil and empty string-keyed maps as equal while reports keep the recorded values. A struct field whose JSON tag name is invalid falls back to the Go field name, and a field tagged `omitzero` keeps its type in Go. Test capture records a nil map as `null` again instead of dropping the call. (#2681)
+- Python: `record` leaves out an input whose recorded line would be over 64 MiB (`RUST_ANYTHING_CASE_MAX_BYTES`) and lists it as dropped, so `record` fails unless `--allow-dropped` accepts it. Before this, a width or precision argument of `2147483647` wrote a 2 GB case into `cases.jsonl` (`humanize`'s `intcomma`; 671 inputs gave a 12.9 GB recording), and every `diff` and `gate` replayed it (#2751).
+- Python: a type alias inside a module-level block (`if TYPE_CHECKING:`, `try:`) is read like one at the top level. Before this, a parameter annotated with it got values of any type: `humanize`'s `ordinal`, typed with `NumberOrString` under `if TYPE_CHECKING:`, recorded 79 `None` arguments in 140 cases, and 13 calls reached its suffixes. Now 131 of its 140 arguments are a `str` or a `float`, and 47 calls reach them (#2756).
+- A call that was cancelled while it waited for another `app wire` or `app lift` stops waiting, and does not go on once the lock is free (#2759).
+- Python: `record` leaves out an input whose recorded line would be over 64 MiB (`RUST_ANYTHING_CASE_MAX_BYTES`) and lists it as dropped, so `record` fails unless `--allow-dropped` accepts it. The driver ends after such an input, and `record` goes on with a new one that runs again only the recorded inputs, so the call it left out changes nothing the later inputs see. Before this, a width or precision argument of `2147483647` wrote a 2 GB case into `cases.jsonl` (`humanize`'s `intcomma`; 671 inputs gave a 12.9 GB recording), and every `diff` and `gate` replayed it (#2751).
+- The MCP server refuses a request line over 32 MiB with `-32600` instead of holding it whole, and refuses a `tools/call` with `-32000` while 32 calls are already running. Before this, a client could make the server buffer a line of any length and start one thread per call without limit. A line that is not UTF-8 is a parse error, not the end of the server.
+- The HTTP effect sink reads at most 256 KiB of request line and headers together, and the same for the trailers after a chunked body. A longer head is answered `431 Request Header Fields Too Large`, and a chunk size line or trailer section past the limit is answered `400`. Before this, a client could grow the sink's memory without bound through headers alone, while the body was already capped at 16 MiB. The number of chunks is not limited.
 - `diff`, `fuzz` and `gate` no longer tell a TypeScript/JavaScript or Python port where the recorded answers or the result file are, and refuse a result their own driver did not write. Before this, a port written to cheat could read the answers, or write its own passing result, and pass `gate` without computing anything. The other languages still hand the port's process a file with the answers, and `canary` catches a port that returns them.
 - **Breaking for MCP clients:** the MCP server refuses `force` (`enable`, `bridge`) and the `accept_*` arguments of `gate` with the code `owner_decision_required`, because they go past a check and that is the user's decision. Start it as `rust-anything mcp --allow-loosening` to allow them. The command line is unchanged.
 - `gate` has a new check, `canary`. After `behavior` passes, it replays up to 8 recorded calls per function (200 in total) with a changed expected answer. A port that matches a changed answer returns what the replay expects instead of computing it, and the gate fails. Before this, a port written to read the recorded answers could pass the whole gate without computing anything in Go, C, Java, Ruby, PHP, C#, Swift and PowerShell. Functions that return only lists, objects or errors are not covered, and a port that reads `cases.jsonl` in the crate folder is not stopped.
 - `record` also tries inputs around the constants of a TypeScript/JavaScript or Python original: each number and its neighbours, and texts and lists of those lengths. A port with `>` where the original has `>=` used to pass `gate` when no generated input landed on the threshold. An export whose declared arguments allow at most 200 combinations (or `--count`, if higher) is recorded whole. `--count 0` adds none of these inputs. An input made from a constant that the original cannot be recorded on is left out with a note. New recordings hold more cases; existing ones keep working.
 - `held-out` and `fuzz` try the same kind of inputs, and also the constants of `src/port.rs`. When a declared domain of up to 10,000 calls was run whole, the check says so: "tested: all 48 calls of the declared domain of pick". A domain of more than 200 calls is run whole only when the original is fast enough (an estimated 20 seconds for all such domains of a unit); otherwise the check says it was not all run.
-- `held-out` and `fuzz` ask the original each new input twice, in two processes. An input it answers differently is reported as the original's and is never counted against the port. `held-out` also asks up to 50 recorded inputs again, and fails when the recording holds an answer the original does not give. New inputs the original gives no answer to (too slow, or it ended) are counted and listed as not compared; before, the check left them out without saying so.
+- `held-out` and `fuzz` ask the original each new input twice, in two processes. An input it answers differently is reported as the original's and is never counted against the port. `held-out` also asks the recorded inputs again, and fails when the recording holds an answer the original does not give. New inputs the original gives no answer to (too slow, or it ended) are counted and listed as not compared; before, the check left them out without saying so.
 - `held-out` and `fuzz` make a failing TypeScript/JavaScript or Python input smaller, for at most 30 seconds. It is the smallest one the search found, not the smallest possible.
 - New `rust-anything equiv` compares `src/port.rs` with a reference port: another port file (`--reference FILE`) or the crate's `src` at a commit (`--base REF`). It replays the recorded inputs and new ones through both, in private copies, and shows the smallest differing input it found. It works for TypeScript/JavaScript napi and Python PyO3 ports, and is a test result against the reference only.
 - `mutate --hunt` looks for an input that tells each surviving change from the port, and prints the `fuzz --keep=all` command that records it with the original. The recording itself is not changed.
@@ -30,6 +102,82 @@
 - The audit log records the port version, the seed and counts of the new inputs, which checks did not run, and whether the commit holds the code.
 - `spec approve` and `spec check` no longer run for ever when a case's input folder holds a symlink to itself or a folder above it.
 - `worth-it` states the size of the files behind its rough token cost correctly: 53 to 122 non-blank lines, not 100 to 200. The figures themselves are unchanged.
+- `gate` now says what a passing run did not compare, in its first line ("Not shown by these tests: ...") and in `unknown` claims. `error cases` warns about each error path of the original that no recorded call reached, with its file and line and an input to start from. Before, one failing case per function was enough.
+- `gate` has a new line, `side effects`: the direct calls of the original that change a file, use the network or start a program, in TypeScript, JavaScript and Python. A port that skips one still passes, so `gate` names it. In the other nine languages the line says that nothing looked. It follows a method called on a new object or on a class exported under another name in the same file, but not a method called on a variable.
+- `gate` has a new line, `function results`, when a recorded result holds a function. It is a warning when the function is inside a returned object, and it fails the gate when the whole result is a function, because only the function's name is recorded. A port that passed before can fail for this.
+- `gate` says so when at most 1 in 20 of a function's recorded calls returned a value.
+- A waiver is tied to the code it was made on (`code` in `rust/obligations-decisions.toml`). When the function changes, the item opens again. Formatting and comments do not count. Waivers without `code` hold as before. An older rust-anything refuses a decisions file that has `code`: update it everywhere you read that file. A space inside a text or a pattern does count. If the function cannot be found, any change to its file opens the item again.
+- `record` notes what each condition of a TypeScript, JavaScript or Python original did, searches for inputs that reach the outcomes nobody reached, records them, and names the ones that stay unreached with their place in the source. `gate` repeats them. `RUST_ANYTHING_SEARCH_TIME` sets the time limit, and 0 turns the search off. New recordings can hold more cases, marked `"from": {"source": "search"}`, so a port that passed can fail after recording again. Recordings you already have are not touched. A text in a named condition is shown only when it has at most three characters or is made of plain words. Other texts are `[hidden]`, and so is every text compared with a name such as `password` or `token`. A password made of plain words under another name is still shown. The search never changes the original's answer: a Python condition it cannot watch without asking an object for its truth is listed as unknown. A search that cannot be prepared is reported as unknown and the recording goes on. An original that directly changes files, uses the network or starts programs is not run the extra time, and its conditions are listed as unknown.
+- `bridge` names every export of a TypeScript, JavaScript or Python original that it leaves out. A function or class it cannot port, such as `exports.cached = memo(fn)`, is listed under `kept` with its line and the reason. Constants are named in one note and in the new `left_out` field. A place no reader can list (`exports[key] = ..`, `export * from` a package) is reported as unknown. A second name for a ported function (`export { f as g } from './a'`) is named too. Before, those exports were missing from the new module without a word.
+- `gate` adds a note, not a failure, for an export the manifest does not mention, and `package` names the exports the installed package will not have. `refresh` does not add rows to the manifest of an existing port, so a pinned `contract` keeps its digest.
+- `bridge`, `record`, `diff`, `shadow` and `package` read the common CommonJS forms: `module.exports = name`, a function or arrow assigned to `module.exports`, `module.exports.name` or `exports["name"]`, functions written inside `module.exports = { .. }`, `exports = module.exports = ..`, and properties set on the function that becomes `module.exports` (`which.sync = whichSync`). A module that is itself a function is the export `default`, and the generated `index.cjs` is that function. A CommonJS function that uses `this`, or whose export name is not an identifier (`exports["to-kebab"]`), stays in JavaScript.
+- `enable` refuses a port whose last `gate` failed on `behavior`, `batch`, `canary` or `held-out`, while that result still holds for the same port, recording, build and toolchain. Fix the port and run `gate` again, or pass `--force` (over MCP `force`, which only the owner can allow). With `--only` or `--partial`, after a gate that failed on other checks, or without a current gate result, `enable` goes on and says so in a note.
+- `enable` no longer rebinds a local function only because it has the same name as a CommonJS export. It rebinds the function the export names, and leaves an export without a name (`module.exports = function (..) {..}`) in the original with the reason. When two exports name one function, `--only` one of them leaves both in the original and says to select both. With both selected, both run the port of the first one, and a note says so. When the second name stays in the original, neither is switched.
+- `disable` and `enable` stop without changing a file when the block in the original was edited or lost a marker line, and name the line. Before, `disable` deleted lines typed inside the block, or said "was not on" while Rust kept running. A marker that shares its line with code and a PowerShell block without its marker lines are found too, and `shadow` says when the block is damaged. The block now also says that edits to the functions it lists have no effect while it is there.
+- A built module without one of the switched functions made Python fail at import and JavaScript fail at the first call. The whole unit now stays in the original. Run `enable` again to replace a block written by an older version.
+- A TypeScript, JavaScript or Python shadow loaded while the unit is switched on compared the Rust port with itself and reported no mismatches. Those calls are now left out of `calls`, counted as `alreadyRust` (`already_rust` in Python), and reported once per function on stderr. `shadow` also warns when the unit is on. Generate existing shadow modules again to get this.
+- `app record` runs every case once, then every case a second time, and starts the second pass more than a second after the first one ended. Before, a clock printed in whole seconds could read the same twice, was recorded as fixed text, and the original failed its own replay a few seconds later. Recording takes about 1.1 seconds longer. With `--db-reset` or `--db-dump`, a case that reads or deletes what an earlier case wrote now sees the same state in both passes.
+- `app record` without `--fresh` warns when a failing case's error names a path that exists in the repository, and prints the `--fresh` values to add. It also lists documented examples that failed (`fresh_missing` and `failed_examples` in `--json` and MCP). The exit code does not change. A missing file given as the first argument of a program is named too.
+- `record` and `app record` warn when the inputs you supplied hold what looks like an email address, a card number, a private key or an access key. The warning gives the kinds and the number of cases, never the value (`personal_data` in `--json` and MCP). It looks for those four only, so no warning is no proof that there is nothing.
+- `REPORT.md` and `report.json` no longer show the input of an accepted difference. They name it by hash and by its line in `known-diffs.jsonl`: `intended[].args` in `report.json` now holds that hash, `intended[].line` is new, and the file's `schema` is `rust-anything/report@2`. `app record` leaves values that look personal out of a case's file name, so recording again renames such a case. `go` writes paths in `TASK.md` from the project's folder, and the home folder as `~`.
+- `profile --json` for Python says which functions can run inside which. Each hot function gets `above`, the hot functions that can be on the stack above it. The top-level `nesting` is `complete` when the run proves the lists, otherwise `unknown` with the reason and no `above`. Add the shares of two functions only when the status is `complete` and neither is in the other's `above`. Other languages are always `unknown`. When the call graph cannot be read, the profile is kept and `nesting` is `unknown`.
+- `obligations` no longer lists the block `enable` inserts as behavior of the original.
+- `obligations` names a function exported without a name (`module.exports = function (..) {..}`, `export default (..) => ..`) `default`. Its error paths were listed under `(module)`, so a waiver or binding of one of them has to be made again.
+- A shadow of an export whose name is a reserved word, such as `exports.delete`, loads. A shadow also passes on `exports.default` and names such as `exports["to-kebab"]` that stay in the original, and no longer stops when the original's default function has a property that cannot be assigned, such as `name`.
+- `diff` and `bench` call a default export of the port as a function, for `export default function` and `exports.default = ..`.
+- A correct port of an untyped function that returns `f64` failed `gate` on clippy, in generated code. Run `rust-anything refresh <crate>` to get the new line.
+- New `rust-anything projects <folder>...` lists the projects in one or more folders: language, commit, unit counts, commands found in the project's files, and what to do next. It runs no project code, writes nothing and sends nothing. `--results FILE` reads an answer saved from `worth-it --json`, which counts while the project's source is the one that was measured. A project that cannot be read is listed under `skipped` with the reason. Over MCP it is the tool `projects`.
+- `worth-it` gives each function and each run a class: `recommended` (worth trying one port), `experimental`, `unsuitable` or `not-measured`. `worth-it --json` adds `class`, `candidates` (every function `go` would accept), `root`, `language`, `command`, `at`, `commit`, `source` (a fingerprint of the source files, taken before the run) and `profile`, the whole `profile --json` of the same run. Over MCP it is the new tool `worth_it`.
+- `worth-it` and `go` use one rule for which functions can be ported. `worth-it` could name a function `go` then refused: one without arguments, one that hands its work to a pool, or one in a workload script given by its full path. `go` now passes over a function in a file with a syntax error, which `bridge` refuses, and takes the next one.
+- `worth-it` answers "Keep the original" when half of the run or more waits on child processes, as `go` already did.
+- `selftest` has one new row, `drops-a-rare-error`: a port without an error the original throws for about 1 in 10,000 numbers above 300,000. `diff` refuses it, because the search in `record` finds an input that gets there.
+- The Go bridge accepts maps keyed by exported defined string types (for example,
+  `type UserID string`), including nil maps at any nesting depth; unexported key types stay in Go
+  (#2680).
+- Go files such as `api_linux.pb.go` are read as Linux-only, as the go tool does: the
+  `_GOOS`/`_GOARCH` suffix is the one before the name's first dot.
+- A Go struct field tagged `json:"-,"` is bridged under the key `-`; only the tag `json:"-"` hides
+  a field.
+- `analyze --whole-app` lists a Go `cmd/` folder only when it holds a `main` package.
+- `psycopg2-binary` is recognised as `psycopg2`.
+- The crate table names `mysql_async` and `sqlx` for the MySQL drivers of Python, Go, Java and
+  Ruby.
+- `analyze --whole-app` finds a Java `main` with its modifiers in any order (`static public void
+  main`).
+- Swift packages declared by registry id (`.package(id: "scope.name", ...)`) are listed as
+  dependencies.
+- `analyze --whole-app` names the target of a Poetry script written as a table (`reference` or
+  `callable`).
+- A `requirements.txt` whose last line ends in a backslash keeps that requirement.
+- `install_requires = file: requirements.txt` in a `setup.cfg` is followed.
+- A Python `Literal` whose string holds a bracket (`Literal["["] | None`) gets its type.
+- `analyze --whole-app` finds a Ruby script guarded by `$0 == __FILE__` or `$PROGRAM_NAME ==
+  __FILE__`, in either order.
+- `analyze --whole-app` places gemspec `executables` in the gem's `bindir`, `bin` by default,
+  instead of always `exe`.
+- Gemspec `executables` written with `.freeze` keep their names.
+- Gemspec `executables` are read from `%w{}`, `%w<>` and `%w||` lists too.
+- Two `.csproj` files in one folder both count: the second one's dependencies were dropped.
+- A `>` inside an attribute of a `PackageReference` no longer hides the attributes after it.
+- `analyze --whole-app` reads an `<OutputType>` that has a `Condition`.
+- `analyze --whole-app` no longer calls a `Microsoft.NET.Sdk.WebAssembly` project a server.
+- `analyze --whole-app` lists a .NET worker service (`Microsoft.NET.Sdk.Worker`) as an entry
+  point.
+- The SMTP effects sink decodes RFC 2047 encoded words in linear time. A header with many `=?`
+  and no `?=` after them took time quadratic in its length (78 s for 390 KB in a debug build).
+- Java typed JNI bridges report an `int`, `short` or `byte` result that does not fit the Java
+  type instead of truncating it, so a port that skips Java's integer wrap now fails diff.
+- A port of an HTTP app that repeats a `Content-Type` parameter with different values no longer matches an original that sends one of them. The same bytes on both sides still match.
+- `package` refuses to write or delete through a symlink inside its output folder.
+- The SMTP effects sink answers `552` to a message over 16 MiB instead of holding it whole.
+- `app serve`, `shadow` and the other HTTP servers check a request's length and framing before they answer `100 Continue`.
+- JSON and TOML files that start with a UTF-8 byte order mark are read: `Cargo.toml`, `pyproject.toml`, `rust-anything.json`, case files, saved results and the agent's MCP settings.
+- `cases --minimize`, `diff`, `confidence` and `coverage` accept a UTF-8 byte order mark in `cases.jsonl`. `cases --minimize --write` preserves the mark, the separators between retained cases and whether the file ends in a newline.
+- `cases --stats` excludes method calls skipped when the constructor threw. Methods that ran and threw still count.
+- More calls count as clock or random reads: `Calendar.getInstance()` in Java and Kotlin, `tempfile` names and `os.getrandom` in Python, and `rand`, `random`, `gettimeofday`, `clock_gettime` and `.shuffle()` in Swift.
+- The batch check stops with an error when `src/port.rs` cannot be read. It used to skip the check.
+- The Go driver builds for a module whose `go` line is older than 1.18.
+- `analyze` no longer reports a command line for a `package.json` with an empty `bin`.
 
 ## 6.3.0 (2026-12-18)
 

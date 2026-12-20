@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::bridge::Manifest;
 use crate::evidence::{Against, Claim, Outcome};
+use crate::fuzz::OriginalNow;
 use crate::harness::{self, CASES, DiffOptions};
 use crate::walk::Canonical;
 
@@ -2026,9 +2027,13 @@ fn source_cases(crate_dir: &Path) -> usize {
         .lines()
         .filter_map(|l| crate::harness::parse_deep(l).ok())
         .filter(|c| {
-            [crate::inputs::BOUNDARY, crate::inputs::DOMAIN]
-                .iter()
-                .any(|s| c[crate::recording::FROM]["source"] == *s)
+            [
+                crate::inputs::BOUNDARY,
+                crate::inputs::DOMAIN,
+                crate::reach::SEARCH,
+            ]
+            .iter()
+            .any(|s| c[crate::recording::FROM]["source"] == *s)
         })
         .count()
 }
@@ -2065,7 +2070,7 @@ fn failure_ids(entries: &[crate::known_failures::Entry]) -> Vec<String> {
 pub(crate) fn tests_baseline(crate_dir: &Path) -> Option<TestCounts> {
     std::fs::read_to_string(crate_dir.join(TESTS_BASELINE))
         .ok()
-        .and_then(|t| serde_json::from_str(&t).ok())
+        .and_then(|t| serde_json::from_str(crate::lang::without_bom(&t)).ok())
 }
 
 /// Consume each reviewed entry at most once. A count-only baseline cannot tell which
@@ -2392,6 +2397,9 @@ pub struct GateOutcome {
     pub gate_input_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub held_out: Option<HeldOutCounts>,
+    /// What the original answers now to the recorded inputs, when it was asked again.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub original: Option<OriginalNow>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub replay_id: Option<String>,
     #[serde(flatten)]
@@ -2735,9 +2743,12 @@ fn static_checks(
     }));
     checks.push(timed(|| spawns_check(crate_dir, manifest)));
     checks.push(timed(|| tests_check(crate_dir)));
+    notes.extend(crate::export_gaps::gate_note(manifest));
     let mut error_paths = crate::error_paths::checks(crate_dir, manifest);
     error_paths.retain(|c| c.name != "panics");
-    checks.extend(error_paths);
+    for check in error_paths {
+        checks.extend(crate::not_compared::checks(crate_dir, manifest, check));
+    }
     checks.push(timed(|| panics_check(crate_dir, manifest)));
     checks.extend(timed_if(|| {
         crate::gate_settings::budgets_check(crate_dir, manifest)
@@ -2776,6 +2787,71 @@ pub(crate) fn last_gate_passed_here(crate_dir: &Path) -> bool {
                 .as_array()
                 .is_some_and(|f| f.iter().any(|n| n == "tests baseline"))
     })
+}
+
+const ANSWER_CHECKS: [&str; 4] = ["behavior", "batch", "canary", "held-out"];
+
+fn last_gate_verdict(crate_dir: &Path, whole: bool, pre: &mut Preflight) {
+    let saved =
+        crate::state::load::<serde_json::Value>(crate_dir, crate::state::LAST_GATE).filter(|g| {
+            g["schema"] == crate::state::schema("gate")
+                && g["port"] == crate::state::port_version(crate_dir)
+                && g["replay_id"].is_string()
+                && g["replay_id"].as_str() == crate::state::replay_id(crate_dir).as_deref()
+                && crate::state::same_verifier(crate_dir, g)
+        });
+    let Some(saved) = saved else {
+        pre.notes.push(
+            "no current `gate` result for this port: it was not run, or the port, the recording, \
+             the build or the toolchain changed since. `gate` also tries inputs that were not \
+             recorded"
+                .into(),
+        );
+        return;
+    };
+    if saved["passed"] == true {
+        return;
+    }
+    let failed: Vec<&str> = saved["failed"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(serde_json::Value::as_str)
+        .collect();
+    let answers: Vec<&str> = failed
+        .iter()
+        .copied()
+        .filter(|name| ANSWER_CHECKS.contains(name))
+        .collect();
+    if answers.is_empty() {
+        pre.notes.push(format!(
+            "the last `gate` of this port failed on {}; none of these compares its answers with \
+             the original",
+            failed.join(", ")
+        ));
+        return;
+    }
+    let why = saved["checks"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|c| c["name"] == answers[0])
+        .and_then(|c| c["detail"].as_str())
+        .and_then(|detail| detail.lines().next())
+        .map(|line| format!("\n  {line}"))
+        .unwrap_or_default();
+    let found = format!(
+        "the last `gate` of this port failed on {}",
+        answers.join(", ")
+    );
+    if whole {
+        pre.problems.push(format!("{found}{why}"));
+    } else {
+        pre.notes.push(format!(
+            "{found}. `gate` does not say whether the functions switched on here are the ones that \
+             failed"
+        ));
+    }
 }
 
 /// The tests baseline is gone although the last gate here passed and saved it: the `tests` check
@@ -2995,6 +3071,7 @@ pub fn enable_preflight(crate_dir: &Path, manifest: &Manifest, whole: bool) -> P
                 .push(format!("{}: {}", check.name, check.detail));
         }
     }
+    last_gate_verdict(crate_dir, whole, &mut pre);
     let (literals, infallible) = marker_counts(crate_dir);
     if literals + infallible > 0 {
         pre.notes.push(format!(
@@ -3255,6 +3332,7 @@ fn run(crate_dir: &Path, node_args: &[String], opts: &GateOptions) -> Result<Gat
     checks.push(timed(|| coverage_check(crate_dir, &manifest)));
 
     let mut held_out = None;
+    let mut original = None;
     let mut replay_id = None;
     let mut reviewed = None;
     let mut accepted_known = None;
@@ -3305,10 +3383,19 @@ fn run(crate_dir: &Path, node_args: &[String], opts: &GateOptions) -> Result<Gat
                     },
                 ));
                 let wording = crate::mismatch::wording_cases(&d.groups);
+                if d.failed > 0 {
+                    original =
+                        original_after_mismatch(crate_dir, &manifest, opts, node_args, &mut notes);
+                }
+                let changed = original.as_ref().and_then(OriginalNow::changed_line);
                 checks.push(
                     Check::new("behavior", d.failed == 0, {
                         let detail = format!(
-                            "{}{}{}{}",
+                            "{}{}{}{}{}",
+                            changed
+                                .as_ref()
+                                .map(|line| format!("{line}\n"))
+                                .unwrap_or_default(),
                             behavior_detail(d.passed, d.total, d.accepted),
                             harness::compared_of_available(d.total, &d.left_out),
                             engine_limits_note(d.engine_limits),
@@ -3332,6 +3419,7 @@ fn run(crate_dir: &Path, node_args: &[String], opts: &GateOptions) -> Result<Gat
                             )
                         }
                     })
+                    .with_fix(changed.map(|_| crate::fuzz::changed_fix(crate_dir)))
                     .with_owner_options(
                         (d.failed > 0)
                             .then(|| {
@@ -3339,7 +3427,11 @@ fn run(crate_dir: &Path, node_args: &[String], opts: &GateOptions) -> Result<Gat
                             })
                             .flatten(),
                     )
-                    .with_claim(replay_claim(&d))
+                    .with_claim(
+                        replay_claim(&d).rests_on(crate::not_compared::almost_only_errors(
+                            crate_dir, &manifest,
+                        )),
+                    )
                     .with_claims(not_compared_claim(&d))
                     .took_for(replayed),
                 );
@@ -3399,7 +3491,7 @@ fn run(crate_dir: &Path, node_args: &[String], opts: &GateOptions) -> Result<Gat
                             crate_dir,
                             &manifest,
                             opts,
-                            &mut held_out,
+                            (&mut held_out, &mut original),
                             node_args,
                             &mut used,
                             &entries,
@@ -3451,11 +3543,48 @@ fn run(crate_dir: &Path, node_args: &[String], opts: &GateOptions) -> Result<Gat
         progress,
         replay_id,
         held_out,
+        original,
         comparison: crate::recording::Loosening::read(crate_dir),
         notes,
         accepted,
         ..GateOutcome::default()
     })
+}
+
+fn original_after_mismatch(
+    crate_dir: &Path,
+    manifest: &Manifest,
+    opts: &GateOptions,
+    node_args: &[String],
+    notes: &mut Vec<String>,
+) -> Option<OriginalNow> {
+    if opts.held_out_cases == 0
+        || crate::fuzz::unsupported(manifest.language, manifest.kind).is_some()
+    {
+        return None;
+    }
+    let asked = crate::fuzz::ask_again(
+        &crate::fuzz::AskOptions {
+            crate_dir,
+            resolve_from: None,
+            node_args,
+            sandbox: false,
+            limit: Some(crate::fuzz::ASK_AGAIN_TIME),
+        },
+        false,
+    );
+    let why = match asked {
+        Ok(asked) => match &asked.recheck {
+            Some(recheck) => return Some(OriginalNow::of(recheck)),
+            None => "it was too slow (`rust-anything drift` has no time limit)".to_string(),
+        },
+        Err(e) => last_lines(&format!("{e:#}"), 1),
+    };
+    notes.push(format!(
+        "the original was not asked its recorded inputs again, so whether it changed is not \
+         known: {why}"
+    ));
+    None
 }
 
 fn replay_claim(d: &harness::DiffOutcome) -> Claim {
@@ -3593,7 +3722,7 @@ fn held_out_check(
     crate_dir: &Path,
     manifest: &Manifest,
     opts: &GateOptions,
-    counts: &mut Option<HeldOutCounts>,
+    (counts, now): (&mut Option<HeldOutCounts>, &mut Option<OriginalNow>),
     node_args: &[String],
     used_known: &mut Vec<serde_json::Value>,
     entries: &[serde_json::Value],
@@ -3633,6 +3762,7 @@ fn held_out_check(
             explore: crate::explore::Bounds::default(),
         },
         entries,
+        crate::fuzz::ASK_AGAIN_TIME,
     );
     let secs = started.elapsed().as_secs_f64();
     let outcome = match outcome {
@@ -3665,6 +3795,7 @@ fn held_out_check(
         asked_again: outcome.asked_again,
         changed: outcome.changed + outcome.varies,
     });
+    let asked = outcome.original_now();
     // Calls outside the signature (a non-array for an array parameter) are not held-out inputs:
     // say how many were left out, so the verdict does not read as covering them.
     let left_out = if outcome.ill_typed == 0 {
@@ -3697,6 +3828,23 @@ fn held_out_check(
     } else {
         left_out
     };
+    let left_out = match asked.asked_line() {
+        Some(line) => format!("{left_out}; {line}"),
+        None => left_out,
+    };
+    let not_asked = (asked.asked < asked.recorded).then(|| {
+        Claim::not_run(
+            "original-not-asked",
+            Against::Original,
+            "recorded answers the original was not asked again",
+            format!(
+                "asked again {} of {}, the original is slow",
+                asked.asked, asked.recorded
+            ),
+        )
+    });
+    let changed = asked.changed > 0;
+    *now = Some(asked);
     let no_answer = (outcome.unanswered > 0).then(|| {
         format!(
             "the original gave no answer to {} (too slow, or it ended)",
@@ -3775,7 +3923,8 @@ fn held_out_check(
                     p.reason.clone(),
                 )
             }))
-            .chain(no_answer);
+            .chain(no_answer)
+            .chain(not_asked);
         return Check::new(
             name,
             false,
@@ -3809,7 +3958,8 @@ fn held_out_check(
         };
         return Check::new(name, true, detail)
             .with_claim(claim)
-            .with_claims(no_answer);
+            .with_claims(no_answer)
+            .with_claims(not_asked);
     }
     let show = |m: &serde_json::Value| {
         let args = m["args"]
@@ -3864,7 +4014,13 @@ fn held_out_check(
     {
         detail.push_str(&format!("\nalso: {}", show(m)));
     }
-    if !original.is_empty() {
+    if changed {
+        detail = format!(
+            "{}\n{detail}\nThese inputs were compared with the original as it is now, so its change \
+             can be the cause here too",
+            crate::fuzz::problem_text(&original)
+        );
+    } else if !original.is_empty() {
         detail.push_str(&format!("\n{}", crate::fuzz::problem_text(&original)));
     }
     Check::new(name, false, detail)
@@ -3877,19 +4033,24 @@ fn held_out_check(
                 p.reason.clone(),
             )
         }))
-        .with_fix(Some(format!(
-            "make the port compute what the original computes: it matches the recorded cases and \
-             not these inputs, which are drawn again on every gate. Replay this draw with \
-             `rust-anything gate {dir} --held-out-seed {seed} --held-out-cases {cases}{node}`; \
-             `rust-anything fuzz {dir} --seed {seed} --cases {cases} --keep{node}` adds the fresh \
-             failures to the recording",
-            dir = crate::app::quoted_cli_path(crate_dir),
-            seed = outcome.seed,
-            node = node_args
-                .iter()
-                .map(|a| format!(" {}", crate::app::shell_quote(&format!("--node-arg={a}"))))
-                .collect::<String>(),
-        )))
+        .with_claims(not_asked)
+        .with_fix(Some(if changed {
+            crate::fuzz::changed_fix(crate_dir)
+        } else {
+            format!(
+                "make the port compute what the original computes: it matches the recorded cases \
+                 and not these inputs, which are drawn again on every gate. Replay this draw with \
+                 `rust-anything gate {dir} --held-out-seed {seed} --held-out-cases {cases}{node}`; \
+                 `rust-anything fuzz {dir} --seed {seed} --cases {cases} --keep{node}` adds the \
+                 fresh failures to the recording",
+                dir = crate::app::quoted_cli_path(crate_dir),
+                seed = outcome.seed,
+                node = node_args
+                    .iter()
+                    .map(|a| format!(" {}", crate::app::shell_quote(&format!("--node-arg={a}"))))
+                    .collect::<String>(),
+            )
+        }))
 }
 
 /// How many lines carry a `// recorded-literal:` and a `// INFALLIBLE:` comment in the crate, for
@@ -4213,7 +4374,11 @@ impl PathDep {
 fn named_path_deps(dir: &Path) -> Vec<(String, String)> {
     let Some(doc) = std::fs::read_to_string(dir.join("Cargo.toml"))
         .ok()
-        .and_then(|t| t.parse::<toml_edit::DocumentMut>().ok())
+        .and_then(|t| {
+            crate::lang::without_bom(&t)
+                .parse::<toml_edit::DocumentMut>()
+                .ok()
+        })
     else {
         return Vec::new();
     };
@@ -4737,7 +4902,8 @@ pub(crate) fn evidence_sources(dir: &Path) -> Result<Vec<PathBuf>> {
         }
         anyhow::ensure!(seen.len() <= 64, "evidence exceeds 64 local crates");
         let manifest = root.join("Cargo.toml");
-        let doc = std::fs::read_to_string(&manifest)?.parse::<toml_edit::DocumentMut>()?;
+        let manifest_text = std::fs::read_to_string(&manifest)?;
+        let doc = crate::lang::without_bom(&manifest_text).parse::<toml_edit::DocumentMut>()?;
         pending.extend(cargo_input_paths(
             &root,
             &doc,
@@ -4776,7 +4942,7 @@ fn cargo_findings(crate_dir: &Path) -> (Vec<String>, Vec<String>) {
     let Ok(text) = std::fs::read_to_string(crate_dir.join("Cargo.toml")) else {
         return (found, notes);
     };
-    let Ok(doc) = text.parse::<toml_edit::DocumentMut>() else {
+    let Ok(doc) = crate::lang::without_bom(&text).parse::<toml_edit::DocumentMut>() else {
         found.push("Cargo.toml cannot be read".into());
         return (found, notes);
     };
@@ -5276,8 +5442,12 @@ const COVERAGE_LISTED: usize = 20;
 fn coverage_check(crate_dir: &Path, manifest: &Manifest) -> Check {
     use crate::obligations::evidence::{exports_without_case, parse_cases};
     use crate::obligations::standing::waived_ids;
+    let reach = crate::reach::saved(crate_dir);
     let line = crate::recording::saved_coverage(crate_dir)
-        .and_then(|c| crate::recording::coverage_line(&c));
+        .and_then(|c| crate::recording::coverage_line(&c))
+        .into_iter()
+        .chain(reach.as_ref().map(crate::reach::Reach::gate_line))
+        .reduce(|covered, reached| format!("{covered}; {reached}"));
     let with_line = |text: String| match &line {
         Some(l) => format!("{l}; {text}"),
         None => text,
@@ -5337,7 +5507,8 @@ fn coverage_check(crate_dir: &Path, manifest: &Manifest) -> Check {
             "coverage",
             true,
             line.unwrap_or_else(|| "every export has a recorded case".into()),
-        );
+        )
+        .with_claims(reach.iter().flat_map(crate::reach::Reach::claims));
     }
     let mut named: Vec<String> = missing
         .iter()
@@ -9298,6 +9469,30 @@ mod guard_tests {
     }
 
     #[test]
+    fn fewer_searched_cases_do_not_read_as_a_recording_that_shrank() {
+        let (dir, _) = crate_with("gate-fewer-searched", "1");
+        let case = |n: usize, from: &str| {
+            format!("{{\"fn\":\"f\",\"args\":[{n}],\"ok\":1,\"from\":{{\"source\":\"{from}\"}}}}\n")
+        };
+        let write = |inputs: usize, searched: usize| {
+            let mut text: String = (0..inputs).map(|n| case(n, "inputs")).collect();
+            text.extend((0..searched).map(|n| case(100 + n, "search")));
+            std::fs::write(dir.join(CASES), text).unwrap();
+        };
+        write(5, 4);
+        let before = TestCounts {
+            recorded_cases: Some(9),
+            source_cases: Some(source_cases(&dir)),
+            ..TestCounts::default()
+        };
+        write(5, 1);
+        assert!(lost_only_source_cases(&dir, &before, 6));
+        write(4, 4);
+        assert!(!lost_only_source_cases(&dir, &before, 8));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn gate_says_a_unit_that_reads_local_time_was_recorded_in_one_zone() {
         let (dir, m) = crate_with("gate-one-zone", "1");
         std::fs::write(
@@ -9390,6 +9585,44 @@ mod guard_tests {
         let check = coverage(&dir);
         std::fs::remove_dir_all(&repo).unwrap();
         assert!(check.passed, "{}", check.detail);
+    }
+
+    #[test]
+    fn coverage_names_the_conditions_no_recorded_call_reached() {
+        let (repo, dir) = unit_repo(
+            "gate-cov-reach",
+            &[
+                r#"{"fn":"f","args":[],"ok":1}"#,
+                r#"{"fn":"g","args":[],"ok":2}"#,
+            ],
+        );
+        let save = |unreached: serde_json::Value| {
+            let reached = 4 - unreached.as_array().unwrap().len();
+            let saved = serde_json::json!({ "reach": {
+                "outcomes": 4, "reached": reached, "unreached": unreached,
+                "never_evaluated": [], "tried": 0, "kept": 0
+            } });
+            std::fs::write(dir.join(crate::recording::RECORDED_FROM), saved.to_string()).unwrap();
+            coverage(&dir)
+        };
+        let open = save(serde_json::json!([
+            { "file": "src/a.ts", "line": 1, "column": 5, "condition": "n >\n9", "never": "true" }
+        ]));
+        let all = save(serde_json::json!([]));
+        std::fs::remove_dir_all(&repo).unwrap();
+        assert!(open.passed && all.passed);
+        assert!(
+            open.detail.contains("src/a.ts:1:5 `n > 9` was never true"),
+            "{}",
+            open.detail
+        );
+        assert_eq!(open.claims.len(), 1);
+        assert_eq!(open.claims[0].level(), crate::evidence::Level::Unknown);
+        assert_eq!(
+            open.claims[0].scope(),
+            "1 condition outcome (src/a.ts:1:5 `n > 9` was never true)"
+        );
+        assert!(all.claims.is_empty(), "{:?}", all.claims);
     }
 
     #[test]
@@ -9826,6 +10059,83 @@ mod known_failures_tests {
     }
 
     #[test]
+    fn a_saved_gate_stops_a_switch_on_only_while_it_holds_and_only_for_wrong_answers() {
+        let scratch = crate::harness::Scratch(crate::app::temp_dir("enable-last-gate").unwrap());
+        let dir = scratch.path();
+        std::fs::create_dir(dir.join("src")).unwrap();
+        for (file, text) in [
+            (
+                crate::bridge::MANIFEST,
+                r#"{"schema":"rust-anything/bridge@1","root":".","unit":"unit.ts","language":"ts","kind":"napi","crate_name":"unit","exports":[],"js_only":[]}"#,
+            ),
+            ("Cargo.toml", "[package]\nname='unit'\nversion='0.1.0'\n"),
+            ("unit.ts", "export const a = 1\n"),
+            ("unit.node", "built"),
+            ("index.cjs", "module.exports = {}\n"),
+            ("src/port.rs", "pub fn a() {}\n"),
+        ] {
+            std::fs::write(dir.join(file), text).unwrap();
+        }
+        let save = |failed: &[&str]| {
+            let mut saved = serde_json::json!({
+                "replay_id": crate::state::replay_id(dir).unwrap(),
+                "passed": failed.is_empty(),
+                "failed": failed,
+                "checks": failed
+                    .iter()
+                    .map(|n| serde_json::json!({"name": n, "passed": false, "detail": format!("{n} said\nmore")}))
+                    .collect::<Vec<_>>(),
+            });
+            let stamp = serde_json::to_value(crate::state::Stamp::receipt(dir, "gate")).unwrap();
+            saved
+                .as_object_mut()
+                .unwrap()
+                .extend(stamp.as_object().unwrap().clone());
+            crate::state::save(dir, crate::state::LAST_GATE, &saved);
+        };
+        let verdict = |whole| {
+            let mut pre = Preflight::default();
+            last_gate_verdict(dir, whole, &mut pre);
+            pre
+        };
+        let none = verdict(true);
+        assert!(none.problems.is_empty());
+        assert!(none.notes[0].starts_with("no current `gate` result"));
+
+        for name in ANSWER_CHECKS {
+            save(&["fmt", name]);
+            let whole = verdict(true);
+            assert_eq!(
+                whole.problems,
+                [format!(
+                    "the last `gate` of this port failed on {name}\n  {name} said"
+                )]
+            );
+            assert!(whole.notes.is_empty());
+            let some = verdict(false);
+            assert!(
+                some.problems.is_empty() && some.notes.len() == 1,
+                "{some:?}"
+            );
+            assert!(!some.notes[0].contains("said"), "{some:?}");
+        }
+        save(&["fmt", "size"]);
+        let style = verdict(true);
+        assert!(style.problems.is_empty());
+        assert!(style.notes[0].contains("failed on fmt, size;"), "{style:?}");
+        save(&[]);
+        let passed = verdict(true);
+        assert!(passed.problems.is_empty() && passed.notes.is_empty());
+
+        save(&["behavior"]);
+        std::fs::write(dir.join("src/port.rs"), "pub fn a() { }\n").unwrap();
+        assert_eq!(verdict(true).notes, none.notes);
+        save(&["behavior"]);
+        std::fs::write(dir.join("unit.node"), "built again").unwrap();
+        assert_eq!(verdict(true).notes, none.notes);
+    }
+
+    #[test]
     fn entries_added_since_the_last_passing_gate_fail_until_accepted_by_number() {
         let dir = crate::app::temp_dir("known-failures-added").unwrap();
         let mut notes = Vec::new();
@@ -10022,5 +10332,24 @@ mod known_failures_tests {
             assert_eq!(walked(&dir, "lib.mjs"), ["lib.mjs", "mid.mjs"]);
         }
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn cargo_toml_readers_strip_utf8_bom() {
+        let scratch = crate::harness::Scratch(crate::app::temp_dir("gate-cargo-bom").unwrap());
+        std::fs::write(
+            scratch.path().join("Cargo.toml"),
+            "\u{feff}[package]\nname = \"g\"\nversion = \"0.1.0\"\n[dependencies]\nhelper = { path = \"../helper\" }\n",
+        )
+        .unwrap();
+        assert_eq!(
+            named_path_deps(scratch.path()),
+            vec![("helper".into(), "../helper".into())]
+        );
+        let (found, _) = cargo_findings(scratch.path());
+        assert!(
+            !found.iter().any(|f| f.contains("cannot be read")),
+            "{found:?}"
+        );
     }
 }

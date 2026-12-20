@@ -299,9 +299,22 @@ pub fn reads_app_state(what: &str) -> String {
     format!("reads app state ({what})")
 }
 
+/// The reason at the end of a chain of calls: "reads the environment (...)" for "calls `a`, which
+/// calls `b`, which reads the environment (...)".
+fn chain_end(mut reason: &str) -> &str {
+    while let Some((_, rest)) = reason
+        .strip_prefix("calls `")
+        .and_then(|r| r.split_once("`, which "))
+    {
+        reason = rest;
+    }
+    reason
+}
+
 /// Whether `reason` says the export depends on state the original owns: an object of a class,
-/// app state, the environment, the clock or the default locale.
+/// app state, the environment, the clock or the default locale, itself or through a call.
 pub fn holds_state(reason: &str) -> bool {
+    let reason = chain_end(reason);
     is_uses_class(reason)
         || [
             "reads app state (",
@@ -316,6 +329,7 @@ pub fn holds_state(reason: &str) -> bool {
 /// Whether `reason` keeps an export for something it reads that a caller could pass in instead
 /// (the environment, the clock or randomness, state outside its arguments), not for its shape.
 pub fn reads_outside_input(reason: &str) -> bool {
+    let reason = chain_end(reason);
     holds_state(reason)
         || [
             "reads ",
@@ -420,6 +434,12 @@ pub enum Lang {
     Swift,
 }
 
+fn dotnet_project(name: &str) -> bool {
+    [".csproj", ".sln", ".slnx"]
+        .iter()
+        .any(|end| name.ends_with(end))
+}
+
 impl Lang {
     pub fn name(self) -> &'static str {
         match self {
@@ -501,6 +521,25 @@ impl Lang {
         }
     }
 
+    pub fn is_manifest(name: &str) -> bool {
+        dotnet_project(name)
+            || matches!(
+                name,
+                "go.mod"
+                    | "pom.xml"
+                    | "build.gradle"
+                    | "build.gradle.kts"
+                    | "Directory.Build.props"
+                    | "pyproject.toml"
+                    | "setup.py"
+                    | "setup.cfg"
+                    | "Gemfile"
+                    | "composer.json"
+                    | "package.json"
+                    | "Package.swift"
+            )
+    }
+
     /// Like `detect`, but returns `None` when there are no manifest files and no source files
     /// of any supported language.
     pub fn detect_optional(root: &Path) -> Option<Self> {
@@ -563,10 +602,9 @@ impl Lang {
             return Some(Self::Java);
         }
         let dotnet = std::fs::read_dir(root).is_ok_and(|entries| {
-            entries.flatten().any(|e| {
-                let name = e.file_name().to_string_lossy().into_owned();
-                name.ends_with(".csproj") || name.ends_with(".sln") || name.ends_with(".slnx")
-            })
+            entries
+                .flatten()
+                .any(|e| dotnet_project(&e.file_name().to_string_lossy()))
         });
         if dotnet || has("Directory.Build.props") {
             return Some(Self::Csharp);
@@ -897,6 +935,9 @@ fn strip_digit_underscores(s: &str, is_digit: fn(u8) -> bool) -> Option<String> 
 }
 
 fn parse_radix_int(sign: &str, digits: &str, base: u32, is_digit: fn(u8) -> bool) -> Option<i64> {
+    if digits.starts_with(['+', '-']) {
+        return None;
+    }
     let cleaned = strip_digit_underscores(digits, is_digit)?;
     i64::from_str_radix(&format!("{sign}{cleaned}"), base).ok()
 }
@@ -912,6 +953,9 @@ pub(crate) fn parse_int_literal(value: &str) -> Option<i64> {
     } else {
         ("", v)
     };
+    if rest.starts_with(['+', '-']) {
+        return None;
+    }
     if let Some(d) = rest.strip_prefix("0x").or_else(|| rest.strip_prefix("0X")) {
         return parse_radix_int(sign, d, 16, |b| b.is_ascii_hexdigit());
     }
@@ -939,6 +983,9 @@ pub(crate) fn numeric_literal_type(value: &str) -> Option<&'static str> {
     } else {
         ("", v)
     };
+    if rest.starts_with(['+', '-']) {
+        return None;
+    }
     if rest.starts_with("0x")
         || rest.starts_with("0X")
         || rest.starts_with("0b")
@@ -1021,6 +1068,33 @@ mod tests {
     }
 
     #[test]
+    fn every_manifest_name_is_one_detection_knows() {
+        for name in [
+            "go.mod",
+            "pom.xml",
+            "build.gradle",
+            "build.gradle.kts",
+            "App.csproj",
+            "App.sln",
+            "App.slnx",
+            "Directory.Build.props",
+            "pyproject.toml",
+            "setup.py",
+            "setup.cfg",
+            "Gemfile",
+            "composer.json",
+            "package.json",
+            "Package.swift",
+        ] {
+            let dir = project("manifest", &[(name, "")]);
+            assert!(Lang::is_manifest(name), "{name}");
+            assert!(Lang::detect_optional(&dir).is_some(), "{name}");
+            let _ = std::fs::remove_dir_all(dir);
+        }
+        assert!(!Lang::is_manifest("Makefile"));
+    }
+
+    #[test]
     fn a_workload_is_the_language_of_the_program_it_runs() {
         let of = |command: &[&str]| {
             Lang::of_workload(&command.iter().map(|w| w.to_string()).collect::<Vec<_>>())
@@ -1091,5 +1165,17 @@ mod tests {
         let gradle = ["./gradlew".to_string(), "run".to_string()];
         assert_eq!(Lang::for_workload(&dir, &gradle), Lang::Kotlin);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn numeric_literal_helpers_reject_double_signs() {
+        for bad in ["+-1", "++1", "--1", "-+1", "+0x-1", "-0b+1"] {
+            assert_eq!(super::parse_int_literal(bad), None, "{bad}");
+            assert_eq!(super::numeric_literal_type(bad), None, "{bad}");
+        }
+        assert_eq!(super::numeric_literal_type("+-1.5"), None);
+        assert_eq!(super::numeric_literal_type("++1.5"), None);
+        assert_eq!(super::parse_int_literal("-0x1_0"), Some(-16));
+        assert_eq!(super::numeric_literal_type("-1.5"), Some("number"));
     }
 }

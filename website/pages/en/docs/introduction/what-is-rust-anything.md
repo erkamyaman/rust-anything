@@ -26,7 +26,7 @@ rust-anything does not translate code. It supplies what an agent cannot guess re
 - **a safe way to ship it**: `shadow` runs both side by side;
 - **a gate that says when a port is done**: `gate`.
 
-The original stays the source of truth. `diff` replays every recorded case against the Rust, and nothing ships until they all match and `gate` passes.
+The original stays the source of truth. `diff` replays every recorded case against the Rust and shows where they differ. `gate` adds new inputs and code checks. `enable` refuses a port that differs on a recorded case or failed its last gate on the answers, unless you force it.
 
 ## Four steps
 
@@ -34,7 +34,7 @@ The original stays the source of truth. `diff` replays every recorded case again
 | --- | --- |
 | **Record** | `record` runs the original on generated edge cases, semantic traps and your own inputs, and saves what it returns or throws. |
 | **Port** | `bridge` generates the Rust crate and a wrapper, so callers keep the original API. You or your agent write the Rust. |
-| **Check** | `diff` replays every recorded case against the Rust, and nothing ships until they all match and `gate` passes. |
+| **Check** | `diff` replays every recorded case against the Rust and shows where they differ. `gate` adds new inputs and code checks. `enable` refuses a port that differs on a recorded case or failed its last gate on the answers, unless you force it. |
 | **Lift** | When replay passes with no fallback and every unit passes gate, `app lift` makes it a pure Rust app. The original is never touched. |
 
 ## Is Rust always faster?

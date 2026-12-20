@@ -9,7 +9,7 @@ export default function Kvkk() {
       navbar={<Navbar currentPath="/kvkk" locale="en" ui={messages('en').ui} nav={localizedNav('en')} />}
     >
       <h1>KVKK aydınlatma metni</h1>
-      <p>Son güncelleme: 19 Aralık 2026. <a href="/privacy" lang="en">Privacy and cookies in English</a></p>
+      <p>Son güncelleme: 20 Aralık 2026. <a href="/privacy" lang="en">Privacy and cookies in English</a></p>
       <p>
         Bu metin, 6698 sayılı Kişisel Verilerin Korunması Kanunu'nun (KVKK) 10. maddesi uyarınca rustanything.ai ve Rust
         Anything Pro kullanıcılarını bilgilendirmek için hazırlanmıştır.
@@ -54,6 +54,14 @@ export default function Kvkk() {
         ]}
       />
       <DataUse
+        title="Bir ajanın herkese açık ajanımızı kullanması"
+        rows={[
+          ['Veri', "Kayıt olmadan hiçbir şey saklanmaz. İsteğe bağlı anonim kayıtta rastgele bir kimlik, erişim anahtarlarının özeti ve kaydedilen her görevin bağlam kimliği, becerisi, girdileri (mesajdan kelimeler içerebilir) ve sonucu. Kayıtları saymak için ağ adresinin anahtarlı özeti"],
+          ['Amaç', "Ajanın kaydetmemizi istediği görevleri saklamak ve kötüye kullanımı önlemek"],
+          ['Hukuki sebep', "Meşru menfaat (KVKK m. 5/2-f)"],
+        ]}
+      />
+      <DataUse
         title="E-posta gönderimi"
         rows={[
           ['Veri', "E-posta adresiniz ve mesajınız"],
@@ -81,7 +89,7 @@ export default function Kvkk() {
       <h2>Saklama süresi</h2>
       <p>
         Bekleme listesi kayıtları, silinmesini istediğinizde veya liste kapandığında silinir. Pro sunucusu kayıtları en
-        geç 7 günde silinir. Sipariş kayıtları abonelik boyunca ve vergi mevzuatının gerektirdiği süre kadar saklanır.
+        geç 7 günde silinir. Ajanların kaydettiği görevler en çok 31 gün veya ajan kaydını silene kadar, ardından veritabanı yedeklerinde en çok 7 gün, ağ adresi özeti yaklaşık bir gün saklanır. Sipariş kayıtları abonelik boyunca ve vergi mevzuatının gerektirdiği süre kadar saklanır.
       </p>
 
       <h2>Çerezler</h2>

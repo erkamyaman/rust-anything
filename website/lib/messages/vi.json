@@ -154,7 +154,7 @@
       },
       {
         "title": "Kiểm tra",
-        "text": "`diff` phát lại từng trường hợp đã ghi trên Rust, và không có gì được phát hành cho đến khi tất cả khớp và `gate` đạt."
+        "text": "`diff` phát lại mọi case đã ghi trên bản Rust và cho thấy chỗ khác nhau. `gate` thêm đầu vào mới và các kiểm tra mã."
       },
       {
         "title": "Lift",

@@ -9,7 +9,7 @@ export default function Privacy() {
       navbar={<Navbar currentPath="/privacy" locale="en" ui={messages('en').ui} nav={localizedNav('en')} />}
     >
       <h1>Privacy and cookies</h1>
-      <p>Last updated: 19 December 2026. <a href="/kvkk" lang="tr">Türkçe KVKK aydınlatma metni</a></p>
+      <p>Last updated: 20 December 2026. <a href="/kvkk" lang="tr">Türkçe KVKK aydınlatma metni</a></p>
       <p>
         Rust Anything is run by Erkam Yaman in Istanbul, Türkiye, who decides how the data below is used. Write to{' '}
         <a href="mailto:hello@rustanything.ai">hello@rustanything.ai</a> about anything on this page.
@@ -53,6 +53,14 @@ export default function Privacy() {
           ['Data', "License key and the requests your agent sends. Our log keeps a shortened license ID, the tool name and whether the call failed. It leaves out your key, search terms and code"],
           ['Why', "To check your license, answer the request and fix faults"],
           ['How long', "Cloudflare deletes these logs within 7 days"],
+        ]}
+      />
+      <DataUse
+        title="An agent uses our public agent"
+        rows={[
+          ['Data', "Without sign-up, nothing is saved. With the optional anonymous sign-up: a random ID, fingerprints of access tokens, and for each saved task its context ID, skill, arguments (which can hold words from the message) and result. Keyed fingerprints of the network address count sign-ups. Our log keeps the skill name and whether it worked"],
+          ['Why', "To save the tasks the agent asked us to save, and to stop abuse"],
+          ['How long', "Saved tasks at most 31 days, or until the agent signs out, plus up to 7 days in database backups; address fingerprints about a day; logs within 7 days"],
         ]}
       />
       <DataUse

@@ -615,13 +615,16 @@ pub fn uses_regex(lang: crate::lang::Lang, source: &str) -> bool {
             .iter()
             .any(|n| lower.contains(n))
         }
-        Lang::Swift => has(&[
-            "NSRegularExpression",
-            "Regex",
-            "#/",
-            "try /",
-            ".regularExpression",
-        ]),
+        Lang::Swift => {
+            crate::lang::swift::uses_regex(source)
+                || has(&[
+                    "NSRegularExpression",
+                    "Regex",
+                    "#/",
+                    "try /",
+                    ".regularExpression",
+                ])
+        }
     }
 }
 
@@ -955,6 +958,24 @@ mod tests {
         // Division and a slash in a string are not regexes.
         for src in ["half = a / b\n", "s = \"a/b\"\n", "path = \"x/y/z\"\n"] {
             assert!(!uses_regex(Lang::Ruby, src), "unexpected regex: {src:?}");
+        }
+    }
+
+    #[test]
+    fn a_swift_regex_literal_counts_wherever_it_sits() {
+        for src in [
+            "let r = /\\w+/\n",
+            "func f(_ s: String) -> Bool { s.wholeMatch(of: /\\d+/) != nil }\n",
+            "let r = #/\\w+/#\n",
+        ] {
+            assert!(uses_regex(Lang::Swift, src), "expected regex: {src:?}");
+        }
+        for src in [
+            "let x = a / b / c\n",
+            "let x = total / count\n",
+            "// /not a regex/\n",
+        ] {
+            assert!(!uses_regex(Lang::Swift, src), "unexpected regex: {src:?}");
         }
     }
 

@@ -242,6 +242,8 @@ pub struct UnitReport {
     pub seam: usize,
     #[serde(skip)]
     pub unresolved_imports: Vec<(String, String)>,
+    #[serde(skip)]
+    pub action: Option<Action>,
 }
 
 fn is_zero(n: &usize) -> bool {
@@ -2019,6 +2021,7 @@ fn score(u: usize, ctx: &Ctx) -> UnitReport {
         merged: unit.merged.clone(),
         seam: 0,
         unresolved_imports: unit.unresolved_imports.clone(),
+        action: None,
     }
 }
 

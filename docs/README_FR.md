@@ -119,7 +119,7 @@ Gate passed.
 
 [Lancez l'exemple depuis zéro](examples/first-port.md) sans agent. Les extraits ci-dessus montrent les deux appels enregistrés et les 100 comparaisons supplémentaires d'une exécution de gate.
 
-**Ce que signifie un succès.** `diff` compare le portage à l'enregistrement selon les règles choisies. Un `gate` réussi signifie que le portage a passé les contrôles configurés de comportement, de qualité de build et de tests. Quand c'est pris en charge, `gate` essaie aussi de nouvelles entrées. Consultez dans le rapport les [différences acceptées, les échecs connus et les entrées ignorées](how-it-works.md#what-loosens-a-verdict). Les entrées non testées peuvent encore se comporter différemment.
+**Ce que signifie un succès.** `diff` compare le portage à l'enregistrement selon les règles choisies. Un `gate` réussi signifie que le portage a passé les contrôles configurés de comportement, de qualité de build et de tests. Quand c'est pris en charge, `gate` essaie aussi de nouvelles entrées. Consultez dans le rapport les [différences acceptées, les échecs connus et les entrées ignorées](how-it-works.md#what-loosens-a-verdict). En cas de succès, sa première ligne indique ce que ces tests n'ont pas montré, par exemple un chemin d'erreur qu'aucun appel enregistré n'a atteint. Les entrées non testées peuvent encore se comporter différemment.
 
 [Vérifiez ce que l'enregistrement a manqué](verification-confidence.md) avec `rust-anything coverage rust/check-rs`. Lancez `rust-anything confidence rust/check-rs` pour examiner les preuves.
 
@@ -246,6 +246,7 @@ Lancez `rust-anything obligations . --check` pour trouver les lacunes et relire 
 | --- | --- |
 | `rust-anything go -- <workload>` | Profiler une charge de travail et préparer un portage. Ajoutez `--agent` pour qu'un agent le mène jusqu'à la vérification et au benchmark. |
 | `rust-anything worth-it <repo> -- <workload>` | Un portage en vaut-il la peine ? Le plafond mesuré, la meilleure fonction à porter et un coût approximatif en tokens (`--target 1.5`) |
+| `rust-anything projects <folder>` | Liste les projets d'un dossier : leur langage, le nombre d'unités qui semblent portables et les résultats `worth-it` enregistrés (`--results`). Lecture seule : aucun code des projets n'est exécuté |
 | `rust-anything analyze <repo>` | Plan de migration classé : unités, maturité, risques, dépendances |
 | `rust-anything profile <repo> -- <workload>` | Ce qui est chaud sous une vraie charge, et ce qu'il faut porter ou regrouper |
 | `rust-anything bridge <repo> <unit>` | Crate Rust avec bindings pour une unité, stubs dans `src/port.rs` |
@@ -261,15 +262,17 @@ Lancez `rust-anything obligations . --check` pour trouver les lacunes et relire 
 | `rust-anything report <crate>` | `REPORT.md` et une carte pour une pull request |
 | `rust-anything contract` | Vérifier séparément l'[enregistrement de l'original et le pont compilé](how-it-works.md#check-one-boundary-in-two-jobs) |
 | `rust-anything app inspect` | Filtrer des [traces HTTP hors ligne](whole-apps.md#inspect-a-capture-offline) par statut, méthode et latence |
-| `rust-anything app shadow-replay` | [Rejouer dans l'ordre les appels enregistrés aux dépendances](shadow-replay.md) et localiser le premier écart. Build depuis les sources. |
-| `rust-anything app client-check` | [Vérifier le comportement d'un client](shadow-replay.md#check-a-client-port) face à sept plans de test hors ligne. Build depuis les sources. |
+| `rust-anything app shadow-replay` | [Rejouer dans l'ordre les appels enregistrés aux dépendances](shadow-replay.md) et localiser le premier écart. |
+| `rust-anything app client-check` | [Vérifier le comportement d'un client](shadow-replay.md#check-a-client-port) face à sept plans de test hors ligne. |
 | `rust-anything app shadow` | Comparer [chaque N-ième requête de lecture d'une route](whole-apps.md#shadow-live-traffic) pendant que l'original répond |
 | `rust-anything app capture` | Tracer un serveur local et, en option, enregistrer des cas HTTP pour le replay |
 | `rust-anything app record` / `front-door` / `wire` / `replay` / `lift` / `drift` | Porter une CLI ou un serveur entier |
+| `rust-anything app handoff <repo> --build <binary>` | Vérifie que l'original et le port lisent les fichiers l'un de l'autre, avant un déploiement et pour un retour en arrière (CLI) |
 | `rust-anything obligations <repo>` | Ce que l'original offre et, avec `--check`, ce qui bloque encore `app lift` |
 | `rust-anything result <id>` | Lire une partie d'un résultat trop gros pour être donné en entier (`--detail summary` ou `auto` le conserve), par JSON pointer, `--match` et pages |
 | `rust-anything rules <repo> --add "<rule>"` | Un comportement que vous avez corrigé, conservé par chaque portage ultérieur |
 | `rust-anything map <repo>` | Chaque unité, son crate, ses cas et le dernier diff |
+| `rust-anything drift <crate>` | Repose à l'original chaque entrée enregistrée et montre chaque réponse qui a changé : l'ancienne, la nouvelle et celle que donne le port |
 | `rust-anything cases <crate>` | Par fonction : cas, part ayant levé une erreur, erreurs principales ; `--stats` ajoute les types de valeurs par argument et résultat ; `--minimize` liste les cas qui n'apportent rien de nouveau |
 | `rust-anything log <repo>` | Chaque activation ou désactivation, chaque résultat de wire, lift et gate, depuis `rust/audit.jsonl` |
 | `rust-anything setup` / `doctor` / `mcp` | Installation pour les agents, vérification des environnements d'exécution, serveur MCP |

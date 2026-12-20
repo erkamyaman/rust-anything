@@ -283,6 +283,7 @@ pub fn package(opts: &Options) -> Result<Outcome> {
         files.push(workflow);
         notes.push(note);
     }
+    notes.extend(crate::export_gaps::package_notes(&manifest));
     notes.push("Nothing was published.".into());
     let listed: Vec<String> = files.iter().map(|(p, _)| p.clone()).collect();
     if !opts.dry_run {
@@ -342,6 +343,7 @@ fn write(
     if let Some((path, _)) = files.iter().find(|(path, _)| !safe_relative(path)) {
         bail!("refusing to write outside package output folder: `{path}`");
     }
+    reject_symlink(&stamp_path)?;
     let mut listed = Vec::new();
     if stamp_path.exists() {
         let text = std::fs::read_to_string(&stamp_path)?;
@@ -350,6 +352,7 @@ fn write(
         for file in &old.files {
             let path = out.join(file);
             if safe_relative(file) && path.is_file() {
+                ensure_package_parent(out, &path)?;
                 std::fs::remove_file(&path)?;
             }
         }
@@ -381,6 +384,7 @@ fn write(
             files,
         };
         std::fs::create_dir_all(out).with_context(|| format!("creating {}", out.display()))?;
+        ensure_package_parent(out, &stamp_path)?;
         std::fs::write(&stamp_path, serde_json::to_string_pretty(&stamp)? + "\n")?;
         Ok(())
     };
@@ -388,9 +392,11 @@ fn write(
     for (path, content) in &files {
         let target = out.join(path);
         if let Some(parent) = target.parent() {
+            ensure_package_parent_before_create(out, parent)?;
             std::fs::create_dir_all(parent)
                 .with_context(|| format!("creating {}", parent.display()))?;
         }
+        ensure_package_parent(out, &target)?;
         match content {
             Content::Text(text) => std::fs::write(&target, text),
             Content::Copy(from) => std::fs::copy(from, &target).map(|_| ()),
@@ -398,6 +404,74 @@ fn write(
         .with_context(|| format!("writing {}", target.display()))?;
     }
     stamp(written)
+}
+
+// Validate every existing parent component before create_dir_all: that call follows symlinks
+// and could otherwise create directories outside the package before a later check rejects it.
+fn ensure_package_parent_before_create(out: &Path, parent: &Path) -> Result<()> {
+    let root = std::fs::canonicalize(out)
+        .with_context(|| format!("resolving package output folder {}", out.display()))?;
+    let relative = parent
+        .strip_prefix(out)
+        .context("package output parent is outside its output folder")?;
+    let mut current = out.to_path_buf();
+    for component in relative.components() {
+        current.push(component);
+        match std::fs::symlink_metadata(&current) {
+            Ok(metadata) => {
+                if metadata.file_type().is_symlink() || !metadata.is_dir() {
+                    bail!(
+                        "refusing to create package output through non-directory or symlink: {}",
+                        current.display()
+                    );
+                }
+                let resolved = std::fs::canonicalize(&current).with_context(|| {
+                    format!("resolving package output parent {}", current.display())
+                })?;
+                if !resolved.starts_with(&root) {
+                    bail!(
+                        "refusing package output path outside package output folder: {}",
+                        current.display()
+                    );
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => break,
+            Err(error) => {
+                return Err(error).with_context(|| {
+                    format!("checking package output parent {}", current.display())
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+// Check the resolved parent, not just the lexical path: a normal-looking child can traverse
+// outside the package when one of its parent directories is a symlink.
+fn ensure_package_parent(out: &Path, target: &Path) -> Result<()> {
+    let root = std::fs::canonicalize(out)
+        .with_context(|| format!("resolving package output folder {}", out.display()))?;
+    let parent = target
+        .parent()
+        .context("package output path has no parent directory")?;
+    let resolved = std::fs::canonicalize(parent)
+        .with_context(|| format!("resolving package output parent {}", parent.display()))?;
+    if !resolved.starts_with(&root) {
+        bail!(
+            "refusing package output path outside package output folder: `{}`",
+            target.display()
+        );
+    }
+    reject_symlink(target)
+}
+
+fn reject_symlink(path: &Path) -> Result<()> {
+    if let Ok(metadata) = std::fs::symlink_metadata(path)
+        && metadata.file_type().is_symlink()
+    {
+        bail!("refusing to write through symlink: `{}`", path.display());
+    }
+    Ok(())
 }
 
 fn safe_relative(path: &str) -> bool {
@@ -503,7 +577,7 @@ pub fn package_json_field(
 
 fn python_version(root: &Path, unit: &Path) -> Option<String> {
     if let Ok(text) = std::fs::read_to_string(root.join("pyproject.toml"))
-        && let Ok(doc) = text.parse::<toml_edit::DocumentMut>()
+        && let Ok(doc) = crate::lang::without_bom(&text).parse::<toml_edit::DocumentMut>()
     {
         let v = doc
             .get("project")
@@ -549,7 +623,9 @@ fn python_version(root: &Path, unit: &Path) -> Option<String> {
 
 fn cargo_version(crate_dir: &Path) -> Option<String> {
     let text = std::fs::read_to_string(crate_dir.join("Cargo.toml")).ok()?;
-    let doc = text.parse::<toml_edit::DocumentMut>().ok()?;
+    let doc = crate::lang::without_bom(&text)
+        .parse::<toml_edit::DocumentMut>()
+        .ok()?;
     Some(doc.get("package")?.get("version")?.as_str()?.to_string())
 }
 
@@ -1532,10 +1608,103 @@ mod tests {
         assert_eq!(keys.len(), PLATFORMS.len());
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn package_output_does_not_follow_symlinked_parent() {
+        use std::os::unix::fs::symlink;
+
+        let dir = crate::app::temp_dir("package-symlink-output").unwrap();
+        let out = dir.join("package");
+        let outside = dir.join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        let source = dir.join("source.rs");
+        std::fs::write(&source, "pub fn original() {}\n").unwrap();
+
+        write(
+            &out,
+            Layout::Napi,
+            "x",
+            "1.0.0",
+            vec![("src/lib.rs".into(), Content::Copy(source))],
+        )
+        .unwrap();
+
+        std::fs::remove_dir_all(out.join("src")).unwrap();
+        let victim = outside.join("lib.rs");
+        std::fs::write(&victim, "keep me\n").unwrap();
+        symlink(&outside, out.join("src")).unwrap();
+
+        let result = write(
+            &out,
+            Layout::Napi,
+            "x",
+            "1.0.1",
+            vec![("src/lib.rs".into(), Content::Text("overwritten\n".into()))],
+        );
+
+        assert!(
+            result.is_err(),
+            "a symlinked output parent must be rejected"
+        );
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "keep me\n");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn package_output_does_not_create_nested_directories_through_symlinked_parent() {
+        use std::os::unix::fs::symlink;
+
+        let dir = crate::app::temp_dir("package-nested-symlink-output").unwrap();
+        let out = dir.join("package");
+        let outside = dir.join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        write(&out, Layout::Napi, "x", "1.0.0", vec![]).unwrap();
+        symlink(&outside, out.join("src")).unwrap();
+
+        let result = write(
+            &out,
+            Layout::Napi,
+            "x",
+            "1.0.1",
+            vec![(
+                "src/sub/lib.rs".into(),
+                Content::Text("pub fn generated() {}\n".into()),
+            )],
+        );
+
+        assert!(result.is_err(), "a symlinked parent must be rejected");
+        assert!(
+            !outside.join("sub").exists(),
+            "validation must happen before creating directories outside the package"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn stamp_paths_stay_inside() {
         assert!(safe_relative("npm/darwin-arm64/package.json"));
         assert!(!safe_relative("../x"));
         assert!(!safe_relative("/etc/passwd"));
+    }
+
+    #[test]
+    fn versions_read_manifests_with_utf8_bom() {
+        let scratch = crate::harness::Scratch(crate::app::temp_dir("pkg-bom").unwrap());
+        std::fs::write(
+            scratch.path().join("pyproject.toml"),
+            "\u{feff}[project]\nname = \"p\"\nversion = \"1.2.3\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            scratch.path().join("Cargo.toml"),
+            "\u{feff}[package]\nname = \"p\"\nversion = \"4.5.6\"\n",
+        )
+        .unwrap();
+        assert_eq!(
+            python_version(scratch.path(), &scratch.path().join("p.py")),
+            Some("1.2.3".into())
+        );
+        assert_eq!(cargo_version(scratch.path()), Some("4.5.6".into()));
     }
 }
