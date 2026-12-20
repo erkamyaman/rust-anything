@@ -4121,6 +4121,38 @@ binary = true
     }
 
     #[test]
+    fn raw_exchange_preserves_invalid_205_bytes_for_proxy_relay() {
+        struct SplitRead {
+            sent_headers: bool,
+        }
+
+        impl Read for SplitRead {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                let bytes: &[u8] = if self.sent_headers {
+                    b"body"
+                } else {
+                    self.sent_headers = true;
+                    b"HTTP/1.1 205 Reset Content\\r\\n\\r\\n"
+                };
+                let n = bytes.len().min(buf.len());
+                buf[..n].copy_from_slice(&bytes[..n]);
+                Ok(n)
+            }
+        }
+
+        impl TimedRead for SplitRead {}
+
+        let raw = b"HTTP/1.1 205 Reset Content\\r\\n\\r\\nbody";
+        let mut tee = Tee {
+            inner: SplitRead { sent_headers: false },
+            seen: Vec::new(),
+        };
+        let parsed = read_response(&mut tee, false, None);
+        assert!(parsed.is_err());
+        assert_eq!(tee.seen, raw);
+    }
+
+    #[test]
     fn reset_content_responses_reject_nonempty_bodies() {
         let fixed = b"HTTP/1.1 205 Reset Content\r\nContent-Length: 4\r\n\r\ntest";
         assert!(read_response(&mut &fixed[..], false, None).is_err());
