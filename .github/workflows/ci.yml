@@ -209,8 +209,10 @@ jobs:
           sudo chmod +x /opt/microsoft/powershell/7.5.4/pwsh
           sudo ln -sfn /opt/microsoft/powershell/7.5.4/pwsh /usr/local/bin/pwsh
       - name: Verify PowerShell runtime
+        shell: pwsh
         run: |
-          pwsh -NoProfile -NonInteractive -Command "$PSVersionTable.PSVersion.ToString(); [System.Runtime.InteropServices.RuntimeInformation]::FrameworkDescription"
+          $PSVersionTable.PSVersion.ToString()
+          [System.Runtime.InteropServices.RuntimeInformation]::FrameworkDescription
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --locked --test powershell -- --nocapture
       - run: cargo test --locked --lib lang::powershell
