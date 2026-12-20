@@ -320,7 +320,7 @@ pub fn shadow_slice(
             false
         };
         outcome.selected += usize::from(selected);
-        match http::exchange(upstream, &req, timeout) {
+        match http::exchange_raw_with(upstream, &req, timeout, std::convert::identity) {
             Err(_) => {
                 let _ = client.write_all(
                     b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
@@ -333,10 +333,20 @@ pub fn shadow_slice(
                 }
                 outcome.mismatches.push(failure);
             }
-            Ok((_, raw)) if !selected => {
+            Ok((Err(_), raw)) => {
+                let _ = client.write_all(&raw);
+                outcome.original_errors += 1;
+                let failure = mismatch(&req, vec![shape("response", At::new("invalid original response"))]);
+                record(&outcome, &failure, &req)?;
+                if let Some(progress) = opts.progress {
+                    progress(Event::Mismatch(&failure));
+                }
+                outcome.mismatches.push(failure);
+            }
+            Ok((Ok(_), raw)) if !selected => {
                 let _ = client.write_all(&raw);
             }
-            Ok((answer, raw)) => {
+            Ok((Ok(answer), raw)) => {
                 let _ = client.write_all(&raw);
                 drop(client);
                 let problems = match http::exchange(build.addr, &req, timeout) {
