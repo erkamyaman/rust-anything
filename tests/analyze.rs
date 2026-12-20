@@ -126,13 +126,15 @@ fn unicode_flag_regexes_are_a_risk_that_points_at_regress() {
         root.join("src/letters.ts"),
         "export const letters = (s: string) => s.match(/\\p{L}+/u)\n\
          export const sets = (s: string) => /[\\p{L}--[a-z]]/v.test(s)\n\
-         export const built = (s: string) => new RegExp(\"\\\\p{Lu}\", \"gu\").test(s)\n",
+         export const built = (s: string) => new RegExp(\"\\\\p{Lu}\", \"gu\").test(s)\n\
+         export const dynamic = (p: string, s: string) => new RegExp(p, \"u\").test(s)\n",
     )
     .unwrap();
     std::fs::write(
         root.join("src/plain.ts"),
         "export const digits = (s: string) => /^[0-9]+$/g.test(s)\n\
-         export const word = (s: string) => new RegExp(\"^[a-z]+$\", \"i\").test(s)\n",
+         export const word = (s: string) => new RegExp(\"^[a-z]+$\", \"i\").test(s)\n\
+         export const dyn = (p: string, s: string) => new RegExp(p, \"g\").test(s)\n",
     )
     .unwrap();
     let report = analyze(&root).unwrap();
@@ -144,14 +146,26 @@ fn unicode_flag_regexes_are_a_risk_that_points_at_regress() {
         .iter()
         .find(|r| r.risk == Risk::UnicodeRegex)
         .unwrap_or_else(|| panic!("{:?}", letters.risks));
-    assert_eq!(hit.count, 3);
+    assert_eq!(hit.count, 4);
     assert_eq!(
         hit.samples,
         ["src/letters.ts:1", "src/letters.ts:2", "src/letters.ts:3"]
     );
+    // A dynamic pattern with literal `u` flags is both a dynamic regex and a unicode one.
+    let dynamic = letters
+        .risks
+        .iter()
+        .find(|r| r.risk == Risk::DynamicRegex)
+        .unwrap_or_else(|| panic!("{:?}", letters.risks));
+    assert_eq!(dynamic.samples, ["src/letters.ts:4"]);
     let plain = unit(&report, "src/plain.ts");
     assert!(
         plain.risks.iter().all(|r| r.risk != Risk::UnicodeRegex),
+        "{:?}",
+        plain.risks
+    );
+    assert!(
+        plain.risks.iter().any(|r| r.risk == Risk::DynamicRegex),
         "{:?}",
         plain.risks
     );

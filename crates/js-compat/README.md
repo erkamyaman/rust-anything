@@ -52,9 +52,7 @@ regress = { version = "0.12", features = ["utf16"] }
 - Search the UTF-16 units of the input with `find_from_utf16(&units, last_index)`. The `start()`,
   `end()` and `group(i)` of its matches count UTF-16 units, as JS indexes do, and a lookbehind
   sees the text before `last_index`. `find` and `find_from` take a `&str` and count UTF-8 bytes.
-- The port keeps `lastIndex`: one `next()` on that iterator is one `exec`. With `y`, a match
-  counts only if it starts at `lastIndex`. In a global loop (`matchAll`, `replace`, `split`),
-  step past an empty match by one code point (the iterator does so between its own matches).
+- The port keeps `lastIndex`. The iterator is a global loop, not one `exec`: after a match it continues from the match end, and after an empty match it steps one code point on its own. For one `exec`, make a fresh iterator with `find_from_utf16(&units, last_index)` and take its first match; with `g` or `y`, set `lastIndex` to that match's end (an empty match leaves it there), otherwise ignore `lastIndex` and search from 0. With `y`, a match counts only if it starts at `lastIndex`. Loops (`matchAll`, `replace`, `split`) step past an empty match by one code point, so one iterator can serve them.
 - When `lastIndex` falls between the two halves of a surrogate pair, V8 searches from the start of
   the pair and `regress` from the second half: `/(?:)/gu` from index 2 of `"a😀b"` finds index 1
   in V8 and 2 in `regress`. Step back first.

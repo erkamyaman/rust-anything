@@ -1018,7 +1018,15 @@ impl Collector {
                 let flags = string_arg(flags).unwrap_or_default();
                 self.check_regex(&pattern, &flags, span);
             }
-            None => self.add(Risk::DynamicRegex, span),
+            None => {
+                self.add(Risk::DynamicRegex, span);
+                // The flags may still be a literal even when the pattern is not.
+                if let Some(flags) = string_arg(flags)
+                    && (flags.contains('u') || flags.contains('v'))
+                {
+                    self.add(Risk::UnicodeRegex, span);
+                }
+            }
         }
     }
 }
