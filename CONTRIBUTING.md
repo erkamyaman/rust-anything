@@ -88,6 +88,8 @@ container. While you work, and when a port you are making needs a fix in rust-an
 - **Where tests go:**
   - `tests/analyze.rs`: language detection, units, risks, dependencies, `--whole-app`, and the
     warnings for a folder whose source is missing or excluded by ignore rules.
+  - `tests/analyze_sarif.rs`: `analyze --sarif`, code-scanning locations, redaction and CLI
+    conflicts.
   - `tests/crate_table.rs`: what `analyze` says about crate fits and the `js::` helpers.
   - `tests/ts_ignore.rs`: the port of npm `ignore` in `demo/fixtures`, and a case-sensitive version of
     it that has to fail.

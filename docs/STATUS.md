@@ -7,6 +7,8 @@ What works, and how each part was last checked. Updated 2026-12-15.
 - **Saved reports** can be used in CI. `gate --junit-from gate.json` emits a JUnit test case
   per check. The original gate decides the job outcome. `bench --compare before.json
   after.json` compares per-function Rust time and shows both original timings.
+  `analyze --sarif` emits repository-relative migration advisories for code scanning, without
+  source snippets or recorded values; they are planning notes, not defects.
   CLI tests exercise missing and inconsistent gate checks, empty benchmarks and
   a Rust slowdown hidden by an unchanged speedup ratio.
 - **Unit ports** are Verified on real code for TS/JS (Maskito, ESLint, Prettier, json-server,

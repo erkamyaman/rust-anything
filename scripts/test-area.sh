@@ -9,7 +9,7 @@ set -eu
 cd "$(dirname "$0")/.."
 
 areas='
-analyze: audit2_effects analyze crate_table silent_skips state_through_calls unobserved_effects untyped_js_types overloads risks_doc report
+analyze: audit2_effects analyze analyze_sarif crate_table silent_skips state_through_calls unobserved_effects untyped_js_types overloads risks_doc report
 bridge: loop end_state pyo3_name overloads error_resolution security_regressions types_doc untyped_js_types error_classes_jvm_php_ruby_cs export_gaps
 record: recording record_cwd record_timeout recording_races error_messages post_call_state float_files sandbox explore personal_data reach
 diff: loop ts_ignore diff_before_build diff_missing_folder missing_crate float_files error_messages

@@ -23,7 +23,7 @@ use anyhow::{Context, Result};
 use clap::{Parser, Subcommand, ValueEnum};
 use rust_anything::{
     analyze, app, app_capture, app_shadow, bridge, confidence, coverage, drift, equiv, front_door,
-    gate, harness, lift, mcp, mutation, report, shadow,
+    gate, harness, lift, mcp, mutation, report, sarif, shadow,
 };
 
 #[derive(Parser)]
@@ -80,6 +80,10 @@ enum Cmd {
         /// Print the machine-readable report (schema `rust-anything/analyze@1`) instead of Markdown.
         #[arg(long)]
         json: bool,
+        /// Export migration advisories as SARIF for code scanning; these are planning aids, not
+        /// defects.
+        #[arg(long, conflicts_with_all = ["json", "whole_app"])]
+        sarif: bool,
         /// Write to this file instead of stdout.
         #[arg(long, short)]
         out: Option<PathBuf>,
@@ -2025,6 +2029,7 @@ fn run() -> Result<ExitCode> {
         Cmd::Analyze {
             root,
             json,
+            sarif,
             out,
             lang,
             whole_app,
@@ -2055,7 +2060,26 @@ fn run() -> Result<ExitCode> {
                 nothing_to_port = planned.nothing_to_report() && !json;
                 report.whole_app = if nothing_to_port { None } else { Some(planned) };
             }
-            let mut text = if json {
+            let mut text = if sarif {
+                let repository = sarif::repository_prefix(&root);
+                for warning in &report.warnings {
+                    eprintln!("warning: {warning}");
+                }
+                if let Some(warning) = &repository.warning {
+                    eprintln!("warning: {warning}");
+                }
+                let mut warnings: Vec<String> = report
+                    .warnings
+                    .iter()
+                    .map(|warning| sarif::notification_text(warning))
+                    .collect();
+                warnings.extend(repository.warning);
+                serde_json::to_string_pretty(&sarif::from_report(
+                    &report,
+                    repository.prefix.as_deref(),
+                    &warnings,
+                ))? + "\n"
+            } else if json {
                 let delivered = rust_anything::delivery::deliver(
                     "analyze",
                     serde_json::to_value(&report)?,
