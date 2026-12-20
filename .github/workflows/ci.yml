@@ -197,11 +197,20 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
-      - name: Install PowerShell 7 when the image lacks it
+      - name: Install PowerShell 7.5 on Linux
         if: runner.os == 'Linux'
-        run: command -v pwsh || sudo snap install powershell --classic
-      - name: PowerShell version
-        run: pwsh -NoProfile -NonInteractive -Version
+        shell: bash
+        run: |
+          curl --fail --silent --show-error --location \
+            https://github.com/PowerShell/PowerShell/releases/download/v7.5.4/powershell-7.5.4-linux-x64.tar.gz \
+            --output "$RUNNER_TEMP/powershell.tar.gz"
+          sudo mkdir -p /opt/microsoft/powershell/7.5.4
+          sudo tar -xzf "$RUNNER_TEMP/powershell.tar.gz" -C /opt/microsoft/powershell/7.5.4
+          sudo chmod +x /opt/microsoft/powershell/7.5.4/pwsh
+          sudo ln -sfn /opt/microsoft/powershell/7.5.4/pwsh /usr/local/bin/pwsh
+      - name: Verify PowerShell runtime
+        run: |
+          pwsh -NoProfile -NonInteractive -Command '$PSVersionTable.PSVersion.ToString(); [System.Runtime.InteropServices.RuntimeInformation]::FrameworkDescription'
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --locked --test powershell -- --nocapture
       - run: cargo test --locked --lib lang::powershell
