@@ -3450,7 +3450,7 @@ fn top_level_return_in_esm_is_still_a_parse_error() {
 }
 
 /// `src/cli.js` with a top-level `return`, analysed on its own, under a `package.json` one folder up.
-fn parse_errors_below(tag: &str, package: &str) -> usize {
+fn parse_errors_below(tag: &str, package: &[u8]) -> usize {
     let outer = std::env::temp_dir().join(format!(
         "rust-anything-top-return-above-{tag}-{}",
         std::process::id()
@@ -3468,8 +3468,37 @@ fn parse_errors_below(tag: &str, package: &str) -> usize {
 #[test]
 fn a_package_json_above_the_analysed_folder_decides_the_module_type() {
     // Node reads the nearest package.json, also when it sits above the folder analysed.
-    assert_eq!(parse_errors_below("module", r#"{"type":"module"}"#), 1);
-    assert_eq!(parse_errors_below("commonjs", r#"{"type":"commonjs"}"#), 0);
-    // One that does not parse says nothing about the type: the strict parse stands.
-    assert_eq!(parse_errors_below("badjson", r#"{"type":"module",}"#), 1);
+    assert_eq!(parse_errors_below("module", br#"{"type":"module"}"#), 1);
+    assert_eq!(parse_errors_below("commonjs", br#"{"type":"commonjs"}"#), 0);
+    // One that cannot be read or does not parse says nothing about the type: the strict parse
+    // stands.
+    assert_eq!(parse_errors_below("badjson", br#"{"type":"module",}"#), 1);
+    assert_eq!(parse_errors_below("latin1", b"{\"name\":\"caf\xe9\"}"), 1);
+}
+
+#[test]
+fn a_relative_root_still_finds_the_package_json_above_it() {
+    // `analyze src` run from `<outer>/nested`: the nearest package.json is `<outer>/package.json`.
+    let outer = std::env::temp_dir().join(format!(
+        "rust-anything-top-return-relative-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&outer);
+    let nested = outer.join("nested");
+    std::fs::create_dir_all(nested.join("src")).unwrap();
+    std::fs::write(outer.join("package.json"), r#"{"type":"module"}"#).unwrap();
+    std::fs::write(nested.join("src/cli.js"), TOP_LEVEL_RETURN).unwrap();
+    let out = common::cli()
+        .args(["analyze", "--json", "src"])
+        .current_dir(&nested)
+        .output()
+        .unwrap();
+    std::fs::remove_dir_all(&outer).unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(report["summary"]["parse_errors"], 1);
 }
