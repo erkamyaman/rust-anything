@@ -596,9 +596,9 @@ fn read_chunked(
     mut buf: Vec<u8>,
     deadline: Option<Instant>,
     body_limit: Option<usize>,
+    line_limit: Option<usize>,
     metadata_limit: Option<usize>,
 ) -> Result<(Vec<u8>, BTreeMap<String, String>)> {
-    const MAX_CHUNK_LINE_SIZE: usize = 8 * 1024;
 
     let mut body = Vec::new();
     let mut trailers = BTreeMap::new();
@@ -609,14 +609,10 @@ fn read_chunked(
             stream,
             &mut buf,
             deadline,
-            MAX_CHUNK_LINE_SIZE,
+            line_limit.unwrap_or(usize::MAX),
             metadata_remaining,
         )?;
-        ensure!(
-            line_end <= MAX_CHUNK_LINE_SIZE,
-            "HTTP chunk size line is too large"
-        );
-        metadata_size = metadata_size
+         metadata_size = metadata_size
             .checked_add(line_end + 2)
             .context("HTTP chunk metadata size is too large")?;
 
@@ -641,13 +637,10 @@ fn read_chunked(
                     stream,
                     &mut buf,
                     deadline,
-                    MAX_CHUNK_LINE_SIZE,
+                    line_limit.unwrap_or(usize::MAX),
                     metadata_remaining,
                 )?;
-                ensure!(
-                    line_end <= MAX_CHUNK_LINE_SIZE,
-                    "HTTP chunk trailer line is too large"
-                );
+ 
                 metadata_size = metadata_size
                     .checked_add(line_end + 2)
                     .context("HTTP chunk metadata size is too large")?;
@@ -743,6 +736,7 @@ fn read_response(
             rest,
             deadline,
             Some(MAX_RESPONSE_BODY_SIZE),
+            Some(8 * 1024),
             Some(MAX_CHUNK_METADATA_SIZE),
         )?;
         trailers = parsed_trailers;
@@ -1258,7 +1252,7 @@ pub(crate) fn read_request<S: TimedRead + Write>(stream: &mut S) -> Result<Incom
     }
 
     let body = if !transfer_codings.is_empty() {
-        let (body, _) = read_chunked(stream, rest, None, None, None)?;
+        let (body, _) = read_chunked(stream, rest, None, None, None, None)?;
         Some(body)
     } else if let Some(length) = content_length {
         let mut rest = rest;
@@ -4505,6 +4499,18 @@ binary = true
         let seen = server.join().unwrap();
         assert_eq!(seen.headers["Host"], "example.test");
         assert_eq!(seen.body.as_deref(), Some("hi"));
+    }
+
+
+    #[test]
+    fn chunked_requests_accept_long_extensions_and_trailers() {
+        let extension = "x".repeat(8 * 1024 + 1);
+        let trailer_value = "y".repeat(8 * 1024 + 1);
+        let message = format!(
+            "POST / HTTP/1.1\\r\\nHost: example.test\\r\\nTransfer-Encoding: chunked\\r\\n\\r\\n1;{extension}\\r\\na\\r\\n0\\r\\nX-Trailer: {trailer_value}\\r\\n\\r\\n"
+        );
+        let request = read_request(&mut client(message.as_bytes())).unwrap();
+        assert_eq!(request.req.body_bytes().unwrap().unwrap(), b"a");
     }
 
     #[test]
