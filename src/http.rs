@@ -822,18 +822,20 @@ impl<R: TimedRead> TimedRead for Tee<R> {
     }
 }
 
-/// Sends `req` as `send` does, keeping the client's `Host`, and returns the parsed response with
-/// the bytes it came in, so a proxy can relay them unchanged.
+/// Sends a request and returns the parsed response and its original wire bytes.
 pub(crate) fn exchange(addr: SocketAddr, req: &Req, timeout: Duration) -> Result<(Resp, Vec<u8>)> {
     exchange_with(addr, req, timeout, std::convert::identity)
 }
 
-pub(crate) fn exchange_with<R: TimedRead>(
+/// Sends a request, retaining the original bytes even when response parsing fails. Proxies use
+/// this to honor their byte-for-byte relay contract without treating invalid responses as valid
+/// comparison or capture data.
+pub(crate) fn exchange_raw_with<R: TimedRead>(
     addr: SocketAddr,
     req: &Req,
     timeout: Duration,
     reader: impl FnOnce(TcpStream) -> R,
-) -> Result<(Resp, Vec<u8>)> {
+) -> Result<(Result<Resp>, Vec<u8>)> {
     let host = req
         .headers
         .iter()
@@ -845,8 +847,18 @@ pub(crate) fn exchange_with<R: TimedRead>(
         inner: reader(stream),
         seen: Vec::new(),
     };
-    let resp = read_response(&mut tee, req.method == "HEAD", deadline)?;
-    Ok((resp, tee.seen))
+    let parsed = read_response(&mut tee, req.method == "HEAD", deadline);
+    Ok((parsed, tee.seen))
+}
+
+pub(crate) fn exchange_with<R: TimedRead>(
+    addr: SocketAddr,
+    req: &Req,
+    timeout: Duration,
+    reader: impl FnOnce(TcpStream) -> R,
+) -> Result<(Resp, Vec<u8>)> {
+    let (parsed, raw) = exchange_raw_with(addr, req, timeout, reader)?;
+    Ok((parsed?, raw))
 }
 
 /// Split a URI after the scheme. An empty path can still have a query.
