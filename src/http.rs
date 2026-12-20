@@ -4229,15 +4229,12 @@ binary = true
     fn response_bodies_are_bounded_for_all_framings() {
         let oversized = MAX_RESPONSE_BODY_SIZE + 1;
 
-        let fixed = format!(
-            "HTTP/1.1 200 OK\r\nContent-Length: {oversized}\r\n\r\n"
-        );
+        let fixed = format!("HTTP/1.1 200 OK\r\nContent-Length: {oversized}\r\n\r\n");
         let error = read_response(&mut fixed.as_bytes(), false, None).unwrap_err();
         assert!(error.to_string().contains("response body is too large"));
 
-        let chunked = format!(
-            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{oversized:x}\r\n"
-        );
+        let chunked =
+            format!("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{oversized:x}\r\n");
         let error = read_response(&mut chunked.as_bytes(), false, None).unwrap_err();
         assert!(error.to_string().contains("response body is too large"));
 
