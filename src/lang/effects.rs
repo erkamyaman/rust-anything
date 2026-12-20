@@ -1253,9 +1253,8 @@ fn interpolation_end(lang: Lang, quote: u8, b: &[u8], open: usize, at: usize) ->
                 return None;
             }
         }
-        Lang::Php if quote == b'"' && (rest.starts_with(b"{$") || rest.starts_with(b"${")) => {
-            (at + 1, b'}')
-        }
+        Lang::Php if quote == b'"' && rest.starts_with(b"{$") => (at + 1, b'}'),
+        Lang::Php if quote == b'"' && rest.starts_with(b"${") => (at + 2, b'}'),
         // In a raw string, `\#(` with as many `#` as opened it (`#"a \#(x) b"#`).
         Lang::Swift if quote == b'"' => {
             let hashes = b[..open].iter().rev().take_while(|&&x| x == b'#').count();
@@ -3249,6 +3248,10 @@ mod tests {
             (
                 Lang::Php,
                 "function home($x) { return \"{$_SERVER['HOME']}/$x\"; }",
+            ),
+            (
+                Lang::Php,
+                "function home2($x) { return \"${a[getenv('HOME')]}/$x\"; }",
             ),
             (
                 Lang::Swift,
