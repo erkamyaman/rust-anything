@@ -991,3 +991,45 @@ fn lists_with_results_are_short() {
     assert_eq!(full["totalSize"], 12);
     assert_eq!(ask(false)["tasks"].as_array().unwrap().len(), 12);
 }
+
+#[test]
+fn poppy_binds_the_issuer_without_offering_account_access() {
+    let world = World::new();
+    let doc = |path: &str| {
+        read(&world.ask(Request {
+            method: "GET".into(),
+            path: format!("/.well-known/{path}"),
+            ..Request::default()
+        }))
+    };
+    let manifest = doc("poppy.json");
+    let server = doc("oauth-authorization-server");
+    let resource = doc("oauth-protected-resource");
+    assert_eq!(manifest["protocol_version"], "1.0");
+    assert_eq!(manifest["organization"]["domain"], "site.test");
+    assert_eq!(manifest["auth"]["disabled"], true);
+    assert_eq!(manifest["apis"][0]["url"], "https://site.test/mcp");
+    assert_eq!(manifest["auth"]["issuer"], server["issuer"]);
+    assert_eq!(resource["authorization_servers"][0], server["issuer"]);
+    assert_eq!(server["protected_resources"][0], "https://site.test");
+    assert!(
+        server["grant_types_supported"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("refresh_token"))
+    );
+    let res = world.post(
+        "/oauth2/token",
+        FORM,
+        "grant_type=refresh_token&refresh_token=unused",
+        None,
+    );
+    assert_eq!(res.status, 400);
+    assert_eq!(read(&res)["error"], "invalid_grant");
+    assert_eq!(
+        world
+            .post("/oauth2/revoke", FORM, "token=unused", None)
+            .status,
+        200
+    );
+}

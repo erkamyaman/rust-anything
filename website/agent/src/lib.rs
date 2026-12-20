@@ -19,6 +19,7 @@ pub const MAX_BODY: usize = 32 * 1024;
 pub const MAX_RESULT: usize = 64 * 1024;
 
 pub const PATHS: &[&str] = &[
+    "/.well-known/poppy.json",
     "/.well-known/agent-card.json",
     "/.well-known/oauth-authorization-server",
     "/.well-known/oauth-protected-resource",
@@ -84,6 +85,9 @@ impl<S: Store, T: Tools, L: Limits> Agent<'_, S, T, L> {
     async fn route(&self, req: &Request, event: &mut Event) -> Response {
         let path = req.path.as_str();
         let document = match path {
+            "/.well-known/poppy.json" => {
+                Some((auth::poppy(self.site).to_string(), "application/json"))
+            }
             "/.well-known/agent-card.json" => Some((card::json(self.site), "application/json")),
             "/.well-known/oauth-authorization-server" => Some((
                 auth::server_metadata(self.site).to_string(),

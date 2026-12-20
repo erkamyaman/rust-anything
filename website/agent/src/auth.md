@@ -87,3 +87,7 @@ Revoking an access token ends that token. Revoking the `identity_assertion` ends
 | `slow_down` (429) | Wait for `Retry-After`. Each hour allows 5 sign-ups from one address, 20 from one network and 100 in total. Each day allows 200 saved tasks, 200 lists and 100 tokens for one sign-up, and 2,000, 5,000 and 2,000 in total |
 
 More about the site: {docs}
+
+## Personal Agent Protocol
+
+[Discover public browsing and MCP tools]({origin}/.well-known/poppy.json) through Poppy 1.0. Personal Agent sign-in is disabled. Public reads ignore Session claims. Poppy issues no refresh tokens here. Refresh requests return `invalid_grant`. Anonymous A2A task storage uses the separate assertion flow above.

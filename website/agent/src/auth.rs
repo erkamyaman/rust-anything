@@ -54,6 +54,20 @@ pub fn iso(seconds: u64) -> String {
         .unwrap_or_default()
 }
 
+/// Poppy 1.0 sections 3.1–3.2. Public MCP reads use no Session claims.
+/// The issuer also serves anonymous A2A registrations, a separate flow.
+pub fn poppy(site: &Site) -> Value {
+    let origin = site.origin;
+    json!({
+        "protocol_version": "1.0",
+        "organization": {"name":site.provider,"domain":origin.trim_start_matches("https://")},
+        "auth":{"issuer":origin,"disabled":true},
+        "web":{},
+        "apis":[{"type":"mcp","url":format!("{origin}/mcp"),
+            "description":format!("Search public pages and read published information from {}.",site.name)}]
+    })
+}
+
 pub fn server_metadata(site: &Site) -> Value {
     let o = site.origin;
     json!({
@@ -63,7 +77,8 @@ pub fn server_metadata(site: &Site) -> Value {
         "revocation_endpoint": format!("{o}/oauth2/revoke"),
         "revocation_endpoint_auth_methods_supported": ["none"],
         "response_types_supported": [],
-        "grant_types_supported": [JWT_BEARER],
+        "grant_types_supported": [JWT_BEARER,"refresh_token"],
+        "protected_resources": [o, site.endpoint()],
         "scopes_supported": [READ, WRITE],
         "service_documentation": format!("{o}/auth.md"),
         "agent_auth": {
@@ -284,6 +299,11 @@ impl<S: Store, T: Tools, L: Limits> Agent<'_, S, T, L> {
                 .map(|(_, v)| v.as_str())
         };
         match field("grant_type") {
+            // Section 3.2 requires invalid_grant for every refresh when
+            // sign-in is disabled and no Poppy refresh tokens were ever issued.
+            Some("refresh_token") => {
+                return oauth_error(400, "invalid_grant", "Personal Agent sign-in is disabled.");
+            }
             Some(JWT_BEARER) => {}
             Some(_) => {
                 return oauth_error(400, "unsupported_grant_type", "Use the JWT bearer grant.");
