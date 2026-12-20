@@ -1077,7 +1077,10 @@ pub fn blank(lang: Lang, code: &str) -> String {
             let go_raw = lang == Lang::Go && c == b'`';
             // Python and Swift/Kotlin triple quotes run to the matching triple.
             let triple = [c; 3];
-            let long = b[open..].starts_with(&triple) && c != b'`' && !csharp_verbatim;
+            let long = b[open..].starts_with(&triple)
+                && c != b'`'
+                && !csharp_verbatim
+                && lang != Lang::Powershell;
             let quote_len = if long { 3 } else { 1 };
             let mut j = open + quote_len;
             // Code inside an interpolation (`"${System.getenv("HOME")}"`, `f"{os.environ['X']}"`)
@@ -1099,7 +1102,10 @@ pub fn blank(lang: Lang, code: &str) -> String {
                 if here_string {
                     j += 1;
                     continue;
-                } else if csharp_verbatim && b[j] == b'"' && b.get(j + 1) == Some(&b'"') {
+                } else if (csharp_verbatim || lang == Lang::Powershell)
+                    && b[j] == c
+                    && b.get(j + 1) == Some(&c)
+                {
                     j += 2;
                     continue;
                 } else if long {
@@ -3224,6 +3230,16 @@ pub fn has_value_return(lang: Lang, body: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn powershell_doubled_quotes_do_not_swallow_following_code() {
+        assert!(reason(Lang::Powershell, &[], "$q = ''''\nGet-Date").is_some());
+        assert!(reason(Lang::Powershell, &[], "$q = \"\"\"\"\nGet-Date").is_some());
+        assert_eq!(
+            reason(Lang::Powershell, &[], "$s = 'it''s Get-Date'"),
+            None
+        );
+    }
 
     #[test]
     fn code_inside_an_interpolation_stays_visible_and_the_text_around_it_does_not() {
