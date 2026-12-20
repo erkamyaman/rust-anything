@@ -551,8 +551,8 @@ fn chunk_line_end(
     let line_budget = line_limit
         .checked_add(2)
         .context("HTTP chunk line size is too large")?;
-    let max_buffered = metadata_remaining
-        .map_or(line_budget, |remaining| remaining.min(line_budget));
+    let max_buffered =
+        metadata_remaining.map_or(line_budget, |remaining| remaining.min(line_budget));
     let mut chunk = [0u8; 8192];
     loop {
         if let Some(end) = find(buf, b"\r\n") {
@@ -635,7 +635,8 @@ fn read_chunked(
         buf.drain(..line_end + 2);
         if size == 0 {
             loop {
-                let metadata_remaining = metadata_limit.map(|limit| limit.saturating_sub(metadata_size));
+                let metadata_remaining =
+                    metadata_limit.map(|limit| limit.saturating_sub(metadata_size));
                 let line_end = chunk_line_end(
                     stream,
                     &mut buf,
@@ -737,8 +738,13 @@ fn read_response(
     let body = if bodyless {
         Vec::new()
     } else if chunked {
-        let (body, parsed_trailers) =
-            read_chunked(stream, rest, deadline, Some(MAX_RESPONSE_BODY_SIZE), Some(MAX_CHUNK_METADATA_SIZE))?;
+        let (body, parsed_trailers) = read_chunked(
+            stream,
+            rest,
+            deadline,
+            Some(MAX_RESPONSE_BODY_SIZE),
+            Some(MAX_CHUNK_METADATA_SIZE),
+        )?;
         trailers = parsed_trailers;
         body
     } else if let Some(lengths) = headers.get("content-length") {
@@ -4562,9 +4568,7 @@ binary = true
             bytes: unterminated.as_bytes(),
             consumed: 0,
         };
-        assert!(
-            read_chunked(&mut counted, Vec::new(), None, None, Some(64 * 1024)).is_err()
-        );
+        assert!(read_chunked(&mut counted, Vec::new(), None, None, Some(64 * 1024)).is_err());
         assert!(counted.consumed <= 8 * 1024 + 2);
 
         let oversized_body = format!(
@@ -4599,14 +4603,16 @@ binary = true
 
         let chunk_count = 22_000;
         let mut many_small_chunks =
-            b"POST / HTTP/1.1\r\nHost: example.test\r\nTransfer-Encoding: chunked\r\n\r\n"
-                .to_vec();
+            b"POST / HTTP/1.1\r\nHost: example.test\r\nTransfer-Encoding: chunked\r\n\r\n".to_vec();
         for _ in 0..chunk_count {
             many_small_chunks.extend_from_slice(b"1\r\na\r\n");
         }
         many_small_chunks.extend_from_slice(b"0\r\n\r\n");
         let request = read_request(&mut client(&many_small_chunks)).unwrap();
-        assert_eq!(request.req.body_bytes().unwrap().unwrap().len(), chunk_count);
+        assert_eq!(
+            request.req.body_bytes().unwrap().unwrap().len(),
+            chunk_count
+        );
     }
 
     #[test]
@@ -4876,7 +4882,8 @@ binary = true
             tightens: 0,
         };
         let deadline = Instant::now() + Duration::from_secs(60);
-        let (body, trailers) = read_chunked(&mut chunks, Vec::new(), Some(deadline), None, None).unwrap();
+        let (body, trailers) =
+            read_chunked(&mut chunks, Vec::new(), Some(deadline), None, None).unwrap();
         assert_eq!(body, b"aaaaa");
         assert!(trailers.is_empty());
         assert!(
