@@ -1091,6 +1091,10 @@ pub fn blank(lang: Lang, code: &str) -> String {
                     j += 2;
                     continue;
                 }
+                if is_brace_interpolated(lang, c, b, open) && b[j..].starts_with(b"{{") {
+                    j += 2;
+                    continue;
+                }
                 if let Some(end) = interpolation_end(lang, c, b, open, j) {
                     kept.push((j, end));
                     j = end;
@@ -1223,31 +1227,37 @@ fn regex_end(b: &[u8], open: usize) -> Option<usize> {
     None
 }
 
+fn is_brace_interpolated(lang: Lang, quote: u8, b: &[u8], open: usize) -> bool {
+    let before = |n: usize| (open >= n).then(|| b[open - n]);
+    match lang {
+        Lang::Python if quote == b'"' || quote == b'\'' => {
+            let mut k = open;
+            while k > 0 && b[k - 1].is_ascii_alphabetic() && open - k < 3 {
+                k -= 1;
+            }
+            b[k..open].iter().any(|x| matches!(x, b'f' | b'F'))
+        }
+        Lang::Csharp if quote == b'"' => {
+            before(1) == Some(b'$')
+                || (before(1) == Some(b'@') && before(2) == Some(b'$'))
+                || (before(1) == Some(b'$') && before(2) == Some(b'@'))
+        }
+        _ => false,
+    }
+}
+
 /// Where the interpolation that starts at `at` inside the string literal opened at `open` ends
 /// (the byte after its closing bracket), when the language has one there: Kotlin and JS template
 /// `${`, Ruby `#{`, Python f-string and C# `$"` `{`, PHP `{$`, Swift `\(`, PowerShell `$(`.
 /// `None` when there is none, or when it never closes (the text is then left blanked).
 fn interpolation_end(lang: Lang, quote: u8, b: &[u8], open: usize, at: usize) -> Option<usize> {
     let rest = &b[at..];
-    let before = |n: usize| (open >= n).then(|| b[open - n]);
     let (code_from, close) = match lang {
         Lang::Kotlin if quote == b'"' && rest.starts_with(b"${") => (at + 2, b'}'),
         Lang::Ts if quote == b'`' && rest.starts_with(b"${") => (at + 2, b'}'),
         Lang::Ruby if quote != b'\'' && rest.starts_with(b"#{") => (at + 2, b'}'),
-        Lang::Python | Lang::Csharp if quote == b'"' || quote == b'\'' => {
-            let formatted = if lang == Lang::Python {
-                // A prefix of letters before the quote that includes an `f` (`f`, `rf`, `Fr`).
-                let mut k = open;
-                while k > 0 && b[k - 1].is_ascii_alphabetic() && open - k < 3 {
-                    k -= 1;
-                }
-                b[k..open].iter().any(|x| matches!(x, b'f' | b'F'))
-            } else {
-                before(1) == Some(b'$')
-                    || (before(1) == Some(b'@') && before(2) == Some(b'$'))
-                    || (before(1) == Some(b'$') && before(2) == Some(b'@'))
-            };
-            if formatted && rest.starts_with(b"{") && !rest.starts_with(b"{{") {
+        Lang::Python | Lang::Csharp if is_brace_interpolated(lang, quote, b, open) => {
+            if rest.starts_with(b"{") && !rest.starts_with(b"{{") {
                 (at + 1, b'}')
             } else {
                 return None;
@@ -3224,6 +3234,32 @@ pub fn has_value_return(lang: Lang, body: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn escaped_double_brace_in_formatted_string_stays_blanked() {
+        assert_eq!(
+            reason(
+                Lang::Python,
+                &[],
+                "def f():\n    return f\"{{os.environ['HOME']}}\""
+            ),
+            None
+        );
+        assert_eq!(
+            reason(
+                Lang::Csharp,
+                &[],
+                "string F() => $\"{{Environment.GetEnvironmentVariable(\\\"HOME\\\")}}\";"
+            ),
+            None
+        );
+        assert!(reason(
+            Lang::Python,
+            &[],
+            "def f():\n    return f\"{{{os.environ['HOME']}}}\""
+        )
+        .is_some());
+    }
 
     #[test]
     fn code_inside_an_interpolation_stays_visible_and_the_text_around_it_does_not() {
