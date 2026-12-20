@@ -532,7 +532,8 @@ fn fill_exact(
     let mut chunk = [0u8; 8192];
     while buf.len() < need {
         let remaining = need - buf.len();
-        let n = read_more(stream, &mut chunk[..remaining.min(chunk.len())], deadline)?;
+        let read_len = remaining.min(chunk.len());
+        let n = read_more(stream, &mut chunk[..read_len], deadline)?;
         ensure!(n > 0, "the connection closed in the middle of the response");
         buf.extend_from_slice(&chunk[..n]);
     }
