@@ -4148,7 +4148,7 @@ binary = true
                     b"body"
                 } else {
                     self.headers_sent = true;
-                    b"HTTP/1.1 205 Reset Content\\r\\n\\r\\n"
+                    b"HTTP/1.1 205 Reset Content\r\n\r\n"
                 };
                 let n = bytes.len().min(buf.len());
                 buf[..n].copy_from_slice(&bytes[..n]);
