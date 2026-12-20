@@ -27,6 +27,7 @@ pub const HTTP_DIR: &str = "http";
 const READY: Duration = Duration::from_secs(60);
 const MAX_RESPONSE_HEADER_SIZE: usize = 1 << 20;
 const MAX_RESPONSE_BODY_SIZE: usize = 16 << 20;
+const MAX_CHUNK_METADATA_SIZE: usize = 64 * 1024;
 const SKIP_HEADERS: [&str; 12] = [
     "date",
     "host",
@@ -550,13 +551,14 @@ fn chunk_line_end(
     let line_budget = line_limit
         .checked_add(2)
         .context("HTTP chunk line size is too large")?;
-    let max_buffered = metadata_remaining.map_or(line_budget, |remaining| remaining.min(line_budget));
+    let max_buffered = metadata_remaining
+        .map_or(line_budget, |remaining| remaining.min(line_budget));
     let mut chunk = [0u8; 8192];
     loop {
         if let Some(end) = find(buf, b"\r\n") {
             ensure!(end <= line_limit, "HTTP chunk line is too large");
             ensure!(
-                metadata_remaining.is_none_or(|remaining| end + 2 <= remaining),
+                metadata_remaining.map_or(true, |remaining| end + 2 <= remaining),
                 "HTTP chunk metadata is too large"
             );
             return Ok(end);
@@ -712,7 +714,7 @@ fn read_response(
         Vec::new()
     } else if chunked {
         let (body, parsed_trailers) =
-            read_chunked(stream, rest, deadline, Some(MAX_RESPONSE_BODY_SIZE), Some(64 * 1024))?;
+            read_chunked(stream, rest, deadline, Some(MAX_RESPONSE_BODY_SIZE), Some(MAX_CHUNK_METADATA_SIZE))?;
         trailers = parsed_trailers;
         body
     } else if let Some(lengths) = headers.get("content-length") {
@@ -4488,7 +4490,7 @@ binary = true
                 Vec::new(),
                 None,
                 None,
-                Some(64 * 1024),
+                Some(MAX_CHUNK_METADATA_SIZE),
             )
             .unwrap_err()
             .to_string()
