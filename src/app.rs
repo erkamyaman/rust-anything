@@ -3839,6 +3839,8 @@ pub(crate) const SECRET_NAME_PARTS: [&str; 8] = [
 /// is in what would be written for the case. Names only, never values.
 fn leaked_secrets(case: &Case, rec: &Recorded) -> Vec<String> {
     let mut texts: Vec<Vec<u8>> = vec![rec.stdout.clone(), rec.stderr.clone()];
+    // Input fixtures are written under <case>.in and committed with the recording too.
+    texts.extend(case.files.values().cloned());
     texts.extend(rec.effects.clone());
     texts.extend(rec.written.values().cloned());
     texts.extend(case.stdin.clone());
@@ -5810,6 +5812,31 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn app_record_refuses_secrets_in_input_fixture_files() {
+        let secret = "app-record-fixture-secret-123";
+        let mut case = Case::new(Vec::new());
+        case.env.insert("API_TOKEN".to_string(), secret.to_string());
+        case.files.insert(
+            PathBuf::from("config.json"),
+            format!(r#"{{"token":"{secret}"}}"#).into_bytes(),
+        );
+        let recorded = Recorded {
+            stdout: Vec::new(),
+            stderr: Vec::new(),
+            effects: None,
+            status: Status::Code(0),
+            written: BTreeMap::new(),
+            removed: Vec::new(),
+            binary: false,
+            noise: Vec::new(),
+            across: Vec::new(),
+            unstable: false,
+        };
+
+        assert_eq!(leaked_secrets(&case, &recorded), vec!["API_TOKEN"]);
+    }
 
     #[test]
     fn replay_only_suggests_build_when_recorded_cases_exist() {
