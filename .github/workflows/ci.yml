@@ -198,12 +198,10 @@ jobs:
         with:
           components: rustfmt, clippy
       - name: Install PowerShell 7 when the image lacks it
-        run: command -v pwsh || brew install powershell
-      - name: Install PHP, the .NET SDK and Kotlin when the image lacks them
-        run: |
-          command -v php || brew install php
-          command -v dotnet || brew install --cask dotnet-sdk
-          command -v kotlinc || brew install kotlin
+        if: runner.os == 'Linux'
+        run: command -v pwsh || sudo snap install powershell --classic
+      - name: PowerShell version
+        run: pwsh -NoProfile -NonInteractive -Version
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --locked --test powershell -- --nocapture
       - run: cargo test --locked --lib lang::powershell
