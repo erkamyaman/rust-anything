@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- `analyze` follows a `require` or `import()` whose path is fixed when the file loads, such as `require(path.join(__dirname, "lib.js"))` with `path` bound by a `const` or an import, a `const` built that way or `"./" + "lib"`, as an import of that file. Such a unit was blocked for dynamic code; a path that depends on how the program runs still blocks it.
+- `analyze` follows a `require` or `import()` whose path is fixed when the file loads, such as `require(path.join(__dirname, "lib.js"))` with `path` bound by a top-level `const` or an import, a top-level `const` built that way or `"./" + "lib"`, as an import of that file, when the file does not bind or assign `require`. Such a unit was blocked for dynamic code; a path that depends on how the program runs still blocks it.
 - `app record --http` and replay refuse a server response whose `Transfer-Encoding` is anything but `chunked`. Before this, a value that only contained the word, such as `notchunked`, was read as chunked (#2761).
 - **Python, may fail a port that passed:** `record` now tries three integers outside the signed 64-bit range for each `int` parameter, so a port that takes `i64` fails `diff` and `gate` after the next `record`. Use a wider type, or accept it for a function with one `int-beyond-i64` line in `known-diffs.jsonl`, which now also covers arguments the port refuses with an `OverflowError` (#2754).
 - `map` and `confidence`: a unit the app already holds (`app lift`) is listed while its gate fails, and its static gate is not counted as a match with the original. A looser `diff` no longer replaces the result of the default one.

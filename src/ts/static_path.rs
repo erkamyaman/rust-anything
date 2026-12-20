@@ -8,14 +8,17 @@
 //! else (a parameter, `process.argv`, `process.cwd()`, a `let`) depends on how the program runs.
 //! The `path` module counts only through a `const` or an import that the file reads only as
 //! `path.<name>`, and `require` and `__dirname` only when the file never binds or writes them:
-//! anything else may have been replaced before the call.
+//! anything else may have been replaced before the call. A binding counts only when the
+//! module's top level declares it and no other declaration in the file has its name, so a free
+//! name in a function never reads a `const` of another function.
 
 use std::collections::{HashMap, HashSet};
 
 use oxc_ast::ast::{
-    Argument, AssignmentTarget, BindingPattern, CallExpression, Expression, IdentifierReference,
-    ImportDeclaration, ImportDeclarationSpecifier, Program, SimpleAssignmentTarget,
-    StaticMemberExpression, UnaryExpression, VariableDeclaration, VariableDeclarationKind,
+    Argument, AssignmentTarget, BindingPattern, CallExpression, Declaration, Expression,
+    IdentifierReference, ImportDeclaration, ImportDeclarationSpecifier, Program,
+    SimpleAssignmentTarget, Statement, StaticMemberExpression, UnaryExpression,
+    VariableDeclaration, VariableDeclarationKind,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_syntax::operator::{BinaryOperator, UnaryOperator};
@@ -103,6 +106,7 @@ impl StaticPaths {
             ..
         } = bindings;
         let require = !counts.contains_key("require") && !written.contains("require");
+        let top = top_level_names(program);
         // A name of the module used other than as `path.<name>` may be an alias that changes
         // it, and a change to the module is seen by every name of it.
         let patched = written.contains("require")
@@ -110,8 +114,11 @@ impl StaticPaths {
                 .iter()
                 .any(|name| written.contains(name) || refs.get(name) != member_refs.get(name));
         // A name bound twice (a `const` in two scopes, or a parameter of the same name) could
-        // mean either: leave it unknown.
-        let once = |name: &String| counts.get(name) == Some(&1) && !written.contains(name);
+        // mean either, and one bound only inside a function is not what a free name elsewhere
+        // reads: leave both unknown.
+        let once = |name: &String| {
+            counts.get(name) == Some(&1) && top.contains(name) && !written.contains(name)
+        };
         let trusted = |name: &String, needs_require: bool| {
             !patched && (require || !needs_require) && once(name)
         };
@@ -135,10 +142,16 @@ impl StaticPaths {
         let mut consts = Consts {
             paths: &mut paths,
             counts: &counts,
+            top: &top,
             kept: 0,
         };
         consts.visit_program(program);
         paths
+    }
+
+    /// `require` is Node's own: the file never binds or writes the name.
+    pub(super) fn require_is_node(&self) -> bool {
+        !self.bound.contains("require")
     }
 
     /// The specifier `expr` loads, when it is fixed: `"./lib.js"` for
@@ -272,16 +285,17 @@ fn concat(left: Value, right: Value) -> Option<Value> {
 /// `path.join`, `path.resolve` or `path.dirname` on fixed values, as Node's POSIX functions
 /// compute them.
 fn apply(function: PathFn, args: Vec<Value>) -> Option<Value> {
-    // Node leaves out empty arguments; a `\` is a separator only on Windows.
+    // A `\` is a separator only on Windows.
     if args
         .iter()
         .any(|a| matches!(a, Value::Text(t) if t.contains('\\')))
     {
         return None;
     }
-    let mut args = args
-        .into_iter()
-        .filter(|a| !matches!(a, Value::Text(t) if t.is_empty()));
+    // `join` and `resolve` leave out empty arguments; `dirname` reads its first one only.
+    let mut args = args.into_iter().filter(move |a| {
+        function == PathFn::Dirname || !matches!(a, Value::Text(t) if t.is_empty())
+    });
     match function {
         PathFn::Join => match args.next() {
             None => Some(Value::Text(".".to_string())),
@@ -430,6 +444,33 @@ fn requires_path(call: &CallExpression<'_>) -> bool {
             call.arguments.first(),
             Some(Argument::StringLiteral(s)) if s.value.as_str().is_some_and(is_path_specifier)
         )
+}
+
+/// The names the module's own top level declares: its variables and imports.
+fn top_level_names(program: &Program<'_>) -> HashSet<String> {
+    let mut names = HashSet::new();
+    for statement in &program.body {
+        let declaration = match statement {
+            Statement::VariableDeclaration(declaration) => declaration,
+            Statement::ExportDeclaration(export) => match &export.declaration {
+                Declaration::VariableDeclaration(declaration) => declaration,
+                _ => continue,
+            },
+            Statement::ImportDeclaration(import) => {
+                for specifier in import.specifiers.iter().flatten() {
+                    names.insert(specifier.local().name.as_str().to_string());
+                }
+                continue;
+            }
+            _ => continue,
+        };
+        for declarator in &declaration.declarations {
+            for id in declarator.id.get_binding_identifiers() {
+                names.insert(id.name.as_str().to_string());
+            }
+        }
+    }
+    names
 }
 
 /// Every name the file binds or writes, the names it gives the `path` module and its
@@ -588,10 +629,11 @@ impl<'a> Visit<'a> for Bindings {
     }
 }
 
-/// The values of `const` bindings bound once, read in source order.
+/// The values of `const` bindings bound once, at the top level, read in source order.
 struct Consts<'s> {
     paths: &'s mut StaticPaths,
     counts: &'s HashMap<String, usize>,
+    top: &'s HashSet<String>,
     /// Bytes of values kept so far, up to `MAX_KEPT`.
     kept: usize,
 }
@@ -603,6 +645,7 @@ impl<'a> Visit<'a> for Consts<'_> {
                 if let (BindingPattern::BindingIdentifier(id), Some(init)) =
                     (&declarator.id, &declarator.init)
                     && self.counts.get(id.name.as_str()) == Some(&1)
+                    && self.top.contains(id.name.as_str())
                     && let Some(value) = self.paths.eval(init, 0)
                     && self.kept + value.len() <= MAX_KEPT
                 {

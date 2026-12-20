@@ -333,10 +333,12 @@ impl Collector {
         });
     }
 
-    /// A `require` or `import()` of `arg`, an expression: an import when its value is fixed
-    /// when the file loads (`path.join(__dirname, "a.js")`), dynamic code otherwise.
-    fn computed_import(&mut self, arg: Option<&Expression<'_>>, span: Span) {
-        match arg.and_then(|arg| self.paths.specifier(arg)) {
+    /// A `require` (`via_require`) or `import()` of `arg`, an expression: an import when its
+    /// value is fixed when the file loads (`path.join(__dirname, "a.js")`) and, for `require`,
+    /// the file never binds or writes `require`; dynamic code otherwise.
+    fn computed_import(&mut self, arg: Option<&Expression<'_>>, via_require: bool, span: Span) {
+        let loader = !via_require || self.paths.require_is_node();
+        match arg.and_then(|arg| self.paths.specifier(arg).filter(|_| loader)) {
             Some(specifier) => {
                 self.facts.computed.push(self.facts.imports.len());
                 self.import(specifier, false, true);
@@ -679,7 +681,7 @@ impl<'a> Visit<'a> for Collector {
     fn visit_import_expression(&mut self, it: &ImportExpression<'a>) {
         match &it.source {
             Expression::StringLiteral(s) => self.import(s.value.display().to_string(), false, true),
-            source => self.computed_import(Some(source), it.span),
+            source => self.computed_import(Some(source), false, it.span),
         }
         walk::walk_import_expression(self, it);
     }
@@ -807,6 +809,7 @@ impl<'a> Visit<'a> for Collector {
                     Some(specifier) => self.import(specifier, false, true),
                     None => self.computed_import(
                         it.arguments.first().and_then(Argument::as_expression),
+                        true,
                         it.span,
                     ),
                 },
@@ -1298,6 +1301,65 @@ mod tests {
         );
         assert_computed(
             "import { join } from 'path'; const j = join; import(join(__dirname, 'b.js'))",
+            "./b.js",
+        );
+    }
+
+    /// A computed `require` is read only when `require` is Node's own: a local `require` may
+    /// load anything for the same argument.
+    #[test]
+    fn a_computed_require_through_a_local_require_is_dynamic() {
+        assert_dynamic(
+            "function load(name) { const require = () => module.require(name); return require('./' + 'b.js'); }",
+        );
+        assert_dynamic("require = (m) => m; require('./' + 'b.js')");
+        // A literal keeps its earlier reading, whoever `require` is.
+        let facts = scan(
+            "cli.js",
+            "function load(require) { return require('./b.js') }",
+        );
+        assert!(facts.imports.iter().any(|i| i.specifier == "./b.js"));
+        assert!(!facts.risks.contains_key(&Risk::DynamicCode));
+    }
+
+    /// A binding is trusted only when the module's top level declares it and nothing else in
+    /// the file declares the same name: a `const` inside a function is not what a free name
+    /// elsewhere reads.
+    #[test]
+    fn only_top_level_bindings_fix_a_path() {
+        let runtime = [
+            "function unused() { const p = require('path'); } require(p.join(__dirname, 'b.js'))",
+            "function unused() { const { join } = require('path'); } require(join(__dirname, 'b.js'))",
+            "function unused() { const target = './x.js'; } require(target)",
+            "{ const target = './x.js'; } require(target)",
+            "function f() { const d = './b.js'; return require(d) }",
+            "const target = './x.js'; function f(target) { return require(target) }",
+        ];
+        for source in runtime {
+            assert_dynamic(source);
+        }
+        assert_computed(
+            "const p = require('path'); const target = p.join(__dirname, 'b.js'); function f() { return require(target) }",
+            "./b.js",
+        );
+        assert_computed(
+            "import p from 'path'; export const target = p.join(__dirname, 'b.js'); import(target)",
+            "./b.js",
+        );
+    }
+
+    /// `path.dirname` reads its first argument only, empty or not; Node gives `"."` for
+    /// `path.dirname("", __dirname)`, so the call is unknown, not `..`.
+    #[test]
+    fn dirname_takes_its_arguments_as_written() {
+        assert_dynamic(
+            "const path = require('path'); require(path.dirname('', __dirname) + '/b.js')",
+        );
+        assert_dynamic(
+            "const path = require('path'); require(path.dirname(__filename, '') + '/b.js')",
+        );
+        assert_computed(
+            "const path = require('path'); require(path.dirname(__filename) + '/b.js')",
             "./b.js",
         );
     }
