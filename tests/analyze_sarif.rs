@@ -164,6 +164,7 @@ fn prefixes_locations_from_analyzed_subfolder_to_the_git_root() {
 
     let (sarif, _, stderr) = run(&root);
     assert!(stderr.is_empty(), "{stderr}");
+    assert!(!results(&sarif).is_empty());
     for result in results(&sarif) {
         assert_eq!(
             result["locations"][0]["physicalLocation"]["artifactLocation"]["uri"],

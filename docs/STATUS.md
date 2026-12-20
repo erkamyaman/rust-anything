@@ -8,7 +8,9 @@ What works, and how each part was last checked. Updated 2026-12-15.
   per check. The original gate decides the job outcome. `bench --compare before.json
   after.json` compares per-function Rust time and shows both original timings.
   `analyze --sarif` emits repository-relative migration advisories for code scanning, without
-  source snippets or recorded values; they are planning notes, not defects.
+  source snippets or recorded values; they are planning notes, not defects. Outside a Git work
+  tree, or without Git installed, locations are relative to the analyzed folder without a warning;
+  when Git is present but cannot read the folder's place in its repository, a warning says so.
   CLI tests exercise missing and inconsistent gate checks, empty benchmarks and
   a Rust slowdown hidden by an unchanged speedup ratio.
 - **Unit ports** are Verified on real code for TS/JS (Maskito, ESLint, Prettier, json-server,

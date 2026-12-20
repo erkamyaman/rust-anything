@@ -36,16 +36,21 @@ A function whose only side effect is logging is still ported, and its unit's not
 
 `analyze --sarif` exports the sampled risk locations as SARIF 2.1.0. Every result is a note for
 planning a port, not a defect. The report contains repository-relative locations and risk counts,
-but no source snippets or recorded values. It cannot be combined with `--json` or `--whole-app`.
+but no source snippets or recorded values. Outside a Git work tree, or when Git is not installed,
+locations are relative to the analyzed folder without a warning. When Git is present but cannot
+read the folder's place in its repository, `analyze` warns and uses analyzed-folder-relative
+locations. `--sarif` cannot be combined with `--json` or `--whole-app`.
 
 Keep a category when more than one SARIF producer uploads results:
 
 ```yaml
 permissions:
+  actions: read
   contents: read
   security-events: write
 steps:
 - uses: actions/checkout@v4
+- run: npm install -g rust-anything
 - name: Export Rust migration advisories
   run: rust-anything analyze . --sarif --out rust-anything.sarif
 - name: Upload Rust migration advisories
