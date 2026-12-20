@@ -242,7 +242,8 @@ fn forward(
     let deadline = started
         .checked_add(timeout)
         .context("timeout is too large")?;
-    let response = http::exchange_with(opts.upstream, req, timeout, |s| Limited::new(s, deadline));
+    let response =
+        http::exchange_raw_with(opts.upstream, req, timeout, |s| Limited::new(s, deadline));
     row.elapsed_ms = started.elapsed().as_millis();
     match response {
         Err(_) => {
@@ -250,7 +251,12 @@ fn forward(
                 b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
             );
         }
-        Ok((resp, raw)) => {
+        Ok((Err(_), raw)) => {
+            let _ = client.write_all(&raw);
+            row.result = "invalid_response";
+            row.response_bytes = Some(raw.len());
+        }
+        Ok((Ok(resp), raw)) => {
             let _ = client.write_all(&raw);
             row.status = Some(resp.status);
             row.response_bytes = Some(resp.body.len());
