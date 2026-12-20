@@ -639,7 +639,7 @@ fn read_chunked(
                     line_limit.unwrap_or(usize::MAX),
                     metadata_remaining,
                 )?;
-               metadata_size = metadata_size
+                metadata_size = metadata_size
                     .checked_add(line_end + 2)
                     .context("HTTP chunk metadata size is too large")?;
                 if line_end == 0 {
