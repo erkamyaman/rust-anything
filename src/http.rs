@@ -683,7 +683,8 @@ fn read_response(
     let body = if head_only || status == 204 || status == 304 || (100..200).contains(&status) {
         Vec::new()
     } else if chunked {
-        let (body, parsed_trailers) = read_chunked(stream, rest, deadline, Some(MAX_RESPONSE_BODY_SIZE))?;
+        let (body, parsed_trailers) =
+            read_chunked(stream, rest, deadline, Some(MAX_RESPONSE_BODY_SIZE))?;
         trailers = parsed_trailers;
         body
     } else if let Some(lengths) = headers.get("content-length") {
@@ -4453,16 +4454,12 @@ binary = true
         assert!(read_chunked(&mut truncated, Vec::new(), None, None).is_err());
 
         let oversized_size_line = format!("{}\r\n", "f".repeat(8 * 1024 + 1));
-        assert!(
-            read_chunked(&mut oversized_size_line.as_bytes(), Vec::new(), None, None).is_err()
-        );
+        assert!(read_chunked(&mut oversized_size_line.as_bytes(), Vec::new(), None, None).is_err());
 
         let mut oversized_trailers = b"0\r\n".to_vec();
         oversized_trailers.extend(std::iter::repeat_n(b'x', 64 * 1024));
         let mut oversized_trailers = oversized_trailers.as_slice();
-        assert!(
-            read_chunked(&mut oversized_trailers, Vec::new(), None, None).is_err()
-        );
+        assert!(read_chunked(&mut oversized_trailers, Vec::new(), None, None).is_err());
 
         let oversized_body = format!(
             "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n",
