@@ -628,7 +628,7 @@ fn read_chunked(
         }
         let end = size.checked_add(2).context("chunk size is too large")?;
         fill_exact(stream, &mut buf, end, deadline)?;
-        ensure!(&buf[size..end] == b"\\r\\n", "bad chunk terminator");
+        ensure!(&buf[size..end] == b"\r\n", "bad chunk terminator");
         body.extend_from_slice(&buf[..size]);
         buf.drain(..end);
     }
