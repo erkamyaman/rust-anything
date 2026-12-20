@@ -988,6 +988,15 @@ mod tests {
         assert_eq!(shape_ty(&shape(257), &[], 0), Ty::Dyn);
     }
 
+    #[test]
+    fn intersected_object_fields_emit_a_single_wire_case() {
+        let ty = shape_ty(&shape::parse("{ a?: string } & { a: string }"), &[], 0);
+        assert_eq!(ty, Ty::Obj(vec![("a".into(), Ty::Str16)]));
+        let enc = js_enc("x", &ty, 0);
+        assert_eq!(enc.matches("case \"a\":").count(), 1, "{enc}");
+        assert!(enc.contains("if (r0 !== 1) return false"), "{enc}");
+    }
+
     /// `wire::rust_read` reads through `r` and `rust_write` through `w`. A port parameter of
     /// either name hid them for the rest of the body: `area(w: number, h: number)` generated
     /// `let w: f64 = r.f64()?;` and then `w.f64(*out)`, which `cargo check` refused with

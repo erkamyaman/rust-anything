@@ -783,7 +783,12 @@ fn diff_text_replays_the_text_it_is_given_and_leaves_the_recording_alone() {
     };
     let replay = |text: &str| harness::diff_text(&options(&port), &manifest, text);
 
-    let honest = replay(&format!("{}\n{}", line(&long, length), line("abc", 3))).unwrap();
+    let honest = replay(&format!(
+        "\u{feff}{}\n{}",
+        line(&long, length),
+        line("abc", 3)
+    ))
+    .unwrap();
     assert_eq!((honest.passed, honest.failed), (2, 0));
     let altered = replay(&format!("{}{}", line(&long, 3), line("abc", length))).unwrap();
     assert_eq!((altered.passed, altered.failed), (0, 2));

@@ -621,7 +621,16 @@ fn read_chunked(
             .context("HTTP chunk metadata size is too large")?;
 
         let size_text = String::from_utf8_lossy(&buf[..line_end]).into_owned();
-        let size = usize::from_str_radix(size_text.split(';').next().unwrap_or("").trim(), 16)
+        let raw_size = match size_text.split_once(';') {
+            Some((digits, _)) => digits,
+            None => size_text.as_str(),
+        }
+        .trim_end_matches([' ', '\t']);
+        ensure!(
+            !raw_size.is_empty() && raw_size.bytes().all(|b| b.is_ascii_hexdigit()),
+            "bad chunk size `{size_text}`"
+        );
+        let size = usize::from_str_radix(raw_size, 16)
             .with_context(|| format!("bad chunk size `{size_text}`"))?;
         buf.drain(..line_end + 2);
         if size == 0 {
@@ -706,11 +715,26 @@ fn read_response(
     for line in lines {
         add_response_header(&mut headers, line);
     }
-    let chunked = headers
-        .get("transfer-encoding")
-        .is_some_and(|t| t.to_ascii_lowercase().contains("chunked"));
+    let bodyless = head_only || status == 204 || status == 304 || (100..200).contains(&status);
+    let transfer_codings = if bodyless {
+        Vec::new()
+    } else {
+        headers
+            .get("transfer-encoding")
+            .map(|value| transfer_codings(std::slice::from_ref(value)))
+            .transpose()?
+            .unwrap_or_default()
+    };
+    let chunked = transfer_codings.len() == 1
+        && transfer_codings
+            .first()
+            .is_some_and(|coding| coding == "chunked");
+    ensure!(
+        transfer_codings.is_empty() || chunked,
+        "unsupported HTTP response transfer coding"
+    );
     let mut trailers = BTreeMap::new();
-    let body = if head_only || status == 204 || status == 304 || (100..200).contains(&status) {
+    let body = if bodyless {
         Vec::new()
     } else if chunked {
         let (body, parsed_trailers) =
@@ -2021,6 +2045,7 @@ fn parse_curl(line: &str, repo: &Path, doc_dir: &Path) -> Option<Req> {
     let mut headers = BTreeMap::new();
     let mut data: Vec<Vec<u8>> = Vec::new();
     let mut form_parts: Vec<FormPart> = Vec::new();
+    let mut json = false;
     let mut url: Option<String> = None;
     let mut i = 0;
     let repo_canon = repo.canonicalize().unwrap_or_else(|_| repo.to_path_buf());
@@ -2074,12 +2099,7 @@ fn parse_curl(line: &str, repo: &Path, doc_dir: &Path) -> Option<Req> {
                     d.into_bytes()
                 };
                 data.push(bytes);
-                headers
-                    .entry("Content-Type".to_string())
-                    .or_insert_with(|| "application/json".to_string());
-                headers
-                    .entry("Accept".to_string())
-                    .or_insert_with(|| "application/json".to_string());
+                json = true;
             }
             "-F" | "--form" => {
                 let spec = next()?;
@@ -2132,6 +2152,13 @@ fn parse_curl(line: &str, repo: &Path, doc_dir: &Path) -> Option<Req> {
     }
     if !data.is_empty() && !form_parts.is_empty() {
         return None;
+    }
+    if json {
+        for name in ["Content-Type", "Accept"] {
+            if !headers.keys().any(|k| k.eq_ignore_ascii_case(name)) {
+                headers.insert(name.to_string(), "application/json".to_string());
+            }
+        }
     }
     let url = url?;
     let (scheme, rest) = url.split_once("://").unwrap_or(("http", &url));
@@ -4583,6 +4610,26 @@ binary = true
     }
 
     #[test]
+    fn response_transfer_encoding_requires_the_supported_chunked_coding() {
+        for header in [
+            "Transfer-Encoding: notchunked",
+            "Transfer-Encoding: gzip",
+            "Transfer-Encoding: gzip, chunked",
+            "Transfer-Encoding: chunked, gzip",
+            "Transfer-Encoding: chunked;foo=bar",
+        ] {
+            let raw = format!("HTTP/1.1 200 OK\r\n{header}\r\n\r\n0\r\n\r\n");
+            assert!(
+                read_response(&mut raw.as_bytes(), false, None).is_err(),
+                "response should reject unsupported transfer encoding: {header}"
+            );
+        }
+
+        let valid = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n";
+        assert!(read_response(&mut &valid[..], false, None).is_ok());
+    }
+
+    #[test]
     fn fixed_body_rejects_malformed_lengths_and_accepts_equal_duplicates() {
         let response = |lengths| {
             let msg = format!("HTTP/1.1 200 OK\r\n{lengths}\r\n\r\nabc trailing");
@@ -5483,6 +5530,79 @@ binary = true
         assert_eq!(unquote_form_value("x.txt"), "x.txt");
         for kept in [r#""abc"#, r#""a"b"#, r#""a\"#] {
             assert_eq!(unquote_form_value(kept), kept);
+        }
+    }
+
+    #[test]
+    fn parse_curl_json_respects_case_insensitive_headers() {
+        let here = Path::new(".");
+        let req = parse_curl(
+            "curl -H 'content-type: application/vnd.api+json' -H 'accept: text/plain' --json '{\"a\":1}' http://127.0.0.1:8080/items",
+            here,
+            here,
+        )
+        .unwrap();
+        assert_eq!(req.headers.len(), 2, "{:?}", req.headers);
+        assert_eq!(
+            req.headers.get("content-type").map(String::as_str),
+            Some("application/vnd.api+json")
+        );
+        assert_eq!(
+            req.headers.get("accept").map(String::as_str),
+            Some("text/plain")
+        );
+        let after = parse_curl(
+            "curl --json '{\"a\":1}' -H 'content-type: text/plain' http://127.0.0.1:8080/items",
+            here,
+            here,
+        )
+        .unwrap();
+        assert_eq!(
+            after.headers.get("content-type").map(String::as_str),
+            Some("text/plain")
+        );
+        assert_eq!(after.headers.get("Content-Type"), None);
+        assert_eq!(
+            after.headers.get("Accept").map(String::as_str),
+            Some("application/json")
+        );
+        let default_req = parse_curl(
+            "curl --json '{\"a\":1}' http://127.0.0.1:8080/items",
+            here,
+            here,
+        )
+        .unwrap();
+        assert_eq!(
+            default_req.headers.get("Content-Type").map(String::as_str),
+            Some("application/json")
+        );
+        assert_eq!(
+            default_req.headers.get("Accept").map(String::as_str),
+            Some("application/json")
+        );
+    }
+
+    #[test]
+    fn read_chunked_rejects_plus_and_invalid_whitespace_in_chunk_size() {
+        for bad in [
+            b"+5\r\nhello\r\n0\r\n\r\n".as_slice(),
+            b" 5\r\nhello\r\n0\r\n\r\n".as_slice(),
+            b"0x5\r\nhello\r\n0\r\n\r\n".as_slice(),
+        ] {
+            let mut empty: &[u8] = &[];
+            assert!(
+                read_chunked(&mut empty, bad.to_vec(), None).is_err(),
+                "expected error for {:?}",
+                String::from_utf8_lossy(bad)
+            );
+        }
+        for padded in [
+            b"5 ;ext=1\r\nhello\r\n0\r\n\r\n".as_slice(),
+            b"5  \r\nhello\r\n0 \r\n\r\n".as_slice(),
+        ] {
+            let mut empty: &[u8] = &[];
+            let (body, _) = read_chunked(&mut empty, padded.to_vec(), None).unwrap();
+            assert_eq!(body, b"hello");
         }
     }
 }

@@ -357,7 +357,8 @@ needs the user's yes first, then one line per case in `<crate>/known-diffs.jsonl
 `{"fn", "args", "actual", "reason"}`, with `fn`, `args` and `actual` copied from `diff --json`. That case then passes only with exactly that result,
 and `gate` fails once it no longer differs, so remove the line then. For a Python port that keeps
 `int` as `i64`, `{"fn", "when": "int-beyond-i64", "reason"}` covers every mismatch of that function
-whose original result is an int beyond `i64`, so `gate`'s held-out draws do not keep failing on it.
+whose original result is an int beyond `i64`, or whose int argument the port refuses with an
+`OverflowError`, so `record`'s wide inputs and `gate`'s held-out draws do not keep failing on it.
 If `gate` says "the original changed since it was recorded", do not change the port to make it pass.
 Run `rust-anything drift <crate>`: it lists each input with its old and new answer and says which one
 the port gives. Show the user the list and ask whether the port should follow. If yes, `record`,

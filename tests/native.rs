@@ -211,6 +211,11 @@ fn pyo3_bytes_bridge_accepts_bytes_bytearray_memoryview_and_returns_bytes() {
     std::fs::write(&port_path, ported).unwrap();
 
     harness::build(&dir).unwrap();
+    std::fs::write(
+        dir.join(rust_anything::recording::KNOWN_DIFFS),
+        r#"{"fn":"xor_bytes","when":"int-beyond-i64","reason":"this fixture covers byte inputs with i64 masks"}"#,
+    )
+    .unwrap();
     let outcome = harness::diff(&DiffOptions {
         crate_dir: &dir,
         module: None,
@@ -4027,6 +4032,11 @@ fn python_errors_of_a_module_the_original_imports_keep_their_class() {
     assert!(port.contains("struct.error"), "{port}");
     std::fs::write(&port_path, port).unwrap();
     harness::build(&dir).unwrap();
+    std::fs::write(
+        dir.join(rust_anything::recording::KNOWN_DIFFS),
+        r#"{"fn":"pack_u16","when":"int-beyond-i64","reason":"this fixture covers the imported exception for i64 input"}"#,
+    )
+    .unwrap();
     let outcome = harness::diff(&DiffOptions {
         crate_dir: &dir,
         module: None,

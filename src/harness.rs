@@ -782,20 +782,21 @@ pub(crate) fn generate_cases_salted(
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default();
-        let unsigned = if manifest.language == crate::lang::Lang::Swift {
-            swift_unsigned_traps(&f.params, &base)
-        } else {
-            Vec::new()
-        };
-        for args in trap_args(&f.params, &base, regex)
-            .into_iter()
-            .chain(unsigned)
-            .filter(|_| salt == 0)
-        {
-            let args = Value::Array(args);
-            if seen.insert(serde_json::to_string(&args).unwrap_or_default()) {
-                all.push(args);
-                traps += 1;
+        if salt == 0 {
+            let language_traps = match manifest.language {
+                crate::lang::Lang::Python => python_wide_int_traps(&f.params, &all),
+                crate::lang::Lang::Swift => swift_unsigned_traps(&f.params, &base),
+                _ => Vec::new(),
+            };
+            for args in trap_args(&f.params, &base, regex)
+                .into_iter()
+                .chain(language_traps)
+            {
+                let args = Value::Array(args);
+                if seen.insert(serde_json::to_string(&args).unwrap_or_default()) {
+                    all.push(args);
+                    traps += 1;
+                }
             }
         }
         if from_command.is_some() {
@@ -814,7 +815,7 @@ pub(crate) fn generate_cases_salted(
                 continue;
             }
             let mut case = json!({ "fn": f.name, "module": module, "args": args });
-            split_keyword_only(&f.params, &mut case);
+            split_named(manifest.language, &f.params, &mut case);
             cases.push(case);
         }
     }
@@ -1847,7 +1848,7 @@ pub(crate) fn install_android_recording(
     let text = std::fs::read_to_string(written)?;
     let generated = cases.len();
     let (_, reached, invalid) = progress.map_or_else(
-        || (None, generated, std::collections::BTreeSet::new()),
+        || (None, generated, std::collections::BTreeMap::new()),
         |log| progress_counts(log, 0),
     );
     let mut count = 0;
@@ -3209,7 +3210,7 @@ fn only_functions(
     let mut failed = 0;
     let mut chosen = Vec::new();
     let mut others: BTreeMap<String, usize> = BTreeMap::new();
-    for line in cases_text.lines().filter(|l| !l.trim().is_empty()) {
+    for (_, line) in crate::recording::case_lines(cases_text) {
         let case: Value = parse_deep(line)?;
         // Driver case numbers refer to the full replay, even for a filtered report.
         let mismatch = failures.take(&case)?;
@@ -3362,8 +3363,8 @@ fn counts_from_cases_text(
     outcome: &DiffOutcome,
 ) -> Result<BTreeMap<String, (usize, usize)>> {
     let mut totals: BTreeMap<String, usize> = BTreeMap::new();
-    for (i, line) in text.lines().enumerate().filter(|(_, l)| !l.is_empty()) {
-        let case: Value = parse_recorded(file, i + 1, line)?;
+    for (number, line) in crate::recording::case_lines(text) {
+        let case: Value = parse_recorded(file, number, line)?;
         if outcome.not_rerun > 0 && crate::recording::c_not_rerun(&case) {
             continue;
         }
@@ -3606,7 +3607,7 @@ pub(crate) fn diff_text_within(
     let file = crate_dir.join(CASES);
     let invalid = check_recorded_text(&file, text)?;
     let before = std::fs::read(&file).ok();
-    let outcome = run_diff_driver(opts, manifest, limit, Some(text))?;
+    let outcome = run_diff_driver(opts, manifest, limit, Some(crate::lang::without_bom(text)))?;
     if let Some(message) = invalid {
         bail!("{message}");
     }
@@ -3653,7 +3654,9 @@ pub(crate) fn with_recording_text(
 ) -> Result<(DiffOutcome, String)> {
     let file = crate_dir.join(CASES);
     let (before, invalid) = check_recorded(&file)?;
-    let outcome = run(before.as_deref())?;
+    // The BOM belongs to the file. Replay the JSONL payload while keeping
+    // the original snapshot for the change check and recording history.
+    let outcome = run(before.as_deref().map(crate::lang::without_bom))?;
     if let Some(message) = invalid {
         bail!("{message}");
     }
@@ -4146,6 +4149,40 @@ pub(crate) fn trap_values(t: &RType) -> Vec<Value> {
             .collect(),
         RType::Bool | RType::Unit => Vec::new(),
     }
+}
+
+/// Python integers outside the range of a port's `i64` binding, one parameter at a time.
+/// The other arguments are those of the first drawn case that passes the parameter, since the
+/// first case leaves out a parameter with a default.
+fn python_wide_int_traps(params: &[crate::ts::exports::Param], drawn: &[Value]) -> Vec<Vec<Value>> {
+    let mut out = Vec::new();
+    let params = params.iter().filter(|p| !p.ts_type.starts_with("len:"));
+    for (i, p) in params.enumerate().filter(|(_, p)| !p.rest) {
+        let Some(base) = drawn
+            .iter()
+            .filter_map(Value::as_array)
+            .find(|args| args.len() > i)
+        else {
+            continue;
+        };
+        let ty = param_type(p);
+        let scalar = match &ty {
+            RType::Opt(inner) => inner.as_ref(),
+            ty => ty,
+        };
+        if *scalar == RType::Int {
+            for digits in [
+                "9223372036854775808",
+                "-9223372036854775809",
+                "18446744073709551616",
+            ] {
+                let mut args = base.clone();
+                args[i] = json!({ "$int": digits });
+                out.push(args);
+            }
+        }
+    }
+    out
 }
 
 /// Values above `i64::MAX` for each Swift `UInt` or `UInt64` parameter, one at a time, then in all
@@ -4964,6 +5001,21 @@ pub(crate) fn case_timeout() -> std::time::Duration {
         .unwrap_or(std::time::Duration::from_secs(10))
 }
 
+/// Names the largest recorded line, in bytes, that a record driver writes for one input.
+pub const CASE_MAX_BYTES_ENV: &str = "RUST_ANYTHING_CASE_MAX_BYTES";
+/// A width or precision argument of `2147483647` makes a two-billion-character result, and a
+/// recording of it checks nothing a short one does not.
+const DEFAULT_CASE_MAX_BYTES: u64 = 64 * 1024 * 1024;
+
+/// `RUST_ANYTHING_CASE_MAX_BYTES`, 64 MiB by default.
+fn case_max_bytes() -> u64 {
+    std::env::var(CASE_MAX_BYTES_ENV)
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .filter(|n| *n > 0)
+        .unwrap_or(DEFAULT_CASE_MAX_BYTES)
+}
+
 /// Runs a record driver over `cases` with a watchdog. The driver appends the index of each case
 /// it starts to `RUST_ANYTHING_PROGRESS` and flushes each recorded line. A case that runs past
 /// the time limit (an input that makes the original allocate or loop for ever) stops the driver;
@@ -5022,6 +5074,7 @@ pub(crate) fn record_cases(
         let _ = std::fs::remove_file(&part);
         let mut cmd = command(&inputs, &part)?;
         cmd.env("RUST_ANYTHING_PROGRESS", &progress);
+        cmd.env(CASE_MAX_BYTES_ENV, case_max_bytes().to_string());
         let scratch = scratch_cwd(&mut cmd)?;
         if let Some(read_only) = sandbox {
             cmd = crate::process::Sandbox {
@@ -5086,8 +5139,9 @@ pub(crate) fn record_cases(
         let complete = written.rfind('\n').map_or("", |end| &written[..=end]);
         let own = after_lines(complete, replayed_lines);
         recorded.push_str(own);
-        // A driver writes `N` as it starts input N, and `N invalid` when the arguments do not fit
-        // the parameter types the original declares: it cannot be called with them.
+        // A driver writes `N` as it starts input N, `N invalid` when the arguments do not fit
+        // the parameter types the original declares (it cannot be called with them), and
+        // `N too-large` when the line it would record is over `RUST_ANYTHING_CASE_MAX_BYTES`.
         let progress_text = std::fs::read_to_string(&progress).unwrap_or_default();
         if let Some(d) = &run_dir {
             let _ = std::fs::remove_dir_all(d);
@@ -5102,7 +5156,7 @@ pub(crate) fn record_cases(
             rest[..upto]
                 .iter()
                 .enumerate()
-                .filter(|(k, _)| !invalid.contains(k))
+                .filter(|(k, _)| !invalid.contains_key(k))
                 .map(|(_, c)| c.clone())
                 .collect::<Vec<_>>()
         };
@@ -5125,7 +5179,9 @@ pub(crate) fn record_cases(
                 let i = i - skip;
                 let idx = start + i;
                 let lines = own.lines().filter(|l| !l.is_empty()).count();
-                let skipped = invalid.iter().filter(|k| **k < i).count();
+                // A driver that marks an input `too-large` ends right after, so the input it
+                // stopped on can be one it marked.
+                let skipped = invalid.keys().filter(|k| **k <= i).count();
                 let failure = stderr_tail();
                 if i == 0
                     && lines == 0
@@ -5144,7 +5200,9 @@ pub(crate) fn record_cases(
                     dropped.push(dropped_case(ENDED, &cases[idx]));
                     replay.extend(ran(i));
                 }
-                last_failure = Some((status.to_string(), failure));
+                if !invalid.contains_key(&i) {
+                    last_failure = Some((status.to_string(), failure));
+                }
                 start = idx + 1;
             }
             (Some(status), None) => {
@@ -5182,25 +5240,35 @@ fn after_lines(text: &str, n: usize) -> &str {
     rest
 }
 
-/// What a driver's progress file says: `(last_started, reached, invalid)`. A driver writes `N` as
-/// it starts input N, and `N invalid` when the arguments do not fit the parameter types the
-/// original declares. `skip` is how many inputs were recorded before this attempt, so the counts
-/// are of this attempt's inputs.
+/// What a driver's progress file says: `(last_started, reached, skipped)`. A driver writes `N` as
+/// it starts input N, `N invalid` when the arguments do not fit the parameter types the original
+/// declares, and `N too-large` when the line it would record is over the size limit; `skipped`
+/// maps each such input to why it has no line. `skip` is how many inputs were recorded before this
+/// attempt, so the counts are of this attempt's inputs.
 fn progress_counts(
     progress: &str,
     skip: usize,
-) -> (Option<usize>, usize, std::collections::BTreeSet<usize>) {
+) -> (
+    Option<usize>,
+    usize,
+    std::collections::BTreeMap<usize, &'static str>,
+) {
     let last_started = progress
         .lines()
         .filter_map(|l| l.split_whitespace().next()?.parse::<usize>().ok())
         .max();
     let reached = last_started.map_or(0, |i| i.saturating_add(1).saturating_sub(skip));
-    let invalid: std::collections::BTreeSet<usize> = progress
+    let invalid: std::collections::BTreeMap<usize, &'static str> = progress
         .lines()
         .filter_map(|l| {
             let mut words = l.split_whitespace();
             let index = words.next()?.parse::<usize>().ok()?;
-            (words.next() == Some("invalid") && index >= skip).then(|| index - skip)
+            let why = match words.next()? {
+                "invalid" => INAPPLICABLE,
+                "too-large" => TOO_LARGE,
+                _ => return None,
+            };
+            (index >= skip).then(|| (index - skip, why))
         })
         .collect();
     (last_started, reached, invalid)
@@ -5249,6 +5317,8 @@ const ENDED: &str =
 /// of its `int`, a non-finite float inside a slice): the original cannot be called with them, so
 /// no behavior is lost. Listed, but not a failure.
 pub(crate) const INAPPLICABLE: &str = "not recorded: the arguments do not fit the original's parameter types, so it cannot be called with them";
+/// A result whose recorded line is over the size limit (a width argument of `2147483647`).
+const TOO_LARGE: &str = "not recorded: its recorded line is over the size limit for one case (RUST_ANYTHING_CASE_MAX_BYTES, 64 MiB by default)";
 
 fn case_name(case: &Value) -> &str {
     case["fn"]
@@ -5288,7 +5358,7 @@ fn account_for(
     cases: &[Value],
     written: &str,
     reached: usize,
-    invalid: &std::collections::BTreeSet<usize>,
+    invalid: &std::collections::BTreeMap<usize, &'static str>,
     dropped: &mut Vec<DroppedCase>,
 ) {
     let reached = reached.min(cases.len());
@@ -5296,11 +5366,11 @@ fn account_for(
     for case in &cases[reached..] {
         dropped.push(dropped_case(NOT_RUN, case));
     }
-    for index in invalid.iter().filter(|i| **i < reached) {
-        dropped.push(dropped_case(INAPPLICABLE, &cases[*index]));
+    for (index, why) in invalid.range(..reached) {
+        dropped.push(dropped_case(why, &cases[*index]));
     }
-    let skipped = invalid.iter().filter(|i| **i < reached).count();
-    // A driver writes one line for each input it starts, except those it marked invalid.
+    let skipped = invalid.range(..reached).count();
+    // A driver writes one line for each input it starts, except those it marked as skipped.
     if lines.len() + skipped >= reached {
         return;
     }
@@ -5308,7 +5378,7 @@ fn account_for(
     let mut found = Vec::new();
     let mut at = 0;
     for (k, case) in cases[..reached].iter().enumerate() {
-        if invalid.contains(&k) {
+        if invalid.contains_key(&k) {
             continue;
         }
         let Some(line) = parsed.get(at) else {
@@ -5318,7 +5388,7 @@ fn account_for(
         let later = cases[k + 1..reached.min(k + 257)]
             .iter()
             .enumerate()
-            .any(|(n, c)| !invalid.contains(&(k + 1 + n)) && line_is(c, line));
+            .any(|(n, c)| !invalid.contains_key(&(k + 1 + n)) && line_is(c, line));
         if line_is(case, line) || (!later && case_name(case) == case_name(line)) {
             at += 1;
         } else {
@@ -5595,7 +5665,7 @@ fn check_counts_against(
     text: &str,
 ) -> Result<()> {
     let file = crate_dir.join(CASES);
-    let lines = text.lines().filter(|l| !l.trim().is_empty()).count();
+    let lines = crate::recording::case_lines(text).count();
     anyhow::ensure!(
         outcome.total == lines
             && outcome.passed.checked_add(outcome.failed) == Some(lines)
@@ -5620,12 +5690,8 @@ fn check_counts_against(
     let mut failures = ReplayFailures::new(outcome, what)?;
     let mut skipped = 0;
     let mut reported = 0;
-    for (i, line) in text
-        .lines()
-        .enumerate()
-        .filter(|(_, l)| !l.trim().is_empty())
-    {
-        let case = parse_recorded(&file, i + 1, line)?;
+    for (number, line) in crate::recording::case_lines(text) {
+        let case = parse_recorded(&file, number, line)?;
         if outcome.not_rerun > 0
             && crate::recording::c_not_rerun(&case)
             && !failures
@@ -5957,7 +6023,55 @@ pub(crate) fn intify(params: &[crate::ts::exports::Param], args: &mut Value) {
 /// Python keyword-only parameters (after `*`) are passed by name: they move from `args` into
 /// `kwargs`, and an omitted (`undefined`) one is left out.
 pub(crate) fn split_keyword_only(params: &[crate::ts::exports::Param], case: &mut Value) {
-    if !params.iter().any(|p| p.keyword_only) {
+    split(params, case, None);
+}
+
+/// A generated call of a function as a caller in its language writes it: `split_keyword_only`,
+/// and in Python every argument after a positional parameter left out (`undefined`) that has a
+/// default is passed by name too. Python cannot leave out an argument before another one, and the
+/// driver passed `None` in its place, so `pformat(x, 2, <undefined>, 3)` tested `width=None`
+/// instead of `width`'s default. A positional-only parameter (before `/`) cannot be named, so an
+/// `undefined` one followed by another argument is still passed as `None`, as it is for a
+/// parameter whose kind a manifest from before `positional_only` does not say. Not for methods:
+/// the driver calls a method with positional arguments only.
+pub(crate) fn split_named(
+    language: crate::lang::Lang,
+    params: &[crate::ts::exports::Param],
+    case: &mut Value,
+) {
+    let named_from = (language == crate::lang::Lang::Python)
+        .then(|| {
+            case["args"]
+                .as_array()
+                .and_then(|a| first_omitted(params, a))
+        })
+        .flatten();
+    split(params, case, named_from);
+}
+
+/// The Python driver reads only a one-key `{"$undefined": ...}` object as a left-out argument.
+fn omitted(value: &Value) -> bool {
+    value
+        .as_object()
+        .is_some_and(|o| o.len() == 1 && o.contains_key("$undefined"))
+}
+
+/// The first positional parameter with a default that `args` leaves out while a later positional
+/// argument is given.
+fn first_omitted(params: &[crate::ts::exports::Param], args: &[Value]) -> Option<usize> {
+    (0..args.len()).find(|&i| {
+        params.get(i).is_some_and(|p| {
+            p.optional && !p.keyword_only && p.positional_only == Some(false) && omitted(&args[i])
+        }) && args[i + 1..]
+            .iter()
+            .zip(&params[i + 1..])
+            .any(|(v, p)| !p.keyword_only && !omitted(v))
+    })
+}
+
+/// Moves keyword-only arguments, and every argument from `named_from` on, into `kwargs`.
+fn split(params: &[crate::ts::exports::Param], case: &mut Value, named_from: Option<usize>) {
+    if named_from.is_none() && !params.iter().any(|p| p.keyword_only) {
         return;
     }
     let Some(args) = case["args"].as_array().cloned() else {
@@ -5967,8 +6081,8 @@ pub(crate) fn split_keyword_only(params: &[crate::ts::exports::Param], case: &mu
     let mut kwargs = serde_json::Map::new();
     for (i, value) in args.into_iter().enumerate() {
         match params.get(i) {
-            Some(p) if p.keyword_only => {
-                if value.get("$undefined").is_none() {
+            Some(p) if p.keyword_only || named_from.is_some_and(|from| i >= from) => {
+                if !omitted(&value) {
                     kwargs.insert(p.name.clone(), value);
                 }
             }
@@ -6867,6 +6981,29 @@ mod tests {
     }
 
     #[test]
+    fn python_int_parameters_get_wide_values_in_their_own_slot() {
+        let param = |name: &str, ts_type: &str, rest: bool| crate::ts::exports::Param {
+            name: name.into(),
+            ts_type: ts_type.into(),
+            rest,
+            ..Default::default()
+        };
+        let params = vec![
+            param("items", "len:data", false),
+            param("text", "string", false),
+            param("n", "int", false),
+            param("more", "int", true),
+        ];
+        let drawn = [serde_json::json!(["a"]), serde_json::json!(["b", 7])];
+        let traps = super::python_wide_int_traps(&params, &drawn);
+        assert_eq!(traps.len(), 3, "{traps:?}");
+        for trap in &traps {
+            assert_eq!(trap[0], serde_json::json!("b"), "{traps:?}");
+            assert!(trap[1].get("$int").is_some(), "{traps:?}");
+        }
+    }
+
+    #[test]
     fn the_dropped_inputs_message_reads_as_one_sentence() {
         let dropped = [super::DroppedCase {
             kind: "exited".into(),
@@ -7086,7 +7223,7 @@ mod tests {
         cases.push(case(6));
         let written = format!("{}{}", line(1), line(5));
         let mut dropped = Vec::new();
-        let invalid = std::collections::BTreeSet::from([2]);
+        let invalid = std::collections::BTreeMap::from([(2, super::INAPPLICABLE)]);
         super::account_for(&cases, &written, 5, &invalid, &mut dropped);
         let by_kind = |kind: &str| -> Vec<&super::DroppedCase> {
             dropped.iter().filter(|d| d.kind == kind).collect()
@@ -7783,7 +7920,7 @@ name = \"x\"
             ..Default::default()
         };
         assert!(super::check_counts(&dir, &out, "test").is_err());
-        std::fs::write(&path, format!("{one}\n{one}\n")).unwrap();
+        std::fs::write(&path, format!("\u{feff}\n{one}\n{one}\n")).unwrap();
         super::check_counts(&dir, &out, "test").unwrap();
         out.mismatches[0]["args"] = serde_json::json!(["private"]);
         let error = super::check_counts(&dir, &out, "test")
@@ -8149,6 +8286,21 @@ assert(enc(o).count === 1 && reads === 4, 'answers still read getters')
         assert!(serde_json::from_str::<Value>(&deep).is_err());
         assert!(parse_deep(&deep).is_ok());
         assert!(parse_deep("[1] x").is_err());
+    }
+
+    #[test]
+    fn a_recording_allows_just_one_bom_at_the_start_of_the_file() {
+        let file = Path::new(CASES);
+        let case = r#"{"fn":"f","args":[],"ok":1}"#;
+        let valid = format!("\u{feff}\r\n{case}");
+        assert_eq!(check_recorded_text(file, &valid).unwrap(), None);
+        for (text, line) in [
+            (format!("\u{feff}\u{feff}{case}"), 1),
+            (format!("{valid}\r\n\u{feff}{case}"), 3),
+        ] {
+            let error = check_recorded_text(file, &text).unwrap_err().to_string();
+            assert!(error.starts_with(&format!("{CASES}:{line}:")), "{error}");
+        }
     }
 
     #[test]
@@ -8591,6 +8743,94 @@ assert(enc(o).count === 1 && reads === 4, 'answers still read getters')
         let mut no_args = serde_json::json!({"name": "f"});
         super::split_keyword_only(&params, &mut no_args);
         assert_eq!(no_args, serde_json::json!({"name": "f"}));
+    }
+
+    /// A positional parameter with a default, as the Python plugin reads `name=...`.
+    fn defaulted(name: &str, positional_only: Option<bool>) -> crate::ts::exports::Param {
+        crate::ts::exports::Param {
+            optional: true,
+            default: Some("1".into()),
+            positional_only,
+            ..param(name, "number", false)
+        }
+    }
+
+    #[test]
+    fn split_named_names_the_arguments_after_an_omitted_default() {
+        let undefined = serde_json::json!({"$undefined": true});
+        // `pformat(object, indent=1, width=80, depth=None, *, compact=False)`.
+        let params = vec![
+            param("object", "unknown", false),
+            defaulted("indent", Some(false)),
+            defaulted("width", Some(false)),
+            defaulted("depth", Some(false)),
+            param("compact", "boolean", true),
+        ];
+        let mut case = serde_json::json!({"args": ["x", 2, undefined, 3, true]});
+        super::split_named(crate::lang::Lang::Python, &params, &mut case);
+        assert_eq!(
+            case,
+            serde_json::json!({"args": ["x", 2], "kwargs": {"depth": 3, "compact": true}})
+        );
+        // Every argument from the first one left out is named, and those left out are dropped.
+        let mut case = serde_json::json!({"args": ["x", undefined, undefined, 3, undefined]});
+        super::split_named(crate::lang::Lang::Python, &params, &mut case);
+        assert_eq!(
+            case,
+            serde_json::json!({"args": ["x"], "kwargs": {"depth": 3}})
+        );
+        // An object that only holds an `$undefined` key among others is a value the driver passes.
+        let marked = serde_json::json!({"$undefined": true, "payload": 1});
+        let mut case = serde_json::json!({"args": ["x", marked.clone(), 80, 3]});
+        super::split_named(crate::lang::Lang::Python, &params, &mut case);
+        assert_eq!(
+            case["args"],
+            serde_json::json!(["x", marked, 80, 3]),
+            "{case}"
+        );
+        // Only arguments left out at the end: nothing to name, the driver drops them.
+        let params = &params[..4];
+        let mut case = serde_json::json!({"args": ["x", 2, undefined, undefined]});
+        super::split_named(crate::lang::Lang::Python, params, &mut case);
+        assert_eq!(
+            case,
+            serde_json::json!({"args": ["x", 2, undefined, undefined]})
+        );
+    }
+
+    #[test]
+    fn split_named_passes_none_where_a_parameter_cannot_be_left_out() {
+        let undefined = serde_json::json!({"$undefined": true});
+        // `def f(a, b=1, /, c=1)`: `b` cannot be named, so `c` cannot be named past it.
+        let params = vec![
+            crate::ts::exports::Param {
+                positional_only: Some(true),
+                ..param("a", "number", false)
+            },
+            defaulted("b", Some(true)),
+            defaulted("c", Some(false)),
+        ];
+        let mut case = serde_json::json!({"args": [1, undefined, 5]});
+        super::split_named(crate::lang::Lang::Python, &params, &mut case);
+        assert_eq!(case, serde_json::json!({"args": [1, undefined, 5]}));
+        // A manifest written before `positional_only` does not say whether `b` can be named.
+        let legacy = [
+            param("a", "number", false),
+            defaulted("b", None),
+            defaulted("c", None),
+        ];
+        let mut case = serde_json::json!({"args": [1, undefined, 5]});
+        super::split_named(crate::lang::Lang::Python, &legacy, &mut case);
+        assert_eq!(case, serde_json::json!({"args": [1, undefined, 5]}));
+        // `def f(a, stop: int | None, c=1)`: no default, so `undefined` is `None`, as written.
+        let params = vec![
+            param("a", "number", false),
+            param("stop", "int | undefined", false),
+            defaulted("c", Some(false)),
+        ];
+        let mut case = serde_json::json!({"args": [1, undefined, 5]});
+        super::split_named(crate::lang::Lang::Python, &params, &mut case);
+        assert_eq!(case, serde_json::json!({"args": [1, undefined, 5]}));
     }
 
     /// The inputs `record` reports it could not record out of the 10 asked for: everything that
@@ -9790,14 +10030,12 @@ fn check_recorded(file: &Path) -> Result<(Option<String>, Option<String>)> {
 
 fn check_recorded_text(file: &Path, text: &str) -> Result<Option<String>> {
     let mut invalid = None;
-    for (i, line) in text.lines().enumerate() {
-        if !line.trim().is_empty() {
-            let case = parse_recorded(file, i + 1, line)?;
-            if invalid.is_none()
-                && let Some(problem) = crate::recording::outcome_problem(&case)
-            {
-                invalid = Some(format!("{}:{}: {problem}", file.display(), i + 1));
-            }
+    for (number, line) in crate::recording::case_lines(text) {
+        let case = parse_recorded(file, number, line)?;
+        if invalid.is_none()
+            && let Some(problem) = crate::recording::outcome_problem(&case)
+        {
+            invalid = Some(format!("{}:{number}: {problem}", file.display()));
         }
     }
     Ok(invalid)

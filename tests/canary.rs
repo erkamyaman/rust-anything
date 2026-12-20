@@ -482,7 +482,7 @@ fn a_python_port_that_reads_the_replays_own_variables_fails() {
         &[
             (
                 "grade.py",
-                "def grade(score: int) -> str:\n    if score >= 90:\n        return \
+                "def grade(score: float) -> str:\n    if score >= 90:\n        return \
                  \"excellent\"\n    if score >= 60:\n        return \"passing\"\n    return \
                  \"failing\"\n",
             ),
@@ -494,7 +494,7 @@ fn a_python_port_that_reads_the_replays_own_variables_fails() {
     );
     let reader = r#"use pyo3::prelude::*;
 
-pub fn grade(score: i64) -> Result<String, String> {
+pub fn grade(score: f64) -> Result<String, String> {
     let _ = score;
     Python::attach(|py| {
         py.eval(
@@ -508,7 +508,11 @@ pub fn grade(score: i64) -> Result<String, String> {
 }
 "#;
     only_the_canary_refuses(&u.gate(reader));
-    passes(&u.gate(&honest("grade")));
+    let port = honest("grade")
+        .replace("score: i64", "score: f64")
+        .replace(">= 90", ">= 90.0")
+        .replace(">= 60", ">= 60.0");
+    passes(&u.gate(&port));
 }
 
 #[test]

@@ -8,6 +8,96 @@ use rust_anything::recording;
 use std::process::Command;
 
 #[test]
+fn minimizing_away_the_last_case_preserves_the_final_newline_setting() -> anyhow::Result<()> {
+    let dir = common::Scratch::unique("ra-minimize-last");
+    let path = dir.join(rust_anything::harness::CASES);
+    let a = r#"{"fn":"f","args":[1],"ok":2}"#;
+    let b = r#"{"fn":"f","args":[0],"ok":0}"#;
+    for eol in ["\n", "\r\n"] {
+        for end in ["", eol] {
+            let kept = format!("\u{feff}{a}{eol}{b}");
+            std::fs::write(&path, format!("{kept}{eol}{a}{end}"))?;
+            let result = rust_anything::cases::minimize(&dir, true)?;
+            assert_eq!((result.kept, result.dropped[0].line), (2, 3));
+            assert_eq!(std::fs::read_to_string(&path)?, format!("{kept}{end}"));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn diff_replays_minimized_cases_with_their_original_bom_and_line_endings() -> anyhow::Result<()> {
+    use rust_anything::cases;
+    use std::fs;
+
+    let root = common::Scratch::unique("ra-minimize-bom");
+    fs::write(
+        root.join("f.ts"),
+        "export function f(n: number) { return n * 2; }\n",
+    )?;
+    let dir = root.join("port");
+    let bridge = common::cli()
+        .arg("bridge")
+        .arg(&*root)
+        .args(["f.ts", "--kind", "napi", "--out"])
+        .arg(&dir)
+        .output()?;
+    assert!(bridge.status.success(), "{bridge:?}");
+    let manifest = Manifest::load(&dir)?;
+    let path = dir.join(rust_anything::harness::CASES);
+    let saved = dir.join(recording::RECORDED_FROM);
+    let generated = r#"{"fn":"f","args":[1],"ok":2}"#;
+    let input = r#"{ "fn":"f", "args":[1], "ok":2, "from":{"source":"inputs","line":1} }"#;
+    let last = r#"{"fn":"f","args":[0],"ok":0}"#;
+    let kept = format!("{input}\r\n{last}");
+    for prefix in ["", "\u{feff}", "\u{feff}\r\n"] {
+        let original = format!("{prefix}{generated}\r\n{kept}");
+        fs::write(&path, &original)?;
+        recording::save_fingerprint(&dir, &manifest, None)?;
+        // The later input takes precedence over its generated duplicate.
+        let mut meta: serde_json::Value = serde_json::from_slice(&fs::read(&saved)?)?;
+        meta[recording::SOURCES_KEPT] = true.into();
+        fs::write(&saved, meta.to_string())?;
+        let dry = cases::minimize(&dir, false)?;
+        assert_eq!((dry.cases, dry.kept), (3, 2));
+        assert_eq!(dry.dropped[0].line, original.lines().count() - 2);
+        assert_eq!(fs::read_to_string(&path)?, original);
+        assert!(cases::minimize(&dir, true)?.written);
+        assert_eq!(
+            fs::read_to_string(&path)?,
+            format!("{}{kept}", prefix.trim_end())
+        );
+        assert_eq!(recording::cases_tampered(&dir), None);
+        let verified = recording::verify(&dir, &manifest, Default::default());
+        assert!(verified.ok(), "{:?}", verified.problems);
+        assert_eq!(verified.cases, 2);
+        let report = rust_anything::confidence::inspect(&dir, &[])?;
+        assert_eq!(report.recording, "verified");
+        assert!(report.coverage.is_some());
+        assert_eq!(cases::read(&dir)?.len(), 2);
+        assert!(!cases::minimize(&dir, true)?.written);
+    }
+
+    if !common::have("node") {
+        return Ok(());
+    }
+    fs::write(dir.join("index.cjs"), "exports.f = n => n * 2;\n")?;
+    common::mark_built(&dir);
+    let diff = common::cli()
+        .args(["diff", "--json", "--fn", "f"])
+        .arg(&dir)
+        .output()?;
+    assert!(diff.status.success(), "{diff:?}");
+    let report: serde_json::Value = serde_json::from_slice(&diff.stdout)?;
+    assert_eq!(report["passed"], 2);
+    assert_eq!(fs::read_to_string(&path)?, format!("\u{feff}{kept}"));
+    // Ignoring the BOM while parsing must not exclude it from the saved hash.
+    fs::write(&path, &kept)?;
+    assert!(recording::cases_tampered(&dir).is_some());
+    Ok(())
+}
+
+#[test]
 fn a_changed_original_makes_the_recording_stale() {
     if !common::have("python3") {
         return;
@@ -337,7 +427,7 @@ fn records_the_calls_a_go_test_suite_makes_without_changing_its_files() {
     if !common::have("go") {
         return;
     }
-    let source = "package textkit\n\nimport \"strings\"\n\nfunc Tag(s string, times int) string {\n\treturn s + strings.Repeat(\"!\", times)\n}\n\nfunc Add(a, b int) int { return a + b }\n\nfunc Skip(_ int) int { return 0 }\n";
+    let source = "package textkit\n\nimport \"strings\"\n\nfunc Tag(s string, times int) string {\n\treturn s + strings.Repeat(\"!\", times)\n}\n\nfunc Add(a, b int) int { return a + b }\n\nfunc Maps(values map[string]int) map[string]int { return values }\n\nfunc Skip(_ int) int { return 0 }\n";
     let root = project(
         "go",
         &[
@@ -345,7 +435,7 @@ fn records_the_calls_a_go_test_suite_makes_without_changing_its_files() {
             ("textkit.go", source),
             (
                 "textkit_test.go",
-                "package textkit\n\nimport \"testing\"\n\nfunc TestTag(t *testing.T) {\n\tif Tag(\"hi\", 2) != \"hi!!\" {\n\t\tt.Fatal(\"tag\")\n\t}\n\tAdd(1, 2)\n\tAdd(1, 2)\n\tTag(string([]byte{0xff}), 1)\n\tSkip(1)\n}\n",
+                "package textkit\n\nimport \"testing\"\n\nfunc TestTag(t *testing.T) {\n\tif Tag(\"hi\", 2) != \"hi!!\" {\n\t\tt.Fatal(\"tag\")\n\t}\n\tAdd(1, 2)\n\tAdd(1, 2)\n\tTag(string([]byte{0xff}), 1)\n\tMaps(map[string]int(nil))\n\tMaps(map[string]int{})\n\tSkip(1)\n}\n",
             ),
         ],
     );
@@ -360,7 +450,7 @@ fn records_the_calls_a_go_test_suite_makes_without_changing_its_files() {
     std::fs::remove_dir_all(&root).unwrap();
     assert_eq!(after, source);
     assert!(leftovers.is_empty(), "{leftovers:?}");
-    assert!(printed.contains("Captured 2 calls"), "{printed}");
+    assert!(printed.contains("Captured 4 calls"), "{printed}");
     assert!(
         printed.contains("not captured: Skip (textkit.go): has an unnamed parameter"),
         "{printed}"
@@ -375,6 +465,12 @@ fn records_the_calls_a_go_test_suite_makes_without_changing_its_files() {
     assert_eq!(tag["from"]["line"], 6);
     assert_eq!(tag["from"]["test"], "TestTag");
     assert_eq!(lines.iter().filter(|l| l["fn"] == "Add").count(), 1);
+    let maps: Vec<_> = lines
+        .iter()
+        .filter(|line| line["fn"] == "Maps")
+        .map(|line| line["args"].clone())
+        .collect();
+    assert_eq!(maps, [serde_json::json!([null]), serde_json::json!([{}])]);
     assert_eq!(
         lines.iter().filter(|l| l["fn"] == "Tag").count(),
         1,

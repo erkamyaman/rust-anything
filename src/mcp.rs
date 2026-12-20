@@ -2746,7 +2746,7 @@ fn call(name: &str, args: &Value) -> Result<Value> {
         "gate" if opt_bool(args, "history")?.unwrap_or(false) => {
             let crate_dir = path("crate")?;
             bridge::Manifest::load(&crate_dir)?;
-            serde_json::to_value(crate::known_failures::history_report(&crate_dir))?
+            serde_json::to_value(crate::known_failures::history_report(&crate_dir)?)?
         }
         "gate" => serde_json::to_value(gate::gate_with(
             Path::new(&path("crate")?),

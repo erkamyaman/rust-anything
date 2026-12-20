@@ -38,7 +38,7 @@ pub fn wanted(root: &Path) -> Vec<Wanted> {
     }
     for file in ["mise.toml", ".mise.toml"] {
         if let Ok(text) = std::fs::read_to_string(root.join(file))
-            && let Ok(doc) = text.parse::<toml_edit::DocumentMut>()
+            && let Ok(doc) = crate::lang::without_bom(&text).parse::<toml_edit::DocumentMut>()
             && let Some(node) = doc.get("tools").and_then(|t| t.get("node"))
         {
             let version = node
@@ -567,6 +567,11 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         std::fs::write(root.join(".nvmrc"), "\u{feff}v18.0.0\n").unwrap();
         std::fs::write(root.join(".tool-versions"), "\u{feff}nodejs 20.1.0\n").unwrap();
+        std::fs::write(
+            root.join("mise.toml"),
+            "\u{feff}[tools]\nnode = \"22.0.0\"\n",
+        )
+        .unwrap();
         let found: Vec<(String, String)> = wanted(&root)
             .into_iter()
             .map(|w| (w.source, w.range))
@@ -576,6 +581,7 @@ mod tests {
             found,
             [
                 ("`.nvmrc`".into(), "v18.0.0".into()),
+                ("`mise.toml` `tools.node`".into(), "22.0.0".into()),
                 ("`.tool-versions`".into(), "20.1.0".into()),
             ]
         );

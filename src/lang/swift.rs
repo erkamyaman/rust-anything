@@ -493,6 +493,19 @@ pub fn scan(source: &str) -> FileFacts {
     facts
 }
 
+/// Whether the file holds a regex literal, wherever it sits: a bare `/…/` or extended `#/…/#`.
+/// A literal is its own syntax, so this asks the grammar instead of reading the text for it.
+pub fn uses_regex(source: &str) -> bool {
+    let Some(tree) = syntax::parse(&language(), source) else {
+        return false;
+    };
+    let mut found = false;
+    syntax::walk(tree.root_node(), |node| {
+        found = found || node.kind() == "regex_literal";
+    });
+    found
+}
+
 pub fn resolve(spec: &str, index: &HashMap<&str, usize>, ws: &Workspace) -> super::Resolution {
     let module = spec.split('.').next().unwrap_or(spec).trim();
     if SYSTEM_MODULES.contains(&module) {

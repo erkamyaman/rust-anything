@@ -584,9 +584,8 @@ pub(crate) fn case_keys(c: &Value) -> Vec<String> {
 }
 
 pub(crate) fn lines(text: &str) -> impl Iterator<Item = (&str, Value)> {
-    text.lines()
-        .filter(|l| !l.trim().is_empty())
-        .filter_map(|l| harness::parse_deep(l).ok().map(|v| (l, v)))
+    crate::recording::case_lines(text)
+        .filter_map(|(_, line)| harness::parse_deep(line).ok().map(|v| (line, v)))
 }
 
 /// The options `record_with` and `diff_text` take for a round of `count` cases per function.
@@ -2513,7 +2512,9 @@ fn append_kept(
     }
     let mut text = original;
     if !text.is_empty() && !text.ends_with('\n') {
-        text.push('\n');
+        // A lone CR is part of the hashed last row. Give it a separate
+        // CRLF so str::lines still sees that CR as data after the append.
+        text.push_str(if text.ends_with('\r') { "\r\n" } else { "\n" });
     }
     text.push_str(keep);
     std::fs::write(recording, text)?;
@@ -2947,6 +2948,16 @@ mod tests {
             std::fs::read_to_string(&recording).unwrap(),
             format!("{original}{clean}")
         );
+
+        // A lone trailing CR is JSON whitespace and part of the recorded hash.
+        let prior = format!("\u{feff}{}\r", original.trim_end());
+        append_kept(&recording, prior.clone(), clean, Vec::new()).unwrap();
+        let after = std::fs::read_to_string(&recording).unwrap();
+        assert_eq!(
+            crate::recording::cases_hash(&after, 1),
+            crate::recording::cases_hash(&prior, 1)
+        );
+        assert_eq!(lines(&after).count(), 2);
 
         std::fs::remove_dir_all(&dir).unwrap();
     }

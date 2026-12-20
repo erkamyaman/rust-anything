@@ -479,8 +479,8 @@ fn stored(crate_dir: &Path) -> Result<Vec<Run>> {
 }
 
 /// The runs in `progress.jsonl`, oldest first; a line that does not parse is skipped.
-pub fn history(crate_dir: &Path) -> Vec<Run> {
-    stored(crate_dir).unwrap_or_default()
+pub fn history(crate_dir: &Path) -> Result<Vec<Run>> {
+    stored(crate_dir)
 }
 
 /// Appends `run` to `progress.jsonl`. A run with the same commit and counts as the last one
@@ -513,12 +513,12 @@ pub struct History {
     pub runs: Vec<Run>,
 }
 
-pub fn history_report(crate_dir: &Path) -> History {
-    History {
+pub fn history_report(crate_dir: &Path) -> Result<History> {
+    Ok(History {
         schema: crate::state::schema("gate-history"),
         file: HISTORY.to_string(),
-        runs: history(crate_dir),
-    }
+        runs: history(crate_dir)?,
+    })
 }
 
 /// The runs as a table, oldest first, and the change from the first to the last.
@@ -828,19 +828,34 @@ mod tests {
     }
 
     #[test]
+    fn gate_history_reports_an_unreadable_history_instead_of_no_runs() {
+        let dir = temp("history-unreadable-report");
+        append(&dir, run(2, "a")).unwrap();
+        let path = dir.join(HISTORY);
+        let text = std::fs::read_to_string(&path).unwrap();
+        let mut misencoded = vec![0xff, 0xfe];
+        misencoded.extend(text.encode_utf16().flat_map(u16::to_le_bytes));
+        std::fs::write(&path, &misencoded).unwrap();
+        let err = history_report(&dir).expect_err("an unreadable history was reported as no runs");
+        assert!(format!("{err:#}").contains("UTF-8"), "{err:#}");
+        assert_eq!(std::fs::read(&path).unwrap(), misencoded);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn history_folds_repeated_runs_and_keeps_the_last_ones() {
         let dir = temp("history");
         append(&dir, run(2, "a")).unwrap();
         let mut again = run(2, "a");
         again.at = "2026-12-09T11:00:00Z".into();
         append(&dir, again.clone()).unwrap();
-        assert_eq!(history(&dir), vec![again]);
+        assert_eq!(history(&dir).unwrap(), vec![again]);
         append(&dir, run(5, "b")).unwrap();
-        assert_eq!(history(&dir).len(), 2);
+        assert_eq!(history(&dir).unwrap().len(), 2);
         for n in 0..HISTORY_RUNS + 5 {
             append(&dir, run(n % 10, &n.to_string())).unwrap();
         }
-        assert_eq!(history(&dir).len(), HISTORY_RUNS);
+        assert_eq!(history(&dir).unwrap().len(), HISTORY_RUNS);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

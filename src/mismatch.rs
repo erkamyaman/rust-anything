@@ -651,6 +651,17 @@ pub fn locate_value(expected: &Value, actual: &Value) -> At {
     }
 }
 
+fn comparison_values(mismatch: &Value) -> (&Value, &Value) {
+    (
+        mismatch
+            .get("compare_expected")
+            .unwrap_or(&mismatch["expected"]),
+        mismatch
+            .get("compare_actual")
+            .unwrap_or(&mismatch["actual"]),
+    )
+}
+
 /// Whether the original hit an engine limit ([`engine_limit`]) in a recorded result, or in any
 /// call of a class scenario's steps.
 pub fn hit_engine_limit(expected: &Value) -> bool {
@@ -791,7 +802,8 @@ pub fn annotate(outcome: &mut DiffOutcome) {
         if m.get("at").is_some() {
             continue;
         }
-        let at = locate_value(&m["expected"], &m["actual"]);
+        let (expected, actual) = comparison_values(m);
+        let at = locate_value(expected, actual);
         if let (Value::Object(map), Ok(at)) = (m, serde_json::to_value(at)) {
             map.insert("at".into(), at);
         }
@@ -814,7 +826,7 @@ pub fn attach_sources(mismatches: &mut [Value], crate_dir: &std::path::Path) {
     let mut sources: std::collections::HashMap<String, Option<Value>> = Default::default();
     let mut loose_sources: std::collections::HashMap<String, Option<Value>> = Default::default();
 
-    for line in text.lines().filter(|l| !l.trim().is_empty()) {
+    for (_, line) in crate::recording::case_lines(&text) {
         let Ok(case) = crate::harness::parse_deep(line) else {
             continue;
         };
@@ -1016,8 +1028,10 @@ impl Builder {
 }
 
 fn at_of(m: &Value) -> At {
-    serde_json::from_value::<At>(m["at"].clone())
-        .unwrap_or_else(|_| locate_value(&m["expected"], &m["actual"]))
+    serde_json::from_value::<At>(m["at"].clone()).unwrap_or_else(|_| {
+        let (expected, actual) = comparison_values(m);
+        locate_value(expected, actual)
+    })
 }
 
 /// The distinct differences among a unit's mismatches, most cases first.
@@ -1165,7 +1179,8 @@ pub fn redact_mismatch(m: &Value) -> Value {
     let at = if m.get("at").is_some() {
         m["at"].clone()
     } else {
-        serde_json::to_value(locate_value(&m["expected"], &m["actual"])).unwrap_or_default()
+        let (expected, actual) = comparison_values(m);
+        serde_json::to_value(locate_value(expected, actual)).unwrap_or_default()
     };
     out["at"] = without_context(&at);
     out
@@ -1448,6 +1463,38 @@ mod tests {
         assert_eq!(groups[0].id.len(), 8);
         assert_eq!(groups[1].label(), "g: return $ (value)");
         assert_ne!(groups[0].id, groups[1].id);
+    }
+
+    #[test]
+    fn go_normalized_mismatch_is_located_and_grouped_at_the_real_difference() {
+        let mismatch = json!({
+            "fn": "change",
+            "args": [],
+            "expected": { "ok": null, "args_after": [{ "value": 1 }] },
+            "actual": { "ok": {}, "args_after": [{ "value": 2 }] },
+            "compare_expected": { "ok": {}, "args_after": [{ "value": 1 }] },
+            "compare_actual": { "ok": {}, "args_after": [{ "value": 2 }] }
+        });
+        let mut outcome = DiffOutcome {
+            mismatches: vec![mismatch.clone()],
+            ..DiffOutcome::default()
+        };
+
+        annotate(&mut outcome);
+        assert_eq!(
+            outcome.mismatches[0]["at"]["channel"],
+            "arguments after the call"
+        );
+        assert_eq!(outcome.mismatches[0]["at"]["path"], "$[0].value");
+
+        let groups = group_mismatches(std::slice::from_ref(&mismatch));
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].channel, "arguments after the call");
+        assert_eq!(groups[0].path.as_deref(), Some("$[].value"));
+
+        let redacted = redact_mismatch(&mismatch);
+        assert_eq!(redacted["at"]["channel"], "arguments after the call");
+        assert_eq!(redacted["at"]["path"], "$[0].value");
     }
 
     #[test]
@@ -1924,6 +1971,7 @@ mod tests {
         std::fs::write(
             dir.join(crate::harness::CASES),
             concat!(
+                "\u{feff}",
                 r#"{"fn":"f","args":[1],"ok":1}"#,
                 "\n",
                 r#"{"fn":"f","args":[2],"kwargs":{"by":3},"ok":6,"from":{"source":"tests","line":9}}"#,

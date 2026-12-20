@@ -107,7 +107,7 @@ pub(crate) fn added(w: &Wanted) -> Result<Added> {
         let module = harness::module_path(w.opts, m, &f.file)?;
         let mut push = |args: Value, source: &str| {
             let mut case = json!({ "fn": f.name, "module": module, "args": args });
-            harness::split_keyword_only(&f.params, &mut case);
+            harness::split_named(m.language, &f.params, &mut case);
             let id = crate::fuzz::case_id_for_language(&case, m.language);
             case[crate::recording::FROM] = json!({ "source": source });
             out.cases.push(case);
@@ -208,20 +208,27 @@ fn bases(f: &ExportedFn, cases: &[Value], language: Lang) -> Vec<Value> {
         .collect()
 }
 
-fn joined(params: &[Param], case: &Value, language: Lang) -> Option<Value> {
+/// A case's arguments as one positional list, the shape the boundaries work on: a Python call
+/// names its arguments from a point on (the keyword-only ones, and every one after a positional
+/// parameter it left out, as `harness::split_named` writes them), and each parameter from there
+/// takes its named argument or `undefined`. A call that names a positional-only parameter is one
+/// Python refuses, so it is no base.
+pub(crate) fn joined(params: &[Param], case: &Value, language: Lang) -> Option<Value> {
     let mut args = case["args"].as_array()?.clone();
     let Some(kwargs) = case["kwargs"].as_object().filter(|k| !k.is_empty()) else {
         return Some(Value::Array(args));
     };
-    let first = params.iter().position(|p| p.keyword_only)?;
     if language != Lang::Python
-        || args.len() != first
-        || params[first..].iter().any(|p| !p.keyword_only)
+        || args.len() > params.len()
+        || params[..args.len()].iter().any(|p| p.keyword_only)
+        || params
+            .iter()
+            .any(|p| p.positional_only == Some(true) && kwargs.contains_key(&p.name))
     {
         return None;
     }
     let mut left = kwargs.len();
-    for p in &params[first..] {
+    for p in &params[args.len()..] {
         args.push(match kwargs.get(&p.name) {
             Some(v) => {
                 left -= 1;
@@ -340,6 +347,66 @@ pub(crate) fn only_computes(m: &Manifest) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn joined_reads_back_every_call_shape_the_split_writes() {
+        let param = |name: &str, optional: bool, keyword_only: bool| Param {
+            name: name.into(),
+            ts_type: "unknown".into(),
+            optional,
+            keyword_only,
+            positional_only: Some(false),
+            ..Default::default()
+        };
+        // `pformat(object, indent=1, width=80, depth=None, *, compact=False)`.
+        let params = [
+            param("object", false, false),
+            param("indent", true, false),
+            param("width", true, false),
+            param("depth", true, false),
+            param("compact", true, true),
+        ];
+        let u = boundaries::undefined();
+        // Arguments left out at the end are the same call as none.
+        let trimmed = |v: Value| {
+            let mut v = v.as_array().cloned().unwrap();
+            while v.last() == Some(&u) {
+                v.pop();
+            }
+            v
+        };
+        for args in [
+            json!(["x", 2, u, 3, true]),
+            json!(["x", u, u, 3, u]),
+            json!(["x", 2, 80, u, true]),
+            json!(["x", 2, u, u, u]),
+            json!(["x", 2, 80, 3, u]),
+        ] {
+            let mut case = json!({ "fn": "pformat", "args": args });
+            crate::harness::split_named(Lang::Python, &params, &mut case);
+            let back = joined(&params, &case, Lang::Python).expect("a split call joins back");
+            assert_eq!(trimmed(back), trimmed(args.clone()), "{case}");
+        }
+        let named = json!({ "args": ["x"], "kwargs": { "nope": 1 } });
+        assert_eq!(joined(&params, &named, Lang::Python), None);
+        // `def f(a, *, b=1, c=2)`: Python refuses `f(0, 5, c=7)`, since `b` is keyword-only.
+        let keyword_only = [
+            param("a", false, false),
+            param("b", true, true),
+            param("c", true, true),
+        ];
+        let reaching = json!({ "args": [0, 5], "kwargs": { "c": 7 } });
+        assert_eq!(joined(&keyword_only, &reaching, Lang::Python), None);
+        // `def f(a, /)`: Python refuses `f(a=7)`, so that is no base; `f(7)` is.
+        let only = [Param {
+            positional_only: Some(true),
+            ..param("a", false, false)
+        }];
+        let by_name = json!({ "args": [], "kwargs": { "a": 7 } });
+        assert_eq!(joined(&only, &by_name, Lang::Python), None);
+        let by_position = json!({ "args": [7] });
+        assert_eq!(joined(&only, &by_position, Lang::Python), Some(json!([7])));
+    }
 
     fn unit(name: &str, language: &str, files: &[(&str, &str)], exports: Value) -> Manifest {
         let root = crate::app::temp_dir(name).unwrap();

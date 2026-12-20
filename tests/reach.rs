@@ -144,6 +144,11 @@ fn a_python_port_wrong_behind_three_joined_conditions_fails_and_a_correct_one_pa
         return;
     }
     let u = unit("reach-credit", "credit.py", CREDIT_PY);
+    std::fs::write(
+        u.dir.join(rust_anything::recording::KNOWN_DIFFS),
+        r#"{"fn":"credit","when":"int-beyond-i64","reason":"this fixture checks branch coverage for i64 callers"}"#,
+    )
+    .unwrap();
     let reach = record(&u.dir, 20).reach.unwrap();
     assert_eq!(reach.complete(), Some(true), "{reach:?}");
     let port = "pub fn credit(income: i64, dependents: i64, status: String) -> Result<i64, String> {\n    \

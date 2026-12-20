@@ -264,3 +264,13 @@ fn a_napi_port_throwing_like_the_original_passes_with_and_without_messages() {
     assert_eq!(report["failed"].as_u64(), Some(0), "{report:#}");
     assert!(report["passed"].as_u64() >= Some(4), "{report:#}");
 }
+
+#[test]
+fn parse_port_handles_non_ascii_fn_names() {
+    let src = "pub fn café(x: i64) -> i64 { x + 1 }\n";
+    let api = codegen::parse_port(src);
+    assert_eq!(api.functions.len(), 1);
+    assert_eq!(api.functions[0].rust_name, "café");
+    assert_eq!(api.functions[0].params.len(), 1);
+    assert_eq!(api.functions[0].params[0].0, "x");
+}

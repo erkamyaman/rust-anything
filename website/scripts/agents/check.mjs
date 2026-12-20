@@ -174,3 +174,22 @@ const releaseInfo = await call('get_github_release');
 assert.ok(releaseInfo.release.checkedAt && releaseInfo.release.tag);
 assert.ok(releaseInfo.release.url.startsWith('https://github.com/erkamyaman/rust-anything/releases/'));
 console.log(base, paths.length, "pages checked,", tools.length, "tools passed");
+
+if (!personal) {
+  const plans = await (await fetch(base + '/api/plans.json')).json();
+  assert.deepEqual((await call('compare_products')).plans, plans);
+  const profile = await (await fetch(base + '/.well-known/ucp')).json();
+  assert.ok(profile.ucp.capabilities['dev.ucp.shopping.catalog.search']);
+  const search = await fetch(base + '/ucp/catalog/search', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({query:'Pro'}),
+  });
+  assert.equal(search.status, 200);
+  const {products} = await search.json();
+  assert.equal(products.length, 1);
+  assert.deepEqual(products[0].variants.map(v => v.price.amount), [1900, 19000]);
+  for (const page of ['/', '/pro']) {
+    const html = await (await fetch(base + page)).text();
+    for (const offer of [plans.pro.monthly, plans.pro.yearly]) assert.ok(html.includes(offer.checkout));
+  }
+  console.log('Public plans, Polar links, MCP and UCP catalog agree');
+}

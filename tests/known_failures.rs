@@ -243,13 +243,13 @@ fn known_failures_let_a_port_pass_on_what_is_done_and_ratchet_when_it_improves()
     assert!(check(&g, "known failures").is_none());
 
     // Each gate added its counts to the history.
-    let runs = known_failures::history(&dir);
+    let runs = known_failures::history(&dir).unwrap();
     assert_eq!(runs.len(), 5, "{runs:?}");
     assert!(!runs[0].passed && runs[0].failing > 0);
     assert!(!runs[1].passed, "the unaccepted fresh-clone list must fail");
     assert!(runs[2].passed && runs[2].known_failing > 0);
     assert_eq!(runs[4].passing, runs[4].total);
-    let shown = known_failures::history_text(&known_failures::history_report(&dir));
+    let shown = known_failures::history_text(&known_failures::history_report(&dir).unwrap());
     assert!(shown.contains("5 gate runs"), "{shown}");
     std::fs::remove_dir_all(repo).unwrap();
 }

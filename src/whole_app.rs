@@ -130,6 +130,16 @@ fn read(root: &Path, file: &str) -> String {
     crate::lang::without_bom(&text).to_string()
 }
 
+/// A source file's text as `analyze` decodes it (UTF-16 by byte-order mark, lossy otherwise): the
+/// entry-point scan must see the same text as the report. Structured manifests keep the strict
+/// UTF-8 `read` above (TOML/JSON manifest parsing does not accept UTF-16).
+fn read_code(root: &Path, file: &str) -> String {
+    let text = crate::analyze::read_source(&root.join(file))
+        .map(|(text, _)| text)
+        .unwrap_or_default();
+    crate::lang::without_bom(&text).to_string()
+}
+
 /// Whether a .csproj (without its comments) sets `<OutputType>` to `Exe`; MSBuild reads the
 /// value without regard to case.
 fn output_type_is_exe(csproj: &str) -> bool {
@@ -456,7 +466,13 @@ fn code_entries(root: &Path, report: &Report) -> Vec<EntryPoint> {
     files.dedup();
     let mut out = Vec::new();
     for file in files {
-        let text = read(root, file);
+        // Go requires UTF-8 (`analyze` reads Go sources strictly and warns "unable to read …
+        // as UTF-8"); other languages are decoded the same way `analyze` decodes them.
+        let text = if report.language == Lang::Go {
+            read(root, file)
+        } else {
+            read_code(root, file)
+        };
         // Blank comments and string contents while keeping byte offsets and line breaks, then
         // reject a regex match that starts in a blanked region. The raw text still supplies the
         // match, so patterns that name a string literal (`if __name__ == "__main__"`) still work.
@@ -1559,5 +1575,78 @@ extra = { callable = "demo.extra:main", extras = ["x"] }
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(found.len(), 1, "{found:?}");
         assert_eq!((found[0].kind, found[0].path.as_str()), ("cli", "src/Jobs"));
+    }
+
+    #[test]
+    fn a_utf16_source_file_still_names_its_entry_point() {
+        // analyze decodes UTF-16 by its byte-order mark (PowerShell saves scripts that way);
+        // whole_app reading the same file must find the entry point too.
+        let dir = repo(&[("tool.ps1", "")]);
+        let source = "param([string]$Name)\nWrite-Output $Name\n";
+        let mut bytes = vec![0xff, 0xfe];
+        bytes.extend(source.encode_utf16().flat_map(u16::to_le_bytes));
+        std::fs::write(dir.join("tool.ps1"), bytes).unwrap();
+        let report = crate::analyze::analyze(&dir).unwrap();
+        assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+        let plan = whole_app(&dir, &report);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(plan.shape, "cli", "{:?}", plan.entry_points);
+        assert!(
+            plan.entry_points
+                .iter()
+                .any(|e| e.kind == "cli" && e.path == "tool.ps1"),
+            "{:?}",
+            plan.entry_points
+        );
+    }
+    #[test]
+    fn a_utf16_go_file_is_not_a_cli_entry() {
+        // Go requires UTF-8; analyze reports "unable to read main.go as UTF-8", so whole_app must
+        // not decode the file and classify it as a CLI entry either.
+        let dir = repo(&[("main.go", "")]);
+        let source = "package main\nfunc main() {}\n";
+        let mut bytes = vec![0xff, 0xfe];
+        bytes.extend(source.encode_utf16().flat_map(u16::to_le_bytes));
+        std::fs::write(dir.join("main.go"), bytes).unwrap();
+        let report = crate::analyze::analyze(&dir).unwrap();
+        let plan = whole_app(&dir, &report);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(
+            !plan.entry_points.iter().any(|e| e.kind == "cli"),
+            "{:?}",
+            plan.entry_points
+        );
+    }
+
+    #[test]
+    fn a_utf16_pyproject_is_not_a_cli_manifest() {
+        // TOML is UTF-8; a UTF-16 pyproject.toml is not a valid manifest and must not add scripts.
+        let dir = repo(&[(
+            "src/lib.py",
+            "def add(a: int, b: int) -> int:\n    return a + b\n",
+        )]);
+        let source = "[project]\nname = \"x\"\n[project.scripts]\nx = \"lib:add\"\n";
+        let mut bytes = vec![0xff, 0xfe];
+        bytes.extend(source.encode_utf16().flat_map(u16::to_le_bytes));
+        std::fs::write(dir.join("pyproject.toml"), bytes).unwrap();
+        let report = crate::analyze::analyze(&dir).unwrap();
+        let plan = whole_app(&dir, &report);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_ne!(plan.shape, "cli", "{:?}", plan.entry_points);
+    }
+
+    #[test]
+    fn a_lossy_package_bin_path_is_not_a_cli_entry() {
+        let dir = repo(&[("index.js", "")]);
+        let mut bytes = b"{\"name\":\"app\",\"bin\":\"bin/caf".to_vec();
+        bytes.push(0xe9);
+        bytes.extend_from_slice(b"\"}");
+        std::fs::write(dir.join("package.json"), bytes).unwrap();
+        let entries = manifest_entries(&dir, Lang::Ts);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(
+            entries.iter().all(|e| !e.evidence.contains("package.json")),
+            "{entries:?}"
+        );
     }
 }

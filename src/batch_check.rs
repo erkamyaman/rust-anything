@@ -2174,12 +2174,8 @@ fn sync_generated_tests(
         (stored.as_str(), permissions.as_slice())
     };
     let mut cases = Vec::new();
-    for (i, line) in text
-        .lines()
-        .enumerate()
-        .filter(|(_, l)| !l.trim().is_empty())
-    {
-        cases.push(crate::harness::parse_recorded(&cases_path, i + 1, line)?);
+    for (number, line) in crate::recording::case_lines(text) {
+        cases.push(crate::harness::parse_recorded(&cases_path, number, line)?);
     }
     let tol = float_tolerance.or(manifest.float_tolerance);
     let sort_keys = ignore_key_order || manifest.ignore_key_order;

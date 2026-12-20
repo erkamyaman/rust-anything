@@ -192,6 +192,11 @@ the main limits, in seconds (a number above zero; anything else is ignored and t
 - `RUST_ANYTHING_CASE_TIMEOUT` limits one recorded case while the original runs, 10 seconds by
   default. An input that makes the original loop or allocate for ever is stopped and left out of
   the recording, and the others carry on; the output lists the inputs it left out.
+- `RUST_ANYTHING_CASE_MAX_BYTES` limits the line the driver records for one input, before
+  `record` adds where the input came from: 64 MiB by default (Python). An input whose result is
+  larger, such as a width of `2147483647`, is left out and listed as dropped, so `record` fails
+  unless `--allow-dropped` accepts it. The driver ends after such an input, and `record` goes on
+  with a new one that runs again only the recorded inputs, as after a timeout.
 
 A third one, `RUST_ANYTHING_SEARCH_TIME`, limits how long `record` looks for inputs that reach the
 original's rare conditions (TS/JS and Python): 20 seconds by default, 0 turns it off. See

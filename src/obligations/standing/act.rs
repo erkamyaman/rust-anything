@@ -400,7 +400,7 @@ fn open_doc(root: &Path) -> Result<DocumentMut> {
     match open(root, DECISIONS_FILE) {
         Opened::Absent => Ok(DocumentMut::new()),
         Opened::Refused(why) => bail!("{DECISIONS_FILE} is not opened: {why}"),
-        Opened::Text(text) => text
+        Opened::Text(text) => crate::lang::without_bom(&text)
             .parse::<DocumentMut>()
             .map_err(|e| anyhow::anyhow!("invalid {DECISIONS_FILE}: {e}")),
     }
@@ -704,5 +704,19 @@ mod tests {
         assert_eq!(count(3, "obligation"), "3 obligations");
         assert_eq!(count(1, "family"), "1 family");
         assert_eq!(count(2, "family"), "2 families");
+    }
+
+    #[test]
+    fn open_doc_strips_utf8_bom() {
+        let root = scratch("bom");
+        let path = root.join(DECISIONS_FILE);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, "\u{feff}schema = \"rust-anything/decisions@1\"\n").unwrap();
+        let doc = open_doc(&root).unwrap();
+        assert_eq!(
+            doc.get("schema").and_then(|s| s.as_str()),
+            Some("rust-anything/decisions@1")
+        );
+        let _ = fs::remove_dir_all(&root);
     }
 }

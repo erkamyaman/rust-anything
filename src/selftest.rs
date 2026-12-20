@@ -292,6 +292,8 @@ const PY_ORIGINAL: &str = r#"def shout(text: str) -> str:
 
 
 def grade(score: int) -> str:
+    if not -(2**63) <= score < 2**63:
+        raise OverflowError("score must fit in 64 bits")
     if score < 0:
         raise ValueError("score must not be negative")
     if score > 300000 and score % 9973 == 7608:

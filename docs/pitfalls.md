@@ -116,7 +116,16 @@ judged by its own signature, so `instance()` stayed in Java for returning `Confi
 `getContinuationQuery`, which calls it, was bridged with a clean `String -> String`. Plugins now
 list each export's calls, and `bridge::state_through_calls` keeps a caller of a function that hands
 over a class object, in `bridge`, `analyze` and `profile` alike. A plugin with such a reason fills
-`ExportedFn::calls` and builds the reason with `lang::uses_class`.
+`ExportedFn::calls` and builds the reason with `lang::uses_class`. Python did not fill it, so
+posixpath's `realpath` and `relpath` were bridged while `abspath`, which both call, stayed for
+reading `os.getcwd()`, and their recordings held the record driver's folder. Python follows calls
+to its own module's functions in the plugin (`ModuleCalls`), which also sees the private helpers no
+export list holds. Its first version took each `def` at module level as what its name means; review
+found an alias (`_alias = _cwd`), a helper defined under `if` or `try`, a helper replaced later
+(`_here = str.upper`, a second `def`) and class methods, each a different answer from the module
+Python runs. A call resolves to what the module binds once it has run, read in order, and a binding
+that may not run adds to the name instead of replacing it. A chain ("calls `x`, which reads ...")
+is a state reason for `lang::holds_state`, as its last link is.
 
 **`bridge` scaffolded a function as pure that read a singleton of another unit.**
 `LocaleManager.instance()` lived outside the bridged package, so no function of the unit took or
@@ -134,6 +143,14 @@ could be ported. `java.math.BigDecimal` and `BigInteger` now get their own reaso
 also reads a singleton, a static field, the clock or the default locale keeps the state reason,
 which callers do inherit. A project class named `BigDecimal` is still a class. A seam also needs a
 name of its own in the package: `bridge` names exports by bare method name.
+
+**A Python alias under `if TYPE_CHECKING:` was not read.** `python_aliases` read the module's
+top-level statements, while its import and `TypeVar` readers took any module-level node, so
+`humanize`'s `NumberOrString`, declared in that block, left `ordinal`'s argument untyped: 79 of 140
+recorded calls passed `None`. Aliases are now read wherever a module-level statement can be
+(#2756). The rule that a name bound twice is no alias kept a function-local alias out on its own,
+so a mutant of the module-level check survived until a test bound the same name once at module
+level; when two rules hold one property, test the case only one of them covers.
 
 **A bridge found no functions in a module that exports a list.** `export { a, b as c }` was not
 read. `ts/exports.rs` reads export lists; check `bridge` on a unit written that way.
@@ -305,6 +322,13 @@ a front door with `cargo`.
 on every POST, so the second recording run started from the first one's writes. Record servers
 that write files with `--fresh <path>`, and `--pace` when they do work after answering.
 
+**A recorder took an `IntEnum` member for its value.** The Python `enc` handled `str` and `int`
+first, and a member of an `IntEnum`, `IntFlag` or `StrEnum` is both, so `Level.HIGH` was recorded
+as `2` and a port returning `2` passed `diff`, while a plain `Enum` member was already an object.
+A shortcut for a built-in type has to leave out the subclasses that carry more than the value.
+Which way a value goes decides it: arguments replayed into the original (the `--from-tests` hook,
+the shadow's journal) keep the value (`enc(..., values=True)`), results do not.
+
 **A clock in whole seconds was recorded as fixed text.** `app record` ran each case twice in a
 row, so `int(time.time())` was the same in both runs, the recording listed no noise, and the
 original failed its own replay two seconds later. An immediate replay passed, which hid it. All
@@ -339,6 +363,18 @@ crate's reader, not only count its lines. What a function prints (`stdout`) was 
 same fix and found by review: a fix for one text field of a recorded line covers every text field
 the line holds. The Python recorder repeated the stdout miss, and `record` dropped the call; it now
 keeps stdout with U+FFFD as the JS recorder does (#1906).
+
+**A Python call left out an argument before another one.** The generator gives an optional parameter `undefined` and the driver drops only trailing ones, so `pad("x", <undefined>, "a")` ran as `pad("x", None, "a")`: the original raised, the bindings refused `None` with PyO3's `TypeError: argument ...`, which `diff` accepts against any error, and 34 of 157 cases passed for every port while `pad("x", fill="a")` was never recorded. Generated Python calls name the arguments after a left-out parameter with a default (`harness::split_named`), as they name keyword-only ones, and `inputs::joined` reads every shape the split writes back into one list. A new way of writing a call goes through both, and a recording is read for the share of its cases that only test an error the bindings raise.
+
+**A recorded case was 2 GB.** A Python `int` used as a width or a precision got `2147483647`
+from the generator, and `humanize`'s `intcomma` built a result of two billion characters: `record`
+wrote it into `cases.jsonl` and said nothing, and with `RUST_ANYTHING_CASE_TIMEOUT=300` the 671
+inputs gave a 12.9 GB recording. The Python driver now leaves out
+a line over `RUST_ANYTHING_CASE_MAX_BYTES` and marks it `N too-large` in the progress file, and
+`record` lists it as dropped (#2751). The first version went on in the same process, so what the
+left-out call changed in the module was seen by the inputs after it, and not by `diff`; the driver
+now ends there, as after a timeout. A limit a driver reads from the environment is tested with the
+variable unset as well: the test that set it passed with `record` not passing it on.
 
 **`diff` waited for ever on a port that looped.** `record` stopped a case past its time limit, but
 `diff` ran the port with none, so a port that looped inside a regex on one of 16,256 cases hung
@@ -435,6 +471,16 @@ marked block.
 `try`, so its exception left the shadow before Rust ran and `calls` stayed 0 for validation
 failures, the likeliest place for a port to differ. The shadow runs Rust after an exception too,
 compares the error messages and re-raises the original's exception.
+
+**A slice of the driver left its imports behind.** The Python shadow and the `--from-tests` hook
+take `enc` from `DRIVER_PY` by text, starting below the driver's imports, and neither imported
+`dataclasses`, which `enc` calls for any object; with it imported, `instance_fields`, defined 500
+lines below the slice, was next. In the shadow every object result raised `NameError` and counted
+as a mismatch, even from a right port; the hook dropped every call with an object argument. Both
+slices now start at the driver's first line, `instance_fields` sits above `dec`, and
+`the_sliced_python_driver_defines_every_name_it_reads` runs each slice alone and follows the
+global names its functions load. Code taken from another file by text is checked for the names it
+reads, not only for the definitions it should contain.
 
 **A new message read as an older kind of failure.** The MCP server sorts failures by their words,
 and `diff`'s watchdog stop says "still running after", so it answered a retryable `timed_out` that

@@ -68,28 +68,50 @@ pub(crate) fn is_build_only(name: &str) -> bool {
 
 // ---- discovery -------------------------------------------------------------------------------
 
-fn attribute(tag: &str, name: &str) -> Option<String> {
-    let mut rest = tag;
-    while let Some(pos) = rest.find(name) {
-        let before_ok = pos == 0
-            || rest[..pos]
-                .chars()
-                .next_back()
-                .is_some_and(char::is_whitespace);
-        let after = &rest[pos + name.len()..];
-        if before_ok {
-            let after = after.trim_start();
-            if let Some(after) = after.strip_prefix('=') {
-                let after = after.trim_start();
-                if let Some(quote) = after.chars().next().filter(|&c| c == '"' || c == '\'') {
-                    let inner = &after[1..];
-                    if let Some(end) = inner.find(quote) {
-                        return Some(inner[..end].to_string());
-                    }
-                }
+pub(crate) fn attribute(tag: &str, name: &str) -> Option<String> {
+    let mut at = 0;
+    while at < tag.len() {
+        let rest = &tag[at..];
+        let Some(ch) = rest.chars().next() else {
+            break;
+        };
+        if ch == '"' || ch == '\'' {
+            let after = &rest[1..];
+            let Some(end) = after.find(ch) else {
+                break;
+            };
+            at += 1 + end + 1;
+            continue;
+        }
+        if !ch.is_ascii_alphabetic() && ch != '_' {
+            at += ch.len_utf8();
+            continue;
+        }
+        let mut end = at + ch.len_utf8();
+        for c in tag[end..].chars() {
+            if c.is_alphanumeric() || matches!(c, '_' | '-' | ':' | '.') {
+                end += c.len_utf8();
+            } else {
+                break;
             }
         }
-        rest = after;
+        let attr = &tag[at..end];
+        let after = tag[end..].trim_start();
+        if let Some(after) = after.strip_prefix('=') {
+            let after = after.trim_start();
+            if let Some(quote) = after.chars().next().filter(|&c| c == '"' || c == '\'') {
+                let inner = &after[1..];
+                let Some(qend) = inner.find(quote) else {
+                    break;
+                };
+                if attr == name {
+                    return Some(inner[..qend].to_string());
+                }
+                at = tag.len() - inner[qend + 1..].len();
+                continue;
+            }
+        }
+        at = end;
     }
     None
 }
@@ -141,7 +163,7 @@ pub fn package_references(text: &str) -> Vec<String> {
         .collect()
 }
 
-fn open_tag_end(text: &str) -> Option<usize> {
+pub(crate) fn open_tag_end(text: &str) -> Option<usize> {
     let mut quote = None;
     for (i, ch) in text.char_indices() {
         match quote {

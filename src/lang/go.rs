@@ -123,10 +123,32 @@ const GOOS: &[&str] = &[
     "zos",
 ];
 
-/// GOARCH values a file name can name.
+/// Go's internal/syslist.KnownArch includes historical targets for file name matching.
 const GOARCH: &[&str] = &[
-    "386", "amd64", "arm", "arm64", "loong64", "mips", "mips64", "mips64le", "mipsle", "ppc64",
-    "ppc64le", "riscv64", "s390x", "wasm",
+    "386",
+    "amd64",
+    "amd64p32",
+    "arm",
+    "armbe",
+    "arm64",
+    "arm64be",
+    "loong64",
+    "mips",
+    "mipsle",
+    "mips64",
+    "mips64le",
+    "mips64p32",
+    "mips64p32le",
+    "ppc",
+    "ppc64",
+    "ppc64le",
+    "riscv",
+    "riscv64",
+    "s390",
+    "s390x",
+    "sparc",
+    "sparc64",
+    "wasm",
 ];
 
 /// Query the standard library's build context once. ToolTags includes the
@@ -410,7 +432,7 @@ fn legacy_build_holds(lines: &[&str], tag_on: fn(&str) -> bool) -> bool {
     })
 }
 
-/// Whether a file name's `_GOOS`, `_GOARCH` or `_GOOS_GOARCH` suffix names this host.
+/// Go checks recognized `_GOOS`, `_GOARCH` and `_GOOS_GOARCH` suffixes against the active build tags.
 fn file_suffix_holds(name: &str) -> bool {
     // The go tool cuts the name at its first dot, so `api_linux.pb.go` is built on Linux only.
     let stem = name.split('.').next().unwrap_or(name);
@@ -419,16 +441,13 @@ fn file_suffix_holds(name: &str) -> bool {
     if parts.len() >= 3 {
         let n = parts.len();
         if GOOS.contains(&parts[n - 2]) && GOARCH.contains(&parts[n - 1]) {
-            return target().matches_os(parts[n - 2]) && parts[n - 1] == target().arch;
+            return tag_on(parts[n - 2]) && tag_on(parts[n - 1]);
         }
     }
     if parts.len() >= 2 {
         let last = parts[parts.len() - 1];
-        if GOOS.contains(&last) {
-            return target().matches_os(last);
-        }
-        if GOARCH.contains(&last) {
-            return last == target().arch;
+        if GOOS.contains(&last) || GOARCH.contains(&last) {
+            return tag_on(last);
         }
     }
     true
@@ -926,8 +945,23 @@ fn json_tag(tag: &str) -> (Option<String>, Vec<String>) {
         return (None, Vec::new());
     };
     let mut parts = inner.split(',');
-    let name = parts.next().unwrap_or("").to_string();
+    let name = parts.next().unwrap_or("");
+    let name = if valid_json_tag(name) { name } else { "" }.to_string();
     (Some(name), parts.map(str::to_string).collect())
+}
+
+/// `encoding/json` accepts letters, digits, spaces and its documented ASCII punctuation in a
+/// tag name. Other characters make it ignore the name and use the Go field name instead.
+fn valid_json_tag(name: &str) -> bool {
+    static LETTER_OR_DIGIT: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"^[\p{Letter}\p{Decimal_Number}]$")
+            .expect("valid JSON tag Unicode categories")
+    });
+    !name.is_empty()
+        && name.chars().all(|ch| {
+            "!#$%&()*+-./:;<=>?@[]^_{|}~ ".contains(ch)
+                || LETTER_OR_DIGIT.is_match(ch.encode_utf8(&mut [0; 4]))
+        })
 }
 
 /// Whether `json:",string"` changes how encoding/json writes this field type.
@@ -1038,13 +1072,20 @@ fn collect_structs(out: &mut Structs, defined: &mut Defined, root: Node, source:
                             )
                         });
                     }
+                    if options.iter().any(|option| option == "omitzero") {
+                        tag_reason.get_or_insert_with(|| {
+                            format!(
+                                "uses the type `{type_name}`, whose field `{field}` is tagged `json:\",omitzero\"`, which changes whether JSON carries the field"
+                            )
+                        });
+                    }
                     match nested_go_to_ts(field_type, &HashMap::new()) {
                         Ok(t) => {
                             let key = json_name.clone().filter(|j| !j.is_empty()).unwrap_or(field);
                             if keys.iter().any(|seen| seen == &key) {
                                 tag_reason.get_or_insert_with(|| {
                                     format!(
-                                        "uses the type `{type_name}`, where two fields share the JSON name `{key}`, and encoding/json drops both"
+                                        "uses the type `{type_name}`, where two fields map to the JSON name `{key}`"
                                     )
                                 });
                             }
@@ -3370,6 +3411,7 @@ pub fn struct_fields(sources: &[String], name: &str) -> Option<Vec<(String, Stri
                             .unwrap_or_else(|| field.clone());
                         if (options.iter().any(|option| option == "string")
                             && json_string_option_applies(&field_type))
+                            || options.iter().any(|option| option == "omitzero")
                             || out.iter().any(|(_, _, seen)| seen == &key)
                         {
                             ok = false;
@@ -5142,6 +5184,92 @@ func Echo(p Point) Point { return p }"#,
     }
 
     #[test]
+    fn invalid_json_tag_names_fall_back_to_the_go_field_name() {
+        let source = String::from(
+            r#"package x
+type Labels struct {
+    Emoji int `json:"🔥"`
+    Punctuation int `json:"valid-name!"`
+}
+func Echo(v Labels) Labels { return v }"#,
+        );
+        let exports = exports("x.go", &source);
+        assert_eq!(exports[0].blocker, None, "{:?}", exports[0].blocker);
+        assert_eq!(
+            exports[0].params[0].ts_type,
+            "{ Emoji: int; valid-name!: int }"
+        );
+        assert_eq!(
+            struct_fields(&[source], "Labels").unwrap(),
+            [
+                ("Emoji".into(), "int".into(), "Emoji".into()),
+                ("Punctuation".into(), "int".into(), "valid-name!".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn json_name_collisions_stay_in_go_with_an_accurate_reason() {
+        let source = String::from(
+            r#"package x
+type Labels struct {
+    Emoji int `json:"🔥"`
+    Middle int
+    Winner int `json:"Emoji"`
+}
+func Echo(v Labels) Labels { return v }"#,
+        );
+        let exports = exports("x.go", &source);
+        assert_eq!(
+            exports[0].blocker.as_deref(),
+            Some("uses the type `Labels`, where two fields map to the JSON name `Emoji`")
+        );
+        assert!(struct_fields(&[source], "Labels").is_none());
+    }
+
+    #[test]
+    fn json_options_that_change_scalar_or_zero_encoding_stay_in_go() {
+        for (option, reason) in [
+            ("string", "JSON carries it as a string"),
+            ("omitzero", "changes whether JSON carries the field"),
+        ] {
+            let source = format!(
+                "package x\ntype Value struct {{ N int `json:\",{option}\"` }}\nfunc Echo(v Value) Value {{ return v }}"
+            );
+            let exports = exports("x.go", &source);
+            assert!(
+                exports[0]
+                    .blocker
+                    .as_deref()
+                    .is_some_and(|blocker| blocker.contains(reason)),
+                "{option}: {:?}",
+                exports[0].blocker
+            );
+            assert!(struct_fields(&[source], "Value").is_none(), "{option}");
+        }
+    }
+
+    #[test]
+    fn pointer_to_struct_signatures_stay_in_go_at_every_container_depth() {
+        let source = r#"package x
+type Inner struct { Values map[string]int }
+func Direct(v *Inner) *Inner { return v }
+func Slice(v []*Inner) []*Inner { return v }
+"#;
+        let exports = exports("x.go", source);
+        assert_eq!(exports.len(), 2, "{exports:?}");
+        for export in exports {
+            assert!(
+                export
+                    .blocker
+                    .as_deref()
+                    .is_some_and(|blocker| blocker.contains("pointer")),
+                "{export:?}"
+            );
+        }
+    }
+
+    #[test]
     fn finds_exports() {
         let src = "package x\n\ntype Point struct {\n\tX int `json:\"x\"`\n\tY float64\n}\n\n\
                    func Add(a, b int) int { return a + b }\n\
@@ -5369,6 +5497,66 @@ require ()\n";
     }
 
     #[test]
+    fn file_suffixes_recognize_historical_go_architectures() {
+        let _target = target_scope_with(|| {
+            Some(BuildTarget {
+                os: "linux".into(),
+                arch: "amd64".into(),
+                ..BuildTarget::fallback()
+            })
+        });
+        for arch in [
+            "amd64p32",
+            "armbe",
+            "arm64be",
+            "mips64p32",
+            "mips64p32le",
+            "ppc",
+            "riscv",
+            "s390",
+            "sparc",
+            "sparc64",
+        ] {
+            assert!(!file_suffix_holds(&format!("api_{arch}.go")), "{arch}");
+            assert!(
+                !file_suffix_holds(&format!("api_linux_{arch}_test.go")),
+                "{arch}"
+            );
+        }
+        assert!(file_suffix_holds("sparc64.go"));
+        assert!(file_suffix_holds("api_custom.go"));
+    }
+
+    #[test]
+    fn file_suffixes_use_the_same_build_tags_as_go_build_lines() {
+        let _target = target_scope_with(|| {
+            Some(BuildTarget {
+                os: "linux".into(),
+                arch: "amd64".into(),
+                build_tags: HashSet::from(["windows".into()]),
+                ..BuildTarget::fallback()
+            })
+        });
+        assert!(file_suffix_holds("api_windows.go"));
+        assert!(!file_suffix_holds("api_windows_arm64.go"));
+        {
+            let _tags = workload_tags(&[
+                "go".into(),
+                "test".into(),
+                "-tags=arm64,darwin,sparc64".into(),
+            ]);
+            assert!(file_suffix_holds("api_sparc64.go"));
+            assert!(file_suffix_holds("api_arm64.go"));
+            assert!(file_suffix_holds("api_darwin_arm64_test.go"));
+            assert!(file_suffix_holds("api_linux_arm64.pb.go"));
+            assert!(!file_suffix_holds("api_windows_arm64.go"));
+            assert!(!file_suffix_holds("api_darwin_386.go"));
+        }
+        assert!(file_suffix_holds("api_windows.go"));
+        assert!(!file_suffix_holds("api_arm64.go"));
+    }
+
+    #[test]
     fn explicit_build_tags_are_scoped_to_the_workload() {
         let source = "//go:build rare_custom_mode && café\n\npackage demo";
         assert!(!host_applies("api.go", source));
@@ -5391,6 +5579,7 @@ require ()\n";
 
     #[test]
     fn build_constraints_follow_the_host() {
+        let _tags = workload_tags(&["go".into(), "test".into(), "-tags=".into()]);
         let base = "package demo\n";
         assert!(host_applies("a.go", base));
         // A file-name suffix the host does not match is out, and a plain word is not a suffix.
@@ -5456,6 +5645,7 @@ require ()\n";
 
     #[test]
     fn a_goos_suffix_before_a_second_extension_still_constrains_the_file() {
+        let _tags = workload_tags(&["go".into(), "test".into(), "-tags=".into()]);
         let base = "package demo\n";
         for os in ["windows", "linux", "darwin"] {
             assert_eq!(

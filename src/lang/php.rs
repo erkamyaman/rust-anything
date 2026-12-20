@@ -602,6 +602,7 @@ pub fn php_to_ts(t: &str) -> String {
     if let Some(inner) = t.strip_suffix("[]") {
         return list_of(&php_to_ts(inner));
     }
+    let lower = t.to_ascii_lowercase();
     for generic in [
         "list<",
         "array<",
@@ -609,7 +610,8 @@ pub fn php_to_ts(t: &str) -> String {
         "non-empty-list<",
         "non-empty-array<",
     ] {
-        if let Some(inner) = t.strip_prefix(generic).and_then(|r| r.strip_suffix('>')) {
+        if lower.starts_with(generic) && t.ends_with('>') {
+            let inner = &t[generic.len()..t.len() - 1];
             let args = split_top(inner, ',');
             return match args.as_slice() {
                 [v] => list_of(&php_to_ts(v)),
@@ -2920,5 +2922,13 @@ $dyn = preg_match(pattern: "/$re/", subject: $s);
         let pkg = ws.packages.iter().find(|p| p.dir == "pkg").unwrap();
         assert_eq!(pkg.name, "pkg");
         assert_eq!(pkg.src_root, "pkg/src");
+    }
+
+    #[test]
+    fn php_to_ts_handles_case_insensitive_generic_prefixes() {
+        assert_eq!(php_to_ts("Array<string, int>"), "Record<string, int>");
+        assert_eq!(php_to_ts("List<int>"), "int[]");
+        assert_eq!(php_to_ts("Iterable<String>"), "string[]");
+        assert_eq!(php_to_ts("Non-Empty-Array<Int>"), "int[]");
     }
 }

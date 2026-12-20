@@ -28,7 +28,9 @@ const FRONT_DOOR_SCHEMA: &str = "rust-anything/front-door@1";
 pub(super) fn is_front_door(dir: &Path) -> bool {
     std::fs::read_to_string(dir.join(crate::front_door::STATE_FILE))
         .ok()
-        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .and_then(|text| {
+            serde_json::from_str::<serde_json::Value>(crate::lang::without_bom(&text)).ok()
+        })
         .is_some_and(|v| v["schema"] == FRONT_DOOR_SCHEMA)
 }
 
@@ -42,9 +44,9 @@ struct Original {
 }
 
 pub(super) fn package(app: &Path, opts: &Options) -> Result<Outcome> {
-    let state: crate::front_door::State = serde_json::from_str(&std::fs::read_to_string(
-        app.join(crate::front_door::STATE_FILE),
-    )?)?;
+    let state: crate::front_door::State = serde_json::from_str(crate::lang::without_bom(
+        &std::fs::read_to_string(app.join(crate::front_door::STATE_FILE))?,
+    ))?;
     ensure!(
         state.kind == crate::front_door::AppKind::Cli,
         "package covers CLI front doors; {} is a {:?} front door",
@@ -927,5 +929,41 @@ mod tests {
             ]
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn packages_a_front_door_state_saved_with_a_utf8_bom() {
+        let repo = crate::app::temp_dir("pkg-cli-state-bom").unwrap();
+        let app = repo.join(crate::front_door::APP_DIR);
+        std::fs::create_dir_all(app.join("src")).unwrap();
+        std::fs::write(
+            app.join(crate::front_door::STATE_FILE),
+            "\u{feff}{\"schema\":\"rust-anything/front-door@1\",\"name\":\"tool\",\"commands\":[]}",
+        )
+        .unwrap();
+        std::fs::write(
+            app.join("Cargo.toml"),
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            app.join("src/original.rs"),
+            "const RUN: &[&str] = &[\"node\", \"node_modules/tool/bin/tool.js\"];\n",
+        )
+        .unwrap();
+
+        let outcome = crate::package::package(&crate::package::Options {
+            crate_dir: &app,
+            name: None,
+            version: None,
+            out: Some(app.join("package")),
+            dry_run: true,
+            fallback: None,
+            bin: Vec::new(),
+            original: Some("tool@1.2.3".into()),
+        })
+        .unwrap();
+        assert_eq!(outcome.kind, crate::package::Layout::Cli);
+        std::fs::remove_dir_all(&repo).unwrap();
     }
 }

@@ -998,18 +998,22 @@ fn split_top(text: &str, sep: char) -> Vec<String> {
     let mut out = Vec::new();
     let mut depth = 0i32;
     let mut current = String::new();
+    let mut prev = '\0';
     for c in text.chars() {
         match c {
             '<' | '{' | '(' | '[' => depth += 1,
+            '>' if prev == '=' => {}
             '>' | '}' | ')' | ']' => depth -= 1,
             _ if c == sep && depth == 0 => {
                 out.push(current.trim().to_string());
                 current.clear();
+                prev = c;
                 continue;
             }
             _ => {}
         }
         current.push(c);
+        prev = c;
     }
     if !current.trim().is_empty() {
         out.push(current.trim().to_string());
@@ -1821,6 +1825,10 @@ group :test {
         assert_eq!(yard_to_ts("Array<Integer>"), "int[]");
         assert_eq!(yard_to_ts("Hash"), "Record<string, unknown>");
         assert_eq!(yard_to_ts("Hash{String => Integer}"), "Record<string, int>");
+        assert_eq!(
+            yard_to_ts("Hash{String => Integer}, nil"),
+            "Record<string, int> | undefined"
+        );
         assert_eq!(yard_to_ts("true, false"), "boolean");
         assert_eq!(yard_to_ts("TrueClass, FalseClass"), "boolean");
         assert_eq!(yard_to_ts("Boolean, nil"), "boolean | undefined");

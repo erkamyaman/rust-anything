@@ -1,3 +1,4 @@
+import { PRO, TEAM_SEAT } from '../lib/pro'
 import { defineHandler } from 'void'
 import { securityChecks } from '../lib/proSecurity'
 import { proSkills, skillGroups } from '../lib/proSkills'
@@ -9,6 +10,12 @@ const BODY = `# Rust Anything
 ## Research a release
 
 Use get_github_release via https://rustanything.ai/mcp for the release tag, publication date, checkedAt and source URL. If fallback is true, verify the snapshot against [GitHub releases](https://github.com/erkamyaman/rust-anything/releases). The documentation version can differ from the latest published release. Cite the specific tag and use get_port_evidence to check measured results. [Open issues](https://github.com/erkamyaman/rust-anything/issues) describe proposals and reports, not shipped features. Never send source code, credentials or private repository URLs to these public tools.
+
+## Plans and checkout
+
+The MIT CLI is free. [Compare subscriptions](https://rustanything.ai/pro) before choosing Pro (USD ${PRO.monthly}/month or ${PRO.yearly}/year, recurring). Team is USD ${TEAM_SEAT.monthly}/seat/month by quote. Enterprise requires a quote. Read the [public plan catalog](https://rustanything.ai/api/plans.json) for Polar links and conditional discounts. [UCP discovery](https://rustanything.ai/.well-known/ucp) provides catalog search only. The customer reviews and pays on Polar. Never send billing data or license keys to this site’s public tools.
+
+[ACP discovery](https://rustanything.ai/.well-known/acp.json) supports carts and buyer handoff. POST /acp/access for a 30-minute anonymous bearer token. Use Authorization: Bearer <token>, API-Version: 2026-04-17 and a new Idempotency-Key per change. POST application/json to /acp/checkout_sessions with {"currency":"usd","capabilities":{},"line_items":[{"id":"pro-monthly","quantity":1}]}. For annual billing use pro-yearly. For /acp/carts send only line_items. GET or POST the resource by ID to read or change the plan, or POST {} to its /cancel path. On requires_escalation show the buyer the continue_url and stop. Prices are estimates in cents. Only Polar determines final tax, discount, payment and subscription status. Canceling a handoff does not cancel a Polar subscription.
 
 ## Public agent access
 

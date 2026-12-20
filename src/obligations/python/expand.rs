@@ -558,6 +558,7 @@ pub(super) fn expandvars_names(text: &str, windows: bool) -> Vec<String> {
             continue;
         }
         let rest: String = chars[i + 1..].iter().collect();
+        let mut step = 1;
         let name = match chars[i] {
             '$' if rest.starts_with('{') => {
                 let inner: String = rest[1..].chars().take_while(|c| *c != '}').collect();
@@ -568,6 +569,9 @@ pub(super) fn expandvars_names(text: &str, windows: bool) -> Vec<String> {
             '%' if windows => {
                 let inner: String = rest.chars().take_while(|c| *c != '%').collect();
                 let closed = rest.chars().nth(inner.chars().count()) == Some('%');
+                if closed {
+                    step = 2 + inner.chars().count();
+                }
                 (closed && identifier(&inner) == inner).then_some(inner)
             }
             _ => None,
@@ -577,7 +581,7 @@ pub(super) fn expandvars_names(text: &str, windows: bool) -> Vec<String> {
         {
             out.push(name);
         }
-        i += 1;
+        i += step;
     }
     out
 }
@@ -633,5 +637,8 @@ mod tests {
             Vec::<String>::new()
         );
         assert_eq!(expandvars_names("%USERPROFILE%\\x", true), ["USERPROFILE"]);
+        assert_eq!(expandvars_names("%A%B%", true), ["A"]);
+        assert_eq!(expandvars_names("%A%%B%", true), ["A", "B"]);
+        assert_eq!(expandvars_names("%%A%B%", true), ["B"]);
     }
 }

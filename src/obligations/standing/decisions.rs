@@ -186,7 +186,7 @@ pub(super) fn reason_fault(reason: &str) -> Option<&'static str> {
 }
 
 fn parse(text: &str, journal: &adr::Journal) -> Result<Decisions> {
-    let doc: DocumentMut = match text.parse() {
+    let doc: DocumentMut = match crate::lang::without_bom(text).parse() {
         Ok(doc) => doc,
         Err(e) => bail!("invalid {DECISIONS_FILE}: {e}"),
     };

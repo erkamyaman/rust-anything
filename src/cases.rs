@@ -45,16 +45,12 @@ pub fn read(crate_dir: &Path) -> Result<Vec<Value>> {
         }
         Err(e) => return Err(anyhow::Error::new(e).context(format!("reading {}", path.display()))),
     };
-    crate::lang::without_bom(&text)
-        .lines()
-        .enumerate()
-        .filter(|(_, l)| !l.trim().is_empty())
-        .map(|(i, line)| {
-            let case = crate::harness::parse_recorded(&path, i + 1, line)?;
+    crate::recording::case_lines(&text)
+        .map(|(number, line)| {
+            let case = crate::harness::parse_recorded(&path, number, line)?;
             if let Some(field) = crate::recording::unknown_case_field(&case) {
                 bail!(
-                    "{CASES} line {}: {}",
-                    i + 1,
+                    "{CASES} line {number}: {}",
                     crate::recording::unknown_field_message(&field)
                 );
             }
@@ -320,8 +316,11 @@ pub fn stats(cases: &[Value], summaries: &[Summary]) -> Vec<Stats> {
             count_markers(kwargs, &mut in_args);
         }
         let results: Vec<&Value> = if class {
+            // The schedule and its argument markers survive a failed constructor,
+            // but none of the scheduled methods ran.
+            let constructed = error_class(&case["results"][0]).is_none();
             for call in case["calls"].as_array().into_iter().flatten() {
-                if let Some(method) = call["method"].as_str() {
+                if constructed && let Some(method) = call["method"].as_str() {
                     *s.methods.entry(method.to_string()).or_default() += 1;
                 }
                 for arg in call["args"].as_array().into_iter().flatten() {
@@ -617,7 +616,7 @@ fn plan(
 
 fn parse_plan_lines(text: &str) -> Result<Vec<(usize, Value)>> {
     let mut lines = Vec::new();
-    let all: Vec<&str> = text.lines().collect();
+    let all: Vec<&str> = crate::lang::without_bom(text).lines().collect();
     for (i, line) in all.iter().enumerate() {
         if line.trim().is_empty() {
             continue;
@@ -773,8 +772,8 @@ fn case_display_name(case: &Value) -> String {
 }
 
 /// `cases --minimize`: what dropping the cases that add nothing new would remove from the
-/// recording, and with `write`, the recording without them. The kept lines stay byte for byte,
-/// and `recorded-from.json` gets the new hash, so `diff` and `gate` still trust the recording.
+/// recording, and with `write`, the recording without them. Preserve each retained case's bytes,
+/// the separators between cases and whether the file ends in a newline. Update the saved hash.
 pub fn minimize(crate_dir: &Path, write: bool) -> Result<Minimized> {
     let path = crate_dir.join(CASES);
     if !path.exists() {
@@ -827,10 +826,23 @@ fn write_minimized(
     if written {
         let gone: std::collections::HashSet<usize> = dropped.iter().map(|d| d.line).collect();
         let mut out = String::with_capacity(text.len());
-        for (i, line) in text.lines().enumerate() {
+        // The BOM belongs to the file even when the first case is dropped.
+        if text.starts_with('\u{feff}') {
+            out.push('\u{feff}');
+        }
+        for (i, line) in crate::lang::without_bom(text)
+            .split_inclusive('\n')
+            .enumerate()
+        {
             if !line.trim().is_empty() && !gone.contains(&(i + 1)) {
                 out.push_str(line);
-                out.push('\n');
+            }
+        }
+        // If the last case was dropped, its preceding separator is now at EOF.
+        if !text.ends_with('\n') && out.ends_with('\n') {
+            out.pop();
+            if out.ends_with('\r') {
+                out.pop();
             }
         }
         let tmp = crate_dir.join(format!(".{CASES}.minimize.{}.tmp", std::process::id()));
@@ -1037,6 +1049,33 @@ mod tests {
         assert_eq!(stats[0].markers["$object"].args, 1);
         assert_eq!(stats[0].markers["$bigint"].args, 1);
         assert!(!stats[0].markers.contains_key("$set"));
+    }
+
+    #[test]
+    fn stats_count_throwing_methods_but_not_calls_skipped_by_the_constructor() {
+        let cases = [
+            json!({
+                "class": "Cache", "ctor": [-1],
+                "calls": [{"method": "get", "args": ["key"]}],
+                "results": [{"error": "negative capacity"}]
+            }),
+            // Direct callers of stats can supply a panic even though the
+            // recording reader rejects it as a class step.
+            json!({
+                "class": "Cache", "ctor": [0],
+                "calls": [{"method": "get", "args": ["key"]}],
+                "results": [{"panic": "boom"}]
+            }),
+            json!({
+                "class": "Cache", "ctor": [1],
+                "calls": [{"method": "get", "args": ["key"]}],
+                "results": [{"ok": null}, {"error": "missing key"}]
+            }),
+        ];
+        let counts = stats(&cases, &summaries(&cases));
+        assert_eq!(counts[0].methods, BTreeMap::from([("get".into(), 1)]));
+        assert_eq!(counts[0].errors["error"], 3);
+        assert_eq!(counts[0].threw, 3);
     }
 
     #[test]

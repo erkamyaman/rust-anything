@@ -217,7 +217,13 @@ pub(crate) fn apply_go(
     ignore_key_order: bool,
     any_error_text: bool,
 ) -> crate::harness::DiffOutcome {
-    apply_with(outcome, |expected, actual| {
+    apply_with_mismatch(outcome, |mismatch| {
+        let expected = mismatch
+            .get("compare_expected")
+            .unwrap_or(&mismatch["expected"]);
+        let actual = mismatch
+            .get("compare_actual")
+            .unwrap_or(&mismatch["actual"]);
         if any_error_text
             && let (Some(want), Some(got)) = (expected.get("error"), actual.get("error"))
             && !got.as_str().is_some_and(|t| t.contains("Rust panic:"))
@@ -254,14 +260,20 @@ pub(crate) fn apply_go(
 }
 
 fn apply_with(
-    mut outcome: crate::harness::DiffOutcome,
+    outcome: crate::harness::DiffOutcome,
     compare: impl Fn(&Value, &Value) -> bool,
 ) -> crate::harness::DiffOutcome {
+    apply_with_mismatch(outcome, |m| compare(&m["expected"], &m["actual"]))
+}
+
+fn apply_with_mismatch(
+    mut outcome: crate::harness::DiffOutcome,
+    compare: impl Fn(&Value) -> bool,
+) -> crate::harness::DiffOutcome {
     let before = outcome.mismatches.len();
-    outcome.mismatches.retain(|m| {
-        crate::harness::missing_result(m, &outcome.missing)
-            || !compare(&m["expected"], &m["actual"])
-    });
+    outcome
+        .mismatches
+        .retain(|m| crate::harness::missing_result(m, &outcome.missing) || !compare(m));
     let forgiven = before - outcome.mismatches.len();
     outcome.passed += forgiven;
     outcome.failed = outcome.failed.saturating_sub(forgiven);
@@ -462,6 +474,23 @@ mod tests {
         assert_eq!(out.mismatches[0]["actual"]["panic"], "port");
         assert_eq!(out.mismatches[1]["actual"]["panic"], "Rust panic: port");
         assert_eq!(out.mismatches[2]["actual"]["stdout"], "");
+    }
+
+    #[test]
+    fn go_tolerance_uses_nil_map_normalized_comparison_values() {
+        let outcome = crate::harness::DiffOutcome {
+            total: 1,
+            failed: 1,
+            mismatches: vec![json!({
+                "expected": {"ok": 1.0, "args_after": [null]},
+                "actual": {"ok": 1.0000000001, "args_after": [{}]},
+                "compare_expected": {"ok": 1.0, "args_after": [{}]},
+                "compare_actual": {"ok": 1.0000000001, "args_after": [{}]}
+            })],
+            ..Default::default()
+        };
+        let out = apply_go(outcome, 1e-9, true, false);
+        assert_eq!((out.passed, out.failed, out.mismatches.len()), (1, 0, 0));
     }
 
     #[test]

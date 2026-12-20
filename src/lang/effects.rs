@@ -894,6 +894,7 @@ fn clock_and_random(lang: Lang) -> &'static [&'static str] {
             "rand(",
             "random(",
             "clock_gettime(",
+            "clock_gettime_nsec_np(",
             "gettimeofday(",
             ".shuffle(",
             "SystemRandomNumberGenerator(",
@@ -5175,6 +5176,7 @@ function f(): string {
             "Int(rand())",
             "Int(random())",
             "clock_gettime(CLOCK_REALTIME, &ts)",
+            "clock_gettime_nsec_np(CLOCK_REALTIME)",
             "gettimeofday(&tv, nil)",
             "time(&t)",
             "xs.shuffle()",
@@ -5185,6 +5187,13 @@ function f(): string {
             );
             assert!(reason(Lang::Swift, &[], &code).is_some(), "{call}");
         }
+        let code =
+            "func now() -> UInt64 {\n    return clock_gettime_nsec_np(CLOCK_UPTIME_RAW)\n}\n";
+        assert!(
+            crate::lang::scan(Lang::Swift, "Clock.swift", code)
+                .risks
+                .contains_key(&crate::risks::Risk::ClockAndRandom)
+        );
         for call in ["operand(x)", "mytime(&t)", "brandom(x)"] {
             let code = format!("func f(_ x: Int) -> Int {{\n    return {call}\n}}\n");
             assert_eq!(reason(Lang::Swift, &[], &code), None, "{call}");

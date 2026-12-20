@@ -197,8 +197,24 @@ impl WireLock {
             .write(true)
             .open(&path)
             .with_context(|| format!("opening {}", path.display()))?;
-        file.lock()
-            .with_context(|| format!("locking {}", path.display()))?;
+        loop {
+            if crate::mcp::cancelled() {
+                bail!("the wait for the wire lock was stopped: the call was cancelled");
+            }
+            match file.try_lock() {
+                Ok(()) => {
+                    if crate::mcp::cancelled() {
+                        let _ = file.unlock();
+                        bail!("the wait for the wire lock was stopped: the call was cancelled");
+                    }
+                    break;
+                }
+                Err(std::fs::TryLockError::WouldBlock) => {
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+                Err(std::fs::TryLockError::Error(error)) => return Err(error.into()),
+            }
+        }
         Ok(Self(file))
     }
 }
@@ -1073,6 +1089,7 @@ pub fn front_door(opts: &FrontDoorOptions) -> Result<FrontDoorOutcome> {
 /// `commands` for the MCP tool.
 pub fn front_door_as(opts: &FrontDoorOptions, command_flag: &str) -> Result<FrontDoorOutcome> {
     let repo = crate::walk::resolve_root(opts.repo)?;
+    let _lock = WireLock::take(&repo)?;
     let dir = repo.join(APP_DIR);
     ensure!(
         !dir.exists(),
@@ -2013,6 +2030,30 @@ mod tests {
     }
 
     #[test]
+    fn a_front_door_waits_for_the_wire_lock() {
+        let repo = crate::app::temp_dir("front-door-lock").unwrap();
+        std::fs::write(repo.join("index.ts"), "export function hi() {}\\n").unwrap();
+
+        let r = repo.clone();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let blocked = blocks_while_locked(&repo, move || {
+            let result = front_door(&FrontDoorOptions {
+                repo: &r,
+                library: true,
+                check: false,
+                commands: &[],
+            });
+            done_tx.send(result.is_ok()).unwrap();
+        });
+
+        let created = done_rx.recv().unwrap();
+        let _ = std::fs::remove_dir_all(&repo);
+
+        assert!(blocked, "the front door did not wait for the wire lock");
+        assert!(created, "the front door failed after the lock was released");
+    }
+
+    #[test]
     fn a_wire_before_the_front_door_exists_still_waits_for_the_lock() {
         let repo = crate::app::temp_dir("wire-lock-early").unwrap();
         let r = repo.clone();
@@ -2052,6 +2093,37 @@ mod tests {
         });
         std::fs::remove_dir_all(&repo).unwrap();
         assert!(blocked, "the lift did not wait");
+    }
+
+    #[test]
+    fn a_cancelled_call_stops_waiting_for_the_wire_lock() {
+        let repo = crate::app::temp_dir("wire-lock-cancel").unwrap();
+        let first = WireLock::take(&repo).unwrap();
+        let waiter = {
+            let repo = repo.clone();
+            std::thread::spawn(move || {
+                let call = crate::mcp::as_call();
+                let cancel = call.canceller();
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(200));
+                    cancel();
+                });
+                let taken = WireLock::take(&repo).map(|_| ());
+                drop(call);
+                taken
+            })
+        };
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || done_tx.send(waiter.join().unwrap()).unwrap());
+        let taken = done_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("the cancelled call still waits for the wire lock");
+        assert!(
+            taken.unwrap_err().to_string().contains("cancelled"),
+            "a cancelled call does not go on with the wire lock"
+        );
+        drop(first);
+        std::fs::remove_dir_all(&repo).unwrap();
     }
 
     #[test]

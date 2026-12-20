@@ -3622,7 +3622,7 @@ pub(crate) fn write_if_changed(path: &Path, text: &str) -> std::io::Result<()> {
 /// is when it has a `[workspace]` table already, or when the workspace above lists or globs it as
 /// a member.
 pub(crate) fn own_workspace(crate_dir: &Path, cargo: &str) -> String {
-    let has_table = cargo
+    let has_table = crate::lang::without_bom(cargo)
         .parse::<toml_edit::DocumentMut>()
         .map_or(true, |doc| doc.contains_key("workspace"));
     if has_table || member_of_workspace(crate_dir) {
@@ -3639,7 +3639,7 @@ fn member_of_workspace(crate_dir: &Path) -> bool {
         let Ok(text) = std::fs::read_to_string(above.join("Cargo.toml")) else {
             continue;
         };
-        let Ok(doc) = text.parse::<toml_edit::DocumentMut>() else {
+        let Ok(doc) = crate::lang::without_bom(&text).parse::<toml_edit::DocumentMut>() else {
             continue;
         };
         let Some(workspace) = doc.get("workspace").and_then(|w| w.as_table_like()) else {
@@ -6198,5 +6198,18 @@ mod tests {
         );
         let parsed = Manifest::parse(&bom_manifest, Path::new("/tmp/a_rs")).unwrap();
         assert_eq!(parsed.crate_name, "a_rs");
+    }
+
+    #[test]
+    fn member_of_workspace_reads_parent_cargo_toml_with_utf8_bom() {
+        let scratch = crate::harness::Scratch(crate::app::temp_dir("bridge-ws-bom").unwrap());
+        let child = scratch.path().join("rust/unit");
+        std::fs::create_dir_all(&child).unwrap();
+        std::fs::write(
+            scratch.path().join("Cargo.toml"),
+            "\u{feff}[workspace]\nmembers = [\"rust/*\"]\n",
+        )
+        .unwrap();
+        assert!(member_of_workspace(&child));
     }
 }

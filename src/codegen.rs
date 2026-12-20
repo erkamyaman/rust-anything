@@ -588,13 +588,13 @@ fn parse_signature(signature: &str, is_async: bool, js_name: Option<String>) -> 
     let rust_name = signature[..open].trim().to_string();
     let mut depth = 0i32;
     let mut close = None;
-    for (i, c) in signature.char_indices().skip(open) {
+    for (i, c) in signature[open..].char_indices() {
         match c {
             '(' | '<' | '[' => depth += 1,
             ')' | '>' | ']' => {
                 depth -= 1;
                 if depth == 0 && c == ')' {
-                    close = Some(i);
+                    close = Some(open + i);
                     break;
                 }
             }
