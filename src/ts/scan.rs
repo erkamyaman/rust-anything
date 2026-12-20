@@ -598,6 +598,18 @@ fn string_arg(arg: Option<&Argument>) -> Option<String> {
     }
 }
 
+/// A string literal, or a template literal with no substitutions, read as text.
+fn text_arg(arg: Option<&Argument>) -> Option<String> {
+    match arg {
+        Some(Argument::TemplateLiteral(t)) if t.expressions.is_empty() => t
+            .quasis
+            .first()
+            .and_then(|q| q.value.cooked.as_ref())
+            .map(|c| c.display().to_string()),
+        other => string_arg(other),
+    }
+}
+
 fn is_number_literal(arg: Option<&Argument>) -> bool {
     match arg {
         Some(Argument::NumericLiteral(_)) => true,
@@ -1013,15 +1025,15 @@ impl Collector {
         flags: Option<&Argument>,
         span: Span,
     ) {
-        match string_arg(pattern) {
+        match text_arg(pattern) {
             Some(pattern) => {
-                let flags = string_arg(flags).unwrap_or_default();
+                let flags = text_arg(flags).unwrap_or_default();
                 self.check_regex(&pattern, &flags, span);
             }
             None => {
                 self.add(Risk::DynamicRegex, span);
                 // The flags may still be a literal even when the pattern is not.
-                if let Some(flags) = string_arg(flags)
+                if let Some(flags) = text_arg(flags)
                     && (flags.contains('u') || flags.contains('v'))
                 {
                     self.add(Risk::UnicodeRegex, span);

@@ -127,7 +127,9 @@ fn unicode_flag_regexes_are_a_risk_that_points_at_regress() {
         "export const letters = (s: string) => s.match(/\\p{L}+/u)\n\
          export const sets = (s: string) => /[\\p{L}--[a-z]]/v.test(s)\n\
          export const built = (s: string) => new RegExp(\"\\\\p{Lu}\", \"gu\").test(s)\n\
-         export const dynamic = (p: string, s: string) => new RegExp(p, \"u\").test(s)\n",
+         export const dynamic = (p: string, s: string) => new RegExp(p, \"u\").test(s)\n\
+         export const tpl = (s: string) => new RegExp(`\\\\p{Lu}`, `gu`).test(s)\n\
+         export const tplDyn = (p: string, s: string) => new RegExp(p, `gu`).test(s)\n",
     )
     .unwrap();
     std::fs::write(
@@ -146,7 +148,7 @@ fn unicode_flag_regexes_are_a_risk_that_points_at_regress() {
         .iter()
         .find(|r| r.risk == Risk::UnicodeRegex)
         .unwrap_or_else(|| panic!("{:?}", letters.risks));
-    assert_eq!(hit.count, 4);
+    assert_eq!(hit.count, 6);
     assert_eq!(
         hit.samples,
         ["src/letters.ts:1", "src/letters.ts:2", "src/letters.ts:3"]
@@ -157,7 +159,7 @@ fn unicode_flag_regexes_are_a_risk_that_points_at_regress() {
         .iter()
         .find(|r| r.risk == Risk::DynamicRegex)
         .unwrap_or_else(|| panic!("{:?}", letters.risks));
-    assert_eq!(dynamic.samples, ["src/letters.ts:4"]);
+    assert_eq!(dynamic.samples, ["src/letters.ts:4", "src/letters.ts:6"]);
     let plain = unit(&report, "src/plain.ts");
     assert!(
         plain.risks.iter().all(|r| r.risk != Risk::UnicodeRegex),

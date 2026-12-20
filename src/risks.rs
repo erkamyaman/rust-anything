@@ -198,8 +198,8 @@ impl Risk {
                  `features = [\"utf16\"]`): `Regex::with_flags(pattern, flags)`, then \
                  `find_from_utf16(&units, last_index)`, whose offsets are UTF-16 units as in JS. \
                  Keep `jsre` for the other patterns behind one regex type. The port keeps \
-                 `lastIndex`: for one `exec`, take the first match of a fresh iterator and set \
-                 `lastIndex` to its end; a sticky match must start at it; the iterator itself is \
+                 `lastIndex`, used only with `g` or `y` (otherwise `exec` searches from 0): for one \
+                 `exec`, take the first match of a fresh iterator and set `lastIndex` to its end; a sticky match must start at it; the iterator itself is \
                  a global loop that steps past an empty match by one code point. Replacements go \
                  through `jsre::get_substitution`. \
                  `v` has no drop-in: `regress` parses it, but compare those patterns with Node."
