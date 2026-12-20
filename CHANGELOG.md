@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `obligations --evidence` links an error path whose message is a template literal to a failing case whose message starts with its first fixed part, ends with its last and holds the others in order. It used to leave every such path uncovered with "the message is a template literal: bind a case". A template with no fixed text of three characters at either end, or one that another error path of the registry could have written, still stays uncovered (#2803).
 - `app record --http` and replay refuse a server response whose `Transfer-Encoding` is anything but `chunked`. Before this, a value that only contained the word, such as `notchunked`, was read as chunked (#2761).
 - **Python, may fail a port that passed:** `record` now tries three integers outside the signed 64-bit range for each `int` parameter, so a port that takes `i64` fails `diff` and `gate` after the next `record`. Use a wider type, or accept it for a function with one `int-beyond-i64` line in `known-diffs.jsonl`, which now also covers arguments the port refuses with an `OverflowError` (#2754).
 - `map` and `confidence`: a unit the app already holds (`app lift`) is listed while its gate fails, and its static gate is not counted as a match with the original. A looser `diff` no longer replaces the result of the default one.

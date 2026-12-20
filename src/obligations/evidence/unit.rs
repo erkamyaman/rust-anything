@@ -9,8 +9,11 @@
 //! built with a simple literal as its only argument" (`throw new T('msg')`, `throw T('msg')`,
 //! `raise T("msg")`), and the recorded failure must carry exactly that message (equality, never
 //! inclusion), with the same type when the case notes it (`{"name","message"}` or
-//! `"Type: message"`). A computed message, a template, an escape, a second argument or a
-//! truncated statement cannot be read: the path stays without a case. There is no "the owner's
+//! `"Type: message"`). A template literal is read as its fixed text: the failure must start with
+//! the first part, end with the last and hold the others in order, and any other error path of the
+//! registry that could have written the same failure keeps it from linking. A computed message, an
+//! escape, a second argument or a truncated statement cannot be read: the path stays without a
+//! case. There is no "the owner's
 //! only path" rule: a path without a readable message is never bound alone.
 
 use std::cell::RefCell;
@@ -29,17 +32,52 @@ use super::{Verdict, cite, file_of};
 /// Maximum length, in characters, of the statement quoted in a candidate.
 const CANDIDATE_STATEMENT: usize = 80;
 
+/// Fewest characters other than spaces in a template's longest fixed part: `${a}: ${b}` would
+/// match any message that holds a colon. A template links only when its first or last part has
+/// as many: `${name} is not ${kind}` fits Node's own `cb is not a function`.
+const TEMPLATE_FIXED: usize = 3;
+
+/// The characters of a fixed part other than spaces.
+fn fixed_chars(part: &str) -> usize {
+    part.chars().filter(|c| !c.is_whitespace()).count()
+}
+
 /// What is read from a statement that throws.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Thrown {
     /// An error of this type, built with this literal as its only argument.
     Simple { ty: String, message: String },
+    /// An error of this type, built with a template literal as its only argument: the fixed text
+    /// before, between and after its `${}`, so always two parts or more.
+    Template { ty: String, parts: Vec<String> },
     /// A form the rule does not read, with the reason.
     Unreadable(&'static str),
 }
 
-/// Reads `throw new T('msg')`, `throw T('msg')` or `raise T("msg")`, a final `;` allowed.
-/// Everything else is unreadable: an escape, a template, an f-string, an unclosed quote, a
+/// Can a statement that writes `parts` have written `message`? One part is the whole message;
+/// with more, the first starts it, the last ends it and the others come in order between, each
+/// `${}` standing for any text.
+fn fits(parts: &[String], message: &str) -> bool {
+    let [first, middle @ .., last] = parts else {
+        return parts.iter().all(|p| p == message);
+    };
+    let Some(rest) = message.strip_prefix(first.as_str()) else {
+        return false;
+    };
+    let Some(mut rest) = rest.strip_suffix(last.as_str()) else {
+        return false;
+    };
+    for part in middle {
+        let Some(at) = rest.find(part.as_str()) else {
+            return false;
+        };
+        rest = &rest[at + part.len()..];
+    }
+    true
+}
+
+/// Reads `throw new T('msg')`, `throw T('msg')`, `raise T("msg")` or a template literal in their
+/// place, a final `;` allowed. Everything else is unreadable: an escape, an f-string, an unclosed quote, a
 /// concatenation, another argument (Python would make `str(e)` of a tuple), a `from`.
 pub(super) fn thrown(statement: &str) -> Thrown {
     let s = statement.trim();
@@ -67,7 +105,7 @@ pub(super) fn thrown(statement: &str) -> Thrown {
     let args = args.trim_start();
     let quote = match args.chars().next() {
         Some(q @ ('\'' | '"')) => q,
-        Some('`') => return Thrown::Unreadable("a template literal"),
+        Some('`') => return template(ty, &args[1..]),
         _ => return Thrown::Unreadable("a message that is not a plain string literal"),
     };
     if args.starts_with(&quote.to_string().repeat(3)) {
@@ -84,14 +122,88 @@ pub(super) fn thrown(statement: &str) -> Thrown {
     if message.is_empty() {
         return Thrown::Unreadable("an empty message");
     }
-    let tail = body[close + 1..].trim();
-    let tail = tail.strip_suffix(';').map_or(tail, str::trim_end);
-    if tail != ")" {
+    if !closes_call(&body[close + 1..]) {
         return Thrown::Unreadable("more than a single message literal in the call");
     }
     Thrown::Simple {
         ty: ty.to_string(),
         message: message.to_string(),
+    }
+}
+
+/// Is `tail`, what follows the message, only the call's `)` and a final `;`?
+fn closes_call(tail: &str) -> bool {
+    let tail = tail.trim();
+    tail.strip_suffix(';').map_or(tail, str::trim_end) == ")"
+}
+
+/// Reads the template literal whose text starts `body`, after its opening backtick. An expression
+/// in `${}` may hold braces and plain strings; an escape or a nested template is not read.
+fn template(ty: &str, body: &str) -> Thrown {
+    let b = body.as_bytes();
+    let (mut parts, mut start, mut i) = (Vec::new(), 0, 0);
+    let close = loop {
+        match b.get(i) {
+            None => return Thrown::Unreadable("an unterminated template literal"),
+            Some(b'\\') => return Thrown::Unreadable("a template literal with an escape"),
+            Some(b'`') => break i,
+            Some(b'$') if b.get(i + 1) == Some(&b'{') => {
+                parts.push(body[start..i].to_string());
+                let Some(end) = hole_end(b, i + 1) else {
+                    return Thrown::Unreadable("a template literal with an expression not read");
+                };
+                (start, i) = (end + 1, end + 1);
+                continue;
+            }
+            Some(_) => {}
+        }
+        i += 1;
+    };
+    parts.push(body[start..close].to_string());
+    if !closes_call(&body[close + 1..]) {
+        return Thrown::Unreadable("more than a single message literal in the call");
+    }
+    if let [message] = parts.as_slice() {
+        if message.is_empty() {
+            return Thrown::Unreadable("an empty message");
+        }
+        return Thrown::Simple {
+            ty: ty.to_string(),
+            message: message.clone(),
+        };
+    }
+    if parts.iter().map(|p| fixed_chars(p)).max().unwrap_or(0) < TEMPLATE_FIXED {
+        return Thrown::Unreadable("a template with too little fixed text");
+    }
+    Thrown::Template {
+        ty: ty.to_string(),
+        parts,
+    }
+}
+
+/// The index of the `}` that closes the `${` whose `{` is at `open`, skipping the braces and the
+/// plain strings of the expression. `None` for a backtick, an escape or no end.
+fn hole_end(b: &[u8], open: usize) -> Option<usize> {
+    let (mut depth, mut i) = (0usize, open);
+    loop {
+        match *b.get(i)? {
+            b'{' => depth += 1,
+            b'}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(i);
+                }
+            }
+            q @ (b'\'' | b'"') => {
+                i += 1 + b[i + 1..].iter().position(|&c| c == q || c == b'\\')?;
+                if b[i] != q {
+                    return None;
+                }
+            }
+            b'`' | b'\\' => return None,
+            _ => {}
+        }
+        i += 1;
     }
 }
 
@@ -372,17 +484,37 @@ impl<'a> Index<'a> {
                 "raised at module level, outside any function: bind a case".to_string(),
             );
         }
-        let (ty, literal) = match thrown(statement) {
-            Thrown::Simple { ty, message } => (ty, message),
+        let (ty, fixed) = match thrown(statement) {
+            Thrown::Simple { ty, message } => (ty, vec![message]),
+            Thrown::Template { ty, parts } => (ty, parts),
             Thrown::Unreadable(why) => {
                 return uncovered(format!("the message is {why}: bind a case"));
             }
         };
         let want = simple_name(&ty);
-        let own = self
-            .siblings
-            .get(&(file.clone(), owner.to_string()))
-            .map_or(&[][..], Vec::as_slice);
+        let template = fixed.len() > 1;
+        let anchored = [fixed.first(), fixed.last()]
+            .into_iter()
+            .flatten()
+            .any(|p| fixed_chars(p) >= TEMPLATE_FIXED);
+        if template && !anchored {
+            return uncovered(
+                "the message is a template that neither starts nor ends with fixed text: bind a \
+                 case"
+                    .to_string(),
+            );
+        }
+        // A template matches many messages, and the failure may come from a callee: every error
+        // path of the registry competes for it, not only those of the owner.
+        let rivals: Vec<&Sibling> = if template {
+            self.siblings.values().flatten().collect()
+        } else {
+            self.siblings
+                .get(&(file.clone(), owner.to_string()))
+                .into_iter()
+                .flatten()
+                .collect()
+        };
         let seen = match self.failures(o, &file, owner) {
             Ok(f) => f,
             Err(note) => return uncovered(note),
@@ -390,12 +522,12 @@ impl<'a> Index<'a> {
         let mut cases = BTreeSet::new();
         let mut ambiguous = BTreeSet::new();
         for failure in &seen.failures {
-            if failure.message != literal || failure.ty.as_deref().is_some_and(|t| t != want) {
+            if !fits(&fixed, &failure.message) || failure.ty.as_deref().is_some_and(|t| t != want) {
                 continue;
             }
-            let rival = own
+            let rival = rivals
                 .iter()
-                .any(|s| s.id != o.id && competes(s, failure, &literal, want));
+                .any(|s| s.id != o.id && competes(s, failure, &fixed, want));
             if rival {
                 ambiguous.insert(failure.reference.clone());
             } else {
@@ -405,7 +537,13 @@ impl<'a> Index<'a> {
         if !cases.is_empty() {
             return Verdict::matched("error-message", cases);
         }
-        let note = if !ambiguous.is_empty() {
+        let note = if !ambiguous.is_empty() && template {
+            format!(
+                "{} fail with a message another error path could also write (same type, or a \
+                 type the case does not record): bind a case",
+                cite(&ambiguous)
+            )
+        } else if !ambiguous.is_empty() {
             format!(
                 "{} fail with the same message as another error path of `{owner}` (same type, or \
                  a type the case does not record): bind a case",
@@ -419,10 +557,17 @@ impl<'a> Index<'a> {
                  a case",
                 cite(&seen.opaque)
             )
+        } else if template {
+            format!(
+                "no recorded failure of `{owner}` matches this template (`{}`) and this type \
+                 (`{want}`)",
+                fixed.join("${…}")
+            )
         } else {
             format!(
-                "no recorded failure of `{owner}` has exactly this message (`{literal}`) and this \
-                 type (`{want}`)"
+                "no recorded failure of `{owner}` has exactly this message (`{}`) and this type \
+                 (`{want}`)",
+                fixed[0]
             )
         };
         uncovered(note)
@@ -571,7 +716,7 @@ impl Index<'_> {
             (key(f) || (ctor && f.message == message && typed.is_none_or(|t| t == ty)))
                 && !own
                     .iter()
-                    .any(|s| s.id != o.id && competes(s, f, &message, ty))
+                    .any(|s| s.id != o.id && competes(s, f, std::slice::from_ref(&message), ty))
         };
         if seen.failures.iter().any(is_this) {
             return Reach::Reached;
@@ -649,15 +794,18 @@ fn record(seen: &mut Seen, reference: String, value: &Value, python: bool) {
     }
 }
 
-/// Could another path of the same owner have produced this failure?
-fn competes(rival: &Sibling, failure: &Failure, literal: &str, want: &str) -> bool {
+/// Could another path have produced this failure? `fixed` is the text this statement writes: its
+/// literal, or the fixed parts of its template.
+fn competes(rival: &Sibling, failure: &Failure, fixed: &[String], want: &str) -> bool {
+    let typed = |ty: &str| failure.ty.is_none() || simple_name(ty) == want;
     match &rival.thrown {
         Thrown::Simple { ty, message } => {
-            message == literal && (failure.ty.is_none() || simple_name(ty) == want)
+            (*message == failure.message || fixed == std::slice::from_ref(message)) && typed(ty)
         }
+        Thrown::Template { ty, parts } => fits(parts, &failure.message) && typed(ty),
         // A message that is not read could be any message: it competes when its written text
         // contains what this statement writes.
-        Thrown::Unreadable(_) => rival.statement.contains(literal),
+        Thrown::Unreadable(_) => fixed.iter().all(|p| rival.statement.contains(p.as_str())),
     }
 }
 
@@ -912,11 +1060,50 @@ mod tests {
     }
 
     #[test]
+    fn a_template_literal_is_read_as_its_fixed_parts() {
+        let template = |ty: &str, parts: &[&str]| Thrown::Template {
+            ty: ty.to_string(),
+            parts: parts.iter().map(ToString::to_string).collect(),
+        };
+        assert_eq!(
+            thrown("throw new Error(`Config ${file}: unknown key ${JSON.stringify(k)}. Use x.`);"),
+            template("Error", &["Config ", ": unknown key ", ". Use x."])
+        );
+        assert_eq!(
+            thrown("throw new Error(`bad ${a.map((x) => { return x }).join('}')} end`)"),
+            template("Error", &["bad ", " end"])
+        );
+        assert_eq!(
+            thrown("throw new Error(`no holes`)"),
+            simple("Error", "no holes")
+        );
+    }
+
+    #[test]
+    fn a_template_fits_only_a_message_anchored_at_both_ends() {
+        let parts = |p: &[&str]| p.iter().map(ToString::to_string).collect::<Vec<_>>();
+        let t = parts(&["Config ", ": key ", "."]);
+        assert!(fits(&t, "Config a/b: key \"x\"."));
+        assert!(fits(&t, "Config : key ."));
+        assert!(!fits(&t, "x Config a: key b."));
+        assert!(!fits(&t, "Config a: key b. x"));
+        assert!(!fits(&t, "Config a. : key b"));
+        assert!(!fits(&parts(&["ab", "ba"]), "aba"));
+        assert!(fits(&parts(&["exact"]), "exact"));
+        assert!(!fits(&parts(&["exact"]), "exact!"));
+    }
+
+    #[test]
     fn a_form_the_rule_does_not_read_is_unreadable() {
         for s in [
             "throw e",
             "throw new Error(msg)",
-            "throw new Error(`bad ${x}`)",
+            "throw new Error(`bad\\n${x}`)",
+            "throw new Error(`bad ${`x`}`)",
+            "throw new Error(`bad ${x}`, { cause: e })",
+            "throw new Error(`bad ${x}",
+            "throw new Error(`${a}: ${b}`)",
+            "throw new Error(``)",
             "raise ValueError(f'bad {x}')",
             "raise ValueError(rf\"bad {x}\")",
             "raise ValueError(b'bytes')",

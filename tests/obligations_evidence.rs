@@ -590,12 +590,7 @@ fn a_template_with_enough_fixed_text_is_linked_and_a_concatenation_is_not_read()
     );
     let (ledger, ev) = read(&root);
     let template = id_with(&ledger, "bad ${n}");
-    assert_matched(
-        &ev,
-        &template,
-        "error-message",
-        &["unit:rust/load-port:1"],
-    );
+    assert_matched(&ev, &template, "error-message", &["unit:rust/load-port:1"]);
     let concatenation = id_with(&ledger, "'too' + 'big'");
     let note = assert_uncovered(&ev, &concatenation).note.clone().unwrap();
     assert!(note.contains("bind a case"), "{note}");
@@ -701,6 +696,33 @@ fn a_template_with_too_little_fixed_text_is_not_linked() {
     let (ledger, ev) = read(&root);
     let id = id_with(&ledger, "src/pair.ts#pair:throw");
     assert_note(&ev, &id, "too little fixed text");
+}
+
+/// Node's own `cb is not a function`, thrown by a callee, fits `${name} is not ${kind}`.
+#[test]
+fn a_template_with_no_fixed_text_at_either_end_is_not_linked() {
+    let root = repo("errors", "template-floating");
+    put(
+        &root,
+        "src/kind.ts",
+        "export function kind(name: string, kind: string): number {\n\
+         \x20 throw new TypeError(`${name} is not ${kind}`)\n\
+         }\n",
+    );
+    unit_crate(
+        &root,
+        "kind-port",
+        "src/kind.ts",
+        vec![export_fn("kind", "src/kind.ts", 1)],
+        vec![],
+        vec![],
+        &[
+            r#"{"fn":"kind","args":["cb","a function"],"error":{"name":"TypeError","message":"cb is not a function"}}"#,
+        ],
+    );
+    let (ledger, ev) = read(&root);
+    let id = id_with(&ledger, "src/kind.ts#kind:throw");
+    assert_note(&ev, &id, "neither starts nor ends with fixed text");
 }
 
 #[test]
