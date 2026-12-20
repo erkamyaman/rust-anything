@@ -1132,7 +1132,7 @@ mod tests {
             ),
             (
                 "bin/cli.js",
-                "var path = require('path'); require(path.join(__dirname, '..', 'lib', './a.js'))",
+                "const path = require('path'); require(path.join(__dirname, '..', 'lib', './a.js'))",
                 "../lib/a.js",
             ),
             (
@@ -1198,6 +1198,125 @@ mod tests {
                 facts.imports
             );
         }
+    }
+
+    /// `source` in `cli.js` imports `expected` through a computed `require` or `import()`.
+    fn assert_computed(source: &str, expected: &str) {
+        let facts = scan("cli.js", source);
+        let specifiers: Vec<_> = facts.imports.iter().map(|i| i.specifier.as_str()).collect();
+        let at = specifiers.iter().position(|s| *s == expected);
+        assert!(
+            at.is_some_and(|at| facts.computed.contains(&at)),
+            "{source}: expected {expected}, got {specifiers:?} {:?}",
+            facts.computed
+        );
+        assert!(!facts.risks.contains_key(&Risk::DynamicCode), "{source}");
+    }
+
+    fn assert_dynamic(source: &str) {
+        let facts = scan("cli.js", source);
+        assert!(
+            facts.risks.contains_key(&Risk::DynamicCode),
+            "{source}: {:?}",
+            facts.imports
+        );
+    }
+
+    /// Node normalizes a path in `path.join` and `path.resolve`, never in `+`, and `path.join`
+    /// keeps a trailing `/` and leaves out empty arguments (outputs checked with Node 24).
+    #[test]
+    fn a_computed_require_is_read_as_node_builds_its_path() {
+        let cases = [
+            ("require(__dirname + '/lib/' + 'main.js')", "./lib/main.js"),
+            (
+                "const path = require('path'); require(path.join(__dirname, 'lib/') + 'main.js')",
+                "./lib/main.js",
+            ),
+            (
+                "const path = require('path'); require(path.resolve(__dirname, 'lib/') + '/main.js')",
+                "./lib/main.js",
+            ),
+            // `dirname` takes the last segment as written: `/x/a/..` gives `/x/a`.
+            (
+                "const path = require('path'); require(path.dirname(__dirname + '/a/..') + '/b.js')",
+                "./a/b.js",
+            ),
+            (
+                "const path = require('path'); require(path.dirname(__dirname + '/a/') + '/b.js')",
+                "./b.js",
+            ),
+            (
+                "const path = require('path'); require(path.join('./lib', 'sub/') + 'main.js')",
+                "lib/sub/main.js",
+            ),
+            (
+                "const path = require('path'); require(path.join('', 'lib.js'))",
+                "lib.js",
+            ),
+            (
+                "const path = require('path'); require(path.join('', __dirname, 'b.js'))",
+                "./b.js",
+            ),
+            (
+                "const path = require('path'); require(path.join(__dirname, 'a', '..', '..', 'b.js'))",
+                "../b.js",
+            ),
+        ];
+        for (source, expected) in cases {
+            assert_computed(source, expected);
+        }
+    }
+
+    /// A `require` that may not be Node's, or a `path` module or function that may have been
+    /// replaced, gives a path that depends on how the program runs.
+    #[test]
+    fn a_require_or_path_binding_that_may_be_replaced_is_not_trusted() {
+        let runtime = [
+            "function load(require) { return import(require('path').join(__dirname, 'b.js')) }",
+            "const path = require('path'); function f(require) {} require(path.join(__dirname, 'b'))",
+            "require = (m) => ({ join: () => process.argv[2] }); import(require('path').join(__dirname, 'b'))",
+            "function load(name) { let p = require('path'); p = { join: () => name }; return require(p.join(__dirname, 'b.js')) }",
+            "var path = require('path'); require(path.join(__dirname, 'b'))",
+            "let { join } = require('path'); require(join(__dirname, 'b'))",
+            "const path = require('path'); path.join = () => process.argv[2]; require(path.join(__dirname, 'b'))",
+            "const path = require('path'); path.posix.join = () => process.argv[2]; require(path.posix.join(__dirname, 'b'))",
+            "const path = require('path'); delete path.join; Object.prototype.join = () => process.argv[2]; require(path.join(__dirname, 'b'))",
+            "const path = require('path'); Object.assign(path, { join: () => process.argv[2] }); require(path.join(__dirname, 'b'))",
+            "const path = require('path'); const px = path.posix; px.join = () => process.argv[2]; require(path.posix.join(__dirname, 'b'))",
+            "const { join } = require('path'); require('path').join = () => process.argv[2]; require(require('path').join(__dirname, 'b'))",
+            "const path = require('path'); ({ join: path.join } = { join: () => process.argv[2] }); require(path.join(__dirname, 'b'))",
+            "const path = require('path'); __dirname = process.argv[2]; require(path.join(__dirname, 'b'))",
+            "const path = require('path'); [__filename] = process.argv; require(path.dirname(__filename) + '/b')",
+        ];
+        for source in runtime {
+            assert_dynamic(source);
+        }
+        // What stays trusted: a `const` or an import read only through its functions.
+        assert_computed(
+            "const path = require('path'); const sep = path.sep; require(path.join(__dirname, 'b.js'))",
+            "./b.js",
+        );
+        assert_computed(
+            "import { join } from 'path'; const j = join; import(join(__dirname, 'b.js'))",
+            "./b.js",
+        );
+    }
+
+    /// Each value is capped, so a chain that doubles a string does not build gigabytes.
+    #[test]
+    fn a_string_chain_past_the_size_cap_is_unknown() {
+        let chain = |levels: usize| {
+            let mut source = "const p0 = 'x';".to_string();
+            for i in 1..=levels {
+                source.push_str(&format!("const p{i} = p{} + p{};", i - 1, i - 1));
+            }
+            source.push_str(&format!("require(p{levels})"));
+            source
+        };
+        // 8,192 bytes: longer than any module path worth reading.
+        assert_dynamic(&chain(13));
+        // 2^64 bytes uncapped.
+        assert_dynamic(&chain(64));
     }
 
     #[test]

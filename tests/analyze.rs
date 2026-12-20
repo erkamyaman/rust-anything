@@ -3443,6 +3443,8 @@ fn a_require_of_a_path_fixed_at_load_time_is_an_internal_dependency() {
         ("", r#""../" + "lib/main.js""#),
         ("", "`../lib/main.js`"),
         ("", r#"__dirname + "/../lib/main.js""#),
+        // `+` keeps the trailing `/`; only `path.join` and `path.resolve` normalize.
+        ("", r#"__dirname + "/../lib/" + "main.js""#),
         ("", r#"path.join(path.dirname(__filename), "../lib/main")"#),
         ("", r#"require("node:path").join(__dirname, "../lib/main")"#),
         (
@@ -3477,6 +3479,11 @@ fn a_require_that_depends_on_runtime_input_still_blocks_the_unit() {
         ),
         // A `let` may be assigned again before the call.
         ("let lib = path.join(__dirname, \"../lib/main.js\");", "lib"),
+        // So may a `let` bound to the `path` module.
+        (
+            "let p = require(\"path\");",
+            r#"p.join(__dirname, "../lib/main.js")"#,
+        ),
         ("", r#"path.resolve("../lib/main.js")"#),
         ("", r#"path.join(process.cwd(), "lib/main.js")"#),
         ("eval(\"1\");", r#""../lib/main.js""#),

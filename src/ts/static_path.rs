@@ -6,27 +6,51 @@
 //! parts are fixed, `__dirname` and `__filename`, `+`, `path.join`, `path.resolve` with
 //! `__dirname` in front and `path.dirname`, and `const` bindings of such expressions. Anything
 //! else (a parameter, `process.argv`, `process.cwd()`, a `let`) depends on how the program runs.
+//! The `path` module counts only through a `const` or an import that the file reads only as
+//! `path.<name>`, and `require` and `__dirname` only when the file never binds or writes them:
+//! anything else may have been replaced before the call.
 
 use std::collections::{HashMap, HashSet};
 
 use oxc_ast::ast::{
-    Argument, BindingPattern, CallExpression, Expression, ImportDeclaration,
-    ImportDeclarationSpecifier, Program, VariableDeclaration, VariableDeclarationKind,
+    Argument, AssignmentTarget, BindingPattern, CallExpression, Expression, IdentifierReference,
+    ImportDeclaration, ImportDeclarationSpecifier, Program, SimpleAssignmentTarget,
+    StaticMemberExpression, UnaryExpression, VariableDeclaration, VariableDeclarationKind,
 };
 use oxc_ast_visit::{Visit, walk};
-use oxc_syntax::operator::BinaryOperator;
+use oxc_syntax::operator::{BinaryOperator, UnaryOperator};
 
 /// How deeply nested an expression is read before giving up.
 const MAX_DEPTH: usize = 32;
+
+/// The longest value read, in bytes: a module path longer than this is not worth reading, and
+/// `const b = a + a` repeated would otherwise build gigabytes.
+const MAX_BYTES: usize = 4096;
+
+/// How many bytes of `const` values one file keeps.
+const MAX_KEPT: usize = 1 << 20;
+
+/// Properties of the `path` module that are objects, which an alias could change.
+const PATH_OBJECTS: [&str; 3] = ["posix", "win32", "default"];
 
 /// A value known when the file loads.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Value {
     /// A string, such as `"./lib"`: `require` reads it as a specifier.
     Text(String),
-    /// A path inside the file's own folder, written relative to it with `/` (`""` is the
-    /// folder itself, `"../lib/a.js"` a sibling folder's file).
-    Here(String),
+    /// A path in the file's own folder: the folder `up` levels above it, then `rest` as written,
+    /// `""` or text that starts with `/` (`"/lib/"` for `__dirname + "/lib/"`). Node normalizes
+    /// a path only in `path.join` and `path.resolve`, so `+` keeps what it is given.
+    Here { up: usize, rest: String },
+}
+
+impl Value {
+    fn len(&self) -> usize {
+        match self {
+            Value::Text(text) => text.len(),
+            Value::Here { rest, .. } => rest.len(),
+        }
+    }
 }
 
 /// What a file's own bindings say about its paths.
@@ -37,8 +61,11 @@ pub(super) struct StaticPaths {
     modules: HashSet<String>,
     /// Names bound to one of its functions: `const { join } = require("path")`.
     functions: HashMap<String, PathFn>,
-    /// Every name the file binds, so a global such as `__dirname` is known not to be shadowed.
+    /// Every name the file binds or writes, so a global such as `__dirname` or `require` is
+    /// known not to be shadowed or replaced.
     bound: HashSet<String>,
+    /// `require("path")` is Node's module, unchanged.
+    require_path: bool,
     /// The file's own name, for `__filename`.
     file_name: String,
 }
@@ -65,25 +92,50 @@ impl StaticPaths {
     pub(super) fn of(program: &Program<'_>, path: &str) -> Self {
         let mut bindings = Bindings::default();
         bindings.visit_program(program);
+        let Bindings {
+            counts,
+            aliases,
+            modules,
+            functions,
+            written,
+            refs,
+            member_refs,
+            ..
+        } = bindings;
+        let require = !counts.contains_key("require") && !written.contains("require");
+        // A name of the module used other than as `path.<name>` may be an alias that changes
+        // it, and a change to the module is seen by every name of it.
+        let patched = written.contains("require")
+            || aliases
+                .iter()
+                .any(|name| written.contains(name) || refs.get(name) != member_refs.get(name));
         // A name bound twice (a `const` in two scopes, or a parameter of the same name) could
         // mean either: leave it unknown.
-        let counts = bindings.counts;
-        let once = |name: &String| counts.get(name) == Some(&1);
+        let once = |name: &String| counts.get(name) == Some(&1) && !written.contains(name);
+        let trusted = |name: &String, needs_require: bool| {
+            !patched && (require || !needs_require) && once(name)
+        };
         let mut paths = Self {
             values: HashMap::new(),
-            modules: bindings.modules.into_iter().filter(once).collect(),
-            functions: bindings
-                .functions
+            modules: modules
                 .into_iter()
-                .filter(|(n, _)| once(n))
+                .filter(|(n, r)| trusted(n, *r))
+                .map(|(n, _)| n)
                 .collect(),
-            bound: counts.keys().cloned().collect(),
+            functions: functions
+                .into_iter()
+                .filter(|(n, _, r)| trusted(n, *r))
+                .map(|(n, f, _)| (n, f))
+                .collect(),
+            bound: counts.keys().chain(&written).cloned().collect(),
+            require_path: require && !patched,
             file_name: path.rsplit(['/', '\\']).next().unwrap_or(path).to_string(),
         };
         // In source order, so a binding finds the value of one it uses.
         let mut consts = Consts {
             paths: &mut paths,
             counts: &counts,
+            kept: 0,
         };
         consts.visit_program(program);
         paths
@@ -94,9 +146,20 @@ impl StaticPaths {
     pub(super) fn specifier(&self, expr: &Expression<'_>) -> Option<String> {
         Some(match self.eval(expr, 0)? {
             Value::Text(text) => text,
-            Value::Here(rel) if rel.is_empty() => ".".to_string(),
-            Value::Here(rel) if rel == ".." || rel.starts_with("../") => rel,
-            Value::Here(rel) => format!("./{rel}"),
+            // `require` normalizes an absolute path; a trailing `/` asks for a folder.
+            Value::Here { up, rest } => {
+                let (up, segments) = climb(up, &rest);
+                let mut specifier = match (up, segments.is_empty()) {
+                    (0, true) => ".".to_string(),
+                    (0, false) => format!("./{segments}"),
+                    (up, true) => vec![".."; up].join("/"),
+                    (up, false) => format!("{}/{segments}", vec![".."; up].join("/")),
+                };
+                if rest.ends_with('/') && !segments.is_empty() {
+                    specifier.push('/');
+                }
+                specifier
+            }
         })
     }
 
@@ -105,13 +168,13 @@ impl StaticPaths {
             return None;
         }
         match expr.get_inner_expression() {
-            Expression::StringLiteral(s) => Some(Value::Text(s.value.display().to_string())),
+            Expression::StringLiteral(s) => capped(s.value.display().to_string()).map(Value::Text),
             Expression::TemplateLiteral(t) => {
                 let mut value = Value::Text(String::new());
                 for (i, quasi) in t.quasis.iter().enumerate() {
                     value = concat(
                         value,
-                        Value::Text(quasi.value.cooked?.display().to_string()),
+                        Value::Text(capped(quasi.value.cooked?.display().to_string())?),
                     )?;
                     if let Some(part) = t.expressions.get(i) {
                         value = concat(value, self.eval(part, depth + 1)?)?;
@@ -126,8 +189,14 @@ impl StaticPaths {
                 }
                 match name {
                     _ if self.bound.contains(name) => None,
-                    "__dirname" => Some(Value::Here(String::new())),
-                    "__filename" => Some(Value::Here(self.file_name.clone())),
+                    "__dirname" => Some(Value::Here {
+                        up: 0,
+                        rest: String::new(),
+                    }),
+                    "__filename" => Some(Value::Here {
+                        up: 0,
+                        rest: format!("/{}", self.file_name),
+                    }),
                     _ => None,
                 }
             }
@@ -163,7 +232,7 @@ impl StaticPaths {
     fn is_path_module(&self, expr: &Expression<'_>) -> bool {
         match expr.get_inner_expression() {
             Expression::Identifier(id) => self.modules.contains(id.name.as_str()),
-            Expression::CallExpression(call) => requires_path(call),
+            Expression::CallExpression(call) => self.require_path && requires_path(call),
             Expression::StaticMemberExpression(member) => {
                 member.property.name == "posix" && self.is_path_module(&member.object)
             }
@@ -172,91 +241,141 @@ impl StaticPaths {
     }
 }
 
-/// `a + b` for fixed values.
+/// `text` when it is short enough to read.
+fn capped(text: String) -> Option<String> {
+    (text.len() <= MAX_BYTES).then_some(text)
+}
+
+/// `a + b` for fixed values, as written.
 fn concat(left: Value, right: Value) -> Option<Value> {
+    if left.len() + right.len() > MAX_BYTES {
+        return None;
+    }
     match (left, right) {
         (Value::Text(a), Value::Text(b)) => Some(Value::Text(a + &b)),
         (Value::Text(a), here) if a.is_empty() => Some(here),
-        // `__dirname + "/lib.js"`; `__dirname + "lib.js"` names a file beside the folder.
-        (Value::Here(rel), Value::Text(b)) if !rel.is_empty() || b.starts_with('/') => {
-            normalize(&(rel + &b)).map(Value::Here)
+        (here, Value::Text(b)) if b.is_empty() => Some(here),
+        // `__dirname + "/lib.js"`; `__dirname + "lib.js"` names a file beside the folder, and
+        // a `\` is a separator only on Windows.
+        (Value::Here { up, rest }, Value::Text(b))
+            if !b.contains('\\') && (!rest.is_empty() || b.starts_with('/')) =>
+        {
+            Some(Value::Here {
+                up,
+                rest: rest + &b,
+            })
         }
         _ => None,
     }
 }
 
-/// `path.join`, `path.resolve` or `path.dirname` on fixed values, with POSIX rules.
+/// `path.join`, `path.resolve` or `path.dirname` on fixed values, as Node's POSIX functions
+/// compute them.
 fn apply(function: PathFn, args: Vec<Value>) -> Option<Value> {
+    // Node leaves out empty arguments; a `\` is a separator only on Windows.
+    if args
+        .iter()
+        .any(|a| matches!(a, Value::Text(t) if t.contains('\\')))
+    {
+        return None;
+    }
+    let mut args = args
+        .into_iter()
+        .filter(|a| !matches!(a, Value::Text(t) if t.is_empty()));
     match function {
-        PathFn::Join => {
-            let mut args = args.into_iter();
-            match args.next() {
-                None => Some(Value::Text(".".to_string())),
-                Some(Value::Here(rel)) => {
-                    let mut joined = rel;
-                    for arg in args {
-                        let Value::Text(part) = arg else { return None };
-                        joined = format!("{joined}/{part}");
-                    }
-                    normalize(&joined).map(Value::Here)
-                }
-                // `path.join("a", "b")` is a specifier, not a path in this folder.
-                Some(Value::Text(first)) => {
-                    let mut joined = first;
-                    for arg in args {
-                        let Value::Text(part) = arg else { return None };
-                        joined = format!("{joined}/{part}");
-                    }
-                    Some(Value::Text(normalize_text(&joined)))
-                }
+        PathFn::Join => match args.next() {
+            None => Some(Value::Text(".".to_string())),
+            Some(Value::Here { up, rest }) => below(up, &(rest + &texts(args)?), true),
+            // `path.join("a", "b")` is a specifier, not a path in this folder.
+            Some(Value::Text(first)) => {
+                capped(normalize(&(first + &texts(args)?))).map(Value::Text)
             }
-        }
+        },
         PathFn::Resolve => {
             // Starts from the last absolute argument; without one, from the working directory.
+            let args: Vec<Value> = args.collect();
             let start = args.iter().rposition(|a| match a {
-                Value::Here(_) => true,
+                Value::Here { .. } => true,
                 Value::Text(t) => t.starts_with('/'),
             })?;
             let mut args = args.into_iter().skip(start);
-            let Some(Value::Here(rel)) = args.next() else {
+            let Some(Value::Here { up, rest }) = args.next() else {
                 return None;
             };
-            let mut joined = rel;
-            for arg in args {
-                let Value::Text(part) = arg else { return None };
-                joined = format!("{joined}/{part}");
-            }
-            normalize(&joined).map(Value::Here)
+            below(up, &(rest + &texts(args)?), false)
         }
-        PathFn::Dirname => match <[Value; 1]>::try_from(args).ok()? {
-            [Value::Here(rel)] => normalize(&format!("{rel}/..")).map(Value::Here),
+        PathFn::Dirname => match <[Value; 1]>::try_from(args.collect::<Vec<_>>()).ok()? {
+            // The last segment goes as written (`/a/..` gives `/a`); with none in `rest`, the
+            // folder's own.
+            [Value::Here { up, rest }] => Some(
+                match Some(rest.trim_end_matches('/'))
+                    .filter(|r| !r.is_empty())
+                    .and_then(|r| r.rfind('/'))
+                {
+                    Some(end) => Value::Here {
+                        up,
+                        rest: rest[..end].to_string(),
+                    },
+                    None => Value::Here {
+                        up: up + 1,
+                        rest: String::new(),
+                    },
+                },
+            ),
             [Value::Text(_)] => None,
         },
     }
 }
 
-/// `a/./b/../c` as `a/c`, relative to the file's folder; `..` past it stays in front.
-fn normalize(path: &str) -> Option<String> {
-    if path.contains('\\') {
-        // A Windows separator: the path is not the same on every machine.
-        return None;
-    }
-    let mut parts: Vec<&str> = Vec::new();
-    for part in path.split('/') {
-        match part {
-            "" | "." => {}
-            ".." if parts.last().is_some_and(|p| *p != "..") => {
-                parts.pop();
-            }
-            _ => parts.push(part),
+/// `"/a/b"` for the text arguments `"a"`, `"b"`; `None` for a path argument after the first.
+fn texts(args: impl Iterator<Item = Value>) -> Option<String> {
+    let mut joined = String::new();
+    for arg in args {
+        let Value::Text(part) = arg else { return None };
+        joined.push('/');
+        joined.push_str(&part);
+        if joined.len() > MAX_BYTES {
+            return None;
         }
     }
-    Some(parts.join("/"))
+    Some(joined)
 }
 
-/// `path.join` of relative strings: normalized, `"."` when empty, a leading `/` kept.
-fn normalize_text(path: &str) -> String {
-    let absolute = path.starts_with('/');
+/// `tail` below the folder `up` levels up, normalized as `path.join` (`trailing`: a trailing
+/// `/` is kept) or `path.resolve` (it is not) does.
+fn below(up: usize, tail: &str, trailing: bool) -> Option<Value> {
+    let (up, segments) = climb(up, tail);
+    let slash = if trailing && tail.ends_with('/') {
+        "/"
+    } else {
+        ""
+    };
+    let rest = if segments.is_empty() {
+        slash.to_string()
+    } else {
+        format!("/{segments}{slash}")
+    };
+    Some(Value::Here {
+        up,
+        rest: capped(rest)?,
+    })
+}
+
+/// `tail` below the folder `up` levels up as that many levels and the segments below them:
+/// `(1, "b")` for `0, "/a/../../b"`.
+fn climb(up: usize, tail: &str) -> (usize, String) {
+    let normal = normalize_string(tail, true);
+    let mut segments = normal.split('/').filter(|s| !s.is_empty()).peekable();
+    let mut up = up;
+    while segments.next_if_eq(&"..").is_some() {
+        up += 1;
+    }
+    (up, segments.collect::<Vec<_>>().join("/"))
+}
+
+/// Node's POSIX `normalizeString`: empty and `.` segments left out, `..` taking the segment
+/// before it and, with none, kept when `above_root`.
+fn normalize_string(path: &str, above_root: bool) -> String {
     let mut parts: Vec<&str> = Vec::new();
     for part in path.split('/') {
         match part {
@@ -264,14 +383,36 @@ fn normalize_text(path: &str) -> String {
             ".." if parts.last().is_some_and(|p| *p != "..") => {
                 parts.pop();
             }
-            ".." if absolute => {}
+            ".." if !above_root => {}
             _ => parts.push(part),
         }
     }
-    match (absolute, parts.is_empty()) {
-        (true, _) => format!("/{}", parts.join("/")),
-        (false, true) => ".".to_string(),
-        (false, false) => parts.join("/"),
+    parts.join("/")
+}
+
+/// Node's `path.posix.normalize`: a leading and a trailing `/` kept, `"."` when empty.
+fn normalize(path: &str) -> String {
+    if path.is_empty() {
+        return ".".to_string();
+    }
+    let absolute = path.starts_with('/');
+    let trailing = path.ends_with('/');
+    let mut normal = normalize_string(path, !absolute);
+    if normal.is_empty() {
+        return match (absolute, trailing) {
+            (true, _) => "/",
+            (false, true) => "./",
+            (false, false) => ".",
+        }
+        .to_string();
+    }
+    if trailing {
+        normal.push('/');
+    }
+    if absolute {
+        format!("/{normal}")
+    } else {
+        normal
     }
 }
 
@@ -291,12 +432,23 @@ fn requires_path(call: &CallExpression<'_>) -> bool {
         )
 }
 
-/// Every name the file binds, and the names it gives the `path` module and its functions.
+/// Every name the file binds or writes, the names it gives the `path` module and its
+/// functions, and how it reads them.
 #[derive(Default)]
 struct Bindings {
     counts: HashMap<String, usize>,
-    modules: Vec<String>,
-    functions: Vec<(String, PathFn)>,
+    /// Every name bound to the `path` module, by any declaration.
+    aliases: Vec<String>,
+    /// Names bound to it by `const` or an import, and whether through `require`.
+    modules: Vec<(String, bool)>,
+    functions: Vec<(String, PathFn, bool)>,
+    /// Names read in an assignment target, an update or a `delete`: `p` in `p = x`, `p.join = x`.
+    written: HashSet<String>,
+    refs: HashMap<String, usize>,
+    /// References as `name.<property>`, with `name.posix` counted only as `name.posix.<property>`.
+    member_refs: HashMap<String, usize>,
+    /// Inside an assignment target, an update or a `delete`.
+    writing: usize,
 }
 
 impl Bindings {
@@ -315,15 +467,65 @@ impl Bindings {
             };
             if let BindingPattern::BindingIdentifier(id) = &property.value {
                 self.functions
-                    .push((id.name.as_str().to_string(), function));
+                    .push((id.name.as_str().to_string(), function, true));
             }
         }
+    }
+
+    fn writing(&mut self, walk: impl FnOnce(&mut Self)) {
+        self.writing += 1;
+        walk(self);
+        self.writing -= 1;
     }
 }
 
 impl<'a> Visit<'a> for Bindings {
     fn visit_binding_identifier(&mut self, it: &oxc_ast::ast::BindingIdentifier<'a>) {
         *self.counts.entry(it.name.as_str().to_string()).or_default() += 1;
+    }
+
+    fn visit_identifier_reference(&mut self, it: &IdentifierReference<'a>) {
+        let name = it.name.as_str();
+        *self.refs.entry(name.to_string()).or_default() += 1;
+        if self.writing > 0 {
+            self.written.insert(name.to_string());
+        }
+    }
+
+    fn visit_static_member_expression(&mut self, it: &StaticMemberExpression<'a>) {
+        let object = match it.object.get_inner_expression() {
+            Expression::StaticMemberExpression(inner)
+                if PATH_OBJECTS.contains(&inner.property.name.as_str()) =>
+            {
+                inner.object.get_inner_expression()
+            }
+            object => object,
+        };
+        if let Expression::Identifier(id) = object
+            && !PATH_OBJECTS.contains(&it.property.name.as_str())
+        {
+            *self
+                .member_refs
+                .entry(id.name.as_str().to_string())
+                .or_default() += 1;
+        }
+        walk::walk_static_member_expression(self, it);
+    }
+
+    fn visit_assignment_target(&mut self, it: &AssignmentTarget<'a>) {
+        self.writing(|v| walk::walk_assignment_target(v, it));
+    }
+
+    fn visit_simple_assignment_target(&mut self, it: &SimpleAssignmentTarget<'a>) {
+        self.writing(|v| walk::walk_simple_assignment_target(v, it));
+    }
+
+    fn visit_unary_expression(&mut self, it: &UnaryExpression<'a>) {
+        if it.operator == UnaryOperator::Delete {
+            self.writing(|v| walk::walk_unary_expression(v, it));
+        } else {
+            walk::walk_unary_expression(self, it);
+        }
     }
 
     fn visit_variable_declaration(&mut self, it: &VariableDeclaration<'a>) {
@@ -337,11 +539,18 @@ impl<'a> Visit<'a> for Bindings {
             if !requires {
                 continue;
             }
+            // A `let` or `var` may be assigned again before the call.
+            let constant = it.kind == VariableDeclarationKind::Const;
             match &declarator.id {
                 BindingPattern::BindingIdentifier(id) => {
-                    self.modules.push(id.name.as_str().to_string());
+                    let name = id.name.as_str().to_string();
+                    if constant {
+                        self.modules.push((name.clone(), true));
+                    }
+                    self.aliases.push(name);
                 }
-                pattern => self.path_functions(pattern),
+                pattern if constant => self.path_functions(pattern),
+                _ => {}
             }
         }
         walk::walk_variable_declaration(self, it);
@@ -354,15 +563,22 @@ impl<'a> Visit<'a> for Bindings {
             for specifier in specifiers {
                 match specifier {
                     ImportDeclarationSpecifier::ImportDefaultSpecifier(s) => {
-                        self.modules.push(s.local.name.as_str().to_string());
+                        let name = s.local.name.as_str().to_string();
+                        self.modules.push((name.clone(), false));
+                        self.aliases.push(name);
                     }
                     ImportDeclarationSpecifier::ImportNamespaceSpecifier(s) => {
-                        self.modules.push(s.local.name.as_str().to_string());
+                        let name = s.local.name.as_str().to_string();
+                        self.modules.push((name.clone(), false));
+                        self.aliases.push(name);
                     }
                     ImportDeclarationSpecifier::ImportSpecifier(s) => {
                         if let Some(function) = PathFn::named(s.imported.name().as_str()) {
-                            self.functions
-                                .push((s.local.name.as_str().to_string(), function));
+                            self.functions.push((
+                                s.local.name.as_str().to_string(),
+                                function,
+                                false,
+                            ));
                         }
                     }
                 }
@@ -376,6 +592,8 @@ impl<'a> Visit<'a> for Bindings {
 struct Consts<'s> {
     paths: &'s mut StaticPaths,
     counts: &'s HashMap<String, usize>,
+    /// Bytes of values kept so far, up to `MAX_KEPT`.
+    kept: usize,
 }
 
 impl<'a> Visit<'a> for Consts<'_> {
@@ -386,7 +604,9 @@ impl<'a> Visit<'a> for Consts<'_> {
                     (&declarator.id, &declarator.init)
                     && self.counts.get(id.name.as_str()) == Some(&1)
                     && let Some(value) = self.paths.eval(init, 0)
+                    && self.kept + value.len() <= MAX_KEPT
                 {
+                    self.kept += value.len();
                     self.paths
                         .values
                         .insert(id.name.as_str().to_string(), value);
@@ -394,5 +614,46 @@ impl<'a> Visit<'a> for Consts<'_> {
             }
         }
         walk::walk_variable_declaration(self, it);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `path.posix.join` and `path.posix.normalize` as Node 24 computes them.
+    #[test]
+    fn join_and_normalize_give_what_node_gives() {
+        let joins: [(&[&str], &str); 21] = [
+            (&[], "."),
+            (&[""], "."),
+            (&["", ""], "."),
+            (&["", "lib.js"], "lib.js"),
+            (&["a", "b/"], "a/b/"),
+            (&["a", "b", ".."], "a"),
+            (&["a/", "/b"], "a/b"),
+            (&["..", "a"], "../a"),
+            (&["../..", "a/../.."], "../../.."),
+            (&["/a", "..", ".."], "/"),
+            (&["/"], "/"),
+            (&["a", "./"], "a/"),
+            (&["./a"], "a"),
+            (&["a//b"], "a/b"),
+            (&[".", "."], "."),
+            (&["a", ".."], "."),
+            (&["a", "..", "/"], "./"),
+            (&["x.", ".."], "."),
+            (&["...", ".."], "."),
+            (&["/a/b/", "../"], "/a/"),
+            (&["..", "..", "x/"], "../../x/"),
+        ];
+        for (args, node) in joins {
+            let args = args.iter().map(|a| Value::Text(a.to_string())).collect();
+            assert_eq!(
+                apply(PathFn::Join, args),
+                Some(Value::Text(node.to_string())),
+                "{node}"
+            );
+        }
     }
 }
