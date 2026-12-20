@@ -641,9 +641,6 @@ fn read_response(
                 && headers.contains_key("content-length")),
         "response contains both Transfer-Encoding and Content-Length"
     );
-    let chunked = headers
-        .get("transfer-encoding")
-        .is_some_and(|t| t.to_ascii_lowercase().contains("chunked"));
     let bodyless = head_only || status == 204 || status == 304 || (100..200).contains(&status);
     let transfer_codings = if bodyless {
         Vec::new()
