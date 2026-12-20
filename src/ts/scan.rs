@@ -22,6 +22,7 @@ use oxc_syntax::{
 };
 use serde::Serialize;
 
+use super::static_path::StaticPaths;
 use crate::risks::{Risk, regex_classes_differ, regex_folds_differently, regex_needs_fancy};
 
 /// A runtime a file depends on directly.
@@ -53,6 +54,13 @@ pub struct FileFacts {
     /// Parameters of exported functions that reach a decoder.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub decoded: Vec<Decoded>,
+    /// Indices in `imports` of a `require` or `import()` whose argument is an expression fixed
+    /// when the file loads, such as `path.join(__dirname, "a.js")`. `analyze` follows them; the
+    /// fingerprint walk (`gate::with_local_imports`) does not, so a recording fingerprinted
+    /// before they were read (`recording::CLOSURE` 2) keeps its fingerprint. A file one of them
+    /// loads while recording is covered through `ran`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub computed: Vec<usize>,
 }
 
 /// A parameter of an exported function passed, directly or through one local, to `JSON.parse`,
@@ -210,7 +218,13 @@ fn collect(path: &str, source: &str, test_credit: bool) -> FileFacts {
     let allocator = Allocator::default();
     crate::ts::note_parse();
     let ret = Parser::new(&allocator, source, source_type).parse();
-    facts_of(source, &ret.program, ret.diagnostics.len(), test_credit)
+    facts_of(
+        path,
+        source,
+        &ret.program,
+        ret.diagnostics.len(),
+        test_credit,
+    )
 }
 
 /// The file's facts and its local types from **one** parse of `source`: the scan and
@@ -224,12 +238,18 @@ pub fn scan_with_types(
     crate::ts::note_parse();
     let ret = Parser::new(&allocator, source, source_type).parse();
     (
-        facts_of(source, &ret.program, ret.diagnostics.len(), false),
+        facts_of(path, source, &ret.program, ret.diagnostics.len(), false),
         crate::ts::exports::types_of_program(source, &ret.program),
     )
 }
 
-fn facts_of(source: &str, program: &Program, errors: usize, test_credit: bool) -> FileFacts {
+fn facts_of(
+    path: &str,
+    source: &str,
+    program: &Program,
+    errors: usize,
+    test_credit: bool,
+) -> FileFacts {
     // Module-level `let` and `var`: a function that assigns to one has state of its own.
     let mut module_state = BTreeSet::new();
     for statement in &program.body {
@@ -260,6 +280,7 @@ fn facts_of(source: &str, program: &Program, errors: usize, test_credit: bool) -
         os_param: false,
         test_credit,
         module_state,
+        paths: StaticPaths::of(program, path),
         line_starts: std::iter::once(0)
             .chain(
                 source
@@ -288,6 +309,8 @@ struct Collector {
     os_param: bool,
     test_credit: bool,
     module_state: BTreeSet<String>,
+    /// What the file's paths are when it loads, for `require(path.join(__dirname, ...))`.
+    paths: StaticPaths,
     line_starts: Vec<u32>,
     facts: FileFacts,
 }
@@ -308,6 +331,18 @@ impl Collector {
             type_only,
             dynamic,
         });
+    }
+
+    /// A `require` or `import()` of `arg`, an expression: an import when its value is fixed
+    /// when the file loads (`path.join(__dirname, "a.js")`), dynamic code otherwise.
+    fn computed_import(&mut self, arg: Option<&Expression<'_>>, span: Span) {
+        match arg.and_then(|arg| self.paths.specifier(arg)) {
+            Some(specifier) => {
+                self.facts.computed.push(self.facts.imports.len());
+                self.import(specifier, false, true);
+            }
+            None => self.add(Risk::DynamicCode, span),
+        }
     }
 
     fn check_regex(&mut self, pattern: &str, flags: &str, span: Span) {
@@ -644,7 +679,7 @@ impl<'a> Visit<'a> for Collector {
     fn visit_import_expression(&mut self, it: &ImportExpression<'a>) {
         match &it.source {
             Expression::StringLiteral(s) => self.import(s.value.display().to_string(), false, true),
-            _ => self.add(Risk::DynamicCode, it.span),
+            source => self.computed_import(Some(source), it.span),
         }
         walk::walk_import_expression(self, it);
     }
@@ -770,7 +805,10 @@ impl<'a> Visit<'a> for Collector {
                 "atob" | "btoa" => self.add(Risk::WebApis, it.span),
                 "require" => match string_arg(it.arguments.first()) {
                     Some(specifier) => self.import(specifier, false, true),
-                    None => self.add(Risk::DynamicCode, it.span),
+                    None => self.computed_import(
+                        it.arguments.first().and_then(Argument::as_expression),
+                        it.span,
+                    ),
                 },
                 "RegExp" => {
                     self.regexp_constructor(it.arguments.first(), it.arguments.get(1), it.span)
@@ -1080,6 +1118,86 @@ mod tests {
         assert_eq!(facts.risks[&Risk::StringOffsets], [6]);
         assert_eq!(facts.risks[&Risk::OrderedCollections], [7]);
         assert_eq!(facts.parse_errors, 0);
+    }
+
+    /// A `require` or `import()` whose argument is fixed when the file loads names one module;
+    /// one that depends on how the program runs is dynamic code.
+    #[test]
+    fn a_computed_require_fixed_at_load_time_is_an_import() {
+        let fixed = [
+            (
+                "bin/cli.js",
+                "const path = require('path'); require(path.join(__dirname, 'lib.js'))",
+                "./lib.js",
+            ),
+            (
+                "bin/cli.js",
+                "var path = require('path'); require(path.join(__dirname, '..', 'lib', './a.js'))",
+                "../lib/a.js",
+            ),
+            (
+                "cli.mjs",
+                "import path from 'node:path'; import(path.resolve(__dirname, 'a', '..', 'b.js'))",
+                "./b.js",
+            ),
+            (
+                "cli.mjs",
+                "import * as p from 'path'; import(p.join(__dirname, 'b.js'))",
+                "./b.js",
+            ),
+            (
+                "cli.mjs",
+                "import { join as j } from 'path'; import(j(__dirname, 'b.js'))",
+                "./b.js",
+            ),
+            (
+                "cli.js",
+                "const path = require('path'); require(path.dirname(__filename) + '/b')",
+                "./b",
+            ),
+            ("cli.js", "require(`${__dirname}/b.js`)", "./b.js"),
+            ("cli.js", "const B = './b'; require(B + '.js')", "./b.js"),
+            ("cli.js", "require('lod' + 'ash')", "lodash"),
+            (
+                "cli.js",
+                "const path = require('path'); const d = path.join(__dirname, 'x'); require(path.join(d, '..', 'b'))",
+                "./b",
+            ),
+        ];
+        for (file, source, expected) in fixed {
+            let facts = scan(file, source);
+            let specifiers: Vec<_> = facts.imports.iter().map(|i| i.specifier.as_str()).collect();
+            let at = specifiers.iter().position(|s| *s == expected);
+            assert!(
+                at.is_some_and(|at| facts.computed.contains(&at)),
+                "{source}: {specifiers:?} {:?}",
+                facts.computed
+            );
+            assert!(!facts.risks.contains_key(&Risk::DynamicCode), "{source}");
+        }
+        let runtime = [
+            "require(process.argv[2])",
+            "function load(name) { return require(name + '.js') }",
+            "let p = './b.js'; require(p)",
+            "const path = require('path'); require(path.resolve('b.js'))",
+            "const path = require('path'); require(path.join(process.cwd(), 'b.js'))",
+            "const path = require('path'); require(path.win32.join(__dirname, 'b.js'))",
+            "require(__dirname + 'b.js')",
+            "require(`./${name}.js`)",
+            // Another `__dirname`, or a `const` bound twice, may mean anything.
+            "const path = require('path'); function f(__dirname) { require(path.join(__dirname, 'b')) }",
+            "const B = './b'; { const B = process.argv[2]; require(B) }",
+            "const path = { join: (...a) => a[1] }; require(path.join(__dirname, 'b'))",
+            "import(process.env.MODULE)",
+        ];
+        for source in runtime {
+            let facts = scan("cli.js", source);
+            assert!(
+                facts.risks.contains_key(&Risk::DynamicCode),
+                "{source}: {:?}",
+                facts.imports
+            );
+        }
     }
 
     #[test]

@@ -7,6 +7,7 @@ pub mod exports;
 pub mod jsdoc;
 pub mod scan;
 pub mod shape;
+mod static_path;
 pub mod tsconfig;
 
 #[cfg(test)]

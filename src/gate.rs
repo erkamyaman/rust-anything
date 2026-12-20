@@ -331,8 +331,12 @@ pub(crate) fn with_local_imports(
             continue;
         };
         let text = String::from_utf8_lossy(&bytes);
-        for import in crate::ts::scan::scan(&file.to_string_lossy(), &text).imports {
-            if import.type_only {
+        let facts = crate::ts::scan::scan(&file.to_string_lossy(), &text);
+        for (at, import) in facts.imports.iter().enumerate() {
+            // A `require(path.join(__dirname, ...))` is left out, as before `analyze` read it:
+            // following it would change the fingerprint of a recording made before whose
+            // closure holds one (`FileFacts::computed`).
+            if import.type_only || facts.computed.contains(&at) {
                 continue;
             }
             let Some(dir) = file.parent() else {
@@ -7164,6 +7168,23 @@ mod tests {
         let files = walked(&dir, "lib.ts");
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(files, ["lib.ts", "p/a.ts", "q/b.ts"]);
+    }
+
+    #[test]
+    fn the_import_walk_leaves_out_a_require_of_a_path_fixed_at_load_time() {
+        // `analyze` follows `require(path.join(__dirname, ...))`; the fingerprint walk must not,
+        // or a recording made before would read as changed with nothing changed.
+        let dir = crate::app::temp_dir("gate-walk-computed").unwrap();
+        std::fs::write(
+            dir.join("lib.js"),
+            "const path = require('path')\nconst b = require('./b.js')\nexports.f = () => require(path.join(__dirname, 'c.js')).c() + b.b()\n",
+        )
+        .unwrap();
+        std::fs::write(dir.join("b.js"), "exports.b = () => 1\n").unwrap();
+        std::fs::write(dir.join("c.js"), "exports.c = () => 2\n").unwrap();
+        let files = walked(&dir, "lib.js");
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(files, ["b.js", "lib.js"]);
     }
 
     #[test]

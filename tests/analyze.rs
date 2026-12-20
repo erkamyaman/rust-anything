@@ -3401,3 +3401,95 @@ fn constructor_stdout_requires_review_and_retains_the_constructor_location() {
     }
     assert_eq!(runtime_plan(&report, "src/quiet.ts").action, Action::Record);
 }
+
+/// A Node CLI in `bin/cli.js` that loads `lib/main.js` through `load`, an expression in
+/// `cli.js`; `prelude` goes above the `require` call.
+fn cli_requiring(case: usize, prelude: &str, load: &str) -> Report {
+    let root = std::env::temp_dir().join(format!(
+        "rust-anything-static-require-{}-{case}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("bin")).unwrap();
+    std::fs::create_dir_all(root.join("lib")).unwrap();
+    std::fs::write(
+        root.join("package.json"),
+        r#"{"name":"r","version":"1.0.0","bin":{"r":"bin/cli.js"}}"#,
+    )
+    .unwrap();
+    std::fs::write(root.join("lib/main.js"), "exports.main = () => 0;\n").unwrap();
+    std::fs::write(
+        root.join("bin/cli.js"),
+        format!(
+            "#!/usr/bin/env node\nconst path = require(\"path\");\n{prelude}\nfunction run() {{\n  if (process.argv[2] === \"x\") {{\n    process.exitCode = require({load}).main();\n    return;\n  }}\n  console.log(\"hi\");\n}}\nrun();\n"
+        ),
+    )
+    .unwrap();
+    let report = analyze(&root).unwrap();
+    std::fs::remove_dir_all(&root).unwrap();
+    report
+}
+
+#[test]
+fn a_require_of_a_path_fixed_at_load_time_is_an_internal_dependency() {
+    let cases = [
+        ("", r#"path.join(__dirname, "..", "lib", "main.js")"#),
+        // Two levels of `const`, as in a CLI that names its folders once.
+        (
+            "const root = path.join(__dirname, \"..\");\nconst lib = path.join(root, \"lib\");",
+            r#"path.join(lib, "main.js")"#,
+        ),
+        ("", r#"path.resolve(__dirname, "../lib/main.js")"#),
+        ("", r#""../" + "lib/main.js""#),
+        ("", "`../lib/main.js`"),
+        ("", r#"__dirname + "/../lib/main.js""#),
+        ("", r#"path.join(path.dirname(__filename), "../lib/main")"#),
+        ("", r#"require("node:path").join(__dirname, "../lib/main")"#),
+        (
+            "const { join: j } = require(\"node:path\");",
+            r#"j(__dirname, "../lib", "main.js")"#,
+        ),
+        (
+            "const p = require(\"path\");\nconst MAIN = \"../lib/main\";",
+            "p.posix.join(__dirname, MAIN)",
+        ),
+    ];
+    for (case, (prelude, load)) in cases.into_iter().enumerate() {
+        let report = cli_requiring(case, prelude, load);
+        let cli = unit(&report, "bin/");
+        assert_ne!(cli.status, Status::Blocked, "{load}: {:?}", cli.notes);
+        assert!(
+            !cli.risks.iter().any(|r| r.risk == Risk::DynamicCode),
+            "{load}: {:?}",
+            cli.risks
+        );
+        assert_eq!(cli.internal_deps, ["lib/"], "{load}");
+    }
+}
+
+#[test]
+fn a_require_that_depends_on_runtime_input_still_blocks_the_unit() {
+    let cases = [
+        ("", "process.argv[2]"),
+        (
+            "function name() { return process.argv[3]; }",
+            r#"name() + ".js""#,
+        ),
+        // A `let` may be assigned again before the call.
+        ("let lib = path.join(__dirname, \"../lib/main.js\");", "lib"),
+        ("", r#"path.resolve("../lib/main.js")"#),
+        ("", r#"path.join(process.cwd(), "lib/main.js")"#),
+        ("eval(\"1\");", r#""../lib/main.js""#),
+        ("new Function(\"return 1\");", r#""../lib/main.js""#),
+    ];
+    for (case, (prelude, load)) in cases.into_iter().enumerate() {
+        let report = cli_requiring(100 + case, prelude, load);
+        let cli = unit(&report, "bin/");
+        assert_eq!(cli.status, Status::Blocked, "{prelude} {load}");
+        assert!(
+            cli.risks.iter().any(|r| r.risk == Risk::DynamicCode),
+            "{prelude} {load}: {:?}",
+            cli.risks
+        );
+    }
+}
