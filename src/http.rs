@@ -830,6 +830,41 @@ pub(crate) fn exchange(addr: SocketAddr, req: &Req, timeout: Duration) -> Result
 /// Sends a request, retaining the original bytes even when response parsing fails. Proxies use
 /// this to honor their byte-for-byte relay contract without treating invalid responses as valid
 /// comparison or capture data.
+const MAX_RELAY_RESPONSE_SIZE: usize = 16 << 20;
+
+/// Reads a response while retaining its wire bytes. If parsing rejects it, drain the
+/// close-requested upstream connection so a proxy can still relay the complete response.
+/// Invalid responses are capped to keep this recovery path bounded in memory and time.
+fn read_response_with_raw<R: TimedRead>(
+    reader: R,
+    head_only: bool,
+    deadline: Option<Instant>,
+) -> Result<(Result<Resp>, Vec<u8>)> {
+    let mut tee = Tee {
+        inner: reader,
+        seen: Vec::new(),
+    };
+    let parsed = read_response(&mut tee, head_only, deadline);
+    if parsed.is_err() {
+        let mut chunk = [0u8; 8192];
+        loop {
+            if tee.seen.len() == MAX_RELAY_RESPONSE_SIZE {
+                let mut extra = [0u8; 1];
+                ensure!(
+                    read_more(&mut tee, &mut extra, deadline)? == 0,
+                    "invalid upstream response exceeds the relay size limit"
+                );
+                break;
+            }
+            let remaining = (MAX_RELAY_RESPONSE_SIZE - tee.seen.len()).min(chunk.len());
+            if read_more(&mut tee, &mut chunk[..remaining], deadline)? == 0 {
+                break;
+            }
+        }
+    }
+    Ok((parsed, tee.seen))
+}
+
 pub(crate) fn exchange_raw_with<R: TimedRead>(
     addr: SocketAddr,
     req: &Req,
@@ -843,12 +878,7 @@ pub(crate) fn exchange_raw_with<R: TimedRead>(
         .map_or_else(|| addr.to_string(), |(_, v)| v.clone());
     let deadline = Instant::now().checked_add(timeout);
     let stream = connect(addr, req, &host, timeout)?;
-    let mut tee = Tee {
-        inner: reader(stream),
-        seen: Vec::new(),
-    };
-    let parsed = read_response(&mut tee, req.method == "HEAD", deadline);
-    Ok((parsed, tee.seen))
+    read_response_with_raw(reader(stream), req.method == "HEAD", deadline)
 }
 
 pub(crate) fn exchange_with<R: TimedRead>(
@@ -4123,16 +4153,21 @@ binary = true
     #[test]
     fn raw_exchange_preserves_invalid_205_bytes_for_proxy_relay() {
         struct SplitRead {
-            sent_headers: bool,
+            phase: u8,
         }
 
         impl Read for SplitRead {
             fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-                let bytes: &[u8] = if self.sent_headers {
-                    b"body"
-                } else {
-                    self.sent_headers = true;
-                    b"HTTP/1.1 205 Reset Content\r\n\r\n"
+                let bytes: &[u8] = match self.phase {
+                    0 => {
+                        self.phase = 1;
+                        b"HTTP/1.1 205 Reset Content\r\n\r\n"
+                    }
+                    1 => {
+                        self.phase = 2;
+                        b"body"
+                    }
+                    _ => return Ok(0),
                 };
                 let n = bytes.len().min(buf.len());
                 buf[..n].copy_from_slice(&bytes[..n]);
@@ -4143,13 +4178,10 @@ binary = true
         impl TimedRead for SplitRead {}
 
         let raw = b"HTTP/1.1 205 Reset Content\r\n\r\nbody";
-        let mut tee = Tee {
-            inner: SplitRead { sent_headers: false },
-            seen: Vec::new(),
-        };
-        let parsed = read_response(&mut tee, false, None);
+        let (parsed, seen) =
+            read_response_with_raw(SplitRead { phase: 0 }, false, None).unwrap();
         assert!(parsed.is_err());
-        assert_eq!(tee.seen, raw);
+        assert_eq!(seen, raw);
     }
 
     #[test]
