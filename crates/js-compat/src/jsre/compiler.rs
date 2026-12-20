@@ -800,7 +800,8 @@ fn add_unit(m: Unit, sets: &[CharSet], out: &mut Vec<(u16, u16)>) -> bool {
 }
 
 /// The units a match can start with, when every way to a match consumes a
-/// unit first (assertions are passed over, which only widens the set).
+/// unit first (assertions and lookarounds are passed over, which only widens
+/// the set).
 fn first_units(insts: &[Inst], sets: &[CharSet]) -> Option<Vec<(u16, u16)>> {
     let mut seen = vec![false; insts.len()];
     let mut work = vec![0usize];
@@ -832,6 +833,10 @@ fn first_units(insts: &[Inst], sets: &[CharSet]) -> Option<Vec<(u16, u16)>> {
             Inst::Assert(_) | Inst::Save { .. } | Inst::Clear { .. } | Inst::LoopInit { .. } => {
                 work.push(pc + 1)
             }
+            // A lookaround consumes nothing: whether it passes or fails, a
+            // match that goes on does so after it. Its body is skipped, so
+            // the units a lookbehind reads backward never join the set.
+            Inst::LookStart { end, .. } => work.push(*end as usize),
             Inst::Fork { next, alt, .. } => {
                 work.push(*next as usize);
                 work.push(*alt as usize);

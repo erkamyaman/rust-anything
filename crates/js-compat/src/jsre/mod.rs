@@ -1288,6 +1288,55 @@ mod tests {
         assert!(r.test(&u("aA")));
     }
 
+    /// The units a match can start with are read through a lookaround, which
+    /// consumes nothing, so a literal behind one still picks the start
+    /// positions: a variable-length lookbehind in front of it is not run at
+    /// every position (#2791).
+    #[test]
+    fn a_lookaround_before_a_literal_does_not_hide_it() {
+        let r = re(r"(?<!\b(?:const|let)\s*)title\s*=", "g");
+        let first = r.program.first.as_ref().unwrap_or_else(|| panic!("no set"));
+        assert!(first.contains(u16::from(b't')));
+        assert!(!first.contains(u16::from(b' ')));
+        // A lookbehind reads its body backward, so the body's units are not
+        // units a match starts with.
+        let r = re(r"(?<=\bconst\s*)x", "");
+        let first = r.program.first.as_ref().unwrap_or_else(|| panic!("no set"));
+        assert!(first.contains(u16::from(b'x')));
+        assert!(!first.contains(u16::from(b'c')));
+        // A pattern that can match without reading a unit keeps no set:
+        // only a lookahead, or an optional atom behind a lookaround.
+        assert!(re(r"(?=a)", "").program.first.is_none());
+        assert!(re(r"(?<!a)b?", "").program.first.is_none());
+    }
+
+    #[test]
+    fn lookarounds_still_decide_as_before() {
+        let p = r"(?<!\b(?:const|let)\s*)title\s*=";
+        let m = re(p, "g")
+            .exec(&u("var title ="))
+            .unwrap_or_else(|| panic!("no match"));
+        assert_eq!((m.index, m.end), (4, 11));
+        assert!(re(p, "g").exec(&u("let title =")).is_none());
+        assert!(re(p, "g").exec(&u("const   title=")).is_none());
+        let m = re(p, "g")
+            .exec(&u("x title ="))
+            .unwrap_or_else(|| panic!("no match"));
+        assert_eq!((m.index, m.end), (2, 9));
+        // A lookahead is passed over the same way.
+        let mut r = re(r"(?=t)title", "g");
+        let m = r.exec(&u("title")).unwrap_or_else(|| panic!("no match"));
+        assert_eq!((m.index, m.end), (0, 5));
+        // Sticky: the set must not hide a start position that matches.
+        let mut r = re(r"(?<=x)title", "y");
+        r.last_index = 1;
+        let m = r.exec(&u("xtitle")).unwrap_or_else(|| panic!("no match"));
+        assert_eq!((m.index, m.end), (1, 6));
+        let mut r = re(r"(?<=x)title", "y");
+        r.last_index = 1;
+        assert!(r.exec(&u(" title")).is_none());
+    }
+
     #[test]
     fn source_escaping() {
         assert_eq!(re("", "").source(), u("(?:)"));
