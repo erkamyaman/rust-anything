@@ -4137,6 +4137,43 @@ binary = true
     }
 
     #[test]
+    fn close_delimited_205_rejects_content_arriving_after_headers() {
+        struct SplitRead {
+            headers_sent: bool,
+        }
+
+        impl Read for SplitRead {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                let bytes: &[u8] = if self.headers_sent {
+                    b"body"
+                } else {
+                    self.headers_sent = true;
+                    b"HTTP/1.1 205 Reset Content\\r\\n\\r\\n"
+                };
+                let n = bytes.len().min(buf.len());
+                buf[..n].copy_from_slice(&bytes[..n]);
+                Ok(n)
+            }
+        }
+
+        impl TimedRead for SplitRead {}
+
+        let error = read_response(
+            &mut SplitRead {
+                headers_sent: false,
+            },
+            false,
+            None,
+        )
+        .unwrap_err();
+
+        assert_eq!(
+            error.to_string(),
+            "205 Reset Content responses must not contain content"
+        );
+    }
+
+    #[test]
     fn reset_content_responses_accept_empty_bodies() {
         let fixed = b"HTTP/1.1 205 Reset Content\r\nContent-Length: 0\r\n\r\n";
         assert!(
