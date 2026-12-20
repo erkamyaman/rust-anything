@@ -151,11 +151,20 @@ fn prefixes_locations_from_analyzed_subfolder_to_the_git_root() {
     let project = project("ra-sarif-staged-project", true);
     std::fs::rename(project.join("package.json"), root.join("package.json")).unwrap();
     std::fs::rename(project.join("src"), root.join("src")).unwrap();
-    let init = Command::new("git")
-        .args(["init", "-q"])
-        .arg(&*repo)
-        .output()
-        .unwrap();
+    let mut git = Command::new("git");
+    for moved in [
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_COMMON_DIR",
+        "GIT_INDEX_FILE",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_NAMESPACE",
+        "GIT_PREFIX",
+    ] {
+        git.env_remove(moved);
+    }
+    let init = git.args(["init", "-q"]).arg(&*repo).output().unwrap();
     assert!(
         init.status.success(),
         "{}",
