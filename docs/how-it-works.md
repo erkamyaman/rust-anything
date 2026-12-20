@@ -632,6 +632,7 @@ bad it usually is and gives one example. The severities are the ones `analyze` s
 | --- | --- | --- |
 | String offsets and slicing | high | TS/JS `slice`, `indexOf`, `matchAll`; string indexing and slicing in Python, Ruby, PHP (`substr`, `strpos`), Java, Kotlin, C#, Go; C `strlen`, `strcpy`, `sprintf`: offsets counted in UTF-16 units, characters or bytes, not Rust's UTF-8 |
 | Regex features the `regex` crate lacks | high | TS/JS, Python, Ruby, PHP, Java, Kotlin, C#, Go `regexp`, PowerShell `-match`/`-replace`: lookaround, backreferences, the `y` flag; in TS/JS, Python and Java also `\d`, `\w`, `\s` and `\b` (ASCII in JS, Unicode in the `regex` crate) |
+| Regexes with the `u` or `v` flag | high | TS/JS: a regex literal or `new RegExp(p, "u")` whose flags hold `u` or `v` (`\p{L}`, `\u{1F600}`, code point matching). js-compat's `jsre` refuses both flags: send `u` patterns to the `regress` crate (`crates/js-compat/README.md`) |
 | Regexes built at runtime | high | TS/JS, Python, Ruby, PHP, Java, C#, PowerShell: `new RegExp(pattern)`, `re.compile(s)`, a pattern that is not a literal |
 | Dynamic code (eval, code built at runtime, computed import) | high | TS/JS `eval`, `new Function`, computed `import()`; Python `exec`, `compile`, `__import__`; Ruby `eval`, `instance_exec`; PHP `eval`, `create_function`; PowerShell `Invoke-Expression`, `Add-Type` |
 | Dynamic typing | medium | TS/JS `any`, `'key' in value`, `==` and `!=`; Python `getattr`, `isinstance`; Ruby `method`; PHP `==`; Java `instanceof` and casts; Kotlin `is`/`as`; C# `dynamic`, `is`/`as`; Go `interface{}` and type switches; PowerShell `$script:`/`$global:` |
@@ -667,7 +668,7 @@ bad it usually is and gives one example. The severities are the ones `analyze` s
 | Double to text | low | Swift: `\(x)`, `String(x)` and `description` of a `Double`: shortest digits, `1.0`, `1e-05`, `inf` |
 | State outside the arguments (globals, environment) | medium | TS/JS module-level `let` assigned in a function, `process.env`, and machine reads such as `os.freemem()`; Python `global`, `os.environ`, `os.getenv`; Go, Java, Kotlin, Ruby, PHP, C, C#, PowerShell, Swift environment reads (`os.Args`, `os.Getenv`, `System.getenv`, `ENV`, `getenv`, `$env:`, `ProcessInfo`): `bridge` keeps such an export in the original |
 
-These are the same 36 titles `analyze` can emit, with the severities it scores them at;
+These are the same 37 titles `analyze` can emit, with the severities it scores them at;
 `src/risks.rs` is the list, and `tests/risks_doc.rs` fails when this table and that list disagree.
 
 ## What gate refuses to count

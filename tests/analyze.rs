@@ -115,6 +115,54 @@ fn risk_samples_are_distinct_lines() {
     assert_eq!(offsets.samples, ["src/f.ts:2", "src/f.ts:5"]);
 }
 
+/// js-compat's `jsre` refuses the `u` and `v` flags, so each such regex is a risk whose guidance
+/// names the engine that takes them; a file with only other regexes raises none.
+#[test]
+fn unicode_flag_regexes_are_a_risk_that_points_at_regress() {
+    let root = std::env::temp_dir().join(format!("ra-unicode-regex-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::write(
+        root.join("src/letters.ts"),
+        "export const letters = (s: string) => s.match(/\\p{L}+/u)\n\
+         export const sets = (s: string) => /[\\p{L}--[a-z]]/v.test(s)\n\
+         export const built = (s: string) => new RegExp(\"\\\\p{Lu}\", \"gu\").test(s)\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("src/plain.ts"),
+        "export const digits = (s: string) => /^[0-9]+$/g.test(s)\n\
+         export const word = (s: string) => new RegExp(\"^[a-z]+$\", \"i\").test(s)\n",
+    )
+    .unwrap();
+    let report = analyze(&root).unwrap();
+    let plan = rust_anything::report::markdown(&report, "t");
+    std::fs::remove_dir_all(&root).unwrap();
+    let letters = unit(&report, "src/letters.ts");
+    let hit = letters
+        .risks
+        .iter()
+        .find(|r| r.risk == Risk::UnicodeRegex)
+        .unwrap_or_else(|| panic!("{:?}", letters.risks));
+    assert_eq!(hit.count, 3);
+    assert_eq!(
+        hit.samples,
+        ["src/letters.ts:1", "src/letters.ts:2", "src/letters.ts:3"]
+    );
+    let plain = unit(&report, "src/plain.ts");
+    assert!(
+        plain.risks.iter().all(|r| r.risk != Risk::UnicodeRegex),
+        "{:?}",
+        plain.risks
+    );
+    assert!(
+        plan.contains("**Regexes with the `u` or `v` flag** (High)"),
+        "{plan}"
+    );
+    assert!(plan.contains("`regress` crate"), "{plan}");
+    assert!(plan.contains("find_from_utf16"), "{plan}");
+}
+
 #[test]
 fn runtime_apis_a_port_must_reproduce_are_risks() {
     let root = std::env::temp_dir().join(format!("ra-runtime-apis-{}", std::process::id()));

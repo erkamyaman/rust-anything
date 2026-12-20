@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `analyze` counts TypeScript and JavaScript regexes with the `u` or `v` flag as a new risk, "Regexes with the `u` or `v` flag" (high). js-compat's `jsre` refuses both flags, and the advice sends `u` patterns to the `regress` crate. The js-compat README and the TypeScript guide describe that route and what to watch.
 - `app record --http` and replay refuse a server response whose `Transfer-Encoding` is anything but `chunked`. Before this, a value that only contained the word, such as `notchunked`, was read as chunked (#2761).
 - **Python, may fail a port that passed:** `record` now tries three integers outside the signed 64-bit range for each `int` parameter, so a port that takes `i64` fails `diff` and `gate` after the next `record`. Use a wider type, or accept it for a function with one `int-beyond-i64` line in `known-diffs.jsonl`, which now also covers arguments the port refuses with an `OverflowError` (#2754).
 - `map` and `confidence`: a unit the app already holds (`app lift`) is listed while its gate fails, and its static gate is not counted as a match with the original. A looser `diff` no longer replaces the result of the default one.

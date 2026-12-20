@@ -59,7 +59,11 @@
 //! # Differences from V8
 //!
 //! * The `u` and `v` flags are refused with a `SyntaxError` ("jsre: the u and
-//!   v flags are not supported"); V8 accepts them.
+//!   v flags are not supported"); V8 accepts them. A port can send `u`
+//!   patterns to the `regress` crate (`Regex::with_flags`, then
+//!   `find_from_utf16` over the UTF-16 input, so indices are JS's) and keep
+//!   `jsre` for the rest behind one type; the crate's README ("Patterns with
+//!   the `u` flag") lists what to watch.
 //! * The `i` flag inside modifier groups (`(?i:...)`, `(?-i:...)`): jsre
 //!   applies the group's flags to everything in the group, as the
 //!   specification says. V8 13.6 does not, in three ways:

@@ -14,7 +14,7 @@ invalid), and errors carry the JS constructor name and V8's message.
 
 | Module | What it reproduces | Main items |
 | --- | --- | --- |
-| `jsre` | `RegExp` without the `u` and `v` flags: V8's parser (Annex B included), its errors and messages, backtracking, case folding, `lastIndex`; the `String.prototype` methods that take a regex | `RegExp` (`new`, `from_str`, `exec`, `try_exec`, `test`, `last_index`, `flags`, `capture_count`, `group_names`), `Match`, `MatchResult`, `Flags`, `JsError`, `ErrorKind`; `replace`, `replace_fn`, `replace_all`, `replace_all_fn`, `match_`, `match_all`, `search`, `split` (and `try_` forms), `get_substitution`, `replace_str`, `replace_str_fn`, `replace_all_str`, `split_str` |
+| `jsre` | `RegExp` without the `u` and `v` flags (for those, see [Patterns with the `u` flag](#patterns-with-the-u-flag)): V8's parser (Annex B included), its errors and messages, backtracking, case folding, `lastIndex`; the `String.prototype` methods that take a regex | `RegExp` (`new`, `from_str`, `exec`, `try_exec`, `test`, `last_index`, `flags`, `capture_count`, `group_names`), `Match`, `MatchResult`, `Flags`, `JsError`, `ErrorKind`; `replace`, `replace_fn`, `replace_all`, `replace_all_fn`, `match_`, `match_all`, `search`, `split` (and `try_` forms), `get_substitution`, `replace_str`, `replace_str_fn`, `replace_all_str`, `split_str` |
 | `regexp` | a `RegExp` object as a port holds one: shared (`Rc`), compiled once per source and flags (a thread-local cache) | `Rx`, `new`, `exec`, `exec_match`, `test`, `str_match`, `matches`, `replace`, `replace_fn`, `Match`, `Exec`, `Fx` |
 | `string` | `String.prototype` on UTF-16: `slice` (with `ToIntegerOrInfinity`), `indexOf`, `lastIndexOf`, `includes`, `padStart`/`padEnd` and `repeat` (with V8's maximum length and `RangeError`s), `split` and `replace`/`replaceAll` with a string pattern (`GetSubstitution`), `trim`, `toLowerCase`, `Array.from(s)` | `S`, `MAX_LENGTH`, `u`, `w!` (a `&'static [u16]` literal made at compile time), `utf16_len`, `utf16`, `cat`, `lossy`, `slice`, `slice_f`, `slice_from`, `at`, `index_of`, `index_of_from`, `last_index_of`, `includes`, `starts_with`, `ends_with`, `pad_start`, `pad_end`, `repeat`, `split`, `join`, `code_points`, `is_high`, `is_low`, `to_lower`, `is_js_space`, `trim`, `replace_str`, `replace_all_str`, `substitute` |
 | `number` | `String(n)`, `Number(s)` (`StringToNumber`: hex, octal, binary, `Infinity`, JS whitespace), `BigInt(s)` with V8's `SyntaxError`, number against BigInt comparison, `toLocaleString('en-US', {useGrouping: false})` for `abs(n) >= 1e21` | `to_string`, `to_units`, `string_to_number`, `string_to_bigint`, `big_to_f64`, `Numeric` (`compare`, `lt`, `gt`, `strict_eq`, `truthy`, `to_js_string`), `to_locale_string_no_grouping` |
@@ -30,6 +30,44 @@ comparators that contradict themselves, below and above 64 elements.
 
 `tz` reads the C library's zone names on Unix (`tzset`, `localtime_r`) with `unsafe`; it is the
 only `unsafe` in the crate.
+
+## Patterns with the `u` flag
+
+`jsre` refuses `u` and `v` with a `SyntaxError` ("jsre: the u and v flags are not supported"), and
+rule engines use `u` for property escapes (`\p{L}`, `\p{Lu}`, `\p{Extended_Pictographic}`),
+`\u{...}` and matching by code point. `rust-anything analyze` counts each such regex as the risk
+"Regexes with the `u` or `v` flag". A port can send those patterns to the
+[`regress`](https://crates.io/crates/regress) crate, an ECMAScript engine, and keep `jsre` for
+the rest behind one regex type of its own (an enum of the two, chosen by the flags). This crate
+does not depend on `regress`; the port adds it with its UTF-16 search turned on:
+
+```toml
+[dependencies]
+regress = { version = "0.12", features = ["utf16"] }
+```
+
+- Compile with `regress::Regex::with_flags(pattern, flags)`, where `flags` can be the JS flags
+  string: `Flags::from(&str)` reads `i`, `m`, `s`, `u` and `v` and ignores the others, so `g`,
+  `y` and `d` stay with the port.
+- Search the UTF-16 units of the input with `find_from_utf16(&units, last_index)`. The `start()`,
+  `end()` and `group(i)` of its matches count UTF-16 units, as JS indexes do, and a lookbehind
+  sees the text before `last_index`. `find` and `find_from` take a `&str` and count UTF-8 bytes.
+- The port keeps `lastIndex`: one `next()` on that iterator is one `exec`. With `y`, a match
+  counts only if it starts at `lastIndex`. In a global loop (`matchAll`, `replace`, `split`),
+  step past an empty match by one code point (the iterator does so between its own matches).
+- When `lastIndex` falls between the two halves of a surrogate pair, V8 searches from the start of
+  the pair and `regress` from the second half: `/(?:)/gu` from index 2 of `"a😀b"` finds index 1
+  in V8 and 2 in `regress`. Step back first.
+- Build replacement text with `jsre::get_substitution` from the match's ranges, which handles
+  `$<name>` as JS does. `regress`'s own `replace` works on `&str` and reads `$0` as the whole
+  match, which JS does not.
+- `v` has no drop-in: `regress` parses it (`Flags::unicode_sets`), but compare each `v` pattern
+  with Node.
+
+Checked with `regress` 0.12.0 against Node 24.13.1 on 14 cases (property escapes with lookbehind,
+`\u{1F600}`, `.` over an emoji, `iu` with the Kelvin sign and the Turkish dotted I, named groups,
+empty matches, one `v` class difference): the same matches and groups, except the surrogate pair
+start above.
 
 ## Using it from a port
 

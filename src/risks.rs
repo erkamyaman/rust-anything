@@ -12,6 +12,8 @@ use crate::lang::Lang;
 pub enum Risk {
     StringOffsets,
     RegexSyntax,
+    /// JS regexes with the `u` or `v` flag, which js-compat's `jsre` refuses.
+    UnicodeRegex,
     DynamicRegex,
     DynamicCode,
     DynamicTyping,
@@ -95,9 +97,11 @@ impl Severity {
 impl Risk {
     pub fn severity(self) -> Severity {
         match self {
-            Self::StringOffsets | Self::RegexSyntax | Self::DynamicRegex | Self::DynamicCode => {
-                Severity::High
-            }
+            Self::StringOffsets
+            | Self::RegexSyntax
+            | Self::UnicodeRegex
+            | Self::DynamicRegex
+            | Self::DynamicCode => Severity::High,
             Self::DynamicTyping
             | Self::OrderedCollections
             | Self::Async
@@ -134,6 +138,7 @@ impl Risk {
         match self {
             Self::StringOffsets => "String offsets and slicing",
             Self::RegexSyntax => "Regex features the `regex` crate lacks",
+            Self::UnicodeRegex => "Regexes with the `u` or `v` flag",
             Self::DynamicRegex => "Regexes built at runtime",
             Self::DynamicCode => "Dynamic code (eval, code built at runtime, computed import)",
             Self::DynamicTyping => "Dynamic typing",
@@ -185,6 +190,17 @@ impl Risk {
                  where a pattern compiles. JS `/i` without `u` never matches a non-ASCII letter to \
                  an ASCII one, Rust `(?i)` does (`ſ` matches `s`, the Kelvin sign `K` matches `k`): \
                  write `(?i-u)` or compare with `eq_ignore_ascii_case`."
+            }
+            Self::UnicodeRegex => {
+                "`jsre`, js-compat's V8-exact engine, refuses the `u` and `v` flags, and the \
+                 `regex` crate has no lookbehind and reads `\\w`, `\\b` and case folding \
+                 differently. Send these patterns to the `regress` crate (an ECMAScript engine, \
+                 `features = [\"utf16\"]`): `Regex::with_flags(pattern, flags)`, then \
+                 `find_from_utf16(&units, last_index)`, whose offsets are UTF-16 units as in JS. \
+                 Keep `jsre` for the other patterns behind one regex type. The port keeps \
+                 `lastIndex`: a sticky match must start at it, a global loop steps past an empty \
+                 match by one code point, and replacements go through `jsre::get_substitution`. \
+                 `v` has no drop-in: `regress` parses it, but compare those patterns with Node."
             }
             Self::DynamicRegex => {
                 "Patterns come from data or config, in the original language's regex syntax. Rust \

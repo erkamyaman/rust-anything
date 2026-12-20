@@ -321,6 +321,10 @@ impl Collector {
         if flags.contains('d') {
             self.add(Risk::StringOffsets, span);
         }
+        // `jsre` refuses both flags; the guidance names the engine that takes them.
+        if flags.contains('u') || flags.contains('v') {
+            self.add(Risk::UnicodeRegex, span);
+        }
     }
 }
 
