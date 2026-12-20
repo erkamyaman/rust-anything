@@ -4452,12 +4452,12 @@ binary = true
         let mut truncated = &b"1\r\na\r\n0\r\n"[..];
         assert!(read_chunked(&mut truncated, Vec::new(), None, None).is_err());
 
-        let oversized_size_line = format!("{}\\r\\n", "f".repeat(8 * 1024 + 1));
+        let oversized_size_line = format!("{}\r\n", "f".repeat(8 * 1024 + 1));
         assert!(
             read_chunked(&mut oversized_size_line.as_bytes(), Vec::new(), None, None).is_err()
         );
 
-        let mut oversized_trailers = b"0\\r\\n".to_vec();
+        let mut oversized_trailers = b"0\r\n".to_vec();
         oversized_trailers.extend(std::iter::repeat_n(b'x', 64 * 1024));
         let mut oversized_trailers = oversized_trailers.as_slice();
         assert!(
