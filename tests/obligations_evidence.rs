@@ -773,6 +773,40 @@ fn a_template_without_interpolation_links_its_message_over_two_lines() {
     assert_matched(&ev, &id, "error-message", &["unit:rust/flat-port:1"]);
 }
 
+/// Without `${}` a template is a literal: like a quoted one, only its owner's paths compete.
+#[test]
+fn a_template_without_interpolation_competes_only_with_its_owner() {
+    let root = repo("errors", "template-no-hole-owner");
+    put(
+        &root,
+        "src/same.ts",
+        "function helper(n: number): number {\n\
+         \x20 if (n < 0) {\n\
+         \x20   throw new Error('bad value')\n\
+         \x20 }\n\
+         \x20 return n\n\
+         }\n\
+         export function outer(n: number): number {\n\
+         \x20 if (n > 9) {\n\
+         \x20   throw new Error(`bad value`)\n\
+         \x20 }\n\
+         \x20 return helper(n)\n\
+         }\n",
+    );
+    unit_crate(
+        &root,
+        "same-port",
+        "src/same.ts",
+        vec![export_fn("outer", "src/same.ts", 7)],
+        vec![],
+        vec![],
+        &[r#"{"fn":"outer","args":[10],"error":"bad value"}"#],
+    );
+    let (ledger, ev) = read(&root);
+    let id = id_with(&ledger, "src/same.ts#outer:throw");
+    assert_matched(&ev, &id, "error-message", &["unit:rust/same-port:1"]);
+}
+
 /// The helper writes `bad\n1 end` without interpolation; `outer`'s own template never ran.
 #[test]
 fn a_multiline_helper_blocks_a_template_of_its_caller() {

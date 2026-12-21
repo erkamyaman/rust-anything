@@ -502,16 +502,17 @@ impl<'a> Index<'a> {
             .into_iter()
             .flatten()
             .any(|p| fixed_chars(p) >= TEMPLATE_FIXED);
-        if fixed.len() > 1 && !anchored {
+        let holes = fixed.len() > 1;
+        if holes && !anchored {
             return uncovered(
                 "the message is a template that neither starts nor ends with fixed text: bind a \
                  case"
                     .to_string(),
             );
         }
-        // A template matches many messages, and the failure may come from a callee: every error
-        // path of the registry competes for it, not only those of the owner.
-        let rivals: Vec<&Sibling> = if template.is_some() {
+        // A template with `${}` matches many messages, and the failure may come from a callee:
+        // every error path of the registry competes for it. Without `${}` it is a literal.
+        let rivals: Vec<&Sibling> = if holes {
             self.siblings.values().flatten().collect()
         } else {
             self.siblings
@@ -545,7 +546,7 @@ impl<'a> Index<'a> {
         if !cases.is_empty() {
             return Verdict::matched("error-message", cases);
         }
-        let note = if !ambiguous.is_empty() && template.is_some() {
+        let note = if !ambiguous.is_empty() && holes {
             format!(
                 "{} fail with a message another error path could also write (same type, or a \
                  type the case does not record): bind a case",
