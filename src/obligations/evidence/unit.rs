@@ -19,6 +19,7 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
+use regex::Regex;
 use serde_json::{Value, json};
 
 use crate::bridge::Manifest;
@@ -48,47 +49,26 @@ pub(super) enum Thrown {
     /// An error of this type, built with this literal as its only argument.
     Simple { ty: String, message: String },
     /// An error of this type, built with a template literal as its only argument: the fixed text
-    /// before, between and after its `${}`, so always two parts or more.
+    /// before, between and after its `${}`, one part for a template without `${}`.
     Template { ty: String, parts: Vec<String> },
     /// A form the rule does not read, with the reason.
     Unreadable(&'static str),
 }
 
-/// Can a statement that writes `parts` have written `message`? One part is the whole message;
-/// with more, the first starts it, the last ends it and the others come in order between, each
-/// `${}` standing for any text. The ledger keeps a statement with each run of whitespace made one
-/// space, the template's line breaks included, so the message is read the same way.
-fn fits(parts: &[String], message: &str) -> bool {
-    let [first, middle @ .., last] = parts else {
-        return parts.iter().all(|p| p == message);
+/// The messages a template can write: its first part starts the message, its last ends it and the
+/// others come in order between, each `${}` standing for any text. The ledger keeps a statement
+/// with each run of whitespace made one space, so a space of a part stands for one whitespace
+/// character or more: a line break of the source, or two spaces around an empty `${}`. `None` only
+/// past the regex size limit.
+fn pattern(parts: &[String]) -> Option<Regex> {
+    let part = |p: &String| {
+        p.split(' ')
+            .map(regex::escape)
+            .collect::<Vec<_>>()
+            .join(r"\s+")
     };
-    let message = squash(message);
-    let Some(rest) = message.strip_prefix(first.as_str()) else {
-        return false;
-    };
-    let Some(mut rest) = rest.strip_suffix(last.as_str()) else {
-        return false;
-    };
-    for part in middle {
-        let Some(at) = rest.find(part.as_str()) else {
-            return false;
-        };
-        rest = &rest[at + part.len()..];
-    }
-    true
-}
-
-/// `text` with each run of whitespace made one space, its ends kept.
-fn squash(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for c in text.chars() {
-        if !c.is_whitespace() {
-            out.push(c);
-        } else if !out.ends_with(' ') {
-            out.push(' ');
-        }
-    }
-    out
+    let body = parts.iter().map(part).collect::<Vec<_>>().join("(?s:.*)");
+    Regex::new(&format!("^(?:{body})$")).ok()
 }
 
 /// Reads `throw new T('msg')`, `throw T('msg')`, `raise T("msg")` or a template literal in their
@@ -178,16 +158,10 @@ fn template(ty: &str, body: &str) -> Thrown {
     if !closes_call(&body[close + 1..]) {
         return Thrown::Unreadable("more than a single message literal in the call");
     }
-    if let [message] = parts.as_slice() {
-        if message.is_empty() {
-            return Thrown::Unreadable("an empty message");
-        }
-        return Thrown::Simple {
-            ty: ty.to_string(),
-            message: message.clone(),
-        };
+    if parts.len() == 1 && parts[0].is_empty() {
+        return Thrown::Unreadable("an empty message");
     }
-    if parts.iter().map(|p| fixed_chars(p)).max().unwrap_or(0) < TEMPLATE_FIXED {
+    if parts.len() > 1 && parts.iter().map(|p| fixed_chars(p)).max().unwrap_or(0) < TEMPLATE_FIXED {
         return Thrown::Unreadable("a template with too little fixed text");
     }
     Thrown::Template {
@@ -298,6 +272,8 @@ fn outcome(value: &Value, python: bool) -> Outcome {
 struct Sibling {
     id: String,
     thrown: Thrown,
+    /// The messages its literal or template can write, read loosely: a rival competes broadly.
+    writes: Option<Regex>,
     statement: String,
 }
 
@@ -327,12 +303,19 @@ impl<'a> Index<'a> {
         let mut siblings: BTreeMap<(String, String), Vec<Sibling>> = BTreeMap::new();
         for o in errors {
             let statement = o.detail.clone().unwrap_or_default();
+            let thrown = thrown(&statement);
+            let writes = match &thrown {
+                Thrown::Simple { message, .. } => pattern(std::slice::from_ref(message)),
+                Thrown::Template { parts, .. } => pattern(parts),
+                Thrown::Unreadable(_) => None,
+            };
             siblings
                 .entry((file_of(o), o.name.clone()))
                 .or_default()
                 .push(Sibling {
                     id: o.id.clone(),
-                    thrown: thrown(&statement),
+                    thrown,
+                    writes,
                     statement,
                 });
         }
@@ -500,20 +483,26 @@ impl<'a> Index<'a> {
                 "raised at module level, outside any function: bind a case".to_string(),
             );
         }
-        let (ty, fixed) = match thrown(statement) {
-            Thrown::Simple { ty, message } => (ty, vec![message]),
-            Thrown::Template { ty, parts } => (ty, parts),
+        let (ty, fixed, template) = match thrown(statement) {
+            Thrown::Simple { ty, message } => (ty, vec![message], None),
+            Thrown::Template { ty, parts } => match pattern(&parts) {
+                Some(re) => (ty, parts, Some(re)),
+                None => {
+                    return uncovered(
+                        "the message is a template too long to read: bind a case".to_string(),
+                    );
+                }
+            },
             Thrown::Unreadable(why) => {
                 return uncovered(format!("the message is {why}: bind a case"));
             }
         };
         let want = simple_name(&ty);
-        let template = fixed.len() > 1;
         let anchored = [fixed.first(), fixed.last()]
             .into_iter()
             .flatten()
             .any(|p| fixed_chars(p) >= TEMPLATE_FIXED);
-        if template && !anchored {
+        if fixed.len() > 1 && !anchored {
             return uncovered(
                 "the message is a template that neither starts nor ends with fixed text: bind a \
                  case"
@@ -522,7 +511,7 @@ impl<'a> Index<'a> {
         }
         // A template matches many messages, and the failure may come from a callee: every error
         // path of the registry competes for it, not only those of the owner.
-        let rivals: Vec<&Sibling> = if template {
+        let rivals: Vec<&Sibling> = if template.is_some() {
             self.siblings.values().flatten().collect()
         } else {
             self.siblings
@@ -538,7 +527,10 @@ impl<'a> Index<'a> {
         let mut cases = BTreeSet::new();
         let mut ambiguous = BTreeSet::new();
         for failure in &seen.failures {
-            if !fits(&fixed, &failure.message) || failure.ty.as_deref().is_some_and(|t| t != want) {
+            let fits = template.as_ref().map_or(failure.message == fixed[0], |re| {
+                re.is_match(&failure.message)
+            });
+            if !fits || failure.ty.as_deref().is_some_and(|t| t != want) {
                 continue;
             }
             let rival = rivals
@@ -553,7 +545,7 @@ impl<'a> Index<'a> {
         if !cases.is_empty() {
             return Verdict::matched("error-message", cases);
         }
-        let note = if !ambiguous.is_empty() && template {
+        let note = if !ambiguous.is_empty() && template.is_some() {
             format!(
                 "{} fail with a message another error path could also write (same type, or a \
                  type the case does not record): bind a case",
@@ -573,7 +565,7 @@ impl<'a> Index<'a> {
                  a case",
                 cite(&seen.opaque)
             )
-        } else if template {
+        } else if template.is_some() {
             format!(
                 "no recorded failure of `{owner}` matches this template (`{}`) and this type \
                  (`{want}`)",
@@ -814,11 +806,15 @@ fn record(seen: &mut Seen, reference: String, value: &Value, python: bool) {
 /// literal, or the fixed parts of its template.
 fn competes(rival: &Sibling, failure: &Failure, fixed: &[String], want: &str) -> bool {
     let typed = |ty: &str| failure.ty.is_none() || simple_name(ty) == want;
+    let writes = rival
+        .writes
+        .as_ref()
+        .is_none_or(|re| re.is_match(&failure.message));
     match &rival.thrown {
         Thrown::Simple { ty, message } => {
-            (*message == failure.message || fixed == std::slice::from_ref(message)) && typed(ty)
+            (writes || fixed == std::slice::from_ref(message)) && typed(ty)
         }
-        Thrown::Template { ty, parts } => fits(parts, &failure.message) && typed(ty),
+        Thrown::Template { ty, .. } => writes && typed(ty),
         // A message that is not read could be any message: it competes when its written text
         // contains what this statement writes.
         Thrown::Unreadable(_) => fixed.iter().all(|p| rival.statement.contains(p.as_str())),
@@ -1091,8 +1087,12 @@ mod tests {
         );
         assert_eq!(
             thrown("throw new Error(`no holes`)"),
-            simple("Error", "no holes")
+            template("Error", &["no holes"])
         );
+    }
+
+    fn fits(parts: &[String], message: &str) -> bool {
+        pattern(parts).is_some_and(|re| re.is_match(message))
     }
 
     #[test]
@@ -1109,7 +1109,9 @@ mod tests {
         assert!(fits(&newline, "bad\n1 end"));
         assert!(fits(&newline, "bad \t 1  end"));
         assert!(!fits(&newline, "bad1 end"));
-        assert!(fits(&parts(&["exact"]), "exact"));
+        assert!(fits(&newline, "bad  end"));
+        assert!(!fits(&newline, "bad end"));
+        assert!(fits(&parts(&["exact text"]), "exact\ntext"));
         assert!(!fits(&parts(&["exact"]), "exact!"));
     }
 

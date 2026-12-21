@@ -724,6 +724,89 @@ fn a_template_written_over_two_lines_links_the_message_with_its_line_break() {
     assert_matched(&ev, &id, "error-message", &["unit:rust/lines-port:1"]);
 }
 
+/// An empty `${n}` leaves the two spaces around it next to each other.
+#[test]
+fn a_template_links_the_message_of_an_empty_interpolation() {
+    let root = repo("errors", "template-empty-hole");
+    put(
+        &root,
+        "src/hole.ts",
+        "export function hole(n: string): number {\n\
+         \x20 throw new Error(`bad ${n} end`)\n\
+         }\n",
+    );
+    unit_crate(
+        &root,
+        "hole-port",
+        "src/hole.ts",
+        vec![export_fn("hole", "src/hole.ts", 1)],
+        vec![],
+        vec![],
+        &[r#"{"fn":"hole","args":[""],"error":"bad  end"}"#],
+    );
+    let (ledger, ev) = read(&root);
+    let id = id_with(&ledger, "src/hole.ts#hole:throw");
+    assert_matched(&ev, &id, "error-message", &["unit:rust/hole-port:1"]);
+}
+
+#[test]
+fn a_template_without_interpolation_links_its_message_over_two_lines() {
+    let root = repo("errors", "template-no-hole");
+    put(
+        &root,
+        "src/flat.ts",
+        "export function flat(n: number): number {\n\
+         \x20 throw new Error(`bad\nvalue`)\n\
+         }\n",
+    );
+    unit_crate(
+        &root,
+        "flat-port",
+        "src/flat.ts",
+        vec![export_fn("flat", "src/flat.ts", 1)],
+        vec![],
+        vec![],
+        &[r#"{"fn":"flat","args":[1],"error":"bad\nvalue"}"#],
+    );
+    let (ledger, ev) = read(&root);
+    let id = id_with(&ledger, "src/flat.ts#flat:throw");
+    assert_matched(&ev, &id, "error-message", &["unit:rust/flat-port:1"]);
+}
+
+/// The helper writes `bad\n1 end` without interpolation; `outer`'s own template never ran.
+#[test]
+fn a_multiline_helper_blocks_a_template_of_its_caller() {
+    let root = repo("errors", "template-multiline-rival");
+    put(
+        &root,
+        "src/rival.ts",
+        "function helper(n: number): number {\n\
+         \x20 if (n < 0) {\n\
+         \x20   throw new Error(`bad\n1 end`)\n\
+         \x20 }\n\
+         \x20 return n\n\
+         }\n\
+         export function outer(n: number): number {\n\
+         \x20 if (n > 9) {\n\
+         \x20   throw new Error(`bad ${n} end`)\n\
+         \x20 }\n\
+         \x20 return helper(n)\n\
+         }\n",
+    );
+    unit_crate(
+        &root,
+        "rival-port",
+        "src/rival.ts",
+        vec![export_fn("outer", "src/rival.ts", 7)],
+        vec![],
+        vec![],
+        &[r#"{"fn":"outer","args":[-1],"error":"bad\n1 end"}"#],
+    );
+    let (ledger, ev) = read(&root);
+    let id = id_with(&ledger, "src/rival.ts#outer:throw");
+    assert_note(&ev, &id, "another error path");
+}
+
 /// Node's own `cb is not a function`, thrown by a callee, fits `${name} is not ${kind}`.
 #[test]
 fn a_template_with_no_fixed_text_at_either_end_is_not_linked() {
