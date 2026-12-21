@@ -202,12 +202,12 @@ fn no_source_warning_is_on_stderr_and_in_sarif() {
     let invocation = &sarif["runs"][0]["invocations"][0];
     assert_eq!(invocation["executionSuccessful"], true);
     let notifications = invocation["toolExecutionNotifications"].as_array().unwrap();
-    assert!(notifications.iter().any(|notification| {
-        notification["level"] == "warning"
-            && notification["message"]["text"]
-                .as_str()
-                .is_some_and(|text| text.contains(warning))
-    }));
+    assert_eq!(notifications.len(), 1);
+    assert_eq!(notifications[0]["level"], "warning");
+    assert_eq!(
+        notifications[0]["message"]["text"],
+        rust_anything::analyze::NO_SOURCE
+    );
     assert!(!text.contains(&root.display().to_string()));
 }
 
