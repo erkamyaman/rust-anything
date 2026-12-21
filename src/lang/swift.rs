@@ -132,7 +132,7 @@ fn package_name(call: &str) -> Option<String> {
         .or_else(|| {
             let url = quoted("url")?;
             let last = url.trim_end_matches('/').rsplit('/').next()?;
-            Some(last.trim_end_matches(".git").to_string())
+            Some(last.strip_suffix(".git").unwrap_or(last).to_string())
         })
         .or_else(|| {
             let path = quoted("path")?;
@@ -2196,5 +2196,15 @@ let package = Package(
             package_dependencies(manifest),
             ["swift-argument-parser", "swift-collections", "LinkedList"]
         );
+    }
+
+    #[test]
+    fn package_dependencies_strip_only_one_git_suffix() {
+        let manifest = r#"let package = Package(
+    dependencies: [
+        .package(url: "https://example.com/org/foo.git.git", from: "1.0.0"),
+    ]
+)"#;
+        assert_eq!(package_dependencies(manifest), ["foo.git"]);
     }
 }
