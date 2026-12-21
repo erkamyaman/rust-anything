@@ -380,11 +380,20 @@ fn regex_call(node: Node, source: &str) -> bool {
             .any(|m| callee.ends_with(&format!(".{m}")))
 }
 
+fn strip_outer_quotes(s: &str) -> &str {
+    s.strip_prefix('"')
+        .and_then(|rest| rest.strip_suffix('"'))
+        .unwrap_or(s)
+}
+
 fn pattern_risk(pattern: Option<Node>, source: &str) -> Option<Risk> {
     let literal = match pattern.map(|p| (p.kind(), text(p, source))) {
-        Some(("string_literal", p)) => p.trim_matches('"').replace("\\\\", "\\"),
+        Some(("string_literal", p)) => strip_outer_quotes(p).replace("\\\\", "\\"),
         Some(("raw_string_literal", p)) => p.trim_matches('"').into(),
-        Some(("verbatim_string_literal", p)) => p.trim_start_matches('@').trim_matches('"').into(),
+        Some(("verbatim_string_literal", p)) => {
+            let body = strip_outer_quotes(p.strip_prefix('@').unwrap_or(p));
+            body.replace("\"\"", "\"")
+        }
         _ => return Some(Risk::DynamicRegex),
     };
     regex_needs_fancy(&literal, "").then_some(Risk::RegexSyntax)
@@ -4300,5 +4309,26 @@ class Demo {
             <PackageReference Include="MyAnalyzers" Condition="'$(Major)' > '5'" PrivateAssets="all" />
             </ItemGroup></Project>"#;
         assert_eq!(package_references(proj), ["Serilog"]);
+    }
+
+    #[test]
+    fn pattern_risk_unescapes_verbatim_trailing_quotes() {
+        let src = r#"using System.Text.RegularExpressions;
+class C { bool F(string s) => Regex.IsMatch(s, @"(?<=\"")x"""); }"#;
+        let tree = syntax::parse(&language(), src).unwrap();
+        let root = tree.root_node();
+        fn find_lit<'a>(n: tree_sitter::Node<'a>) -> Option<tree_sitter::Node<'a>> {
+            if n.kind() == "verbatim_string_literal" {
+                return Some(n);
+            }
+            for i in 0..n.child_count() {
+                if let Some(c) = n.child(i as u32).and_then(find_lit) {
+                    return Some(c);
+                }
+            }
+            None
+        }
+        let found = find_lit(root);
+        assert_eq!(pattern_risk(found, src), Some(Risk::RegexSyntax));
     }
 }
