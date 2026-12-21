@@ -761,6 +761,10 @@ fn is_commonjs_file(root: &Path, rel: &str) -> bool {
         _ => return false,
     }
     for dir in path.ancestors().skip(1) {
+        // Node does not look past the `node_modules` folder a package is installed in.
+        if dir.file_name().is_some_and(|n| n == "node_modules") {
+            break;
+        }
         let manifest = dir.join("package.json");
         if manifest.is_file() {
             return std::fs::read_to_string(&manifest).is_ok_and(|text| {

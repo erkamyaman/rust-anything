@@ -3477,6 +3477,22 @@ fn a_package_json_above_the_analysed_folder_decides_the_module_type() {
 }
 
 #[test]
+fn the_package_json_above_node_modules_does_not_decide_the_module_type() {
+    let outer = std::env::temp_dir().join(format!(
+        "rust-anything-top-return-node-modules-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&outer);
+    let src = outer.join("node_modules/pkg/src");
+    std::fs::create_dir_all(&src).unwrap();
+    std::fs::write(outer.join("package.json"), r#"{"type":"module"}"#).unwrap();
+    std::fs::write(src.join("cli.js"), TOP_LEVEL_RETURN).unwrap();
+    let report = analyze(&src);
+    std::fs::remove_dir_all(&outer).unwrap();
+    assert_eq!(report.unwrap().summary.parse_errors, 0);
+}
+
+#[test]
 fn a_relative_root_still_finds_the_package_json_above_it() {
     // `analyze src` run from `<outer>/nested`: the nearest package.json is `<outer>/package.json`.
     let outer = std::env::temp_dir().join(format!(
