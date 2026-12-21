@@ -56,11 +56,13 @@ pub(super) enum Thrown {
 
 /// Can a statement that writes `parts` have written `message`? One part is the whole message;
 /// with more, the first starts it, the last ends it and the others come in order between, each
-/// `${}` standing for any text.
+/// `${}` standing for any text. The ledger keeps a statement with each run of whitespace made one
+/// space, the template's line breaks included, so the message is read the same way.
 fn fits(parts: &[String], message: &str) -> bool {
     let [first, middle @ .., last] = parts else {
         return parts.iter().all(|p| p == message);
     };
+    let message = squash(message);
     let Some(rest) = message.strip_prefix(first.as_str()) else {
         return false;
     };
@@ -74,6 +76,19 @@ fn fits(parts: &[String], message: &str) -> bool {
         rest = &rest[at + part.len()..];
     }
     true
+}
+
+/// `text` with each run of whitespace made one space, its ends kept.
+fn squash(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if !c.is_whitespace() {
+            out.push(c);
+        } else if !out.ends_with(' ') {
+            out.push(' ');
+        }
+    }
+    out
 }
 
 /// Reads `throw new T('msg')`, `throw T('msg')`, `raise T("msg")` or a template literal in their
@@ -182,7 +197,8 @@ fn template(ty: &str, body: &str) -> Thrown {
 }
 
 /// The index of the `}` that closes the `${` whose `{` is at `open`, skipping the braces and the
-/// plain strings of the expression. `None` for a backtick, an escape or no end.
+/// plain strings of the expression. `None` for a backtick, an escape, a `/` (a comment or a regex
+/// may hold a brace) or no end.
 fn hole_end(b: &[u8], open: usize) -> Option<usize> {
     let (mut depth, mut i) = (0usize, open);
     loop {
@@ -200,7 +216,7 @@ fn hole_end(b: &[u8], open: usize) -> Option<usize> {
                     return None;
                 }
             }
-            b'`' | b'\\' => return None,
+            b'`' | b'\\' | b'/' => return None,
             _ => {}
         }
         i += 1;
@@ -1089,6 +1105,10 @@ mod tests {
         assert!(!fits(&t, "Config a: key b. x"));
         assert!(!fits(&t, "Config a. : key b"));
         assert!(!fits(&parts(&["ab", "ba"]), "aba"));
+        let newline = parts(&["bad ", " end"]);
+        assert!(fits(&newline, "bad\n1 end"));
+        assert!(fits(&newline, "bad \t 1  end"));
+        assert!(!fits(&newline, "bad1 end"));
         assert!(fits(&parts(&["exact"]), "exact"));
         assert!(!fits(&parts(&["exact"]), "exact!"));
     }
@@ -1100,6 +1120,9 @@ mod tests {
             "throw new Error(msg)",
             "throw new Error(`bad\\n${x}`)",
             "throw new Error(`bad ${`x`}`)",
+            "throw new Error(`bad ${n /* } */} end`)",
+            "throw new Error(`bad ${s.replace(/}/g, '')} end`)",
+            "throw new Error(`bad ${a / b} end`)",
             "throw new Error(`bad ${x}`, { cause: e })",
             "throw new Error(`bad ${x}",
             "throw new Error(`${a}: ${b}`)",

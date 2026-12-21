@@ -698,6 +698,32 @@ fn a_template_with_too_little_fixed_text_is_not_linked() {
     assert_note(&ev, &id, "too little fixed text");
 }
 
+/// The ledger keeps the statement with its whitespace collapsed, while the message keeps the
+/// template's line break.
+#[test]
+fn a_template_written_over_two_lines_links_the_message_with_its_line_break() {
+    let root = repo("errors", "template-newline");
+    put(
+        &root,
+        "src/lines.ts",
+        "export function lines(n: number): number {\n\
+         \x20 throw new Error(`bad\n${n} end`)\n\
+         }\n",
+    );
+    unit_crate(
+        &root,
+        "lines-port",
+        "src/lines.ts",
+        vec![export_fn("lines", "src/lines.ts", 1)],
+        vec![],
+        vec![],
+        &[r#"{"fn":"lines","args":[1],"error":"bad\n1 end"}"#],
+    );
+    let (ledger, ev) = read(&root);
+    let id = id_with(&ledger, "src/lines.ts#lines:throw");
+    assert_matched(&ev, &id, "error-message", &["unit:rust/lines-port:1"]);
+}
+
 /// Node's own `cb is not a function`, thrown by a callee, fits `${name} is not ${kind}`.
 #[test]
 fn a_template_with_no_fixed_text_at_either_end_is_not_linked() {
