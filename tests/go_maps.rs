@@ -195,12 +195,27 @@ func TestValuePortTwins(t *testing.T) {
 		s := EchoStrings(tc.plain)
 		userNilChanged := (u.Ints == nil) != (tc.user.Ints == nil)
 		plainNilChanged := (s.Ints == nil) != (tc.plain.Ints == nil)
-		if userNilChanged || plainNilChanged || len(u.Ints) != len(s.Ints) || u.Ints["large"] != s.Ints["large"] {
-			t.Fatalf("%s twins differ: %#v %#v", tc.name, u.Ints, s.Ints)
+		if userNilChanged || plainNilChanged || len(u.Ints) != len(tc.user.Ints) || len(s.Ints) != len(tc.plain.Ints) {
+			t.Fatalf("%s map shape changed: %#v %#v", tc.name, u.Ints, s.Ints)
+		}
+		for key, want := range tc.user.Ints {
+			if got := u.Ints[key]; got != want {
+				t.Fatalf("%s user[%q] = %d, want %d", tc.name, key, got, want)
+			}
+		}
+		for key, want := range tc.plain.Ints {
+			if got := s.Ints[key]; got != want {
+				t.Fatalf("%s plain[%q] = %d, want %d", tc.name, key, got, want)
+			}
 		}
 	}
 	if u, s := JsonPair(nil, Scores{}), JsonPairStrings(nil, StringScores{}); u == nil || s == nil || len(u) != 0 || len(s) != 0 {
 		t.Fatalf("JSON-path twins differ: %#v %#v", u, s)
+	}
+	u := JsonPair(nil, Scores{Ints: map[UserID]int64{"user": 17}})
+	s := JsonPairStrings(nil, StringScores{Ints: map[string]int64{"plain": 23}})
+	if len(u) != 1 || u["user"] != 17 || len(s) != 1 || s["plain"] != 23 {
+		t.Fatalf("populated JSON-path maps changed: %#v %#v", u, s)
 	}
 }
 "#;
@@ -295,12 +310,24 @@ func TestNilAndEmptyMaps(t *testing.T) {
 		if len(u.Ints) != len(tc.user.Ints) || len(s.Ints) != len(tc.plain.Ints) {
 			t.Fatalf("%s map length changed: %#v %#v", tc.name, u.Ints, s.Ints)
 		}
-		if u.Ints["small"] != s.Ints["small"] || u.Ints["large"] != s.Ints["large"] || u.Ints["large"] != tc.user.Ints["large"] {
-			t.Fatalf("%s ints differ: %#v %#v", tc.name, u.Ints, s.Ints)
+		for key, want := range tc.user.Ints {
+			if got := u.Ints[key]; got != want {
+				t.Fatalf("%s user[%q] = %d, want %d", tc.name, key, got, want)
+			}
+		}
+		for key, want := range tc.plain.Ints {
+			if got := s.Ints[key]; got != want {
+				t.Fatalf("%s plain[%q] = %d, want %d", tc.name, key, got, want)
+			}
 		}
 	}
 	if u, s := JsonPair(nil, Scores{}), JsonPairStrings(nil, StringScores{}); u == nil || s == nil || len(u) != 0 || len(s) != 0 {
 		t.Fatalf("JSON-path twins differ: %#v %#v", u, s)
+	}
+	u := JsonPair(nil, Scores{Ints: map[UserID]int64{"user": 17}})
+	s := JsonPairStrings(nil, StringScores{Ints: map[string]int64{"plain": 23}})
+	if len(u) != 1 || u["user"] != 17 || len(s) != 1 || s["plain"] != 23 {
+		t.Fatalf("populated JSON-path maps changed: %#v %#v", u, s)
 	}
 }
 "#;
