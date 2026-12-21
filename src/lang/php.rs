@@ -209,7 +209,10 @@ fn join(dir: &str, rest: &str) -> String {
 
 /// The pattern inside a PCRE string (`'/\w+/u'`, `"#a#i"`, `'~x~'`), without delimiters and flags.
 fn pcre_body(literal: &str) -> Option<&str> {
-    let s = literal.trim_matches(|c| c == '\'' || c == '"');
+    let s = literal
+        .strip_prefix('\'')
+        .and_then(|s| s.strip_suffix('\''))
+        .or_else(|| literal.strip_prefix('"').and_then(|s| s.strip_suffix('"')))?;
     let open = s.chars().next()?;
     let close = match open {
         '(' => ')',
@@ -2703,6 +2706,8 @@ use Other\Three;
         );
         assert_eq!(pcre_body("'#a+#i'"), Some("a+"));
         assert_eq!(pcre_body("'{x}u'"), Some("x"));
+        assert_eq!(pcre_body("'\"(?<=a)b\"'"), Some("(?<=a)b"));
+        assert_eq!(pcre_body("\"'foo\\\\Kbar'i\""), Some("foo\\\\Kbar"));
     }
 
     #[test]
