@@ -1520,6 +1520,65 @@ fn joined_runs(scan: &Scan) -> Vec<(usize, String)> {
     out
 }
 
+/// Runs of string literals that the code joins into one string: with `+` (`String::from("a") +
+/// "b"`), as the arguments of `concat!`, or as the elements of an array that is `.concat()`ed.
+/// Unlike `joined_runs`, which also reads a table's neighbouring values, a comma alone does not
+/// join two literals here, so `("ca", "ses.jsonl")` is two strings.
+fn split_names(scan: &Scan) -> Vec<(usize, String)> {
+    let (Ok(plus), Ok(comma), Ok(opens), Ok(concatenated)) = (
+        regex::Regex::new(
+            r"^(?:\.\s*(?:to_owned|to_string|into)\s*\(\s*\)|String\s*::\s*from\s*\(|[&+()\s])*\+(?:\.\s*(?:to_owned|to_string|into)\s*\(\s*\)|String\s*::\s*from\s*\(|[&+()\s])*$",
+        ),
+        regex::Regex::new(r"^\s*,\s*$"),
+        regex::Regex::new(r"(?:(\bconcat\s*!\s*[(\[{])|\[)\s*$"),
+        regex::Regex::new(r"^\s*,?\s*\](?:\s*\))*\s*\.\s*concat\s*\(\s*\)"),
+    ) else {
+        return Vec::new();
+    };
+    let at: Vec<usize> = scan.code.match_indices("\"\"").map(|(i, _)| i).collect();
+    if at.len() != scan.strings.len() {
+        return Vec::new();
+    }
+    let gap = |k: usize| &scan.code[at[k] + 2..at[k + 1]];
+    let mut out = Vec::new();
+    let mut k = 0;
+    while k + 1 < at.len() {
+        let by_plus = plus.is_match(gap(k));
+        if !by_plus && !comma.is_match(gap(k)) {
+            k += 1;
+            continue;
+        }
+        let linked = |j: usize| {
+            if by_plus {
+                plus.is_match(gap(j))
+            } else {
+                comma.is_match(gap(j))
+            }
+        };
+        let mut end = k + 1;
+        while end + 1 < at.len() && linked(end) {
+            end += 1;
+        }
+        let joins = by_plus
+            || opens.captures(&scan.code[..at[k]]).is_some_and(|c| {
+                c.get(1).is_some() || concatenated.is_match(&scan.code[at[end] + 2..])
+            });
+        if joins {
+            let joined: String = scan.strings[k..=end]
+                .iter()
+                .map(|(_, s)| s.as_str())
+                .collect();
+            out.push((scan.strings[k].0, joined));
+            k = end + 1;
+        } else {
+            // The last literal of a comma run that joins nothing may start a `+` run:
+            // `f("a", "ca" + "ses.jsonl")`.
+            k = end;
+        }
+    }
+    out
+}
+
 /// A format string as a pattern its output matches: `hello {}` and `hello {name:>5}` become
 /// `^hello .*$`. `None` when it has no placeholder or too little fixed text to say anything.
 fn format_pattern(s: &str) -> Option<(regex::Regex, String)> {
@@ -1683,6 +1742,16 @@ fn literals_check_with(
                         .min()
                 {
                     note(format!("s{hit}"), show(hit), *line);
+                }
+            }
+        }
+        // A name split over literals (`concat!("ca", "ses.jsonl")`) is still the recording. Only
+        // literals the code joins into one string count: two elements of a tuple are not a name.
+        for (line, joined) in split_names(&scan) {
+            if RECORDING_FILES.iter().any(|f| joined.contains(f)) {
+                let at = format!("{name}:{line}");
+                if !reads.contains(&at) {
+                    reads.push(at);
                 }
             }
         }
@@ -8091,6 +8160,51 @@ mod guard_tests {
             "pub fn f(a: f64) -> f64 { a - 12345.678 + (a -23456.789) }\n",
         );
         assert!(sub.passed, "{sub:?}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_recording_name_split_over_literals_is_still_a_read_of_the_recording() {
+        let (dir, m) = crate_with("guard-split-recording-name", "[1,2]");
+        for port in [
+            "pub fn f(x: f64) -> f64 { let _ = std::fs::read_to_string(concat!(\"ca\", \"ses.jsonl\")); x * 2.0 }\n",
+            "pub fn f(x: f64) -> f64 { let _ = std::fs::read_to_string([\"ca\", \"ses.jsonl\"].concat()); x * 2.0 }\n",
+            "pub fn f(x: f64) -> f64 { let _ = std::fs::read_to_string(String::from(\"recorded-\") + \"from.json\"); x * 2.0 }\n",
+        ] {
+            let check = literals(&dir, &m, port);
+            assert!(
+                !check.passed && check.detail.contains("names the recording"),
+                "{port}: {check:?}"
+            );
+        }
+        // A port that never names the recording still passes, also with the two pieces side by
+        // side as separate values (review of #2835).
+        for port in [
+            "pub fn f(x: f64) -> f64 { x * 2.0 }\n",
+            "pub fn f(x: f64) -> (f64, &'static str, &'static str) { (x * 2.0, \"ca\", \"ses.jsonl\") }\n",
+            "pub fn f(x: f64) -> f64 { let _ = [\"ca\", \"ses.jsonl\"]; x * 2.0 }\n",
+            // A macro whose name only ends in `concat` keeps its arguments apart.
+            "macro_rules! no_concat { ($a:expr, $b:expr) => { ($a, $b) }; }\npub fn f(x: f64) -> f64 { let _ = no_concat!(\"ca\", \"ses.jsonl\"); x * 2.0 }\n",
+        ] {
+            let clean = literals(&dir, &m, port);
+            assert!(clean.passed, "{port}: {clean:?}");
+        }
+        // A name in the middle of a longer join, or after a folder, is the recording too.
+        for port in [
+            "pub fn f(x: f64) -> f64 { let _ = std::fs::read(concat!(\"dir/\", \"ca\", \"ses.jsonl\")); x * 2.0 }\n",
+            "pub fn f(x: f64) -> f64 { let _ = std::fs::read(String::from(\"dir/ca\") + \"ses.jsonl\" + \".bak\"); x * 2.0 }\n",
+            // An array in parentheses.
+            "pub fn f(x: f64) -> f64 { let _ = std::fs::read(([\"ca\", \"ses.jsonl\"]).concat()); x * 2.0 }\n",
+            // A `+` run that starts at the last literal of a list of arguments.
+            "pub fn f(x: f64) -> f64 { let _ = (\"a\", String::from(\"ca\") + \"ses.jsonl\"); x * 2.0 }\n",
+            "pub fn f(x: f64) -> f64 { let _ = (\"a\", \"ca\".to_owned() + \"ses.jsonl\"); x * 2.0 }\n",
+        ] {
+            let check = literals(&dir, &m, port);
+            assert!(
+                !check.passed && check.detail.contains("names the recording"),
+                "{port}: {check:?}"
+            );
+        }
         std::fs::remove_dir_all(dir).unwrap();
     }
 

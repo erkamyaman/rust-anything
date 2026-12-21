@@ -1039,7 +1039,8 @@ fn pointee(c_type: &str) -> Option<(String, bool)> {
     if normalized.matches('*').count() != 1 || normalized.contains("(fn)") {
         return None;
     }
-    let base = normalized.trim_end_matches(['*', ' ']).trim();
+    let (base, _) = normalized.split_once('*')?;
+    let base = base.trim();
     let is_const = base.split_whitespace().any(|w| w == "const");
     Some((without_qualifiers(base), is_const))
 }
@@ -2871,5 +2872,12 @@ int same(struct T p) { struct T { int x; }; return p.x; }
         assert_eq!(resolve_type("char * const"), "char*");
         assert_eq!(resolve_type("const char * const"), "const char*");
         assert_eq!(resolve_type("int * restrict"), "int*");
+    }
+
+    #[test]
+    fn pointee_strips_top_level_pointer_qualifiers() {
+        assert_eq!(pointee("char * const"), Some(("char".into(), false)));
+        assert_eq!(pointee("const char * const"), Some(("char".into(), true)));
+        assert_eq!(pointee("int * restrict"), Some(("int".into(), false)));
     }
 }
