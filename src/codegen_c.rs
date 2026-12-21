@@ -689,7 +689,7 @@ pub fn lib_rs(m: &Manifest, port: &str) -> String {
                 format!(
                     "match {call} {{\n        Some(offset) => {cast}.cast::<u8>().wrapping_add(offset).cast(),\n        \
                      None => std::ptr::null_mut::<{}>(),\n    }}",
-                    ret_ptr.trim_start_matches("*mut ")
+                    ret_ptr.strip_prefix("*mut ").unwrap_or(&ret_ptr)
                 )
             }
             None => call,
@@ -1338,5 +1338,11 @@ mod tests {
             lib.contains("pub extern \"C\" fn kind_of(value: r#match) -> crate::r#match"),
             "{lib}"
         );
+    }
+
+    #[test]
+    fn strip_single_mut_ptr_prefix_preserves_nested_pointer() {
+        let ret_ptr = "*mut *mut u8";
+        assert_eq!(ret_ptr.strip_prefix("*mut ").unwrap_or(ret_ptr), "*mut u8");
     }
 }
