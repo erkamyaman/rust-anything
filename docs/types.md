@@ -204,6 +204,9 @@ field: the wrapper writes only the visible fields, so the port would never see i
 The specifiers may come in any order (`long unsigned int`), and `const` and `volatile` are
 ignored. An `enum` is `std::ffi::c_int`, and a project `typedef` of a scalar is that scalar.
 
+A function with an old-style (K&R) parameter list stays in C: C passes its `char` and `short`
+arguments as `int` and its `float` ones as `double`.
+
 Pointers depend on the parameter next to them:
 
 - `const char *` is a string: `Option<&[u8]>`.

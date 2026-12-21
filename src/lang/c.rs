@@ -1529,6 +1529,7 @@ fn allocates(body: Node, source: &str) -> bool {
 }
 
 const VARIADIC: &str = "is variadic";
+const OLD_STYLE: &str = "has an old-style (K&R) parameter list, where C passes `char` and `short` as `int` and `float` as `double`";
 
 /// Whether an export's signature can cross the C ABI bridge. A parameter or return it cannot
 /// carry is typed `unknown` by [`exports`]; what the body does (`getenv`, `rand`) is not looked at.
@@ -1805,6 +1806,11 @@ pub fn exports(path: &str, source: &str) -> Vec<ExportedFn> {
             for (i, p) in named_children(list).into_iter().enumerate() {
                 if p.kind() == "variadic_parameter" {
                     blocker = Some(VARIADIC.to_string());
+                    continue;
+                }
+                // `int f(a, b) int a; char b; { ... }`: the list has names only.
+                if p.kind() == "identifier" {
+                    blocker = Some(OLD_STYLE.to_string());
                     continue;
                 }
                 if p.kind() != "parameter_declaration" {
@@ -2091,6 +2097,32 @@ pub fn defines_main(source: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_old_style_parameter_list_stays_in_c() {
+        // Its parameters were dropped, so the port took none and C callers passed them to nobody.
+        let found = exports(
+            "k.c",
+            "int one(a) int a; { return a; }\n\
+             double two(x, c) float x; char c; { return x + c; }\n\
+             int none() { return 1; }\n\
+             int now(int a) { return a; }\n",
+        );
+        let kept: Vec<(&str, bool)> = found
+            .iter()
+            .map(|f| (f.name.as_str(), f.blocker.as_deref() == Some(OLD_STYLE)))
+            .collect();
+        assert_eq!(
+            kept,
+            [
+                ("one", true),
+                ("two", true),
+                ("none", false),
+                ("now", false)
+            ]
+        );
+        assert!(found[2].blocker.is_none() && found[3].blocker.is_none());
+    }
 
     #[test]
     fn scalar_aliases_and_adjusted_char_arrays() {
