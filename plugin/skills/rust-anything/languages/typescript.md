@@ -50,7 +50,7 @@ helpers live in `src/js.rs`, and in `src/utf16.rs` when the unit works with stri
   flag need `fancy-regex`; the `d` flag and `lastIndex` are UTF-16 offsets.
 - **Regex with `u` or `v`** (`\p{L}`, `\u{...}`): js-compat's V8-exact `jsre` refuses both flags.
   Send `u` patterns to the `regress` crate (`features = ["utf16"]`, `Regex::with_flags(pattern,
-  flags)`, `find_from_utf16(&units, last_index)` so indices are UTF-16; for one `exec` take the first match of a fresh iterator; `lastIndex` counts only with `g` or `y`, otherwise search from 0) and keep `jsre` for the
+  flags)`, `find_from_utf16(&units, last_index)` so indices are UTF-16; for one `exec` take the first match of a fresh iterator; `lastIndex` counts only with `g` or `y`, otherwise search from 0; with `y` the match must start at `lastIndex`; step back first when it falls inside a surrogate pair) and keep `jsre` for the
   rest behind one type; the port keeps `lastIndex` and builds replacements with
   `jsre::get_substitution`. `v` has no drop-in: compare it with Node. Details in
   `crates/js-compat/README.md` of the rust-anything repository.
