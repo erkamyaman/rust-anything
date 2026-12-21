@@ -258,8 +258,11 @@ fn include_target(arg: Node, source: &str) -> Option<String> {
     let literal = |n: Node| -> Option<String> {
         matches!(n.kind(), "string" | "encapsed_string")
             .then(|| {
-                text(n, source)
-                    .trim_matches(|c| c == '\'' || c == '"')
+                let raw = text(n, source);
+                raw.strip_prefix('\'')
+                    .and_then(|s| s.strip_suffix('\''))
+                    .or_else(|| raw.strip_prefix('"').and_then(|s| s.strip_suffix('"')))
+                    .unwrap_or(raw)
                     .to_string()
             })
             .filter(|s| !s.contains('$'))
@@ -2930,5 +2933,18 @@ $dyn = preg_match(pattern: "/$re/", subject: $s);
         assert_eq!(php_to_ts("List<int>"), "int[]");
         assert_eq!(php_to_ts("Iterable<String>"), "string[]");
         assert_eq!(php_to_ts("Non-Empty-Array<Int>"), "int[]");
+    }
+
+    #[test]
+    fn include_target_strips_only_outer_quote_pair() {
+        let src = "<?php include '\"weird\".php'; ?>";
+        let tree = syntax::parse(&language(), src).unwrap();
+        let mut found = None;
+        syntax::walk(tree.root_node(), |n| {
+            if n.kind() == "include_expression" {
+                found = named_children(n).into_iter().next().and_then(|arg| include_target(arg, src));
+            }
+        });
+        assert_eq!(found.as_deref(), Some("./\"weird\".php"));
     }
 }
