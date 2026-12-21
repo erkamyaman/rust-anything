@@ -1688,15 +1688,14 @@ fn method_export(method: Node, scope: &ExportScope<'_>, out: &mut Vec<ExportedFn
                 blocker.get_or_insert_with(|| "is variadic (`params`)".into());
                 continue;
             }
-            let all = text(p, source);
-            let words: Vec<&str> = all.split_whitespace().collect();
-            if words
-                .first()
-                .is_some_and(|w| matches!(*w, "ref" | "out" | "in"))
+            let mods = modifiers(p, source);
+            if mods
+                .iter()
+                .any(|m| matches!(m.as_str(), "ref" | "out" | "in"))
             {
                 blocker.get_or_insert_with(|| "takes a parameter by reference".into());
             }
-            if words.first() == Some(&"params") {
+            if mods.iter().any(|m| m.as_str() == "params") {
                 blocker.get_or_insert_with(|| "is variadic (`params`)".into());
             }
             let ty = p
@@ -4322,7 +4321,7 @@ class C { bool F(string s) => Regex.IsMatch(s, @"(?<=\"")x"""); }"#;
                 return Some(n);
             }
             for i in 0..n.child_count() {
-                if let Some(c) = n.child(i as u32).and_then(find_lit) {
+                if let Some(c) = n.child(i).and_then(find_lit) {
                     return Some(c);
                 }
             }
@@ -4330,5 +4329,26 @@ class C { bool F(string s) => Regex.IsMatch(s, @"(?<=\"")x"""); }"#;
         }
         let found = find_lit(root);
         assert_eq!(pattern_risk(found, src), Some(Risk::RegexSyntax));
+    }
+
+    #[test]
+    fn an_attributed_by_ref_parameter_stays_in_csharp() {
+        for (src, expected) in [
+            (
+                "public static class M { public static int F([System.Runtime.InteropServices.In] ref int x) { x += 1; return x; } }",
+                "takes a parameter by reference",
+            ),
+            (
+                "public static class M { public static bool F([System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out string? x) { x = \"1\"; return true; } }",
+                "takes a parameter by reference",
+            ),
+            (
+                "public static class M { public static int F([System.Runtime.InteropServices.In] params int[] xs) { return 0; } }",
+                "is variadic (`params`)",
+            ),
+        ] {
+            let f = &exports("M.cs", src)[0];
+            assert_eq!(f.blocker.as_deref(), Some(expected), "{src}");
+        }
     }
 }
