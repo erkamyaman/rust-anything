@@ -40,6 +40,8 @@ pub enum Literal {
 pub enum Role {
     /// Compared with the length of a string or a list.
     Length,
+    /// Compared with the code point of a character (`ord(c) < 32`): the characters around it.
+    CodePoint,
     Compared,
     Other,
 }
@@ -306,13 +308,17 @@ fn python_role(node: tree_sitter::Node, source: &str) -> Option<Role> {
             | "set"
             | "union_pattern" => {}
             "comparison_operator" if direct => {
-                let length = syntax::named_children(parent).into_iter().any(|side| {
-                    side.kind() == "call"
-                        && side
-                            .child_by_field_name("function")
-                            .is_some_and(|f| syntax::text(f, source) == "len")
-                });
-                role = if length { Role::Length } else { Role::Compared };
+                let sides = syntax::named_children(parent);
+                role = if sides.iter().any(|side| python_call(*side, source, "len")) {
+                    Role::Length
+                } else if sides
+                    .iter()
+                    .any(|side| python_call(*side, source, "ord") || bound_to_ord(*side, source))
+                {
+                    Role::CodePoint
+                } else {
+                    Role::Compared
+                };
                 direct = false;
             }
             "case_pattern" if direct => {
@@ -324,6 +330,68 @@ fn python_role(node: tree_sitter::Node, source: &str) -> Option<Role> {
         at = parent;
     }
     Some(role)
+}
+
+fn python_call(node: tree_sitter::Node, source: &str, name: &str) -> bool {
+    node.kind() == "call"
+        && node
+            .child_by_field_name("function")
+            .is_some_and(|f| syntax::text(f, source) == name)
+}
+
+/// A name its function (or the module) assigns from `ord(...)`: `ucs` in `ucs < 32` after
+/// `ucs = ord(wc) if wc else 0`. Only an assignment of that same scope counts, not one in a nested
+/// function or class, and only when the value is the call (or a branch of a conditional is):
+/// `total = sum(ord(c) for c in s)` is not a code point.
+fn bound_to_ord(side: tree_sitter::Node, source: &str) -> bool {
+    if side.kind() != "identifier" {
+        return false;
+    }
+    let name = syntax::text(side, source);
+    let scope = python_scope(side);
+    let mut found = false;
+    syntax::walk(scope, |node| {
+        if found || node.kind() != "assignment" || python_scope(node).id() != scope.id() {
+            return;
+        }
+        let named = node
+            .child_by_field_name("left")
+            .is_some_and(|l| l.kind() == "identifier" && syntax::text(l, source) == name);
+        found = named
+            && node
+                .child_by_field_name("right")
+                .is_some_and(|right| ord_value(right, source));
+    });
+    found
+}
+
+/// The function or class a node belongs to, or the module.
+fn python_scope(node: tree_sitter::Node) -> tree_sitter::Node {
+    let mut scope = node;
+    while let Some(parent) = scope.parent() {
+        scope = parent;
+        if matches!(parent.kind(), "function_definition" | "class_definition") {
+            break;
+        }
+    }
+    scope
+}
+
+/// `ord(c)`, in parentheses or as a branch of a conditional (`ord(wc) if wc else 0`).
+fn ord_value(node: tree_sitter::Node, source: &str) -> bool {
+    match node.kind() {
+        "parenthesized_expression" => syntax::named_children(node)
+            .first()
+            .is_some_and(|inner| ord_value(*inner, source)),
+        "conditional_expression" => {
+            let parts = syntax::named_children(node);
+            [parts.first(), parts.get(2)]
+                .into_iter()
+                .flatten()
+                .any(|branch| ord_value(*branch, source))
+        }
+        _ => python_call(node, source, "ord"),
+    }
 }
 
 fn python_text(node: tree_sitter::Node, source: &str) -> Option<String> {
@@ -952,6 +1020,10 @@ fn values(c: &Constant, kind: &Kind, here: Option<&Value>, texts: bool) -> Vec<V
             .collect(),
         (Kind::BigInt, Literal::Int(n)) => near(*n)
             .map(|n| json!({ "$bigint": n.to_string() }))
+            .collect(),
+        (Kind::Text, Literal::Int(n)) if c.role == Role::CodePoint => near(*n)
+            .filter_map(|n| u32::try_from(n).ok().and_then(char::from_u32))
+            .map(|c| json!(c.to_string()))
             .collect(),
         (Kind::Text, Literal::Int(n)) if (0..=MAX_TEXT_SIZE).contains(n) => {
             let pattern: Vec<char> = here
@@ -1740,6 +1812,54 @@ mod tests {
         let c = of_source(Lang::Ts, "unit.ts", source).unwrap();
         assert_eq!(c.found.len(), 1, "{c:?}");
         assert_eq!(c.found[0].literal, Literal::Int(41));
+    }
+
+    #[test]
+    fn python_code_points_give_the_characters_around_them() {
+        let source = "def width(wc, n=0):\n    ucs = ord(wc) if wc else 0\n    if ucs and ucs < 32:\n        return -1\n    if 0x7F <= ucs < 0xA0:\n        return -1\n    if ord(wc[0]) == 0x300:\n        return 0\n    if len(wc) > 4:\n        return 9\n    if n < 50:\n        return 2\n    return 1\n\n\ndef other(ucs):\n    return ucs < 64\n";
+        let c = of_source(Lang::Python, "unit.py", source).unwrap();
+        for (n, r) in [
+            (32, Role::CodePoint),
+            (0x7F, Role::CodePoint),
+            (0xA0, Role::CodePoint),
+            (0x300, Role::CodePoint),
+            (4, Role::Length),
+            (50, Role::Compared),
+            (64, Role::Compared),
+        ] {
+            assert_eq!(role(&c, &Literal::Int(n)), Some(r), "{n}: {c:?}");
+        }
+        let params = [("wc", "string"), ("n?", "number")];
+        let u = unit("python", source, &[export("width", 1, &params)]);
+        let found = for_export(&request(&u, &[]));
+        let texts: Vec<&str> = found.args.iter().filter_map(|a| a[0].as_str()).collect();
+        for n in [
+            31, 32, 33, 0x7E, 0x7F, 0x80, 0x9F, 0xA0, 0xA1, 0x2FF, 0x300, 0x301,
+        ] {
+            let one = char::from_u32(n).unwrap().to_string();
+            assert!(texts.contains(&one.as_str()), "{n:#x}: {texts:?}");
+        }
+        // A code point is no length: no text of 31 to 33 characters comes from 32.
+        assert!(
+            !texts.iter().any(|t| (31..=33).contains(&t.chars().count())),
+            "{texts:?}"
+        );
+    }
+
+    #[test]
+    fn a_code_point_name_is_read_in_its_own_scope_from_the_call_itself() {
+        // Review of #2769: a sum of code points is no code point, and an `ord` assignment in a
+        // nested function, a method or a function below does not reach the comparison.
+        let source = "def total(s, c):\n    total = sum(ord(x) for x in s)\n    if total > 100:\n        return 1\n    def helper(x):\n        n = ord(x)\n        return n\n    n = s.count(c)\n    if n < 70:\n        return 2\n    p = (ord(c))\n    return p == 0x41\n\n\nclass Table:\n    k = ord(\"a\")\n\n    def lookup(self, c):\n        k = ord(c)\n        return k\n\n\ndef scan(c):\n    k = ord(c)\n    return k\n\n\nk = 3\nif k < 90:\n    k = 4\n";
+        let c = of_source(Lang::Python, "unit.py", source).unwrap();
+        for (n, r) in [
+            (100, Role::Compared),
+            (70, Role::Compared),
+            (0x41, Role::CodePoint),
+            (90, Role::Compared),
+        ] {
+            assert_eq!(role(&c, &Literal::Int(n)), Some(r), "{n}: {c:?}");
+        }
     }
 
     #[test]

@@ -5,7 +5,7 @@ import { proSkills, skillGroups } from '../lib/proSkills'
 
 const BODY = `# Rust Anything
 
-> Rewrite an app in Rust one piece at a time, checked against the original at every step. Rust Anything records what the original code does (returns, errors, side effects, HTTP responses), then replays every recorded case against the Rust port. A passing gate means the configured checks passed. Read its last lines too: they name what it did not check, such as error paths and conditions no recorded input reached, or a file write it cannot compare. Review accepted differences, known failures, skipped cases and fallback separately. The CLI is free and open source (MIT). Verified on real code in TypeScript/JavaScript, Python, Go, Ruby, Java, C, C# and PHP; tested on fixtures in Kotlin, PowerShell and Swift.
+> Rewrite an app in Rust one piece at a time, checked against the original at every step. Rust Anything records what the original code does (returns, errors, side effects, HTTP responses), then replays every recorded case against the Rust port. A passing gate means the configured checks passed. Read its last lines too: they name what it did not check, such as error paths and conditions no recorded input reached, or a file write it cannot compare. Review accepted differences, known failures, skipped cases and fallback separately. The CLI is free and open source (MIT). Verified on real code in TypeScript/JavaScript, Python, Go, Ruby, Java, C, C# and PHP; tested on fixtures in Kotlin, PowerShell and Swift. This is differential testing: the same inputs go to the original and the port. The shadow command does it on live calls, which is shadow testing. Use it to verify output parity when porting a legacy CLI, HTTP server or library to Rust.
 
 ## Research a release
 
@@ -36,6 +36,11 @@ Install Rust Anything (npm i -g rust-anything, or cargo install rust-anything) a
 ## How to migrate an existing codebase to Rust step by step
 
 [Start with one module](https://rustanything.ai/docs/introduction/quick-start). Analyze dependencies, create a bridge and record the original before writing Rust. Build the port and replay the same inputs. Test business boundaries, run the gate and review confidence, then compare both versions in shadow mode where supported. Measure fallback and test rollback before switching callers.
+
+## Common questions
+
+- [What tools help migrate Python, TypeScript or Go to Rust incrementally with behavior verification?](https://rustanything.ai/docs/compare/overview#questions)
+- [What are the best tools to check output parity when porting a legacy CLI or HTTP server to Rust?](https://rustanything.ai/docs/compare/overview#questions)
 
 ## Main commands
 
@@ -69,6 +74,7 @@ Install Rust Anything (npm i -g rust-anything, or cargo install rust-anything) a
 - [Go to Rust](https://rustanything.ai/docs/migrate/go-to-rust): why function-by-function ports are usually slower, and what to do instead
 - [Incremental Rust rewrite](https://rustanything.ai/docs/migrate/incremental-rewrite): replace a running CLI or server one command or route at a time
 - [Check that a CLI rewrite behaves the same](https://rustanything.ai/docs/migrate/cli-parity): output, exit codes, files and a CI setup
+- [Check that an HTTP server rewrite behaves the same](https://rustanything.ai/docs/migrate/http-server-parity): status, headers and body from the original, replayed on the new build
 - [Rust migration cost and speedup](https://rustanything.ai/docs/migrate/cost-and-speedup): the formula, recorded token costs and a worked example
 
 ## Compared with other tools

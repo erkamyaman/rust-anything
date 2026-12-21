@@ -1,6 +1,6 @@
 ---
-title: Check that a CLI rewrite behaves the same
-description: Record a command-line program's output, exit codes and files, then replay them on the Rust version. What to compare, what to ignore and a CI setup.
+title: CLI output parity, checked against the original
+description: Check output parity between a legacy CLI and its Rust rewrite. Record stdout, stderr, exit codes and files, replay them on the new binary and run it in CI.
 ---
 
 # Check that a CLI rewrite behaves the same
@@ -72,13 +72,17 @@ A pass covers the recorded cases only. It says nothing about inputs nobody tried
 
 ## Other tools for the job
 
-[trycmd and snapbox](/docs/compare/trycmd-snapbox) are a good fit for a Rust CLI with no original to match. Rust Anything writes its CLI cases as trycmd files, so you can keep them after the rewrite.
+[trycmd and snapbox](/docs/compare/trycmd-snapbox) are a good fit for a Rust CLI with no original to match. Rust Anything writes its CLI cases as trycmd files, so you can keep them after the rewrite. assert_cmd, insta and Cram are covered in [the comparison overview](/docs/compare/overview#other-tools-you-may-see-suggested).
 
 ## Questions
 
+### What are the best tools for CLI output parity?
+
+trycmd, snapbox, assert_cmd and insta test a Rust CLI against output you write or approve. Cram does the same for any language. When the expected output must come from the legacy program, record it with `app record` and check the new binary with `app replay --build`.
+
 ### How do I test that two programs give the same output?
 
-For a few inputs, a shell loop with `diff` is enough. Use a recorder when you also need exit codes, stderr, files, changing values and a saved set of cases for CI.
+This is called differential testing. For a few inputs, a shell loop with `diff` is enough. Use a recorder when you also need exit codes, stderr, files, changing values and a saved set of cases for CI.
 
 ### Does the original have to be open source or in a certain language?
 

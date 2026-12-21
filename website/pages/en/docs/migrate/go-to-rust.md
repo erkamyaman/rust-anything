@@ -68,6 +68,10 @@ The [incremental rewrite guide](/docs/migrate/incremental-rewrite) explains each
 
 ## Questions
 
+### Which tools do I need to move Go to Rust?
+
+cgo to call Rust from Go, and Go's built-in fuzzing for rules you can state. Rust Anything checks the Rust against the Go. It cannot record from `go test` yet, so copy your test tables into an inputs file.
+
 ### Is Rust faster than Go?
 
 Sometimes, for a whole program with heavy computation or a lot of garbage collection. For a small function called through cgo, our measurements say no.

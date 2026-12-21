@@ -78,6 +78,10 @@ For a CLI or server, record the program from the outside. Then put a Rust front 
 
 ## Questions
 
+### Which tools do I need to move TypeScript to Rust?
+
+napi-rs or Neon for Node add-ons, wasm-bindgen for WebAssembly, and fast-check for rules you can state. Rust Anything checks the Rust against the TypeScript: `bridge` writes the napi-rs or wasm-bindgen crate, and `record --from-tests -- npx vitest run` saves every call your tests make.
+
 ### Is Rust always faster than Node.js?
 
 No. Every TypeScript and JavaScript function in our recorded agent ports was slower than V8 on its first version when called one item at a time. Gains came from batches, many cores, or moving the whole program.

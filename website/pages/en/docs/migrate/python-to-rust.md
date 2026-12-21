@@ -85,6 +85,10 @@ Both are small. They show that the method works, not how fast your program will 
 
 ## Questions
 
+### Which tools do I need to move Python to Rust?
+
+PyO3 to call Rust from Python and maturin to build wheels. Hypothesis or proptest for rules you can state. Rust Anything to check the Rust against the Python: its bridge is a PyO3 crate, and `record --from-tests -- pytest` saves every call your tests make.
+
 ### Can AI convert Python to Rust?
 
 A coding agent can write most of the Rust. The hard part is knowing that the result still behaves the same. Recording the original first gives the agent a target and gives you a check that does not depend on its word.

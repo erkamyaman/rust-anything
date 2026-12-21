@@ -1,9 +1,9 @@
 ---
-title: Incremental Rust rewrite
-description: How to replace a running program with Rust piece by piece, keep it working the whole time, measure what still uses the old code and undo any step.
+title: Incremental Rust rewrite with behavior verification
+description: Replace a Python, TypeScript or Go program with Rust one route at a time, with the strangler fig pattern, differential testing after each step and a way back.
 ---
 
-# Incremental Rust rewrite
+# Incremental Rust rewrite with behavior verification
 
 **Put a Rust program in front of the old one, let it forward everything, then move one command or route at a time.** The app keeps working at every step, and you can stop halfway without losing the work. This is the strangler fig pattern with a check after each move.
 
@@ -82,6 +82,10 @@ Set `RUST_ANYTHING_UNIT_<NAME>=original` to send one unit back to the old code w
 ### What is the strangler fig pattern?
 
 You build the new system around the old one and move features across until the old one has nothing left to do. The name comes from a plant that grows around a tree.
+
+### What are differential testing and shadow testing?
+
+Differential testing sends the same inputs to the old and the new code and compares the answers. `app replay` and `diff` do this with recorded inputs, and `fuzz` does it with fresh ones. Shadow testing does it with live traffic: both run, users get the old answer and every difference is logged. [`rust-anything shadow`](/docs/concepts/shadow) does this for a module.
 
 ### Can old and new code run at the same time?
 
