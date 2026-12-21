@@ -442,7 +442,7 @@ fn declared(node: Node, base: &str, source: &str) -> (String, Option<String>) {
                 name = Some(text(n, source).to_string());
                 current = None;
             }
-            "array_declarator" => {
+            "array_declarator" | "abstract_array_declarator" => {
                 ty.push_str("[]");
                 current = n.child_by_field_name("declarator");
             }
@@ -450,7 +450,16 @@ fn declared(node: Node, base: &str, source: &str) -> (String, Option<String>) {
                 ty.push_str("(fn)");
                 current = n.child_by_field_name("declarator");
             }
-            _ => current = n.child_by_field_name("declarator"),
+            // `int (*)(int)`. Without a declarator it is `int (n)`, which the grammar reads as a
+            // function that takes an `n`.
+            "abstract_function_declarator" => {
+                current = n.child_by_field_name("declarator");
+                if current.is_some() {
+                    ty.push_str("(fn)");
+                }
+            }
+            // `int (*p)` is `int *p`.
+            _ => current = inner_declarator(n),
         }
     }
     (ty, name)
@@ -1544,6 +1553,19 @@ fn first_non_comment(node: Node<'_>) -> Option<Node<'_>> {
         .find(|child| child.kind() != "comment")
 }
 
+/// The declarator inside `decl`. The grammar names it by a field, except in parentheses
+/// (`(*p)`, `(__cdecl f)`: the last child) and before an attribute (`f [[deprecated]]`: the first).
+fn inner_declarator(decl: Node<'_>) -> Option<Node<'_>> {
+    match decl.kind() {
+        "parenthesized_declarator" | "abstract_parenthesized_declarator" => {
+            let children = named_children(decl);
+            children.into_iter().rfind(|c| c.kind() != "comment")
+        }
+        "attributed_declarator" => first_non_comment(decl),
+        _ => decl.child_by_field_name("declarator"),
+    }
+}
+
 /// The bound name and, for a function, the declarator that owns its parameters.
 fn binding(mut decl: Node<'_>) -> Option<(Node<'_>, Option<Node<'_>>)> {
     let mut function = None;
@@ -1554,11 +1576,7 @@ fn binding(mut decl: Node<'_>) -> Option<(Node<'_>, Option<Node<'_>>)> {
             "pointer_declarator" | "array_declarator" => function = None,
             _ => {}
         }
-        decl = if decl.kind() == "parenthesized_declarator" {
-            first_non_comment(decl)?
-        } else {
-            decl.child_by_field_name("declarator")?
-        };
+        decl = inner_declarator(decl)?;
     }
 }
 
@@ -1758,6 +1776,24 @@ fn collect_function_definitions<'t>(
 const CONDITIONAL: &str =
     "defined inside an `#if`/`#ifdef` block: it may not be compiled into the recorded library";
 
+/// The return type of the function `function` declares inside `declarator`, whose wrappers say
+/// what it returns, and why a pointer to a function or an array cannot cross.
+fn returned(declarator: Node, function: Node, base: &str) -> (String, Option<String>) {
+    let mut ret = base.to_string();
+    let mut blocker = None;
+    let mut current = Some(declarator);
+    while let Some(n) = current.filter(|n| n.id() != function.id()) {
+        match n.kind() {
+            "pointer_declarator" => ret.push('*'),
+            "function_declarator" => blocker = Some("returns a function pointer".to_string()),
+            "array_declarator" => blocker = Some("returns a pointer to an array".to_string()),
+            _ => {}
+        }
+        current = inner_declarator(n);
+    }
+    (ret, blocker)
+}
+
 /// Non-`static` function definitions in `.c` files.
 pub fn exports(path: &str, source: &str) -> Vec<ExportedFn> {
     if !path.ends_with(".c") {
@@ -1779,27 +1815,15 @@ pub fn exports(path: &str, source: &str) -> Vec<ExportedFn> {
         let Some(declarator) = node.child_by_field_name("declarator") else {
             continue;
         };
-        // A function returning a pointer wraps its function declarator in a pointer declarator.
-        let mut ret = base.clone();
-        let mut function = declarator;
-        while function.kind() == "pointer_declarator" {
-            ret.push('*');
-            match function.child_by_field_name("declarator") {
-                Some(inner) => function = inner,
-                None => break,
-            }
-        }
-        if function.kind() != "function_declarator" {
+        // `int (f)(int a)` is named `f`, and `int (*f(int a))(int)` is too.
+        let Some((name, Some(function))) = binding(declarator) else {
             continue;
-        }
-        let name = function
-            .child_by_field_name("declarator")
-            .map(|n| text(n, source).to_string())
-            .unwrap_or_default();
+        };
+        let name = text(name, source).to_string();
         if name == "main" {
             continue;
         }
-        let mut blocker = None;
+        let (ret, mut blocker) = returned(declarator, function, &base);
         let mut declared_params = Vec::new();
         if let Some(list) = function.child_by_field_name("parameters") {
             for (i, p) in named_children(list).into_iter().enumerate() {
@@ -1998,17 +2022,8 @@ pub fn called_implementations(root: &Path, unit: &str, ported: &[&str]) -> Vec<s
     for (function, _) in definitions {
         let name = function
             .child_by_field_name("declarator")
-            .map(|mut d| {
-                while d.kind() != "function_declarator" {
-                    match d.child_by_field_name("declarator") {
-                        Some(inner) => d = inner,
-                        None => break,
-                    }
-                }
-                d.child_by_field_name("declarator")
-                    .map_or("", |n| text(n, &source))
-            })
-            .unwrap_or("");
+            .and_then(binding)
+            .map_or("", |(name, _)| text(name, &source));
         if !ported.contains(&name) {
             continue;
         }
@@ -2083,8 +2098,8 @@ pub fn defines_main(source: &str) -> bool {
     definitions.into_iter().any(|(n, conditional)| {
         !conditional
             && n.child_by_field_name("declarator")
-                .and_then(|d| d.child_by_field_name("declarator"))
-                .is_some_and(|i| text(i, source) == "main")
+                .and_then(binding)
+                .is_some_and(|(name, _)| text(name, source) == "main")
     })
 }
 
@@ -2279,6 +2294,56 @@ mod tests {
         assert!(found[4].blocker.as_deref().unwrap().contains("pointer"));
         assert!(found[5].blocker.as_deref().unwrap().contains("variadic"));
         assert!(defines_main(source));
+    }
+
+    #[test]
+    fn parenthesized_declarators_keep_their_name_and_type() {
+        let found = exports(
+            "ops.c",
+            "int (paren)(int a) { return a; }\n\
+             char *(tail)(const char *s) { return (char *)s; }\n\
+             int (*pick(int which))(int) { return 0; }\n\
+             int (*row(int a))[3] { return 0; }\n\
+             int deref(int (*p)) { return *p; }\n\
+             int len(const char (*s)) { return s[0]; }\n\
+             int plain(int (n)) { return n; }\n\
+             int grid(const double (*m)[3]) { return (int)m[0][0]; }\n\
+             int apply(int (*f)(int), int (*)(int)) { return f(1); }\n\
+             int (main)(void) { return 0; }\n",
+        );
+        let names: Vec<&str> = found.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "paren", "tail", "pick", "row", "deref", "len", "plain", "grid", "apply"
+            ]
+        );
+        let blocker = |i: usize| found[i].blocker.as_deref();
+        let param = |i: usize| {
+            let p = &found[i].params[0];
+            (p.name.as_str(), p.native_type.as_deref().unwrap())
+        };
+        assert_eq!((blocker(0), param(0)), (None, ("a", "int")));
+        assert_eq!(found[1].native_return.as_deref(), Some("char*"));
+        assert_eq!((blocker(1), found[1].returns.as_str()), (None, "ptr:0"));
+        assert_eq!(blocker(2), Some("returns a function pointer"));
+        assert_eq!(param(2), ("which", "int"));
+        assert_eq!(blocker(3), Some("returns a pointer to an array"));
+        assert_eq!(param(4), ("p", "int*"));
+        assert_eq!((blocker(5), param(5)), (None, ("s", "const char*")));
+        assert_eq!(found[5].params[0].ts_type, "string");
+        assert_eq!((blocker(6), param(6)), (None, ("arg0", "int")));
+        assert!(blocker(7).unwrap().contains("ownership must be designed"));
+        assert_eq!(blocker(8), Some("takes a function pointer"));
+        assert!(defines_main("int (main)(void) { return 0; }\n"));
+        let found = exports(
+            "a.c",
+            "int old [[deprecated]] (int x) { return x; }\n\
+             int (__cdecl conv)(int x) { return x; }\n\
+             int (/* no macro */ noted)(int x) { return x; }\n",
+        );
+        let names: Vec<&str> = found.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(names, ["old", "conv", "noted"]);
     }
 
     #[test]

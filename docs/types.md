@@ -217,7 +217,8 @@ Pointers depend on the parameter next to them:
 - A struct passed by value whose fields are all scalars becomes a `#[repr(C)]` struct in the port.
 
 Any other pointer, array or function pointer parameter is refused ("ownership must be designed"),
-and so are any other returned pointer ("who frees it must be designed") and variadic functions.
+and so are any other returned pointer ("who frees it must be designed"), a returned function
+pointer or pointer to an array, and variadic functions.
 
 ## Java
 
