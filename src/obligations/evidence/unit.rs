@@ -161,9 +161,6 @@ fn template(ty: &str, body: &str) -> Thrown {
     if parts.len() == 1 && parts[0].is_empty() {
         return Thrown::Unreadable("an empty message");
     }
-    if parts.len() > 1 && parts.iter().map(|p| fixed_chars(p)).max().unwrap_or(0) < TEMPLATE_FIXED {
-        return Thrown::Unreadable("a template with too little fixed text");
-    }
     Thrown::Template {
         ty: ty.to_string(),
         parts,
@@ -503,6 +500,13 @@ impl<'a> Index<'a> {
             .flatten()
             .any(|p| fixed_chars(p) >= TEMPLATE_FIXED);
         let holes = fixed.len() > 1;
+        // A thin template still competes as a rival (it can write nearly anything); it only
+        // cannot link itself.
+        if holes && fixed.iter().map(|p| fixed_chars(p)).max().unwrap_or(0) < TEMPLATE_FIXED {
+            return uncovered(
+                "the message is a template with too little fixed text: bind a case".to_string(),
+            );
+        }
         if holes && !anchored {
             return uncovered(
                 "the message is a template that neither starts nor ends with fixed text: bind a \
@@ -1087,6 +1091,10 @@ mod tests {
             template("Error", &["bad ", " end"])
         );
         assert_eq!(
+            thrown("throw new Error(`${a}: ${b}`)"),
+            template("Error", &["", ": ", ""])
+        );
+        assert_eq!(
             thrown("throw new Error(`no holes`)"),
             template("Error", &["no holes"])
         );
@@ -1128,7 +1136,6 @@ mod tests {
             "throw new Error(`bad ${a / b} end`)",
             "throw new Error(`bad ${x}`, { cause: e })",
             "throw new Error(`bad ${x}",
-            "throw new Error(`${a}: ${b}`)",
             "throw new Error(``)",
             "raise ValueError(f'bad {x}')",
             "raise ValueError(rf\"bad {x}\")",

@@ -807,6 +807,37 @@ fn a_template_without_interpolation_competes_only_with_its_owner() {
     assert_matched(&ev, &id, "error-message", &["unit:rust/same-port:1"]);
 }
 
+/// `helper` can write any message; `outer("")` fails through it with `bad  end`.
+#[test]
+fn a_template_with_too_little_fixed_text_still_competes() {
+    let root = repo("errors", "template-thin-rival");
+    put(
+        &root,
+        "src/thin.ts",
+        "function helper(prefix: string, suffix: string): number {\n\
+         \x20 throw new Error(`${prefix}${suffix}`)\n\
+         }\n\
+         export function outer(n: string): number {\n\
+         \x20 if (n !== '') {\n\
+         \x20   throw new Error(`bad ${n} end`)\n\
+         \x20 }\n\
+         \x20 return helper('bad ', ' end')\n\
+         }\n",
+    );
+    unit_crate(
+        &root,
+        "thin-port",
+        "src/thin.ts",
+        vec![export_fn("outer", "src/thin.ts", 4)],
+        vec![],
+        vec![],
+        &[r#"{"fn":"outer","args":[""],"error":"bad  end"}"#],
+    );
+    let (ledger, ev) = read(&root);
+    let id = id_with(&ledger, "src/thin.ts#outer:throw");
+    assert_note(&ev, &id, "another error path");
+}
+
 /// The helper writes `bad\n1 end` without interpolation; `outer`'s own template never ran.
 #[test]
 fn a_multiline_helper_blocks_a_template_of_its_caller() {
