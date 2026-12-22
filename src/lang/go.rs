@@ -1067,11 +1067,15 @@ fn collect_structs(out: &mut Structs, root: Node, source: &str, map_key_types: &
             let type_name = text(name, source).to_string();
             let mut scoped_map_key_types = map_key_types.clone();
             if let Some(parameters) = spec.child_by_field_name("type_parameters") {
-                syntax::walk(parameters, |node| {
-                    if node.kind() == "type_identifier" {
-                        scoped_map_key_types.remove(text(node, source));
+                for declaration in named_children(parameters)
+                    .into_iter()
+                    .filter(|node| node.kind() == "type_parameter_declaration")
+                {
+                    let mut cursor = declaration.walk();
+                    for name in declaration.children_by_field_name("name", &mut cursor) {
+                        scoped_map_key_types.remove(text(name, source));
                     }
-                });
+                }
             }
             let mut fields = Vec::new();
             let mut ok = true;
@@ -5081,6 +5085,20 @@ func Local(xs Rows) int { n := 0; for _, row := range xs { n += row[0] }; row :=
             let f = &exports("x.go", source)[0];
             assert!(f.blocker.is_some(), "{source}: {f:?}");
         }
+
+        let shadowed = "package p; type UserID string; type Box[UserID comparable] struct { M map[UserID]int }";
+        let tree = syntax::parse(&language(), shadowed).unwrap();
+        let shapes = structs(tree.root_node(), shadowed);
+        assert!(!shapes.contains_key("Box"), "{shapes:?}");
+
+        let constrained =
+            "package p; type UserID string; type Box[K UserID] struct { M map[UserID]int }";
+        let tree = syntax::parse(&language(), constrained).unwrap();
+        let shapes = structs(tree.root_node(), constrained);
+        assert_eq!(
+            shapes.get("Box"),
+            Some(&Ok("{ M: Record<string, int> }".to_string()))
+        );
 
         let builtin_shadow =
             "package p; type string int; type Box struct { M map[string]int }; func F(x Box) {}";

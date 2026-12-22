@@ -1,6 +1,7 @@
 //! Go: the cgo wrapper package (the original API over the Rust library), and the driver that
 //! calls a package's functions by name for record, diff and bench.
 
+use std::cell::OnceCell;
 use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::path::Path;
@@ -1308,7 +1309,7 @@ use crate::wire::Ty;
 fn go_ty(
     go: &str,
     sources: &[String],
-    defined_string_keys: &HashSet<String>,
+    defined_string_keys: &OnceCell<HashSet<String>>,
     depth: usize,
     field: bool,
 ) -> Option<Ty> {
@@ -1332,7 +1333,15 @@ fn go_ty(
         });
     }
     if let Some((key, value)) = crate::lang::go::map_parts(go)
-        && (go.starts_with("map[string]") || field && defined_string_keys.contains(key))
+        && go
+            .strip_prefix("map[")
+            .and_then(|rest| rest.strip_prefix(key))
+            .is_some_and(|rest| rest.starts_with(']'))
+        && (key == "string"
+            || field
+                && defined_string_keys
+                    .get_or_init(|| wire_defined_string_keys(sources))
+                    .contains(key))
     {
         return Some(Ty::Map {
             value: Box::new(go_ty(
@@ -1375,7 +1384,7 @@ type WireSig = (Vec<(String, Ty)>, Option<Ty>);
 fn wire_sig(
     e: &ExportedFn,
     sources: &[String],
-    defined_string_keys: &HashSet<String>,
+    defined_string_keys: &OnceCell<HashSet<String>>,
 ) -> Option<WireSig> {
     let params = e
         .params
@@ -1615,7 +1624,7 @@ fn wire_go(e: &ExportedFn, params: &[(String, Ty)], result: Option<&Ty>) -> Stri
 /// The exports that cross the binary wire (not typed, but every type fits the wire and the port).
 fn wire_fns<'m>(m: &'m Manifest, api: &crate::codegen::PortApi) -> Vec<WireFn<'m>> {
     let sources = unit_sources(m);
-    let defined_string_keys = crate::lang::go::defined_string_keys(&sources);
+    let defined_string_keys = OnceCell::new();
     let mut out = Vec::new();
     for f in &api.functions {
         if typed(m, f).is_some() || f.has_effects() {
@@ -1635,6 +1644,26 @@ fn wire_fns<'m>(m: &'m Manifest, api: &crate::codegen::PortApi) -> Vec<WireFn<'m
         }
     }
     out
+}
+
+#[cfg(test)]
+thread_local! {
+    static WIRE_DEFINED_STRING_KEYS_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn wire_defined_string_keys(sources: &[String]) -> HashSet<String> {
+    #[cfg(test)]
+    WIRE_DEFINED_STRING_KEYS_CALLS.with(|calls| calls.set(calls.get() + 1));
+    crate::lang::go::defined_string_keys(sources)
+}
+
+#[cfg(test)]
+fn take_wire_defined_string_keys_calls() -> usize {
+    WIRE_DEFINED_STRING_KEYS_CALLS.with(|calls| {
+        let count = calls.get();
+        calls.set(0);
+        count
+    })
 }
 
 /// The Rust `extern "C"` function of a wire export, with its schema statics.
@@ -3177,6 +3206,8 @@ func Json(raw uint64) uint64 { return raw }"#,
                       type Entry struct { Value int }\n\
                       type Scores struct { ByUser map[UserID]int64 }\n\
                       type StringScores struct { ByUser map[string]int64 }\n\
+                      type SpacedScores struct { ByUser map[ UserID ]int64 }\n\
+                      type SpacedStringScores struct { ByUser map[ string ]int64 }\n\
                       func Count(values map[UserID]int) int { return len(values) }\n\
                       func CountList(values []map[UserID]int) int { return len(values) }\n\
                       func CountEntries(values map[UserID]Entry) int { return len(values) }\n\
@@ -3184,7 +3215,7 @@ func Json(raw uint64) uint64 { return raw }"#,
                       func CombinedStrings(values map[UserID]int, scores StringScores) StringScores { return scores }\n\
                       func Echo(s Scores) Scores { return s }\n";
         let sources = vec![source.to_owned()];
-        let defined_string_keys = crate::lang::go::defined_string_keys(&sources);
+        let defined_string_keys = OnceCell::new();
         for top_level in ["map[UserID]int", "[]map[UserID]int", "map[UserID]Entry"] {
             assert!(
                 go_ty(top_level, &sources, &defined_string_keys, 0, false).is_none(),
@@ -3193,12 +3224,27 @@ func Json(raw uint64) uint64 { return raw }"#,
         }
         assert!(go_ty("map[ string ]int", &sources, &defined_string_keys, 0, false).is_none());
         assert!(go_ty("map[string]int", &sources, &defined_string_keys, 0, false).is_some());
+        assert!(go_ty("SpacedScores", &sources, &defined_string_keys, 0, false).is_none());
+        assert!(
+            go_ty(
+                "SpacedStringScores",
+                &sources,
+                &defined_string_keys,
+                0,
+                false
+            )
+            .is_none()
+        );
         let scores = go_ty("Scores", &sources, &defined_string_keys, 0, false).unwrap();
         let Ty::Struct { fields, .. } = &scores else {
             panic!("{scores:?}");
         };
         let map = &fields[0].2;
         assert!(matches!(map, Ty::Map { native, .. } if native == "map[UserID]int64"));
+        assert!(matches!(
+            go_ty("StringScores", &sources, &defined_string_keys, 0, false),
+            Some(Ty::Struct { .. })
+        ));
         assert!(go_enc("values", map, 0).contains("cwStr(cwb, string(k0))"));
         assert!(go_dec("values", map, 0).contains("values[UserID(k0)] = v0"));
         assert!(
@@ -3271,8 +3317,44 @@ func Json(raw uint64) uint64 { return raw }"#,
         let _ = std::fs::remove_dir_all(dir);
 
         let builtin_shadow = vec!["package rows\ntype string int\n".to_string()];
-        let builtin_keys = crate::lang::go::defined_string_keys(&builtin_shadow);
+        let builtin_keys = OnceCell::new();
         assert!(go_ty("map[string]int", &builtin_shadow, &builtin_keys, 0, false).is_some());
+    }
+
+    #[test]
+    fn scalar_and_builtin_map_exports_do_not_scan_defined_string_keys() {
+        let dir = crate::app::temp_dir("go-wire-lazy-defined-keys").unwrap();
+        let source = "package rows\n\
+                      func Scalar(value int) int { return value }\n\
+                      func Strings(values map[string]int) map[string]int { return values }\n";
+        std::fs::write(dir.join("rows.go"), source).unwrap();
+        let manifest = Manifest {
+            schema: String::new(),
+            root: dir.clone(),
+            root_written: None,
+            unit: "rows.go".into(),
+            language: crate::lang::Lang::Go,
+            kind: crate::bridge::Kind::Ffi,
+            crate_name: "rows-rs".into(),
+            exports: crate::lang::go::exports("rows.go", source),
+            classes: vec![],
+            js_only: vec![],
+            batches: vec![],
+            allocator: Default::default(),
+            float_tolerance: None,
+            ignore_key_order: false,
+            messages: false,
+            no_messages: false,
+            end_state: None,
+            domain: Default::default(),
+        };
+        let mut api = crate::codegen::parse_port(&crate::codegen::port_rs(&manifest));
+        crate::bridge::match_export_names(&manifest, &mut api);
+        take_wire_defined_string_keys_calls();
+        let wired = wire_fns(&manifest, &api);
+        assert!(wired.iter().any(|(export, ..)| export.name == "Strings"));
+        assert_eq!(take_wire_defined_string_keys_calls(), 0);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
