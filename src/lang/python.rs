@@ -1,7 +1,7 @@
 //! Python: packages, imports, risks, the PyPI-to-crate table, and exported functions and
 //! classes with type hints mapped into the TS-like type dialect.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
 
 use anyhow::Result;
@@ -3092,9 +3092,11 @@ pub fn exports_in(
                 .flatten()
         })
         .collect();
+    let overloads = overload_stubs(root, source);
     for item in named_children(root) {
         let (decorators, definition) = unwrap_decorated(item, source);
         match definition.kind() {
+            "function_definition" if overloads.contains(&definition.id()) => {}
             "function_definition" => {
                 let Some(mut f) = function(
                     path,
@@ -4622,6 +4624,29 @@ fn unwrap_decorated<'t>(node: Node<'t>, source: &str) -> (Vec<String>, Node<'t>)
     )
 }
 
+/// The `@overload` signatures of functions the module implements further down. They only tell a
+/// type checker what the implementation accepts; the implementation is the one that runs.
+fn overload_stubs(root: Node, source: &str) -> HashSet<usize> {
+    let mut implemented = HashSet::new();
+    let mut stubs = HashSet::new();
+    for item in named_children(root).into_iter().rev() {
+        let (decorators, definition) = unwrap_decorated(item, source);
+        if definition.kind() != "function_definition" {
+            continue;
+        }
+        let Some(name) = definition.child_by_field_name("name") else {
+            continue;
+        };
+        let overload = |d: &String| d.rsplit('.').next() == Some("overload");
+        if !decorators.iter().any(overload) {
+            implemented.insert(text(name, source));
+        } else if implemented.contains(text(name, source)) {
+            stubs.insert(definition.id());
+        }
+    }
+    stubs
+}
+
 /// Unannotated parameters the body uses as numbers (`r - g`, `x * 0.5`, `max(r, g)`, `x < 1`)
 /// become `number`: generated inputs then fit what the code expects. `int(s)`, `float(s)` and
 /// `s * n` also take strings, so they say nothing: a parameter typed `number` is never recorded
@@ -5714,6 +5739,30 @@ fn split_top(text: &str, sep: char) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn overload_signatures_are_not_exports() {
+        let names = |source: &str| -> Vec<(String, u32)> {
+            let (functions, _) = exports("a.py", source);
+            functions.into_iter().map(|f| (f.name, f.line)).collect()
+        };
+        let stubs = |decorator: &str| {
+            format!(
+                "@{decorator}\ndef f(x: int) -> int: ...\n@{decorator}\ndef f(x: str) -> str: ...\n\
+                 def f(x):\n    return x\ndef g(a: int) -> int:\n    return a\n"
+            )
+        };
+        for decorator in ["overload", "typing.overload", "t.overload"] {
+            assert_eq!(
+                names(&stubs(decorator)),
+                [("f".to_string(), 5), ("g".to_string(), 7)],
+                "{decorator}"
+            );
+        }
+        // Without an implementation, or defined again by hand, nothing is hidden.
+        assert_eq!(names("@overload\ndef f(x: int) -> int: ...\n").len(), 1);
+        assert_eq!(names("def f(): return 1\ndef f(): return 2\n").len(), 2);
+    }
+
     #[test]
     fn main_guards_unwrap_operands_without_changing_literals() {
         for condition in [
