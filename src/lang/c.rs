@@ -2131,7 +2131,8 @@ mod tests {
              int now(int a) { return a; }\n\
              int bare(a) { return a; }\n\
              int unnamed(size_t) { return 0; }\n\
-             int sized(size_t) { return sizeof(size_t) + sizeof (size_t); }\n\
+             typedef int T;\n\
+             int sized(T) { return sizeof(T); }\n\
              int both(a) { return sizeof(a) + a; }\n",
         );
         let kept: Vec<(&str, bool)> = found
