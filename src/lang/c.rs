@@ -477,7 +477,9 @@ fn names_one_word(decl: Node) -> bool {
     let [only] = params.as_slice() else {
         return false;
     };
-    let parts = named_children(*only);
+    let mut parts = named_children(*only);
+    // `(__attribute__((unused)) n)` and `(n [[maybe_unused]])` still name one word.
+    parts.retain(|p| !matches!(p.kind(), "attribute_specifier" | "attribute_declaration"));
     parts.len() == 1 && parts[0].kind() == "type_identifier"
 }
 
@@ -2352,6 +2354,22 @@ mod tests {
         assert!(blocker(7).unwrap().contains("ownership must be designed"));
         assert_eq!(blocker(8), Some("takes a function pointer"));
         assert_eq!(found[8].params[1].ts_type, "unknown");
+        // An attribute beside the name does not make it a function type.
+        let found = exports(
+            "attr.c",
+            "int gnu(int (__attribute__((unused)) n)) { return 0; }\n\
+             int c23(int (n [[maybe_unused]])) { return 0; }\n",
+        );
+        assert_eq!(found.len(), 2);
+        for f in &found {
+            assert_eq!(f.blocker, None, "{}", f.name);
+            assert_eq!(
+                f.params[0].native_type.as_deref(),
+                Some("int"),
+                "{}",
+                f.name
+            );
+        }
         // Without a `*`, a function type is still a pointer to one.
         let found = exports(
             "f.c",
