@@ -1540,15 +1540,26 @@ fn undeclared(param: Node, function: Node, source: &str) -> bool {
     };
     let mut used = false;
     syntax::walk(body, |n| {
-        used |= n.kind() == "identifier" && text(n, source) == text(*only, source) && !in_sizeof(n);
+        used |=
+            n.kind() == "identifier" && text(n, source) == text(*only, source) && !sized_type(n);
     });
     only.kind() == "type_identifier" && used
 }
 
-/// Whether `n` is inside a `sizeof`, where the grammar reads the `T` of `sizeof(T)` and
-/// `sizeof(T[2])` as a value even when `T` is a type.
-fn in_sizeof(n: Node) -> bool {
-    std::iter::successors(n.parent(), |p| p.parent()).any(|p| p.kind() == "sizeof_expression")
+/// Whether `n` is the `T` of `sizeof(T)` or `sizeof(T[2])`, which the grammar reads as a value even
+/// when `T` is a type. The `a` of `sizeof a` and `sizeof(int[a])` can only be a value.
+fn sized_type(mut n: Node) -> bool {
+    let mut parenthesized = false;
+    while let Some(parent) = n.parent() {
+        match parent.kind() {
+            "sizeof_expression" => return parenthesized,
+            "parenthesized_expression" => parenthesized = true,
+            "subscript_expression" if parent.child_by_field_name("argument") == Some(n) => {}
+            _ => return false,
+        }
+        n = parent;
+    }
+    false
 }
 
 /// Whether an export's signature can cross the C ABI bridge. A parameter or return it cannot
@@ -2131,7 +2142,9 @@ mod tests {
              int unnamed(size_t) { return 0; }\n\
              typedef int T;\n\
              int sized(T) { return sizeof(T) + sizeof(T[2]); }\n\
-             int both(a) { return sizeof(a) + a; }\n",
+             int both(a) { return sizeof(a) + a; }\n\
+             int bound(a) { return sizeof(int[a]); }\n\
+             int plain(a) { return sizeof a; }\n",
         );
         let kept: Vec<(&str, bool)> = found
             .iter()
@@ -2147,7 +2160,9 @@ mod tests {
                 ("bare", true),
                 ("unnamed", false),
                 ("sized", false),
-                ("both", true)
+                ("both", true),
+                ("bound", true),
+                ("plain", true)
             ]
         );
         assert!(found[2].blocker.is_none() && found[3].blocker.is_none());
