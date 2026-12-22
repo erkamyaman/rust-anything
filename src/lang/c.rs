@@ -1545,12 +1545,10 @@ fn undeclared(param: Node, function: Node, source: &str) -> bool {
     only.kind() == "type_identifier" && used
 }
 
-/// Whether `n` is the `T` of `sizeof(T)`, which the grammar reads as a value even when `T` is a type.
+/// Whether `n` is inside a `sizeof`, where the grammar reads the `T` of `sizeof(T)` and
+/// `sizeof(T[2])` as a value even when `T` is a type.
 fn in_sizeof(n: Node) -> bool {
-    n.parent()
-        .filter(|p| p.kind() == "parenthesized_expression")
-        .and_then(|p| p.parent())
-        .is_some_and(|p| p.kind() == "sizeof_expression")
+    std::iter::successors(n.parent(), |p| p.parent()).any(|p| p.kind() == "sizeof_expression")
 }
 
 /// Whether an export's signature can cross the C ABI bridge. A parameter or return it cannot
@@ -2132,7 +2130,7 @@ mod tests {
              int bare(a) { return a; }\n\
              int unnamed(size_t) { return 0; }\n\
              typedef int T;\n\
-             int sized(T) { return sizeof(T); }\n\
+             int sized(T) { return sizeof(T) + sizeof(T[2]); }\n\
              int both(a) { return sizeof(a) + a; }\n",
         );
         let kept: Vec<(&str, bool)> = found
