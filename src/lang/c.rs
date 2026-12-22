@@ -450,11 +450,10 @@ fn declared(node: Node, base: &str, source: &str) -> (String, Option<String>) {
                 ty.push_str("(fn)");
                 current = n.child_by_field_name("declarator");
             }
-            // `int (*)(int)`. Without a declarator it is `int (n)`, which the grammar reads as a
-            // function that takes an `n`.
+            // `int (*)(int)` and `int (int)`.
             "abstract_function_declarator" => {
                 current = n.child_by_field_name("declarator");
-                if current.is_some() {
+                if current.is_some() || !names_one_word(n) {
                     ty.push_str("(fn)");
                 }
             }
@@ -463,6 +462,23 @@ fn declared(node: Node, base: &str, source: &str) -> (String, Option<String>) {
         }
     }
     (ty, name)
+}
+
+/// Whether an abstract function declarator is `(n)`: one bare name. `int (n)` declares an `n`, and
+/// the grammar cannot tell it from a function that takes an `n`.
+fn names_one_word(decl: Node) -> bool {
+    let params: Vec<Node> = decl
+        .child_by_field_name("parameters")
+        .map(named_children)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|p| p.kind() != "comment")
+        .collect();
+    let [only] = params.as_slice() else {
+        return false;
+    };
+    let parts = named_children(*only);
+    parts.len() == 1 && parts[0].kind() == "type_identifier"
 }
 
 /// The text of a declaration's type specifiers and qualifiers (`const unsigned long`).
@@ -2335,6 +2351,25 @@ mod tests {
         assert_eq!((blocker(6), param(6)), (None, ("arg0", "int")));
         assert!(blocker(7).unwrap().contains("ownership must be designed"));
         assert_eq!(blocker(8), Some("takes a function pointer"));
+        assert_eq!(found[8].params[1].ts_type, "unknown");
+        // Without a `*`, a function type is still a pointer to one.
+        let found = exports(
+            "f.c",
+            "int one(int (int)) { return 0; }\n\
+             int none(int (void)) { return 0; }\n\
+             int empty(int ()) { return 0; }\n\
+             int two(int (int a, int b)) { return 0; }\n\
+             int (accept(int (void))) { return 0; }\n",
+        );
+        assert_eq!(found.len(), 5);
+        for f in &found {
+            assert_eq!(
+                f.blocker.as_deref(),
+                Some("takes a function pointer"),
+                "{}",
+                f.name
+            );
+        }
         assert!(defines_main("int (main)(void) { return 0; }\n"));
         let found = exports(
             "a.c",
