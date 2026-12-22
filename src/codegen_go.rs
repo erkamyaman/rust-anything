@@ -1,6 +1,8 @@
 //! Go: the cgo wrapper package (the original API over the Rust library), and the driver that
 //! calls a package's functions by name for record, diff and bench.
 
+use std::cell::OnceCell;
+use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::path::Path;
 
@@ -944,7 +946,7 @@ fn typed_prototypes(m: &Manifest, api: &crate::codegen::PortApi) -> String {
         let _ = writeln!(
             out,
             "int rust_anything_t_{}({});",
-            f.js_name,
+            symbol(&f.js_name),
             params.join(", ")
         );
     }
@@ -953,7 +955,7 @@ fn typed_prototypes(m: &Manifest, api: &crate::codegen::PortApi) -> String {
         let _ = writeln!(
             out,
             "int rust_anything_w_{}(const uint8_t *in, size_t in_len, uint8_t *out, size_t out_cap, size_t *out_len, void **held, char **err);",
-            e.name
+            symbol(&e.name)
         );
     }
     out
@@ -1093,7 +1095,7 @@ fn typed_go(e: &ExportedFn) -> String {
                 a.push("&n".into());
                 a.push("&held".into());
                 a.push("&errp".into());
-                format!("C.rust_anything_t_{}({})", e.name, a.join(", "))
+                format!("C.rust_anything_t_{}({})", symbol(&e.name), a.join(", "))
             };
             let _ = writeln!(
                 body,
@@ -1118,7 +1120,7 @@ fn typed_go(e: &ExportedFn) -> String {
             let _ = writeln!(
                 body,
                 "\tvar out {ty}\n\tstatus := C.rust_anything_t_{}({})",
-                e.name,
+                symbol(&e.name),
                 a.join(", ")
             );
             fail(&mut body);
@@ -1134,7 +1136,7 @@ fn typed_go(e: &ExportedFn) -> String {
             let _ = writeln!(
                 body,
                 "\tstatus := C.rust_anything_t_{}({})",
-                e.name,
+                symbol(&e.name),
                 a.join(", ")
             );
             fail(&mut body);
@@ -1152,6 +1154,27 @@ fn typed_go(e: &ExportedFn) -> String {
         e.name,
         params
     )
+}
+
+/// A Go name as part of a C symbol. Go takes any letter (`É`), while `no_mangle` refuses a name
+/// that is not ASCII (E0754) and the linker's export list cannot hold one, so such a name is
+/// spelled with code points (`u_u00c9_`). Only the generated files use the symbol.
+///
+/// Two names never share a symbol: an exported ASCII name starts with a capital, never with `u_`,
+/// and `_` is spelled out as well, so every `_` after the prefix ends a code point.
+fn symbol(name: &str) -> std::borrow::Cow<'_, str> {
+    if name.is_ascii() {
+        return name.into();
+    }
+    let mut out = String::from("u_");
+    for c in name.chars() {
+        if c.is_ascii_alphanumeric() {
+            out.push(c);
+        } else {
+            let _ = write!(out, "u{:04x}_", u32::from(c));
+        }
+    }
+    out.into()
 }
 
 /// The typed `extern "C"` functions for `lib.rs`. Status: 0 ok, 1 error (message in `err`,
@@ -1292,7 +1315,7 @@ pub unsafe extern "C" fn rust_anything_take(held: *mut std::ffi::c_void, out: *m
              match {run_call} {{\n        Ok(value) => {ok}\n        \
              // SAFETY: Go passes a valid `err`.\n        Err(message) => unsafe {{ fail(err, message) }},\n    }}\n}}",
             proto = e.prototype.as_deref().unwrap_or(&e.name),
-            name = f.js_name,
+            name = symbol(&f.js_name),
             params = params.join(", "),
         );
     }
@@ -1304,7 +1327,13 @@ pub unsafe extern "C" fn rust_anything_take(held: *mut std::ffi::c_void, out: *m
 use crate::wire::Ty;
 
 /// The wire type of a Go type; `None` for types the wire does not carry.
-fn go_ty(go: &str, sources: &[String], depth: usize) -> Option<Ty> {
+fn go_ty(
+    go: &str,
+    sources: &[String],
+    defined_string_keys: &OnceCell<HashSet<String>>,
+    depth: usize,
+    field: bool,
+) -> Option<Ty> {
     let go = go.trim();
     if depth > 8 {
         return None;
@@ -1319,14 +1348,30 @@ fn go_ty(go: &str, sources: &[String], depth: usize) -> Option<Ty> {
     }
     if let Some(item) = go.strip_prefix("[]") {
         return Some(Ty::List {
-            item: Box::new(go_ty(item, sources, depth + 1)?),
+            item: Box::new(go_ty(item, sources, defined_string_keys, depth + 1, field)?),
             native: go.into(),
             array: false,
         });
     }
-    if let Some(rest) = go.strip_prefix("map[string]") {
+    if let Some((key, value)) = crate::lang::go::map_parts(go)
+        && go
+            .strip_prefix("map[")
+            .and_then(|rest| rest.strip_prefix(key))
+            .is_some_and(|rest| rest.starts_with(']'))
+        && (key == "string"
+            || field
+                && defined_string_keys
+                    .get_or_init(|| wire_defined_string_keys(sources))
+                    .contains(key))
+    {
         return Some(Ty::Map {
-            value: Box::new(go_ty(rest, sources, depth + 1)?),
+            value: Box::new(go_ty(
+                value,
+                sources,
+                defined_string_keys,
+                depth + 1,
+                field,
+            )?),
             native: go.into(),
         });
     }
@@ -1334,7 +1379,13 @@ fn go_ty(go: &str, sources: &[String], depth: usize) -> Option<Ty> {
         let fields = crate::lang::go::struct_fields(sources, go)?;
         let fields = fields
             .into_iter()
-            .map(|(f, t, key)| Some((f, key, go_ty(&t, sources, depth + 1)?)))
+            .map(|(f, t, key)| {
+                Some((
+                    f,
+                    key,
+                    go_ty(&t, sources, defined_string_keys, depth + 1, true)?,
+                ))
+            })
             .collect::<Option<Vec<_>>>()?;
         return Some(Ty::Struct {
             name: go.into(),
@@ -1351,25 +1402,35 @@ type WireFn<'m> = (&'m ExportedFn, Vec<(String, Ty)>, Option<Ty>, String);
 /// Wire types of an export's parameters, and of its result.
 type WireSig = (Vec<(String, Ty)>, Option<Ty>);
 
-fn wire_sig(e: &ExportedFn, sources: &[String]) -> Option<WireSig> {
+fn wire_sig(
+    e: &ExportedFn,
+    sources: &[String],
+    defined_string_keys: &OnceCell<HashSet<String>>,
+) -> Option<WireSig> {
     let params = e
         .params
         .iter()
         .map(|p| {
             Some((
                 p.name.clone(),
-                go_ty(p.native_type.as_deref()?, sources, 0)?,
+                go_ty(
+                    p.native_type.as_deref()?,
+                    sources,
+                    defined_string_keys,
+                    0,
+                    false,
+                )?,
             ))
         })
         .collect::<Option<Vec<_>>>()?;
     let (results, _) = results(e);
     let result = match results.len() {
         0 => None,
-        1 => Some(go_ty(&results[0], sources, 0)?),
+        1 => Some(go_ty(&results[0], sources, defined_string_keys, 0, false)?),
         _ => Some(Ty::Tuple(
             results
                 .iter()
-                .map(|r| go_ty(r, sources, 0))
+                .map(|r| go_ty(r, sources, defined_string_keys, 0, false))
                 .collect::<Option<Vec<_>>>()?,
         )),
     };
@@ -1388,10 +1449,17 @@ fn go_enc(expr: &str, t: &Ty, depth: usize) -> String {
             "if {expr} == nil {{\ncwb = append(cwb, 0)\n}} else {{\ncwb = append(cwb, 1)\ncwb = cwU32(cwb, len({expr}))\nfor _, {v} := range {expr} {{\n{}}}\n}}\n",
             go_enc(&v, item, depth + 1)
         ),
-        Ty::Map { value, .. } => format!(
-            "if {expr} == nil {{\ncwb = append(cwb, 0)\n}} else {{\ncwb = append(cwb, 1)\ncwb = cwU32(cwb, len({expr}))\nfor k{depth}, {v} := range {expr} {{\ncwb = cwStr(cwb, k{depth})\n{}}}\n}}\n",
-            go_enc(&v, value, depth + 1)
-        ),
+        Ty::Map { value, native } => {
+            let key = crate::lang::go::map_parts(native).map_or("string", |(key, _)| key);
+            let key = match key {
+                "string" => format!("k{depth}"),
+                _ => format!("string(k{depth})"),
+            };
+            format!(
+                "if {expr} == nil {{\ncwb = append(cwb, 0)\n}} else {{\ncwb = append(cwb, 1)\ncwb = cwU32(cwb, len({expr}))\nfor k{depth}, {v} := range {expr} {{\ncwb = cwStr(cwb, {key})\n{}}}\n}}\n",
+                go_enc(&v, value, depth + 1)
+            )
+        }
         Ty::Struct { fields, .. } => {
             let mut out = String::from("cwb = append(cwb, 1)\n");
             for (field, _, ft) in fields {
@@ -1417,9 +1485,13 @@ fn go_dec(target: &str, t: &Ty, depth: usize) -> String {
             go_dec(&format!("{target}[i{depth}]"), item, depth + 1)
         ),
         Ty::Map { value, native } => {
-            let item = native.strip_prefix("map[string]").unwrap_or("any");
+            let (key, item) = crate::lang::go::map_parts(native).unwrap_or(("string", "any"));
+            let key = match key {
+                "string" => format!("k{depth}"),
+                _ => format!("{key}(k{depth})"),
+            };
             format!(
-                "if cwr.u8() == 1 {{\nn{depth} := cwr.u32()\n{target} = make({native}, n{depth})\nfor j{depth} := 0; j{depth} < n{depth}; j{depth}++ {{\nk{depth} := cwr.str()\nvar v{depth} {item}\n{}{target}[k{depth}] = v{depth}\n}}\n}}\n",
+                "if cwr.u8() == 1 {{\nn{depth} := cwr.u32()\n{target} = make({native}, n{depth})\nfor j{depth} := 0; j{depth} < n{depth}; j{depth}++ {{\nk{depth} := cwr.str()\nvar v{depth} {item}\n{}{target}[{key}] = v{depth}\n}}\n}}\n",
                 go_dec(&format!("v{depth}"), value, depth + 1)
             )
         }
@@ -1520,7 +1592,7 @@ fn wire_go(e: &ExportedFn, params: &[(String, Ty)], result: Option<&Ty>) -> Stri
     let call = |buf: &str| {
         format!(
             "C.rust_anything_w_{}(cwPtr(cwb), C.size_t(len(cwb)), (*C.uint8_t)(unsafe.Pointer(&{buf}[0])), C.size_t(len({buf})), &n, &held, &errp)",
-            e.name
+            symbol(&e.name)
         )
     };
     let _ = writeln!(
@@ -1573,6 +1645,7 @@ fn wire_go(e: &ExportedFn, params: &[(String, Ty)], result: Option<&Ty>) -> Stri
 /// The exports that cross the binary wire (not typed, but every type fits the wire and the port).
 fn wire_fns<'m>(m: &'m Manifest, api: &crate::codegen::PortApi) -> Vec<WireFn<'m>> {
     let sources = unit_sources(m);
+    let defined_string_keys = OnceCell::new();
     let mut out = Vec::new();
     for f in &api.functions {
         if typed(m, f).is_some() || f.has_effects() {
@@ -1581,7 +1654,7 @@ fn wire_fns<'m>(m: &'m Manifest, api: &crate::codegen::PortApi) -> Vec<WireFn<'m
         let Some(e) = m.exports.iter().find(|e| e.name == f.js_name) else {
             continue;
         };
-        let Some((params, result)) = wire_sig(e, &sources) else {
+        let Some((params, result)) = wire_sig(e, &sources, &defined_string_keys) else {
             continue;
         };
         if params.len() != f.params.len() {
@@ -1592,6 +1665,26 @@ fn wire_fns<'m>(m: &'m Manifest, api: &crate::codegen::PortApi) -> Vec<WireFn<'m
         }
     }
     out
+}
+
+#[cfg(test)]
+thread_local! {
+    static WIRE_DEFINED_STRING_KEYS_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn wire_defined_string_keys(sources: &[String]) -> HashSet<String> {
+    #[cfg(test)]
+    WIRE_DEFINED_STRING_KEYS_CALLS.with(|calls| calls.set(calls.get() + 1));
+    crate::lang::go::defined_string_keys(sources)
+}
+
+#[cfg(test)]
+fn take_wire_defined_string_keys_calls() -> usize {
+    WIRE_DEFINED_STRING_KEYS_CALLS.with(|calls| {
+        let count = calls.get();
+        calls.set(0);
+        count
+    })
 }
 
 /// The Rust `extern "C"` function of a wire export, with its schema statics.
@@ -1648,7 +1741,7 @@ fn wire_rs_fn(
          // SAFETY: Go passes a buffer of `out_cap` bytes and valid `out_len` and `held`.\n        Ok(bytes) => unsafe {{ give(bytes, out, out_cap, out_len, held) }},\n        \
          // SAFETY: Go passes a valid `err`.\n        Err(message) => unsafe {{ fail(err, message) }},\n    }}\n}}",
         proto = e.prototype.as_deref().unwrap_or(&e.name),
-        name = f.js_name,
+        name = symbol(&f.js_name),
     ))
 }
 
@@ -2681,6 +2774,34 @@ pub fn shadow(m: &Manifest, original: &str) -> String {
     let functions: Vec<String> = m.exports.iter().map(|export| export.name.clone()).collect();
     let mut shadow_types = used_types(m);
     shadow_types.extend(crate::lang::go::used_exported_aliases(&sources, &functions));
+    let defined_keys = crate::lang::go::defined_string_keys(&sources);
+    let declarations = crate::lang::go::named_type_decls(&sources, &shadow_types);
+    let mut used_keys = Vec::new();
+    for (name, _) in declarations {
+        if let Some(fields) = crate::lang::go::struct_fields(&sources, &name) {
+            for (_, field_type, _) in fields {
+                let mut rest = field_type.as_str();
+                while let Some(offset) = rest.find("map[") {
+                    rest = &rest[offset..];
+                    if let Some((key, _)) = crate::lang::go::map_parts(rest)
+                        && defined_keys.contains(key)
+                        && !used_keys.iter().any(|used| used == key)
+                    {
+                        used_keys.push(key.to_string());
+                    }
+                    rest = &rest[4..];
+                }
+            }
+        }
+    }
+    shadow_types.extend(
+        crate::lang::go::named_type_decls(&sources, &used_keys)
+            .into_iter()
+            .map(|(name, _)| name)
+            .filter(|name| {
+                defined_keys.contains(name) && !matches!(name.as_str(), "Calls" | "Mismatches")
+            }),
+    );
     shadow_types.sort();
     shadow_types.dedup();
     for t in shadow_types {
@@ -3055,6 +3176,17 @@ mod tests {
     }
 
     #[test]
+    fn a_go_name_that_is_not_ascii_has_an_ascii_symbol() {
+        assert_eq!(symbol("Plain_1"), "Plain_1");
+        assert_eq!(symbol("É"), "u_u00c9_");
+        assert_eq!(symbol("AñB"), "u_Au00f1_B");
+        // Names that spell another one's code points keep a symbol of their own.
+        let names = ["AñB", "Au00f1_B", "Éñ", "Éu00f1_", "Éu00f1", "É_", "É"];
+        let symbols: std::collections::HashSet<_> = names.iter().map(|n| symbol(n)).collect();
+        assert_eq!(symbols.len(), names.len(), "{symbols:?}");
+    }
+
+    #[test]
     fn go_codegen_reserves_its_own_bindings() {
         let exports = crate::lang::go::exports(
             "names.go",
@@ -3097,6 +3229,222 @@ func Json(raw uint64) uint64 { return raw }"#,
         assert!(typed.contains("port::typed(ra_arg0, ra_arg1)"));
         let wire = wire_rs(&manifest, &api);
         assert!(wire.contains("port::wire(ra_arg0, ra_arg1)"));
+    }
+
+    #[test]
+    fn only_struct_fields_with_defined_string_keys_use_the_binary_wire() {
+        let source = "package rows\n\
+                      type UserID string\n\
+                      type Entry struct { Value int }\n\
+                      type Scores struct { ByUser map[UserID]int64 }\n\
+                      type StringScores struct { ByUser map[string]int64 }\n\
+                      type SpacedScores struct { ByUser map[ UserID ]int64 }\n\
+                      type SpacedStringScores struct { ByUser map[ string ]int64 }\n\
+                      func Count(values map[UserID]int) int { return len(values) }\n\
+                      func CountList(values []map[UserID]int) int { return len(values) }\n\
+                      func CountEntries(values map[UserID]Entry) int { return len(values) }\n\
+                      func Combined(values map[UserID]int, scores Scores) Scores { return scores }\n\
+                      func CombinedStrings(values map[UserID]int, scores StringScores) StringScores { return scores }\n\
+                      func Echo(s Scores) Scores { return s }\n";
+        let sources = vec![source.to_owned()];
+        let defined_string_keys = OnceCell::new();
+        for top_level in ["map[UserID]int", "[]map[UserID]int", "map[UserID]Entry"] {
+            assert!(
+                go_ty(top_level, &sources, &defined_string_keys, 0, false).is_none(),
+                "{top_level}"
+            );
+        }
+        assert!(go_ty("map[ string ]int", &sources, &defined_string_keys, 0, false).is_none());
+        assert!(go_ty("map[string]int", &sources, &defined_string_keys, 0, false).is_some());
+        assert!(go_ty("SpacedScores", &sources, &defined_string_keys, 0, false).is_none());
+        assert!(
+            go_ty(
+                "SpacedStringScores",
+                &sources,
+                &defined_string_keys,
+                0,
+                false
+            )
+            .is_none()
+        );
+        let scores = go_ty("Scores", &sources, &defined_string_keys, 0, false).unwrap();
+        let Ty::Struct { fields, .. } = &scores else {
+            panic!("{scores:?}");
+        };
+        let map = &fields[0].2;
+        assert!(matches!(map, Ty::Map { native, .. } if native == "map[UserID]int64"));
+        assert!(matches!(
+            go_ty("StringScores", &sources, &defined_string_keys, 0, false),
+            Some(Ty::Struct { .. })
+        ));
+        assert!(go_enc("values", map, 0).contains("cwStr(cwb, string(k0))"));
+        assert!(go_dec("values", map, 0).contains("values[UserID(k0)] = v0"));
+        assert!(
+            go_ty(
+                "map[ids.UserID]int",
+                &sources,
+                &defined_string_keys,
+                0,
+                false
+            )
+            .is_none()
+        );
+        assert!(
+            go_ty(
+                "map[MissingID]int",
+                &sources,
+                &defined_string_keys,
+                0,
+                false
+            )
+            .is_none()
+        );
+
+        let dir = crate::app::temp_dir("go-defined-key-wire-scope").unwrap();
+        std::fs::write(dir.join("rows.go"), source).unwrap();
+        let manifest = Manifest {
+            schema: String::new(),
+            root: dir.clone(),
+            root_written: None,
+            unit: "rows.go".into(),
+            language: crate::lang::Lang::Go,
+            kind: crate::bridge::Kind::Ffi,
+            crate_name: "rows-rs".into(),
+            exports: crate::lang::go::exports("rows.go", source),
+            classes: vec![],
+            js_only: vec![],
+            batches: vec![],
+            allocator: Default::default(),
+            float_tolerance: None,
+            ignore_key_order: false,
+            messages: false,
+            no_messages: false,
+            end_state: None,
+            domain: Default::default(),
+        };
+        let mut api = crate::codegen::parse_port(&crate::codegen::port_rs(&manifest));
+        crate::bridge::match_export_names(&manifest, &mut api);
+        let wired = wire_fns(&manifest, &api);
+        assert_eq!(
+            wired
+                .iter()
+                .map(|(export, ..)| export.name.as_str())
+                .collect::<Vec<_>>(),
+            ["Echo"]
+        );
+        let generated = wrapper(&manifest, &api);
+        for name in [
+            "Count",
+            "CountList",
+            "CountEntries",
+            "Combined",
+            "CombinedStrings",
+        ] {
+            assert!(
+                generated.contains(&format!("rustAnythingCall(\"{name}\"")),
+                "{name}: {generated}"
+            );
+        }
+        assert!(generated.contains("rust_anything_w_Echo"), "{generated}");
+        let _ = std::fs::remove_dir_all(dir);
+
+        let builtin_shadow = vec!["package rows\ntype string int\n".to_string()];
+        let builtin_keys = OnceCell::new();
+        assert!(go_ty("map[string]int", &builtin_shadow, &builtin_keys, 0, false).is_some());
+    }
+
+    #[test]
+    fn scalar_and_builtin_map_exports_do_not_scan_defined_string_keys() {
+        let dir = crate::app::temp_dir("go-wire-lazy-defined-keys").unwrap();
+        let source = "package rows\n\
+                      func Scalar(value int) int { return value }\n\
+                      func Strings(values map[string]int) map[string]int { return values }\n";
+        std::fs::write(dir.join("rows.go"), source).unwrap();
+        let manifest = Manifest {
+            schema: String::new(),
+            root: dir.clone(),
+            root_written: None,
+            unit: "rows.go".into(),
+            language: crate::lang::Lang::Go,
+            kind: crate::bridge::Kind::Ffi,
+            crate_name: "rows-rs".into(),
+            exports: crate::lang::go::exports("rows.go", source),
+            classes: vec![],
+            js_only: vec![],
+            batches: vec![],
+            allocator: Default::default(),
+            float_tolerance: None,
+            ignore_key_order: false,
+            messages: false,
+            no_messages: false,
+            end_state: None,
+            domain: Default::default(),
+        };
+        let mut api = crate::codegen::parse_port(&crate::codegen::port_rs(&manifest));
+        crate::bridge::match_export_names(&manifest, &mut api);
+        take_wire_defined_string_keys_calls();
+        let wired = wire_fns(&manifest, &api);
+        assert!(wired.iter().any(|(export, ..)| export.name == "Strings"));
+        assert_eq!(take_wire_defined_string_keys_calls(), 0);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn wrappers_and_shadows_keep_defined_key_dependencies_without_counter_collisions() {
+        let dir = crate::app::temp_dir("go-defined-key-dependencies").unwrap();
+        let source = "package rows\ntype Calls string\ntype Alias = Calls\ntype Scores struct { ByUser map[Alias]int }\nfunc Echo(s Scores) Scores { return s }\n";
+        std::fs::write(dir.join("rows.go"), source).unwrap();
+        let manifest = Manifest {
+            schema: String::new(),
+            root: dir.clone(),
+            root_written: None,
+            unit: "rows.go".into(),
+            language: crate::lang::Lang::Go,
+            kind: crate::bridge::Kind::Ffi,
+            crate_name: "rows-rs".into(),
+            exports: crate::lang::go::exports("rows.go", source),
+            classes: vec![],
+            js_only: vec![],
+            batches: vec![],
+            allocator: Default::default(),
+            float_tolerance: None,
+            ignore_key_order: false,
+            messages: false,
+            no_messages: false,
+            end_state: None,
+            domain: Default::default(),
+        };
+        let mut api = crate::codegen::parse_port(&crate::codegen::port_rs(&manifest));
+        crate::bridge::match_export_names(&manifest, &mut api);
+        let wrapper = wrapper(&manifest, &api);
+        for declaration in ["type Calls string", "type Alias = Calls"] {
+            assert!(wrapper.contains(declaration), "{wrapper}");
+        }
+        let generated_shadow = shadow(&manifest, "example.com/original/rows");
+        assert!(
+            generated_shadow.contains("type Alias = orig.Alias"),
+            "{generated_shadow}"
+        );
+        assert!(
+            !generated_shadow.contains("type Calls = orig.Calls"),
+            "{generated_shadow}"
+        );
+        assert_eq!(
+            generated_shadow.matches("var Calls, Mismatches").count(),
+            1,
+            "{generated_shadow}"
+        );
+
+        let unrelated = source.replace("map[Alias]int", "int `json:\"map[Alias]\"`");
+        std::fs::write(dir.join("rows.go"), &unrelated).unwrap();
+        let mut unrelated_manifest = manifest.clone();
+        unrelated_manifest.exports = crate::lang::go::exports("rows.go", &unrelated);
+        let unrelated_shadow = shadow(&unrelated_manifest, "example.com/original/rows");
+        assert!(
+            !unrelated_shadow.contains("type Alias ="),
+            "{unrelated_shadow}"
+        );
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

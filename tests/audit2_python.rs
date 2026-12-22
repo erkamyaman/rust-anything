@@ -191,7 +191,7 @@ fn alias_to_module_class_still_blocks_when_type_parameter_shares_name() {
 }
 
 #[test]
-fn type_parameter_shadows_an_alias_reached_through_another_alias() {
+fn a_type_parameter_does_not_shadow_inside_a_module_alias() {
     let functions = functions(
         "class User:\n    pass\n\ntype A = User\ntype B = A\n\ndef label[A](value: B) -> str:\n    return str(value)\n",
     );
@@ -199,7 +199,30 @@ fn type_parameter_shadows_an_alias_reached_through_another_alias() {
         .iter()
         .find(|f| f.name == "label")
         .expect("label is exported");
-    assert_eq!(label.blocker, None);
+    assert_eq!(
+        label.blocker.as_deref(),
+        Some("takes an instance of `User`, which would cross as plain data, not as the class")
+    );
+}
+
+#[test]
+fn a_returned_dataclass_stays_and_a_typed_dict_argument_crosses() {
+    let functions = functions(
+        "from dataclasses import dataclass\nfrom typing import TypedDict\n\n@dataclass\nclass User:\n    name: str\n\nclass Row(TypedDict):\n    name: str\n\ndef make(name: str) -> User:\n    return User(name)\n\ndef label(row: Row) -> str:\n    return row['name']\n",
+    );
+    let blocker = |name: &str| {
+        functions
+            .iter()
+            .find(|f| f.name == name)
+            .expect("exported")
+            .blocker
+            .clone()
+    };
+    assert_eq!(
+        blocker("make").as_deref(),
+        Some("returns an instance of `User`, which would cross as plain data, not as the class")
+    );
+    assert_eq!(blocker("label"), None);
 }
 
 #[test]

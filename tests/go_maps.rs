@@ -20,6 +20,14 @@ type Entry struct {
 	Weird map[string]int `json:"🔥"`
 }
 
+type Scores struct {
+	Ints map[UserID]int64
+}
+
+type StringScores struct {
+	Ints map[string]int64
+}
+
 func Plain(values map[string]int) map[string]int { return values }
 
 func Defined(values map[UserID]int) map[UserID]int { return values }
@@ -29,6 +37,14 @@ func PlainNested(values map[string]map[string]int) map[string]map[string]int { r
 func Nested(values map[UserID]map[string]int) map[UserID]map[string]int { return values }
 
 func Entries(values map[UserID]Entry) map[UserID]Entry { return values }
+
+func Echo(values Scores) Scores { return values }
+
+func EchoStrings(values StringScores) StringScores { return values }
+
+func JsonPair(values map[UserID]int64, scores Scores) map[UserID]int64 { return scores.Ints }
+
+func JsonPairStrings(values map[UserID]int64, scores StringScores) map[string]int64 { return scores.Ints }
 
 func Nil() map[string]int { return nil }
 
@@ -50,6 +66,18 @@ pub struct Entry {
     pub extra: HashMap<String, i64>,
     #[serde(rename = "Weird")]
     pub weird: HashMap<String, i64>,
+}
+
+#[derive(serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "PascalCase")]
+pub struct Scores {
+    pub ints: Option<HashMap<String, i64>>,
+}
+
+#[derive(serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "PascalCase")]
+pub struct StringScores {
+    pub ints: Option<HashMap<String, i64>>,
 }
 
 pub fn plain(values: HashMap<String, i64>) -> Result<HashMap<String, i64>, String> {
@@ -78,6 +106,28 @@ pub fn entries(
     Ok(values)
 }
 
+pub fn echo(values: Scores) -> Result<Scores, String> {
+    Ok(values)
+}
+
+pub fn echo_strings(values: StringScores) -> Result<StringScores, String> {
+    Ok(values)
+}
+
+pub fn json_pair(
+    _values: HashMap<String, i64>,
+    scores: Scores,
+) -> Result<HashMap<String, i64>, String> {
+    Ok(scores.ints.unwrap_or_default())
+}
+
+pub fn json_pair_strings(
+    _values: HashMap<String, i64>,
+    scores: StringScores,
+) -> Result<HashMap<String, i64>, String> {
+    Ok(scores.ints.unwrap_or_default())
+}
+
 pub fn nil() -> Result<HashMap<String, i64>, String> {
     Ok(HashMap::new())
 }
@@ -96,6 +146,77 @@ pub fn sort_with_nil_map(
 ) -> Result<(), String> {
     values.sort();
     Ok(())
+}
+"#;
+
+const VALUE_PORT: &str = r#"#![forbid(unsafe_code)]
+
+pub fn echo(values: serde_json::Value) -> Result<serde_json::Value, String> {
+    Ok(values)
+}
+
+pub fn echo_strings(values: serde_json::Value) -> Result<serde_json::Value, String> {
+    Ok(values)
+}
+
+pub fn json_pair(
+    values: serde_json::Value,
+    scores: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    if values != serde_json::json!({}) {
+        return Err(format!("top-level nil map was not encoded as an object: {values}"));
+    }
+    Ok(scores["Ints"].clone())
+}
+
+pub fn json_pair_strings(
+    values: serde_json::Value,
+    scores: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    json_pair(values, scores)
+}
+"#;
+
+const VALUE_GO_TEST: &str = r#"package maps
+
+import "testing"
+
+func TestValuePortTwins(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		user Scores
+		plain StringScores
+	}{
+		{name: "nil"},
+		{name: "empty", user: Scores{Ints: map[UserID]int64{}}, plain: StringScores{Ints: map[string]int64{}}},
+		{name: "filled", user: Scores{Ints: map[UserID]int64{"large": 9007199254740993}}, plain: StringScores{Ints: map[string]int64{"large": 9007199254740993}}},
+	} {
+		u := Echo(tc.user)
+		s := EchoStrings(tc.plain)
+		userNilChanged := (u.Ints == nil) != (tc.user.Ints == nil)
+		plainNilChanged := (s.Ints == nil) != (tc.plain.Ints == nil)
+		if userNilChanged || plainNilChanged || len(u.Ints) != len(tc.user.Ints) || len(s.Ints) != len(tc.plain.Ints) {
+			t.Fatalf("%s map shape changed: %#v %#v", tc.name, u.Ints, s.Ints)
+		}
+		for key, want := range tc.user.Ints {
+			if got := u.Ints[key]; got != want {
+				t.Fatalf("%s user[%q] = %d, want %d", tc.name, key, got, want)
+			}
+		}
+		for key, want := range tc.plain.Ints {
+			if got := s.Ints[key]; got != want {
+				t.Fatalf("%s plain[%q] = %d, want %d", tc.name, key, got, want)
+			}
+		}
+	}
+	if u, s := JsonPair(nil, Scores{}), JsonPairStrings(nil, StringScores{}); u == nil || s == nil || len(u) != 0 || len(s) != 0 {
+		t.Fatalf("JSON-path twins differ: %#v %#v", u, s)
+	}
+	u := JsonPair(nil, Scores{Ints: map[UserID]int64{"user": 17}})
+	s := JsonPairStrings(nil, StringScores{Ints: map[string]int64{"plain": 23}})
+	if len(u) != 1 || u["user"] != 17 || len(s) != 1 || s["plain"] != 23 {
+		t.Fatalf("populated JSON-path maps changed: %#v %#v", u, s)
+	}
 }
 "#;
 
@@ -158,6 +279,56 @@ func TestNilAndEmptyMaps(t *testing.T) {
 	if values := entries["x"].Extra; values == nil || len(values) != 0 {
 		t.Fatalf("Entries omitempty nil map = %#v, want a non-nil empty map", values)
 	}
+	for _, tc := range []struct {
+		name string
+		user Scores
+		plain StringScores
+	}{
+		{name: "nil"},
+		{
+			name:  "empty",
+			user:  Scores{Ints: map[UserID]int64{}},
+			plain: StringScores{Ints: map[string]int64{}},
+		},
+		{
+			name: "filled",
+			user: Scores{Ints: map[UserID]int64{
+				"small": 7,
+				"large": 9007199254740993,
+			}},
+			plain: StringScores{Ints: map[string]int64{
+				"small": 7,
+				"large": 9007199254740993,
+			}},
+		},
+	} {
+		u := Echo(tc.user)
+		s := EchoStrings(tc.plain)
+		if u.Ints == nil || s.Ints == nil {
+			t.Fatalf("%s map is nil: %#v %#v", tc.name, u.Ints, s.Ints)
+		}
+		if len(u.Ints) != len(tc.user.Ints) || len(s.Ints) != len(tc.plain.Ints) {
+			t.Fatalf("%s map length changed: %#v %#v", tc.name, u.Ints, s.Ints)
+		}
+		for key, want := range tc.user.Ints {
+			if got := u.Ints[key]; got != want {
+				t.Fatalf("%s user[%q] = %d, want %d", tc.name, key, got, want)
+			}
+		}
+		for key, want := range tc.plain.Ints {
+			if got := s.Ints[key]; got != want {
+				t.Fatalf("%s plain[%q] = %d, want %d", tc.name, key, got, want)
+			}
+		}
+	}
+	if u, s := JsonPair(nil, Scores{}), JsonPairStrings(nil, StringScores{}); u == nil || s == nil || len(u) != 0 || len(s) != 0 {
+		t.Fatalf("JSON-path twins differ: %#v %#v", u, s)
+	}
+	u := JsonPair(nil, Scores{Ints: map[UserID]int64{"user": 17}})
+	s := JsonPairStrings(nil, StringScores{Ints: map[string]int64{"plain": 23}})
+	if len(u) != 1 || u["user"] != 17 || len(s) != 1 || s["plain"] != 23 {
+		t.Fatalf("populated JSON-path maps changed: %#v %#v", u, s)
+	}
 }
 "#;
 
@@ -184,6 +355,31 @@ fn nil_and_empty_string_key_maps_cross_the_go_bridge_as_empty_maps() {
         allocator: Default::default(),
     })
     .unwrap();
+    let scaffold = std::fs::read_to_string(out.join("src/port.rs")).unwrap();
+    assert!(
+        scaffold.contains("pub fn echo("),
+        "`Echo` stays in Go: uses the type `Scores`, which is not a struct of plain fields declared in this file"
+    );
+    std::fs::write(out.join("src/port.rs"), VALUE_PORT).unwrap();
+    bridge::refresh(&out).unwrap();
+    harness::build(&out).unwrap();
+    std::fs::write(out.join("go/maps_test.go"), VALUE_GO_TEST).unwrap();
+    let value_result = process::output(
+        Command::new("go")
+            .args(["test", "-v", "."])
+            .current_dir(out.join("go"))
+            .env("GOTOOLCHAIN", "local")
+            .env("GOWORK", "off")
+            .env("CGO_ENABLED", "1"),
+        process::TESTS,
+    )
+    .unwrap();
+    assert!(
+        value_result.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&value_result.stdout),
+        String::from_utf8_lossy(&value_result.stderr)
+    );
     std::fs::write(out.join("src/port.rs"), PORT).unwrap();
     bridge::refresh(&out).unwrap();
     let inputs = root.join("map-results.jsonl");

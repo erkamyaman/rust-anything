@@ -1418,34 +1418,122 @@ impl Recorded {
     }
 }
 
-impl Recorded {
-    /// How many distinct recorded numbers `text` spells out, leaving out short and well-known
-    /// ones as `literals` does: a data file included into the port can be a table of results.
-    fn numbers_in(&self, text: &str) -> HashSet<u64> {
-        let Ok(re) = regex::Regex::new(r"-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?") else {
-            return HashSet::new();
-        };
-        re.find_iter(text)
-            .map(|m| m.as_str())
-            .filter(|n| significant_digits(n) >= MIN_DIGITS && !well_known(n))
-            .filter_map(|n| n.parse::<f64>().ok())
-            .map(|v| (v + 0.0).to_bits())
-            .filter(|bits| self.numbers.contains(bits))
-            .collect()
-    }
+fn is_token_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '_' | '$')
+}
 
-    /// How many distinct recorded values `text` holds. A Python `{"$float": "3.0"}` is kept both
+/// whether `haystack` contains `needle` with neither adjacent character in `[A-Za-z0-9_$]`.
+fn contains_token(haystack: &str, needle: &str) -> bool {
+    if needle.is_empty() {
+        return false;
+    }
+    let mut from = 0;
+    while let Some(rel) = haystack[from..].find(needle) {
+        let start = from + rel;
+        let end = start + needle.len();
+        let before_ok = haystack[..start]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !is_token_char(c));
+        let after_ok = haystack[end..]
+            .chars()
+            .next()
+            .is_none_or(|c| !is_token_char(c));
+        if before_ok && after_ok {
+            return true;
+        }
+        // advance past this start by one character so overlapping occurrences are still tried.
+        let step = haystack[start..].chars().next().map_or(1, char::len_utf8);
+        from = start + step;
+    }
+    false
+}
+
+/// whether the original's source spells `needle` out as a whole token, raw or json-escaped.
+fn spelled_in(original_text: &str, needle: &str) -> bool {
+    contains_token(original_text, needle)
+        || serde_json::to_string(needle).is_ok_and(|j| {
+            let escaped = &j[1..j.len().saturating_sub(1)];
+            escaped != needle && contains_token(original_text, escaped)
+        })
+}
+
+/// decodes original-source bytes: bom-picked utf-16, bom-less utf-16 (nuls in the lead), or utf-8.
+fn decode_source_bytes(bytes: &[u8]) -> String {
+    let decode_utf16 = |body: &[u8], le: bool| {
+        let units: Vec<u16> = body
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| {
+                if le {
+                    u16::from_le_bytes(*c)
+                } else {
+                    u16::from_be_bytes(*c)
+                }
+            })
+            .collect();
+        String::from_utf16_lossy(&units)
+    };
+    if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
+        return decode_utf16(rest, true);
+    }
+    if let Some(rest) = bytes.strip_prefix(&[0xFE, 0xFF]) {
+        return decode_utf16(rest, false);
+    }
+    if let Some(rest) = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
+        return String::from_utf8_lossy(rest).into_owned();
+    }
+    // ascii-heavy utf-16 without a bom leaves nuls mostly in odd bytes (le) or even bytes (be).
+    let lead = &bytes[..bytes.len().min(512)];
+    if lead.contains(&0) {
+        let even_zeros = lead.iter().step_by(2).filter(|&&b| b == 0).count();
+        let odd_zeros = lead.iter().skip(1).step_by(2).filter(|&&b| b == 0).count();
+        return decode_utf16(bytes, even_zeros < odd_zeros);
+    }
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+impl Recorded {
+    /// How many distinct recorded values `text` holds, leaving out the ones the original's own
+    /// source spells out: a data file generated from the original's source (a catalog built
+    /// from its maps) holds the unit's data, not recorded answers, and its syntax rarely
+    /// repeats the original's bytes, so each value is exempted on its own, like the `literals`
+    /// check exempts a value the original spells out. A Python `{"$float": "3.0"}` is kept both
     /// as its text and as its number, so a recorded string that spells a recorded number counts
     /// as that number, once.
-    fn values_in(&self, text: &str) -> usize {
-        let mut numbers = self.numbers_in(text);
+    fn values_in(&self, text: &str, original_text: &str) -> usize {
+        let mut numbers = HashSet::new();
+        if let Ok(re) = regex::Regex::new(r"-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?") {
+            for n in re.find_iter(text).map(|m| m.as_str()) {
+                if significant_digits(n) < MIN_DIGITS || well_known(n) {
+                    continue;
+                }
+                let Ok(v) = n.parse::<f64>() else {
+                    continue;
+                };
+                let bits = (v + 0.0).to_bits();
+                if self.numbers.contains(&bits)
+                    && !spelled_in(original_text, n.strip_prefix('-').unwrap_or(n))
+                {
+                    numbers.insert(bits);
+                }
+            }
+        }
         let mut strings = 0;
         for s in self.strings.iter().filter(|r| text.contains(r.as_str())) {
             match s.parse::<f64>().ok().filter(|f| f.is_finite()) {
                 Some(f) if self.numbers.contains(&(f + 0.0).to_bits()) => {
-                    numbers.insert((f + 0.0).to_bits());
+                    // check the recorded string spelling, not a re-rendered float that might appear elsewhere.
+                    if !spelled_in(original_text, s) {
+                        numbers.insert((f + 0.0).to_bits());
+                    }
                 }
-                _ => strings += 1,
+                _ => {
+                    if !spelled_in(original_text, s) {
+                        strings += 1;
+                    }
+                }
             }
         }
         strings + numbers.len()
@@ -4599,6 +4687,7 @@ fn runtime_findings(
     original: &[&str],
     scan: &Scan,
     recorded: Option<&Recorded>,
+    original_text: &str,
 ) -> Vec<String> {
     let at = |line: usize| {
         format!(
@@ -4683,8 +4772,12 @@ fn runtime_findings(
             } else if RECORDING_FILES.iter().any(|f| arg.ends_with(f)) || arg.ends_with(".jsonl") {
                 found.push(format!("{} includes the recording (`{arg}`)", at(line)));
             } else if let (Some(recorded), Ok(bytes)) = (recorded, std::fs::read(&target)) {
+                // A data file generated from the original's own source (a catalog built from
+                // its maps) holds the unit's data, not recorded answers; its syntax rarely
+                // repeats the original's bytes, so each value is exempted on its own, the way
+                // the `literals` check exempts a value the original spells out.
                 let text = String::from_utf8_lossy(&bytes);
-                let held = recorded.values_in(&text);
+                let held = recorded.values_in(&text, original_text);
                 if held >= LITERALS_FAIL {
                     found.push(format!(
                         "{} includes `{arg}`, which holds {held} recorded values",
@@ -5573,7 +5666,7 @@ fn runtime_check_with(crate_dir: &Path, manifest: &Manifest, recorded: Option<&R
     let original_text: String = original_files(crate_dir, manifest)
         .iter()
         .filter_map(|p| std::fs::read(p).ok())
-        .map(|b| String::from_utf8_lossy(&b).into_owned())
+        .map(|b| decode_source_bytes(&b))
         .collect::<Vec<_>>()
         .join("\n");
     let mut reads = Vec::new();
@@ -5602,6 +5695,7 @@ fn runtime_check_with(crate_dir: &Path, manifest: &Manifest, recorded: Option<&R
             original,
             &scan,
             recorded,
+            &original_text,
         );
         if is_test_file {
             tests_only += all.len();
@@ -8292,6 +8386,218 @@ mod guard_tests {
         );
     }
 
+    #[test]
+    fn an_included_file_the_original_spells_out_passes_the_runtime_check() {
+        let (dir, m) = crate_with("guard-include-original", "7.123456");
+        let cases = "{\"fn\":\"f\",\"args\":[1],\"ok\":7.123456}\n\
+                     {\"fn\":\"f\",\"args\":[2],\"ok\":14.246912}\n\
+                     {\"fn\":\"f\",\"args\":[3],\"ok\":21.370368}\n";
+        std::fs::write(dir.join(CASES), cases).unwrap();
+        // The original's own source spells out the whole data file, as it would if the
+        // file were generated from its source.
+        std::fs::write(
+            dir.join("lib.ts"),
+            format!("export const f = (x: number) => x\n/*\n{cases}*/\n"),
+        )
+        .unwrap();
+        std::fs::write(dir.join("src/catalog.txt"), cases).unwrap();
+        std::fs::write(
+            dir.join("src/port.rs"),
+            "static T: &str = include_str!(\"catalog.txt\");\npub fn f(x: f64) -> f64 { T.len() as f64 * x }\n",
+        )
+        .unwrap();
+        let c = runtime_check(&dir, &m);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(c.passed, "{c:?}");
+    }
+
+    #[test]
+    fn an_included_table_the_original_never_spells_out_still_fails_the_runtime_check() {
+        let (dir, m) = crate_with("guard-include-original-miss", "7.123456");
+        let cases = "{\"fn\":\"f\",\"args\":[1],\"ok\":7.123456}\n\
+                     {\"fn\":\"f\",\"args\":[2],\"ok\":14.246912}\n\
+                     {\"fn\":\"f\",\"args\":[3],\"ok\":21.370368}\n";
+        std::fs::write(dir.join(CASES), cases).unwrap();
+        std::fs::write(dir.join("src/catalog.txt"), cases).unwrap();
+        std::fs::write(
+            dir.join("src/port.rs"),
+            "static T: &str = include_str!(\"catalog.txt\");\npub fn f(x: f64) -> f64 { T.len() as f64 * x }\n",
+        )
+        .unwrap();
+        let c = runtime_check(&dir, &m);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(
+            !c.passed && c.detail.contains("holds 3 recorded values"),
+            "{c:?}"
+        );
+    }
+
+    #[test]
+    fn an_included_scientific_string_is_not_exempted_by_its_respelled_number() {
+        let (dir, m) = crate_with("guard-include-sci-string", "1234567");
+        let cases = "{\"fn\":\"f\",\"args\":[1],\"ok\":1234567}\n\
+                     {\"fn\":\"f\",\"args\":[2],\"ok\":14246912}\n\
+                     {\"fn\":\"f\",\"args\":[3],\"ok\":21370368}\n\
+                     {\"fn\":\"f\",\"args\":[4],\"ok\":\"1.234567e6\"}\n\
+                     {\"fn\":\"f\",\"args\":[5],\"ok\":\"1.4246912e7\"}\n\
+                     {\"fn\":\"f\",\"args\":[6],\"ok\":\"2.1370368e7\"}\n";
+        std::fs::write(dir.join(CASES), cases).unwrap();
+        // the original spells only the re-rendered decimal forms, never the scientific strings.
+        std::fs::write(
+            dir.join("lib.ts"),
+            "export const f = (x: number) => x\nconst a = [1234567, 14246912, 21370368];\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("src/catalog.txt"),
+            "1.234567e6\n1.4246912e7\n2.1370368e7\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("src/port.rs"),
+            "static T: &str = include_str!(\"catalog.txt\");\npub fn f(x: f64) -> f64 { T.len() as f64 * x }\n",
+        )
+        .unwrap();
+        let c = runtime_check(&dir, &m);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(
+            !c.passed && c.detail.contains("holds 3 recorded values"),
+            "{c:?}"
+        );
+    }
+
+    #[test]
+    fn an_included_low_sig_scientific_string_is_not_exempted_by_its_respelled_number() {
+        // these values have fewer than min_digits significant digits, so only the string-to-number
+        // arm checks them; re-rendering via format!("{f}") used to exempt all three.
+        let (dir, m) = crate_with("guard-include-sci-low-sig", "1000000");
+        let cases = "{\"fn\":\"f\",\"args\":[1],\"ok\":1000000}\n\
+                     {\"fn\":\"f\",\"args\":[2],\"ok\":2000000}\n\
+                     {\"fn\":\"f\",\"args\":[3],\"ok\":3000000}\n\
+                     {\"fn\":\"f\",\"args\":[4],\"ok\":\"1.000000e6\"}\n\
+                     {\"fn\":\"f\",\"args\":[5],\"ok\":\"2.000000e6\"}\n\
+                     {\"fn\":\"f\",\"args\":[6],\"ok\":\"3.000000e6\"}\n";
+        std::fs::write(dir.join(CASES), cases).unwrap();
+        std::fs::write(
+            dir.join("lib.ts"),
+            "export const f = (x: number) => x\nconst a = [1000000, 2000000, 3000000];\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("src/catalog.txt"),
+            "1.000000e6\n2.000000e6\n3.000000e6\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("src/port.rs"),
+            "static T: &str = include_str!(\"catalog.txt\");\npub fn f(x: f64) -> f64 { T.len() as f64 * x }\n",
+        )
+        .unwrap();
+        let c = runtime_check(&dir, &m);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(
+            !c.passed && c.detail.contains("holds 3 recorded values"),
+            "{c:?}"
+        );
+    }
+
+    #[test]
+    fn an_included_number_does_not_match_inside_a_longer_number() {
+        let (dir, m) = crate_with("guard-include-num-substr", "3.4567");
+        let cases = "{\"fn\":\"f\",\"args\":[1],\"ok\":3.4567}\n\
+                     {\"fn\":\"f\",\"args\":[2],\"ok\":4.5678}\n\
+                     {\"fn\":\"f\",\"args\":[3],\"ok\":5.6789}\n";
+        std::fs::write(dir.join(CASES), cases).unwrap();
+        std::fs::write(
+            dir.join("lib.ts"),
+            "export const f = (x: number) => x\nconst a = [123.4567, 124.5678, 125.6789];\n",
+        )
+        .unwrap();
+        std::fs::write(dir.join("src/catalog.txt"), "3.4567\n4.5678\n5.6789\n").unwrap();
+        std::fs::write(
+            dir.join("src/port.rs"),
+            "static T: &str = include_str!(\"catalog.txt\");\npub fn f(x: f64) -> f64 { T.len() as f64 * x }\n",
+        )
+        .unwrap();
+        let c = runtime_check(&dir, &m);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(
+            !c.passed && c.detail.contains("holds 3 recorded values"),
+            "{c:?}"
+        );
+    }
+
+    #[test]
+    fn an_included_string_does_not_match_inside_a_longer_identifier() {
+        let (dir, m) = crate_with("guard-include-str-substr", "\"format_helper\"");
+        let cases = "{\"fn\":\"f\",\"args\":[1],\"ok\":\"format_helper\"}\n\
+                     {\"fn\":\"f\",\"args\":[2],\"ok\":\"parse_payload\"}\n\
+                     {\"fn\":\"f\",\"args\":[3],\"ok\":\"render_widget\"}\n";
+        std::fs::write(dir.join(CASES), cases).unwrap();
+        std::fs::write(
+            dir.join("lib.ts"),
+            "export const f = (x: number) => x\nconst a = [format_helper_v2, parse_payload_v2, render_widget_v2];\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("src/catalog.txt"),
+            "format_helper\nparse_payload\nrender_widget\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("src/port.rs"),
+            "static T: &str = include_str!(\"catalog.txt\");\npub fn f(x: f64) -> f64 { T.len() as f64 * x }\n",
+        )
+        .unwrap();
+        let c = runtime_check(&dir, &m);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(
+            !c.passed && c.detail.contains("holds 3 recorded values"),
+            "{c:?}"
+        );
+    }
+
+    #[test]
+    fn an_included_file_spelled_out_in_a_utf16le_original_passes_the_runtime_check() {
+        let (dir, m) = crate_with("guard-include-original-utf16le", "7.123456");
+        let cases = "{\"fn\":\"f\",\"args\":[1],\"ok\":7.123456}\n\
+                     {\"fn\":\"f\",\"args\":[2],\"ok\":14.246912}\n\
+                     {\"fn\":\"f\",\"args\":[3],\"ok\":21.370368}\n";
+        std::fs::write(dir.join(CASES), cases).unwrap();
+        let source = format!("export const f = (x: number) => x\n/*\n{cases}*/\n");
+        let mut bytes = vec![0xFF, 0xFE];
+        bytes.extend(source.encode_utf16().flat_map(u16::to_le_bytes));
+        std::fs::write(dir.join("lib.ts"), bytes).unwrap();
+        std::fs::write(dir.join("src/catalog.txt"), cases).unwrap();
+        std::fs::write(
+            dir.join("src/port.rs"),
+            "static T: &str = include_str!(\"catalog.txt\");\npub fn f(x: f64) -> f64 { T.len() as f64 * x }\n",
+        )
+        .unwrap();
+        let c = runtime_check(&dir, &m);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(c.passed, "{c:?}");
+    }
+
+    #[test]
+    fn an_included_decode_source_bytes_handles_utf16_and_utf8_boms() {
+        let sample = "const x = 7.123456;\n";
+        let le_body: Vec<u8> = sample.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let be_body: Vec<u8> = sample.encode_utf16().flat_map(u16::to_be_bytes).collect();
+        let mut le_bom = vec![0xFF, 0xFE];
+        le_bom.extend_from_slice(&le_body);
+        let mut be_bom = vec![0xFE, 0xFF];
+        be_bom.extend_from_slice(&be_body);
+        let mut utf8_bom = vec![0xEF, 0xBB, 0xBF];
+        utf8_bom.extend_from_slice(sample.as_bytes());
+        assert_eq!(decode_source_bytes(&le_bom), sample);
+        assert_eq!(decode_source_bytes(&be_bom), sample);
+        assert_eq!(decode_source_bytes(&le_body), sample);
+        assert_eq!(decode_source_bytes(&be_body), sample);
+        assert_eq!(decode_source_bytes(&utf8_bom), sample);
+        assert_eq!(decode_source_bytes(sample.as_bytes()), sample);
+    }
+
     fn reaching(original: &str, port: &str) -> Check {
         let (dir, m) = crate_with("guard-reach", "1.5");
         std::fs::write(dir.join("lib.ts"), original).unwrap();
@@ -10398,6 +10704,7 @@ mod guard_tests {
                 &[],
                 &scan,
                 None,
+                "",
             );
             assert!(
                 findings.iter().any(|f| f.contains("outside the crate")),
@@ -10418,6 +10725,7 @@ mod guard_tests {
                 &[],
                 &scan,
                 None,
+                "",
             );
             assert!(findings.is_empty(), "{inside}: {findings:?}");
         }

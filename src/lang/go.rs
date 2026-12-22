@@ -660,8 +660,14 @@ pub fn discover(root: &Path) -> Result<Workspace> {
 fn structs(root: Node, source: &str) -> Structs {
     let mut out = HashMap::new();
     let mut defined = Defined::new();
-    collect_structs(&mut out, &mut defined, root, source);
-    resolve_defined(&mut out, &defined, &type_aliases(root, source));
+    let aliases = type_aliases(root, source);
+    collect_defined(&mut defined, root, source);
+    let codecs = custom_codecs(root, source, &aliases);
+    let codec_types = codec_types(&codecs, &aliases);
+    let map_key_types = defined_string_keys_from(&defined, &aliases, &codec_types);
+    collect_structs(&mut out, root, source, &map_key_types);
+    insert_codec_errors(&mut out, &mut defined, codec_types);
+    resolve_defined(&mut out, &defined, &aliases);
     out
 }
 
@@ -995,9 +1001,7 @@ fn json_string_option_applies(field_type: &str) -> bool {
     )
 }
 
-/// Adds one file's structs to `out`. A name that two files define with different fields is
-/// refused: only one of the two can describe the value on the wire.
-fn collect_structs(out: &mut Structs, defined: &mut Defined, root: Node, source: &str) {
+fn collect_defined(defined: &mut Defined, root: Node, source: &str) {
     for decl in named_children(root)
         .into_iter()
         .filter(|n| n.kind() == "type_declaration")
@@ -1013,30 +1017,65 @@ fn collect_structs(out: &mut Structs, defined: &mut Defined, root: Node, source:
                 continue;
             };
             let type_name = text(name, source).to_string();
-            // `type ID string` is a defined type, not an alias: the name is what the original
-            // and the generated Go pass, while the wire carries the underlying type.
+            if ty.kind() == "struct_type" {
+                continue;
+            }
+            let value = if spec.child_by_field_name("type_parameters").is_some() {
+                Err("is a generic defined type".to_string())
+            } else {
+                Ok(text(ty, source).trim().to_string())
+            };
+            match defined.get(&type_name) {
+                None => {
+                    defined.insert(type_name, value);
+                }
+                Some(previous) if *previous == value => {}
+                Some(_) => {
+                    defined.insert(
+                        type_name,
+                        Err(
+                            "is declared in two files of the package with different underlying types"
+                                .to_string(),
+                        ),
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Adds one file's structs to `out`. A name that two files define with different fields is
+/// refused: only one of the two can describe the value on the wire.
+fn collect_structs(out: &mut Structs, root: Node, source: &str, map_key_types: &HashSet<String>) {
+    for decl in named_children(root)
+        .into_iter()
+        .filter(|n| n.kind() == "type_declaration")
+    {
+        for spec in named_children(decl)
+            .into_iter()
+            .filter(|n| n.kind() == "type_spec")
+        {
+            let (Some(name), Some(ty)) = (
+                spec.child_by_field_name("name"),
+                spec.child_by_field_name("type"),
+            ) else {
+                continue;
+            };
             if ty.kind() != "struct_type" {
-                let value = if spec.child_by_field_name("type_parameters").is_some() {
-                    Err("is a generic defined type".to_string())
-                } else {
-                    Ok(text(ty, source).trim().to_string())
-                };
-                match defined.get(&type_name) {
-                    None => {
-                        defined.insert(type_name, value);
-                    }
-                    Some(previous) if *previous == value => {}
-                    Some(_) => {
-                        defined.insert(
-                            type_name,
-                            Err(
-                                "is declared in two files of the package with different underlying types"
-                                    .to_string(),
-                            ),
-                        );
+                continue;
+            }
+            let type_name = text(name, source).to_string();
+            let mut scoped_map_key_types = map_key_types.clone();
+            if let Some(parameters) = spec.child_by_field_name("type_parameters") {
+                for declaration in named_children(parameters)
+                    .into_iter()
+                    .filter(|node| node.kind() == "type_parameter_declaration")
+                {
+                    let mut cursor = declaration.walk();
+                    for name in declaration.children_by_field_name("name", &mut cursor) {
+                        scoped_map_key_types.remove(text(name, source));
                     }
                 }
-                continue;
             }
             let mut fields = Vec::new();
             let mut ok = true;
@@ -1046,7 +1085,7 @@ fn collect_structs(out: &mut Structs, defined: &mut Defined, root: Node, source:
             for n in direct_struct_fields(ty) {
                 let field_type = n
                     .child_by_field_name("type")
-                    .map_or("", |t| text(t, source));
+                    .map_or_else(String::new, |t| text(t, source).to_string());
                 let tag = n.child_by_field_name("tag").map_or("", |t| text(t, source));
                 let (json_name, options) = json_tag(tag);
                 let mut cursor = n.walk();
@@ -1068,7 +1107,7 @@ fn collect_structs(out: &mut Structs, defined: &mut Defined, root: Node, source:
                         continue;
                     }
                     if options.iter().any(|option| option == "string")
-                        && json_string_option_applies(field_type)
+                        && json_string_option_applies(&field_type)
                     {
                         tag_reason.get_or_insert_with(|| {
                             format!(
@@ -1083,7 +1122,11 @@ fn collect_structs(out: &mut Structs, defined: &mut Defined, root: Node, source:
                             )
                         });
                     }
-                    match nested_go_to_ts(field_type, &HashMap::new()) {
+                    match nested_go_to_ts_with_map_keys(
+                        &field_type,
+                        &HashMap::new(),
+                        &scoped_map_key_types,
+                    ) {
                         Ok(t) => {
                             let key = json_name.clone().filter(|j| !j.is_empty()).unwrap_or(field);
                             if keys.iter().any(|seen| seen == &key) {
@@ -1106,6 +1149,89 @@ fn collect_structs(out: &mut Structs, defined: &mut Defined, root: Node, source:
                 insert_struct(out, type_name, Ok(format!("{{ {} }}", fields.join("; "))));
             }
         }
+    }
+}
+
+pub(crate) fn map_parts(ty: &str) -> Option<(&str, &str)> {
+    let rest = ty.trim().strip_prefix("map[")?;
+    let mut depth = 1;
+    let close = rest.char_indices().find_map(|(i, ch)| {
+        match ch {
+            '[' => depth += 1,
+            ']' => depth -= 1,
+            _ => {}
+        }
+        (depth == 0).then_some(i)
+    })?;
+    Some((rest[..close].trim(), rest[close + 1..].trim()))
+}
+
+fn codec_types(codecs: &[String], aliases: &[super::TypeAlias]) -> HashSet<String> {
+    codecs
+        .iter()
+        .map(|receiver| {
+            super::resolve_type_aliases(receiver, aliases)
+                .map_or_else(|_| receiver.clone(), |resolved| resolved.text)
+        })
+        .collect()
+}
+
+fn defined_string_keys_from(
+    defined: &Defined,
+    aliases: &[super::TypeAlias],
+    codec_types: &HashSet<String>,
+) -> HashSet<String> {
+    let mut wire = aliases.to_vec();
+    wire.extend(defined.iter().filter_map(|(name, ty)| {
+        ty.as_ref()
+            .ok()
+            .filter(|_| !codec_types.contains(name))
+            .map(|target| super::TypeAlias {
+                name: name.clone(),
+                target: target.clone(),
+                generic: false,
+            })
+    }));
+    aliases
+        .iter()
+        .map(|alias| alias.name.clone())
+        .chain(defined.keys().cloned())
+        .filter(|name| name.starts_with(char::is_uppercase))
+        .filter(|name| {
+            super::resolve_type_aliases(name, &wire)
+                .is_ok_and(|resolved| resolved.text.trim() == "string")
+        })
+        .collect()
+}
+
+pub(crate) fn defined_string_keys(sources: &[String]) -> HashSet<String> {
+    let mut defined = Defined::new();
+    let mut aliases = Vec::new();
+    let mut parsed = Vec::new();
+    for source in sources {
+        let Some(tree) = syntax::parse(&language(), source) else {
+            continue;
+        };
+        collect_defined(&mut defined, tree.root_node(), source);
+        aliases.extend(type_aliases(tree.root_node(), source));
+        parsed.push((source, tree));
+    }
+    let codecs = parsed
+        .iter()
+        .flat_map(|(source, tree)| custom_codecs(tree.root_node(), source, &aliases))
+        .collect::<Vec<_>>();
+    defined_string_keys_from(&defined, &aliases, &codec_types(&codecs, &aliases))
+}
+
+fn insert_codec_errors(out: &mut Structs, defined: &mut Defined, codec_types: HashSet<String>) {
+    for ty in codec_types {
+        defined.remove(&ty);
+        out.insert(
+            ty.clone(),
+            Err(format!(
+                "uses the type `{ty}` with a custom JSON or text codec"
+            )),
+        );
     }
 }
 
@@ -1235,38 +1361,35 @@ fn list_of(item: &str) -> String {
 
 /// [`go_to_ts`] for a type inside another one, where a fixed-size array is refused.
 fn nested_go_to_ts(t: &str, structs: &Structs) -> Result<String, String> {
+    let map_key_types = structs
+        .iter()
+        .filter(|(_, mapped)| mapped.as_deref() == Ok("string"))
+        .map(|(name, _)| name.clone())
+        .collect();
+    nested_go_to_ts_with_map_keys(t, structs, &map_key_types)
+}
+
+fn nested_go_to_ts_with_map_keys(
+    t: &str,
+    structs: &Structs,
+    map_key_types: &HashSet<String>,
+) -> Result<String, String> {
     let t = t.trim();
     if let Some(b) = builtin(t) {
         return Ok(b.to_string());
     }
     if let Some(inner) = t.strip_prefix("[]") {
-        return nested_go_to_ts(inner, structs).map(|i| list_of(&i));
+        return nested_go_to_ts_with_map_keys(inner, structs, map_key_types).map(|i| list_of(&i));
     }
-    if let Some(rest) = t.strip_prefix("map[") {
-        let mut depth = 1;
-        let close = rest.char_indices().find_map(|(i, c)| {
-            match c {
-                '[' => depth += 1,
-                ']' => depth -= 1,
-                _ => {}
-            }
-            (depth == 0).then_some(i)
-        });
-        if let Some(close) = close {
-            let (key, value) = (&rest[..close], &rest[close + 1..]);
-            let key = key.trim();
-            let named_string_key = structs
-                .get(key)
-                .is_some_and(|mapped| mapped.as_deref() == Ok("string"));
-            if named_string_key && !key.starts_with(char::is_uppercase) {
-                return Err(format!("uses the unexported type `{key}`"));
-            }
-            let string_key = key == "string" || named_string_key;
-            if !string_key {
-                return Err(format!("`{t}`: JSON object keys are strings"));
-            }
-            return nested_go_to_ts(value, structs).map(|v| format!("Record<string, {v}>"));
+    if let Some((key, value)) = map_parts(t) {
+        if map_key_types.contains(key) && !key.starts_with(char::is_uppercase) {
+            return Err(format!("uses the unexported type `{key}`"));
         }
+        if key != "string" && !map_key_types.contains(key) {
+            return Err(format!("`{t}`: JSON object keys are strings"));
+        }
+        return nested_go_to_ts_with_map_keys(value, structs, map_key_types)
+            .map(|v| format!("Record<string, {v}>"));
     }
     if t.starts_with('*') {
         return Err(format!("takes or returns a pointer (`{t}`)"));
@@ -1453,7 +1576,7 @@ pub(crate) fn package_exports<'a>(
                 _ => {}
             }
         }
-        collect_structs(&mut context.structs, &mut context.defined, root, source);
+        collect_defined(&mut context.defined, root, source);
         context.aliases.extend(type_aliases(root, source));
         trees.push((path, source, selected, tree, key));
     }
@@ -1463,18 +1586,15 @@ pub(crate) fn package_exports<'a>(
             .codecs
             .extend(custom_codecs(tree.root_node(), source, &context.aliases));
     }
+    for (_, source, _, tree, key) in &trees {
+        let context = packages.get_mut(key).expect("package collected above");
+        let codecs = codec_types(&context.codecs, &context.aliases);
+        let keys = defined_string_keys_from(&context.defined, &context.aliases, &codecs);
+        collect_structs(&mut context.structs, tree.root_node(), source, &keys);
+    }
     for context in packages.values_mut() {
-        for receiver in context.codecs.drain(..) {
-            let ty = super::resolve_type_aliases(&receiver, &context.aliases)
-                .map_or(receiver, |r| r.text);
-            context.defined.remove(&ty);
-            context.structs.insert(
-                ty.clone(),
-                Err(format!(
-                    "uses the type `{ty}` with a custom JSON or text codec"
-                )),
-            );
-        }
+        let codecs = codec_types(&context.codecs, &context.aliases);
+        insert_codec_errors(&mut context.structs, &mut context.defined, codecs);
         context.wire = resolve_defined(&mut context.structs, &context.defined, &context.aliases);
     }
     trees
@@ -3281,8 +3401,7 @@ pub fn used_exported_aliases(sources: &[String], functions: &[String]) -> Vec<St
     used
 }
 
-/// The `type` declarations named `names`, as written, from the given sources.
-pub fn type_decls(sources: &[String], names: &[String]) -> Vec<String> {
+pub(crate) fn named_type_decls(sources: &[String], names: &[String]) -> Vec<(String, String)> {
     fn dependencies(root: Node<'_>, source: &str) -> Vec<String> {
         let mut out = Vec::new();
         syntax::walk(root, |node| {
@@ -3358,7 +3477,15 @@ pub fn type_decls(sources: &[String], names: &[String]) -> Vec<String> {
     declarations
         .into_iter()
         .filter(|(name, _, _)| needed.contains(name))
-        .map(|(_, _, declaration)| declaration)
+        .map(|(name, _, declaration)| (name, declaration))
+        .collect()
+}
+
+/// The `type` declarations named `names`, as written, from the given sources.
+pub fn type_decls(sources: &[String], names: &[String]) -> Vec<String> {
+    named_type_decls(sources, names)
+        .into_iter()
+        .map(|(_, declaration)| declaration)
         .collect()
 }
 
@@ -3389,8 +3516,7 @@ pub fn struct_fields(sources: &[String], name: &str) -> Option<Vec<(String, Stri
                 for n in direct_struct_fields(ty) {
                     let field_type = n
                         .child_by_field_name("type")
-                        .map_or("", |t| text(t, source))
-                        .to_string();
+                        .map_or_else(String::new, |t| text(t, source).to_string());
                     let tag = n.child_by_field_name("tag").map_or("", |t| text(t, source));
                     let (json, options) = json_tag(tag);
                     let mut cursor = n.walk();
@@ -4820,12 +4946,15 @@ func Local(xs Rows) int { n := 0; for _, row := range xs { n += row[0] }; row :=
     fn a_map_with_a_defined_string_key_crosses_as_an_object() {
         let source = "package rows\n\n\
                       type UserID string\n\n\
-                      func Scores(values map[UserID]int) map[UserID]int { return values }\n";
+                      func Scores(values map[UserID]int) map[UserID]int { return values }\n\
+                      func Floats(values map[UserID]float64) map[UserID]float64 { return values }\n";
         let out = exports("rows.go", source);
         let scores = out.iter().find(|f| f.name == "Scores").unwrap();
         assert_eq!(scores.blocker, None, "{scores:?}");
         assert_eq!(scores.params[0].ts_type, "Record<string, int>");
         assert_eq!(scores.returns, "Record<string, int>");
+        let floats = out.iter().find(|f| f.name == "Floats").unwrap();
+        assert!(floats.blocker.as_deref().unwrap().contains("float markers"));
     }
 
     #[test]
@@ -4879,6 +5008,139 @@ func Local(xs Rows) int { n := 0; for _, row := range xs { n += row[0] }; row :=
             ("map[UserID][2]int", None),
         ] {
             assert_eq!(go_to_ts(ty, &structs).ok().as_deref(), expected, "{ty}");
+        }
+    }
+
+    #[test]
+    fn defined_string_struct_keys_have_string_key_parity() {
+        let cases = [
+            "type Box struct { ByUser map[$KEY]int }; func F(s Box) int { return s.ByUser[\"x\"] }",
+            "type Box struct { ByUser map[$KEY]int }; func F(s Box) { s.ByUser[\"x\"]++ }",
+            "type Box struct { ByUser map[$KEY]int }; func F(s Box) { delete(s.ByUser, \"x\") }",
+            "type Box struct { ByUser map[$KEY]int }; func F(s Box) { m := s.ByUser; m[\"x\"] = 1 }",
+            "type Box struct { ByUser map[$KEY]int }; func helper(map[$KEY]int) {}; func F(s Box) { helper(s.ByUser) }",
+            "type Box struct { ByUser map[$KEY]int }; func F(s Box) Box { return s }",
+            "type Box struct { ByUser map[$KEY]float64 }; func F(s Box) Box { return s }",
+            "type Box struct { ByUser map[$KEY][]int }; func F(s Box) Box { return s }",
+            "type Box struct { ByUser map[$KEY]int; Raw []byte }; func F(s Box) Box { return s }",
+            "type Box struct { ByUser map[$KEY]map[string]int }; func F(s Box) Box { return s }",
+            "type Inner struct { ByUser map[$KEY]int }; type Box struct { Inner Inner }; func F(s Box) Box { return s }",
+            "type A struct { ByUser map[$KEY]int }; type B struct { A A }; func F(a A, b B) B { return b }",
+            "type Box struct { ByUser map[$KEY]int; Next *Box }; func F(s *Box) *Box { return s }",
+            "type Box struct { ByUser map[$KEY]int }; func (s Box) Read() int { return len(s.ByUser) }; func F(s Box) int { return s.Read() }",
+            "type Alias = $KEY; type Box struct { ByUser map[Alias]int }; func F(s Box) Box { return s }",
+        ];
+        for case in cases {
+            let source = |key: &str| {
+                format!(
+                    "package parity\n{}{}\n",
+                    if key == "UserID" {
+                        "type UserID string\n"
+                    } else {
+                        ""
+                    },
+                    case.replace("$KEY", key)
+                )
+            };
+            let named = exports("x.go", &source("UserID"));
+            let plain = exports("x.go", &source("string"));
+            let comparable = |f: &ExportedFn| {
+                (
+                    f.blocker.as_deref().map(|s| s.replace("UserID", "string")),
+                    f.mutates.clone(),
+                    f.returns.clone(),
+                    f.params
+                        .iter()
+                        .map(|p| {
+                            (
+                                p.ts_type.clone(),
+                                p.native_type
+                                    .as_deref()
+                                    .map(|s| s.replace("UserID", "string")),
+                            )
+                        })
+                        .collect::<Vec<_>>(),
+                )
+            };
+            assert_eq!(named.len(), plain.len(), "{case}");
+            for (named, plain) in named.iter().zip(&plain) {
+                assert_eq!(named.name, plain.name, "{case}");
+                assert_eq!(comparable(named), comparable(plain), "{case}");
+            }
+        }
+    }
+
+    #[test]
+    fn struct_defined_string_keys_require_exported_codec_free_nongeneric_strings() {
+        for source in [
+            "package p; type userID string; type Box struct { M map[userID]int }; func F(x Box) {}",
+            "package p; type UserID string; type Box struct { M map[UserID]int }; func (UserID) MarshalText() ([]byte,error) { return nil,nil }; func F(x Box) {}",
+            "package p; type UserID string; type Box struct { M map[UserID]int }; func (*UserID) UnmarshalJSON([]byte) error { return nil }; func F(x Box) {}",
+            "package p; type UserID[T any] string; type Box struct { M map[UserID[int]]int }; func F(x Box) {}",
+            "package p; type UserID int; type Box struct { M map[UserID]int }; func F(x Box) {}",
+            "package p; import . \"example.com/ids\"; type Box struct { M map[UserID]int }; func F(x Box) {}",
+            "package p; import \"example.com/ids\"; type Box struct { M map[ids.UserID]int }; func F(x Box) {}",
+            "package p; type UserID string; type Box[UserID comparable] struct { M map[UserID]int }; func F(x Box[string]) {}",
+        ] {
+            let f = &exports("x.go", source)[0];
+            assert!(f.blocker.is_some(), "{source}: {f:?}");
+        }
+
+        let shadowed = "package p; type UserID string; type Box[UserID comparable] struct { M map[UserID]int }";
+        let tree = syntax::parse(&language(), shadowed).unwrap();
+        let shapes = structs(tree.root_node(), shadowed);
+        assert!(!shapes.contains_key("Box"), "{shapes:?}");
+
+        let constrained =
+            "package p; type UserID string; type Box[K UserID] struct { M map[UserID]int }";
+        let tree = syntax::parse(&language(), constrained).unwrap();
+        let shapes = structs(tree.root_node(), constrained);
+        assert_eq!(
+            shapes.get("Box"),
+            Some(&Ok("{ M: Record<string, int> }".to_string()))
+        );
+
+        let builtin_shadow =
+            "package p; type string int; type Box struct { M map[string]int }; func F(x Box) {}";
+        let builtin = &exports("x.go", builtin_shadow)[0];
+        assert_eq!(builtin.blocker, None, "{builtin:?}");
+
+        let duplicate = "package p; type UserID int";
+        let source =
+            "package p; type UserID string; type Box struct { M map[UserID]int }; func F(x Box) {}";
+        let f = &exports_with_sources("x.go", source, &[duplicate])[0];
+        assert!(f.blocker.is_some(), "{f:?}");
+
+        for (source, others) in [
+            (
+                "package p; type UserID string; type Box struct { M map[UserID]int }; func F(x Box) {}",
+                vec![],
+            ),
+            (
+                "package p; type Box struct { M map[UserID]int }; type UserID string; func F(x Box) {}",
+                vec![],
+            ),
+            (
+                "package p; type Box struct { M map[UserID]int }; func F(x Box) {}",
+                vec!["package p; type UserID string"],
+            ),
+            (
+                "package p; type UserID string; type Alias = UserID; type Box struct { M map[Alias]int }; func F(x Box) {}",
+                vec![],
+            ),
+        ] {
+            let f = &exports_with_sources("x.go", source, &others)[0];
+            assert_eq!(f.blocker, None, "{source}: {f:?}");
+            assert_eq!(f.params[0].ts_type, "{ M: Record<string, int> }");
+        }
+
+        // A comment inside the key keeps the field in Go, as it does for `string`.
+        for key in ["string", "UserID"] {
+            let source = format!(
+                "package p; type UserID string; type Box struct {{ M map[/* k */ {key}]int }}; func F(x Box) {{}}"
+            );
+            let f = &exports("x.go", &source)[0];
+            assert!(f.blocker.is_some(), "{key}: {f:?}");
         }
     }
 
