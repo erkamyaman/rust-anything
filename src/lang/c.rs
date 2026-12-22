@@ -1540,9 +1540,17 @@ fn undeclared(param: Node, function: Node, source: &str) -> bool {
     };
     let mut used = false;
     syntax::walk(body, |n| {
-        used |= n.kind() == "identifier" && text(n, source) == text(*only, source);
+        used |= n.kind() == "identifier" && text(n, source) == text(*only, source) && !in_sizeof(n);
     });
     only.kind() == "type_identifier" && used
+}
+
+/// Whether `n` is the `T` of `sizeof(T)`, which the grammar reads as a value even when `T` is a type.
+fn in_sizeof(n: Node) -> bool {
+    n.parent()
+        .filter(|p| p.kind() == "parenthesized_expression")
+        .and_then(|p| p.parent())
+        .is_some_and(|p| p.kind() == "sizeof_expression")
 }
 
 /// Whether an export's signature can cross the C ABI bridge. A parameter or return it cannot
@@ -2122,7 +2130,9 @@ mod tests {
              int none() { return 1; }\n\
              int now(int a) { return a; }\n\
              int bare(a) { return a; }\n\
-             int unnamed(size_t) { return 0; }\n",
+             int unnamed(size_t) { return 0; }\n\
+             int sized(size_t) { return sizeof(size_t) + sizeof (size_t); }\n\
+             int both(a) { return sizeof(a) + a; }\n",
         );
         let kept: Vec<(&str, bool)> = found
             .iter()
@@ -2136,7 +2146,9 @@ mod tests {
                 ("none", false),
                 ("now", false),
                 ("bare", true),
-                ("unnamed", false)
+                ("unnamed", false),
+                ("sized", false),
+                ("both", true)
             ]
         );
         assert!(found[2].blocker.is_none() && found[3].blocker.is_none());
