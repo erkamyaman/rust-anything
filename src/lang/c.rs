@@ -453,7 +453,7 @@ fn declared(node: Node, base: &str, source: &str) -> (String, Option<String>) {
             // `int (*)(int)` and `int (int)`.
             "abstract_function_declarator" => {
                 current = n.child_by_field_name("declarator");
-                if current.is_some() || !names_one_word(n) {
+                if current.is_some() || !names_one_word(n, source) {
                     ty.push_str("(fn)");
                 }
             }
@@ -466,7 +466,7 @@ fn declared(node: Node, base: &str, source: &str) -> (String, Option<String>) {
 
 /// Whether an abstract function declarator is `(n)`: one bare name. `int (n)` declares an `n`, and
 /// the grammar cannot tell it from a function that takes an `n`.
-fn names_one_word(decl: Node) -> bool {
+fn names_one_word(decl: Node, source: &str) -> bool {
     let params: Vec<Node> = decl
         .child_by_field_name("parameters")
         .map(named_children)
@@ -478,8 +478,17 @@ fn names_one_word(decl: Node) -> bool {
         return false;
     };
     let mut parts = named_children(*only);
-    // `(__attribute__((unused)) n)` and `(n [[maybe_unused]])` still name one word.
-    parts.retain(|p| !matches!(p.kind(), "attribute_specifier" | "attribute_declaration"));
+    // `(__attribute__((unused)) n)` and `(n [[maybe_unused]])` still name one word. Any other
+    // attribute may change the type (`vector_size`, `mode`).
+    parts.retain(|p| {
+        !matches!(p.kind(), "attribute_specifier" | "attribute_declaration")
+            || !matches!(
+                text(*p, source)
+                    .trim_start_matches("__attribute__")
+                    .trim_matches(|c: char| "()[] ".contains(c)),
+                "unused" | "__unused__" | "maybe_unused"
+            )
+    });
     parts.len() == 1 && parts[0].kind() == "type_identifier"
 }
 
@@ -2377,9 +2386,10 @@ mod tests {
              int none(int (void)) { return 0; }\n\
              int empty(int ()) { return 0; }\n\
              int two(int (int a, int b)) { return 0; }\n\
+             int wide(int (__attribute__((vector_size(16))) n)) { return 0; }\n\
              int (accept(int (void))) { return 0; }\n",
         );
-        assert_eq!(found.len(), 5);
+        assert_eq!(found.len(), 6);
         for f in &found {
             assert_eq!(
                 f.blocker.as_deref(),
