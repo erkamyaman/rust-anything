@@ -1,7 +1,7 @@
 //! Python: packages, imports, risks, the PyPI-to-crate table, and exported functions and
 //! classes with type hints mapped into the TS-like type dialect.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
 
 use anyhow::Result;
@@ -4461,29 +4461,60 @@ pub(crate) fn is_main_guard(statement: Node, source: &str) -> bool {
     )
 }
 
-/// Whether a main guard reads the command line or sets the exit status, as a program does and a
-/// demo or a benchmark of the module's own functions does not.
+/// Names that read the command line or set the exit status.
+const PROGRAM_NAMES: [&str; 7] = [
+    "argv",
+    "ArgumentParser",
+    "parse_args",
+    "parse_known_args",
+    "exit",
+    "_exit",
+    "SystemExit",
+];
+
+/// Whether a main guard reads the command line or sets the exit status, itself or through the
+/// module's functions it calls, as a program does and a demo or a benchmark does not.
 fn main_guard_is_program(root: Node, source: &str) -> bool {
-    named_children(root)
-        .into_iter()
-        .filter(|statement| is_main_guard(*statement, source))
-        .filter_map(|statement| statement.child_by_field_name("consequence"))
-        .any(|body| {
-            let mut program = false;
-            syntax::walk(body, |n| {
-                program |= n.kind() == "identifier"
-                    && matches!(
-                        text(n, source),
-                        "argv"
-                            | "ArgumentParser"
-                            | "parse_args"
-                            | "parse_known_args"
-                            | "exit"
-                            | "SystemExit"
-                    );
-            });
-            program
+    let mut program: HashSet<&str> = PROGRAM_NAMES.into();
+    // `from sys import argv as args` reads the command line under another name.
+    syntax::walk(root, |n| {
+        if n.kind() == "aliased_import"
+            && let Some(name) = n.child_by_field_name("name")
+            && let Some(alias) = n.child_by_field_name("alias")
+            && PROGRAM_NAMES.contains(&text(name, source))
+        {
+            program.insert(text(alias, source));
+        }
+    });
+    let items = named_children(root);
+    let mut functions: HashMap<&str, Node> = items
+        .iter()
+        .map(|item| unwrap_decorated(*item, source).1)
+        .filter(|definition| definition.kind() == "function_definition")
+        .filter_map(|f| {
+            Some((
+                text(f.child_by_field_name("name")?, source),
+                f.child_by_field_name("body")?,
+            ))
         })
+        .collect();
+    let mut pending: Vec<Node> = items
+        .iter()
+        .filter(|statement| is_main_guard(**statement, source))
+        .filter_map(|statement| statement.child_by_field_name("consequence"))
+        .collect();
+    let mut found = false;
+    while !found && let Some(body) = pending.pop() {
+        syntax::walk(body, |n| {
+            if n.kind() == "identifier" {
+                let name = text(n, source);
+                found |= program.contains(name);
+                // Taken out, so that each function is read once.
+                pending.extend(functions.remove(name));
+            }
+        });
+    }
+    found
 }
 
 /// Functions the file runs as a program: the calls inside `if __name__ == "__main__":`, or
@@ -7344,6 +7375,8 @@ def total(xs: collections.abc.Sequence[int], m: collections.abc.Mapping[str, int
         let source = "__all__ = ['round_to', 'main', 'serve', 'parser']\n\n\
             def round_to(value: float, digits: int = 2) -> float:\n    return value\n\n\
             def main(argv=None):\n    return 0\n\n\
+            def _given():\n    return _read()\n\n\
+            def _read():\n    return float(sys.argv[1])\n\n\
             def serve(*args, **kwargs):\n    return 0\n\n\
             def parser(name: str) -> argparse.ArgumentParser:\n    return argparse.ArgumentParser(name)\n\n\
             if __name__ == '__main__':\n    print(round_to(2.675))\n    serve()\n    main()\n";
@@ -7361,6 +7394,9 @@ def total(xs: collections.abc.Sequence[int], m: collections.abc.Mapping[str, int
             "import sys\n    round_to(sys.argv[1])",
             "raise SystemExit(round_to(2.675))",
             "args = arguments().parse_args()\n    round_to(args.value)",
+            "import os\n    os._exit(round_to(2.675))",
+            "from sys import argv as args\n    round_to(args[1])",
+            "round_to(_given())",
         ] {
             let program = source.replace("print(round_to(2.675))", call);
             assert_eq!(
