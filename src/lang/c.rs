@@ -478,18 +478,24 @@ fn names_one_word(decl: Node, source: &str) -> bool {
         return false;
     };
     let mut parts = named_children(*only);
-    // `(__attribute__((unused)) n)` and `(n [[maybe_unused]])` still name one word. Any other
-    // attribute may change the type (`vector_size`, `mode`).
+    // `(__attribute__((unused)) n)` and `(n [[maybe_unused]])` still name one word.
     parts.retain(|p| {
         !matches!(p.kind(), "attribute_specifier" | "attribute_declaration")
-            || !matches!(
-                text(*p, source)
-                    .trim_start_matches("__attribute__")
-                    .trim_matches(|c: char| "()[] ".contains(c)),
-                "unused" | "__unused__" | "maybe_unused"
-            )
+            || !keeps_type(text(*p, source))
     });
     parts.len() == 1 && parts[0].kind() == "type_identifier"
+}
+
+/// Whether no attribute in `__attribute__((unused))` or `[[gnu::unused]]` can change the type it
+/// is on. One that is not known here may (`vector_size`, `mode`).
+fn keeps_type(attributes: &str) -> bool {
+    let mut names = attributes
+        .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .map(|name| name.trim_matches('_'))
+        .filter(|name| !matches!(*name, "" | "attribute" | "gnu" | "clang"))
+        .peekable();
+    names.peek().is_some()
+        && names.all(|name| matches!(name, "unused" | "maybe_unused" | "deprecated"))
 }
 
 /// The text of a declaration's type specifiers and qualifiers (`const unsigned long`).
@@ -2367,9 +2373,12 @@ mod tests {
         let found = exports(
             "attr.c",
             "int gnu(int (__attribute__((unused)) n)) { return 0; }\n\
-             int c23(int (n [[maybe_unused]])) { return 0; }\n",
+             int short_form(int (__attribute((unused)) n)) { return 0; }\n\
+             int two(int (__attribute__(( unused, __deprecated__ )) n)) { return 0; }\n\
+             int c23(int (n [[maybe_unused]])) { return 0; }\n\
+             int scoped(int (n [[gnu::unused]])) { return 0; }\n",
         );
-        assert_eq!(found.len(), 2);
+        assert_eq!(found.len(), 5);
         for f in &found {
             assert_eq!(f.blocker, None, "{}", f.name);
             assert_eq!(
@@ -2387,9 +2396,10 @@ mod tests {
              int empty(int ()) { return 0; }\n\
              int two(int (int a, int b)) { return 0; }\n\
              int wide(int (__attribute__((vector_size(16))) n)) { return 0; }\n\
+             int mixed(int (__attribute__((unused, vector_size(16))) n)) { return 0; }\n\
              int (accept(int (void))) { return 0; }\n",
         );
-        assert_eq!(found.len(), 6);
+        assert_eq!(found.len(), 7);
         for f in &found {
             assert_eq!(
                 f.blocker.as_deref(),
