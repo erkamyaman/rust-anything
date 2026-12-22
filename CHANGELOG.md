@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Python: a function that `__all__` lists and that needs at least one argument is ported even when the module's `if __name__ == "__main__":` block calls it, for example to try it or time it. It used to stay in Python as a command-line entry point. A block that reads the command line or sets the exit status still keeps what it calls in Python (#33).
 - `analyze` no longer counts a top-level `return` in a CommonJS file (`.cjs`, or `.js` outside a `"type": "module"` package) as a parse error. It is still one in `.mjs` and ES module files.
 - Python: a number compared with a character's code point (`ord(c) < 32`, or `ucs < 32` after `ucs = ord(c)`) gives `record`, `held-out` and `fuzz` the characters around it instead of texts of that length. Before this, wcwidth's `wcwidth` recorded no case returning `-1` (a control character), so no port was compared there (#2768).
 - Python: `bridge` and `analyze` follow a call into another module of the project (`from ._constants import resolve_terminal`, `from . import _constants`, `from pkg._constants import ...`): a function that reaches the environment or other state that way stays in Python and names the chain (#2772).
