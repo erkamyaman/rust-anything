@@ -23,12 +23,12 @@ docs: skill plugin cli_help tools types_doc risks_doc printers_doc rust_guide
 native: native android_device
 ts: untyped_js_types ts_ignore obligations_ts obligations_ts_leaks js_compat js_error_classes
 python: audit2_python pyo3_name obligations_python obligations_python_entries obligations_python_leaks
-go: go_structs audit2_go_c go_internal_packages go_maps go_mod_directives go_module_paths go_record_cgo loop go_shadow go_unsigned
+go: go_structs audit2_go_c go_internal_packages go_maps go_mod_directives go_module_paths go_record_cgo loop go_shadow go_unsigned go_names
 java: java_exports audit2_effects java_lone_surrogate java_package_declaration java_replay overloads
 kotlin: audit2_effects overloads android_device
 csharp: error_resolution overloads
 ruby: ruby_recording ruby_unsigned
-c: c_pointers c_structs c_self
+c: c_pointers c_structs c_self c_hidden
 php: php_record_autoload error_resolution
 powershell: powershell
 swift: swift
