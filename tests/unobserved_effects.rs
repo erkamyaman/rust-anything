@@ -67,6 +67,36 @@ fn assert_split(lang: Lang, file: &str, source: &str, pure: &str, kept: &[(&str,
 }
 
 #[test]
+fn python_keeps_module_class_parameters_and_bridges_json_parameters() {
+    let (exports, kept) = bridge_one(
+        Lang::Python,
+        "values.py",
+        "from enum import Enum\n\n\
+         class Color(Enum):\n    RED = 'red'\n\n\
+         class User:\n    pass\n\n\
+         def enum_label(color: Color) -> str:\n    return color.value\n\n\
+         def class_label(user: User) -> str:\n    return str(user)\n\n\
+         def json_values(count: int, name: str, items: list[int], labels: dict[str, str]) -> str:\n    return name\n",
+    );
+    let functions: Vec<_> = exports
+        .into_iter()
+        .filter(|export| !export.starts_with("class "))
+        .collect();
+    assert_eq!(functions, ["json_values"], "kept {kept:?}");
+    for (name, class) in [("enum_label", "Color"), ("class_label", "User")] {
+        assert!(
+            kept.iter().any(|reason| {
+                reason.starts_with(&format!("{name}: "))
+                    && reason.contains(&format!(
+                        "takes an instance of `{class}`, which would cross as plain data, not as the class"
+                    ))
+            }),
+            "{name}: {kept:?}"
+        );
+    }
+}
+
+#[test]
 fn typescript_bridges_mutators_and_printers_and_keeps_what_it_cannot_see() {
     // `record` keeps the arguments after the call and what a call printed to standard output
     // (`tests/post_call_state.rs`), so these are bridged. Standard error, and a function that

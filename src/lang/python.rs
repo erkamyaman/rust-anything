@@ -3133,13 +3133,31 @@ pub fn exports_in(
                 }
                 // The wire mapping can erase tuple members or introduce the dialect
                 // name `string`. Inspect only type positions in the original annotation.
+                let type_params = type_parameter_names(definition, source);
+                let visible_aliases =
+                    without_type_parameter_aliases(definition, source, &type_aliases);
+                if f.blocker.is_none()
+                    && !class_names.is_empty()
+                    && let Some(class) = named_parameter_class(
+                        definition,
+                        source,
+                        &class_names,
+                        &visible_aliases,
+                        &type_params,
+                    )
+                {
+                    f.blocker = Some(format!(
+                        "takes an instance of `{class}`, which would cross as plain data, not as the class"
+                    ));
+                }
                 if f.blocker.is_none()
                     && !class_names.is_empty()
                     && let Some(hint) = definition.child_by_field_name("return_type")
                     && let Some(class) = named_class(
                         text(hint, source),
                         &class_names,
-                        &without_type_parameter_aliases(definition, source, &type_aliases),
+                        &visible_aliases,
+                        &type_params,
                     )
                 {
                     f.blocker = Some(format!(
@@ -5377,11 +5395,49 @@ fn public_attribute_writes(body: Node, source: &str, method: &str, out: &mut Vec
     visit(body, source, method, out);
 }
 
-/// The first class of this unit that a return hint names, if any.
-fn named_class(hint: &str, classes: &[String], aliases: &[super::TypeAlias]) -> Option<String> {
+fn mask_type_parameters(hint: &str, type_params: &BTreeSet<String>) -> String {
+    if type_params.is_empty() {
+        return hint.to_string();
+    }
+    let mut out = String::with_capacity(hint.len());
+    let mut copied = 0;
+    let mut words = hint.char_indices().peekable();
+    while let Some((start, ch)) = words.next() {
+        if !(ch.is_alphabetic() || ch == '_') {
+            continue;
+        }
+        let mut end = start + ch.len_utf8();
+        while let Some(&(at, next)) = words.peek() {
+            if !(next.is_alphanumeric() || next == '_') {
+                break;
+            }
+            words.next();
+            end = at + next.len_utf8();
+        }
+        let dotted = hint[..start].ends_with('.') || hint[end..].starts_with('.');
+        if !dotted && type_params.contains(&hint[start..end]) {
+            out.push_str(&hint[copied..start]);
+            out.push('\0');
+            copied = end;
+        }
+    }
+    out.push_str(&hint[copied..]);
+    out
+}
+
+/// The first class of this unit that a type hint names, if any.
+fn named_class(
+    hint: &str,
+    classes: &[String],
+    aliases: &[super::TypeAlias],
+    type_params: &BTreeSet<String>,
+) -> Option<String> {
     // Hide Literal values and Annotated metadata, but retain quoted forward references.
     let protect = |hint: &str| protect_hint(hint, &mut Vec::new(), &mut false);
-    let hint = protect(hint);
+    // Replace shadowed PEP 695 type parameters in the annotation before alias expansion
+    // so `def f[User](x: User)` is not treated as module class `User`, while
+    // `type UserAlias = User; def g[User](x: UserAlias)` still resolves to `User`.
+    let hint = mask_type_parameters(&protect(hint), type_params);
     let aliases = aliases
         .iter()
         .map(|alias| super::TypeAlias {
@@ -5395,6 +5451,22 @@ fn named_class(hint: &str, classes: &[String], aliases: &[super::TypeAlias]) -> 
         .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '.'))
         .find(|word| classes.iter().any(|class| class == word))
         .map(str::to_string)
+}
+
+/// The first class of this unit that a function parameter hint names, if any.
+fn named_parameter_class(
+    definition: Node<'_>,
+    source: &str,
+    classes: &[String],
+    aliases: &[super::TypeAlias],
+    type_params: &BTreeSet<String>,
+) -> Option<String> {
+    definition
+        .child_by_field_name("parameters")
+        .into_iter()
+        .flat_map(named_children)
+        .filter_map(|parameter| parameter.child_by_field_name("type"))
+        .find_map(|hint| named_class(text(hint, source), classes, aliases, type_params))
 }
 
 /// The integer values of a `Literal[...]` hint, also under `Annotated[...]`, so `record` can

@@ -90,15 +90,92 @@ fn a_factory_that_returns_the_units_class_stays_in_python() {
 }
 
 #[test]
+fn a_function_that_takes_the_units_enum_stays_in_python() {
+    let functions = functions(
+        "from enum import Enum\n\nclass Color(Enum):\n    RED = 'red'\n\ndef label(color: Color) -> str:\n    return color.value\n",
+    );
+    let label = functions
+        .iter()
+        .find(|f| f.name == "label")
+        .expect("label is exported");
+    assert_eq!(
+        label.blocker.as_deref(),
+        Some("takes an instance of `Color`, which would cross as plain data, not as the class")
+    );
+}
+
+#[test]
+fn a_function_that_takes_the_units_plain_class_stays_in_python() {
+    let functions = functions(
+        "class User:\n    def __init__(self, name: str):\n        self.name = name\n\ndef label(user: User) -> str:\n    return user.name\n",
+    );
+    let label = functions
+        .iter()
+        .find(|f| f.name == "label")
+        .expect("label is exported");
+    assert_eq!(
+        label.blocker.as_deref(),
+        Some("takes an instance of `User`, which would cross as plain data, not as the class")
+    );
+}
+
+#[test]
+fn json_serializable_parameter_types_still_cross() {
+    let functions = functions(
+        "def summarize(count: int, name: str, items: list[int], labels: dict[str, str]) -> str:\n    return name\n",
+    );
+    let summarize = functions
+        .iter()
+        .find(|f| f.name == "summarize")
+        .expect("summarize is exported");
+    assert_eq!(summarize.blocker, None);
+}
+
+#[test]
 fn a_literal_string_hint_is_not_a_class_instance() {
     let functions = functions(
-        "from typing import Literal\n\nclass User:\n    def __init__(self, name: str):\n        self._name = name\n\ndef label() -> Literal[\"User\"]:\n    return \"User\"\n",
+        "from typing import Literal\n\nclass User:\n    def __init__(self, name: str):\n        self._name = name\n\ndef label(tag: Literal[\"User\"]) -> Literal[\"User\"]:\n    return tag\n",
     );
     let label = functions
         .iter()
         .find(|f| f.name == "label")
         .expect("label is exported");
     assert_eq!(label.blocker, None);
+}
+
+#[test]
+fn type_parameter_shadowing_module_class_is_not_blocked() {
+    let functions = functions(
+        "class User:\n    def __init__(self, name: str):\n        self._name = name\n\ndef identity[User](value: User) -> User:\n    return value\n",
+    );
+    let identity = functions
+        .iter()
+        .find(|f| f.name == "identity")
+        .expect("identity is exported");
+    assert_eq!(identity.blocker, None);
+}
+
+#[test]
+fn alias_to_module_class_still_blocks_when_type_parameter_shares_name() {
+    let functions = functions(
+        "class User:\n    def __init__(self, name: str):\n        self._name = name\n\ntype UserAlias = User\n\ndef consume[User](value: UserAlias) -> int:\n    return 1\n\ndef create[User]() -> UserAlias:\n    return User('a')\n",
+    );
+    let consume = functions
+        .iter()
+        .find(|f| f.name == "consume")
+        .expect("consume is exported");
+    assert_eq!(
+        consume.blocker.as_deref(),
+        Some("takes an instance of `User`, which would cross as plain data, not as the class")
+    );
+    let create = functions
+        .iter()
+        .find(|f| f.name == "create")
+        .expect("create is exported");
+    assert_eq!(
+        create.blocker.as_deref(),
+        Some("returns an instance of `User`, which would cross as plain data, not as the class")
+    );
 }
 
 #[test]
