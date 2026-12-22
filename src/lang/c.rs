@@ -1531,10 +1531,24 @@ fn allocates(body: Node, source: &str) -> bool {
 const VARIADIC: &str = "is variadic";
 const OLD_STYLE: &str = "has an old-style (K&R) parameter list, where C passes `char` and `short` as `int` and `float` as `double`";
 
+/// Whether `param` is the `a` of `int f(a) { return a; }`, an `int` without a declaration. The
+/// grammar reads it as an unnamed parameter of type `a`, but the body uses it as a value.
+fn undeclared(param: Node, function: Node, source: &str) -> bool {
+    let parts = named_children(param);
+    let ([only], Some(body)) = (parts.as_slice(), function.child_by_field_name("body")) else {
+        return false;
+    };
+    let mut used = false;
+    syntax::walk(body, |n| {
+        used |= n.kind() == "identifier" && text(n, source) == text(*only, source);
+    });
+    only.kind() == "type_identifier" && used
+}
+
 /// Whether an export's signature can cross the C ABI bridge. A parameter or return it cannot
 /// carry is typed `unknown` by [`exports`]; what the body does (`getenv`, `rand`) is not looked at.
 pub fn crosses_abi(f: &ExportedFn) -> bool {
-    f.blocker.as_deref() != Some(VARIADIC)
+    !matches!(f.blocker.as_deref(), Some(VARIADIC | OLD_STYLE))
         && f.returns != "unknown"
         && f.params.iter().all(|p| p.ts_type != "unknown")
 }
@@ -1809,7 +1823,7 @@ pub fn exports(path: &str, source: &str) -> Vec<ExportedFn> {
                     continue;
                 }
                 // `int f(a, b) int a; char b; { ... }`: the list has names only.
-                if p.kind() == "identifier" {
+                if p.kind() == "identifier" || undeclared(p, node, source) {
                     blocker = Some(OLD_STYLE.to_string());
                     continue;
                 }
@@ -2106,7 +2120,9 @@ mod tests {
             "int one(a) int a; { return a; }\n\
              double two(x, c) float x; char c; { return x + c; }\n\
              int none() { return 1; }\n\
-             int now(int a) { return a; }\n",
+             int now(int a) { return a; }\n\
+             int bare(a) { return a; }\n\
+             int unnamed(size_t) { return 0; }\n",
         );
         let kept: Vec<(&str, bool)> = found
             .iter()
@@ -2118,10 +2134,13 @@ mod tests {
                 ("one", true),
                 ("two", true),
                 ("none", false),
-                ("now", false)
+                ("now", false),
+                ("bare", true),
+                ("unnamed", false)
             ]
         );
         assert!(found[2].blocker.is_none() && found[3].blocker.is_none());
+        assert!(!crosses_abi(&found[0]) && crosses_abi(&found[3]));
     }
 
     #[test]
