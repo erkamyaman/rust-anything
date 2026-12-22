@@ -2451,9 +2451,16 @@ fn without_type_parameter_aliases(
     aliases: &[super::TypeAlias],
 ) -> Vec<super::TypeAlias> {
     let parameters = type_parameter_names(node, source);
+    without_aliases_named(aliases, &parameters)
+}
+
+fn without_aliases_named(
+    aliases: &[super::TypeAlias],
+    names: &BTreeSet<String>,
+) -> Vec<super::TypeAlias> {
     aliases
         .iter()
-        .filter(|alias| !parameters.contains(&alias.name))
+        .filter(|alias| !names.contains(&alias.name))
         .cloned()
         .collect()
 }
@@ -3079,17 +3086,24 @@ pub fn exports_in(
     let (loggers, definition_reads) = definition_effects(root, source);
     let mut functions = Vec::new();
     let mut classes = Vec::new();
-    let class_names: Vec<String> = named_children(root)
+    // Dataclass instances have a declared wire shape and are reconstructed by the Python
+    // driver. Enum and ordinary class instances do not, so functions that take or return those
+    // must stay in Python.
+    let opaque_class_names: Vec<String> = named_children(root)
         .into_iter()
         .filter_map(|item| {
-            let (_, definition) = unwrap_decorated(item, source);
-            (definition.kind() == "class_definition")
-                .then(|| {
-                    definition
-                        .child_by_field_name("name")
-                        .map(|n| text(n, source).to_string())
-                })
-                .flatten()
+            let (decorators, definition) = unwrap_decorated(item, source);
+            (definition.kind() == "class_definition"
+                && !decorators.iter().any(|decorator| {
+                    let base = decorator.split('(').next().unwrap_or(decorator).trim();
+                    base == "dataclass" || base.ends_with(".dataclass")
+                }))
+            .then(|| {
+                definition
+                    .child_by_field_name("name")
+                    .map(|n| text(n, source).to_string())
+            })
+            .flatten()
         })
         .collect();
     for item in named_children(root) {
@@ -3134,14 +3148,16 @@ pub fn exports_in(
                 // The wire mapping can erase tuple members or introduce the dialect
                 // name `string`. Inspect only type positions in the original annotation.
                 let type_params = type_parameter_names(definition, source);
-                let visible_aliases =
-                    without_type_parameter_aliases(definition, source, &type_aliases);
+                // Removing a shadowed alias from the table makes the shadow apply throughout
+                // recursive expansion too: `B -> A` must stop at a function type parameter `A`,
+                // rather than continuing through a module alias `A -> User`.
+                let visible_aliases = without_aliases_named(&type_aliases, &type_params);
                 if f.blocker.is_none()
-                    && !class_names.is_empty()
+                    && !opaque_class_names.is_empty()
                     && let Some(class) = named_parameter_class(
                         definition,
                         source,
-                        &class_names,
+                        &opaque_class_names,
                         &visible_aliases,
                         &type_params,
                     )
@@ -3151,11 +3167,11 @@ pub fn exports_in(
                     ));
                 }
                 if f.blocker.is_none()
-                    && !class_names.is_empty()
+                    && !opaque_class_names.is_empty()
                     && let Some(hint) = definition.child_by_field_name("return_type")
                     && let Some(class) = named_class(
                         text(hint, source),
-                        &class_names,
+                        &opaque_class_names,
                         &visible_aliases,
                         &type_params,
                     )

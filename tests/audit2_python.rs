@@ -120,6 +120,18 @@ fn a_function_that_takes_the_units_plain_class_stays_in_python() {
 }
 
 #[test]
+fn a_function_that_takes_the_units_dataclass_can_cross() {
+    let functions = functions(
+        "from dataclasses import dataclass\n\n@dataclass\nclass User:\n    name: str\n\ndef label(user: User) -> str:\n    return user.name\n",
+    );
+    let label = functions
+        .iter()
+        .find(|f| f.name == "label")
+        .expect("label is exported");
+    assert_eq!(label.blocker, None);
+}
+
+#[test]
 fn json_serializable_parameter_types_still_cross() {
     let functions = functions(
         "def summarize(count: int, name: str, items: list[int], labels: dict[str, str]) -> str:\n    return name\n",
@@ -176,6 +188,18 @@ fn alias_to_module_class_still_blocks_when_type_parameter_shares_name() {
         create.blocker.as_deref(),
         Some("returns an instance of `User`, which would cross as plain data, not as the class")
     );
+}
+
+#[test]
+fn type_parameter_shadows_an_alias_reached_through_another_alias() {
+    let functions = functions(
+        "class User:\n    pass\n\ntype A = User\ntype B = A\n\ndef label[A](value: B) -> str:\n    return str(value)\n",
+    );
+    let label = functions
+        .iter()
+        .find(|f| f.name == "label")
+        .expect("label is exported");
+    assert_eq!(label.blocker, None);
 }
 
 #[test]
