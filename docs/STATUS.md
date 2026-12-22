@@ -24,7 +24,11 @@ What works, and how each part was last checked. Updated 2026-12-21.
   (json-server lifted to Rust, the Prettier and ESLint front doors) and Tested on fixtures in the
   other languages.
 - **The checks**: `gate`'s held-out step, cheat guard and import walk were Verified on the Maskito
-  port; `selftest` plants wrong TS/JS and Python ports and requires each to be refused.
+  port; `selftest` plants wrong TS/JS and Python ports and requires each to be refused. The
+  `runtime` check exempts, value by value, what the original's own source spells out in an
+  `include!`d data file, so a catalog generated from the original's source no longer fails as a
+  table of recorded answers; a table the original never spells out still fails (fixture tests in
+  `src/gate.rs`, 2026-12-22).
 - **Not measured yet**: the skill in agent runs, and Kotlin, PowerShell and Swift on a real
   project. Not in CI: the Android tests. PHP, C#, Kotlin and Swift run in the macOS job only.
 

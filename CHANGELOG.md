@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `gate`'s `runtime` check no longer counts the values an `include!`d data file holds that the original's own source spells out. A port that includes a data file generated from the original's source (a translation catalog built from its maps, merged by its own merge function) used to fail with "holds N recorded values", because every generated string and number is also a recorded value, although the logic under test is computed in Rust and the file would be identical without the recording. Each value is exempted on its own, the way the `literals` check exempts a value the original spells out; an included table of recorded answers the original never spells out still fails (#2858).
+- Follow-ups to the included-file exemption in `gate`'s `runtime` check: a recorded string that spells a recorded number is now checked by its recorded spelling rather than a re-rendered float, matches in the original must sit on whole-token boundaries (not inside longer numbers or identifiers), and UTF-16 originals (with or without a BOM, plus UTF-8 BOMs) are decoded before checking so they are no longer read as NUL-padded mojibake (#2858).
+
 - `analyze` no longer counts a top-level `return` in a CommonJS file (`.cjs`, or `.js` outside a `"type": "module"` package) as a parse error. It is still one in `.mjs` and ES module files.
 - Python: a number compared with a character's code point (`ord(c) < 32`, or `ucs < 32` after `ucs = ord(c)`) gives `record`, `held-out` and `fuzz` the characters around it instead of texts of that length. Before this, wcwidth's `wcwidth` recorded no case returning `-1` (a control character), so no port was compared there (#2768).
 - Python: `bridge` and `analyze` follow a call into another module of the project (`from ._constants import resolve_terminal`, `from . import _constants`, `from pkg._constants import ...`): a function that reaches the environment or other state that way stays in Python and names the chain (#2772).
