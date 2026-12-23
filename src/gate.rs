@@ -6072,6 +6072,20 @@ fn runtime_check_with(crate_dir: &Path, manifest: &Manifest, recorded: Option<&R
         });
     }
     for dep in &graph.deps {
+        // A proof covers the dependency's behaviour against the port's cases, not code Cargo
+        // runs while building it. Inspect Cargo.toml and build.rs even when its Rust files are
+        // otherwise exempt from runtime scanning.
+        let (dep_found, dep_notes) = cargo_findings(&dep.root);
+        found.extend(
+            dep_found
+                .into_iter()
+                .map(|f| format!("path dependency {}: {f}", dep.label())),
+        );
+        notes.extend(
+            dep_notes
+                .into_iter()
+                .map(|n| format!("path dependency {}: {n}", dep.label())),
+        );
         if let Some(SizeExemption::Proved {
             evidence,
             source_id,
@@ -6142,17 +6156,6 @@ fn runtime_check_with(crate_dir: &Path, manifest: &Manifest, recorded: Option<&R
         files.extend(
             read.into_iter()
                 .map(|f| (f, true, own.then(|| dep.root.clone()))),
-        );
-        let (dep_found, dep_notes) = cargo_findings(&dep.root);
-        found.extend(
-            dep_found
-                .into_iter()
-                .map(|f| format!("path dependency {}: {f}", dep.label())),
-        );
-        notes.extend(
-            dep_notes
-                .into_iter()
-                .map(|n| format!("path dependency {}: {n}", dep.label())),
         );
     }
     let mut tests_only = 0usize;
@@ -10652,6 +10655,29 @@ mod guard_tests {
         assert!(
             !spawns.passed && spawns.detail.contains("vendor/core-lib/src/lib.rs"),
             "{spawns:?}"
+        );
+        std::fs::remove_dir_all(repo).unwrap();
+    }
+
+    #[test]
+    fn a_proved_dependency_still_reports_its_build_time_code() {
+        let (repo, krate, lib, mut m) =
+            dependency_that_needs_proof("guard-proved-dep-build-script");
+        std::fs::write(
+            lib.join("build.rs"),
+            "fn main() { println!(\"cargo:rerun-if-changed=build.rs\"); }\n",
+        )
+        .unwrap();
+        prove_dependency(&mut m, &lib);
+
+        let runtime = runtime_check(&krate, &m);
+        assert!(
+            !runtime.passed
+                && runtime.detail.contains("path dependency `core-lib`")
+                && runtime.detail.contains(
+                    "build.rs is not the one `bridge` writes: a build script runs code at build time"
+                ),
+            "{runtime:?}"
         );
         std::fs::remove_dir_all(repo).unwrap();
     }
