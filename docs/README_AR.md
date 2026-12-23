@@ -13,6 +13,7 @@
 <a href="https://www.npmjs.com/package/rust-anything"><img src="https://img.shields.io/npm/v/rust-anything?style=flat&colorA=111111&colorB=b34a1a&label=npm" alt="الإصدار على npm"></a>
 <a href="https://github.com/erkamyaman/rust-anything/stargazers"><img src="https://img.shields.io/github/stars/erkamyaman/rust-anything?style=flat&colorA=111111&colorB=b34a1a&label=stars" alt="نجوم GitHub"></a>
 <a href="#الرخصة"><img src="https://img.shields.io/badge/license-MIT-111111?style=flat&colorA=111111&colorB=b34a1a" alt="رخصة MIT"></a>
+<a href="../src"><img src="https://img.shields.io/badge/100%25-Rust-b34a1a?style=flat&colorA=111111&colorB=b34a1a" alt="100% Rust"></a>
 </p>
 
 <div dir="rtl">
@@ -322,6 +323,15 @@ rust-anything app inspect trace-01 --status 404
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="assets/sponsors/hydralabs-dark.svg">
       <img src="assets/sponsors/hydralabs-light.svg" width="800" alt="راعي الشركات: HydraLabs">
+    </picture>
+  </a>
+</p>
+
+<p align="center">
+  <a href="https://neon.com" rel="sponsored">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="assets/sponsors/neon-dark.svg">
+      <img src="assets/sponsors/neon-light.svg" width="800" alt="راعي الشركات: Neon">
     </picture>
   </a>
 </p>

@@ -380,6 +380,9 @@ async fn read(req: &mut Request) -> Result<Ask> {
     }
     let ip = req.headers().get("cf-connecting-ip")?.unwrap_or_default();
     let mut body = Vec::new();
+    if req.method() == Method::Get && url.path() == "/oauth2/authorize" {
+        body.extend_from_slice(url.query().unwrap_or_default().as_bytes());
+    }
     if req.method() == Method::Post
         && let Ok(mut stream) = req.stream()
     {

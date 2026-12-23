@@ -109,4 +109,4 @@ Python 3.9 and newer.
 
 Everything on this page is free. [Rust Anything Pro](/pro#worth-it) answers two questions before you spend tokens: how much faster a Python port like yours really got, and what it cost. It also looks up Rust crates for your PyPI packages and lists the behavior that differs.
 
-Next: [Python reference](/docs/languages/python) · [PyO3 compared](/docs/compare/pyo3) · [Cost and speedup](/docs/migrate/cost-and-speedup)
+Next: [Rewrite in Rust](/docs/migrate/rewrite-in-rust) · [Python reference](/docs/languages/python) · [PyO3 compared](/docs/compare/pyo3) · [Cost and speedup](/docs/migrate/cost-and-speedup)

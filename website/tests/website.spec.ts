@@ -22,7 +22,10 @@ test('HydraLabs links to pricing in both sponsor placements', async ({ page }) =
     await expect(link).toHaveAttribute('rel', 'sponsored')
   }
   await expect(card).toContainText('Company sponsor')
-  for (const [width, columns] of [[390, 1], [640, 2], [1080, 4]]) {
+  const neon = page.locator('.sponsor-tier').filter({ has: page.getByAltText('Neon', { exact: true }) })
+  await expect(neon).toHaveAttribute('href', 'https://neon.com')
+  await expect(neon).toHaveAttribute('rel', 'sponsored')
+  for (const [width, columns] of [[390, 1], [640, 2], [1080, 5]]) {
     await page.setViewportSize({ width, height: 800 })
     await card.scrollIntoViewIfNeeded()
     const grid = page.locator('.sponsor-tiers')
@@ -623,6 +626,21 @@ test('without JavaScript the preview works and the copy action stays disabled', 
     await expect(panel.locator('p')).toBeVisible()
   } finally {
     await page.close()
+  }
+})
+
+test('a copy button waits for the script that handles its click', async ({ page, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'])
+  await page.route(/\.js(\?|$)/, async (route) => {
+    await new Promise((resolve) => setTimeout(resolve, 1000))
+    await route.continue()
+  })
+  for (const route of ['/', '/pro/setup']) {
+    await page.goto(route, { waitUntil: 'commit' })
+    const button = route === '/' ? page.locator('.agent-head button') : page.getByRole('button', { name: /^Copy .*prompt$/ }).last()
+    await expect(button).toBeDisabled()
+    await button.click()
+    await expect(page.getByRole('button', { name: 'Copied', exact: true })).toBeVisible()
   }
 })
 

@@ -58,8 +58,6 @@ async function rpc(req, site, assets) {
   if (!/^application\/json(?:;|$)/i.test(req.headers.get("content-type") || ""))
     return json({ error: "Expected JSON" }, 415);
   const version = req.headers.get("mcp-protocol-version");
-  if (version && !versions.includes(version))
-    return json({ error: "Unsupported version" }, 400);
   let id = null;
   const result = (value) => json({ jsonrpc: "2.0", id, result: value });
   const error = (code, message, status = 200) =>
@@ -80,6 +78,10 @@ async function rpc(req, site, assets) {
   if (!["number", "string"].includes(typeof msg.id))
     return error(-32600, "Invalid ID", 400);
   id = msg.id;
+  // Discovery can precede negotiation. Allow clients to fall back to initialize.
+  if (msg.method === 'server/discover') return error(-32601, 'Use initialize for MCP 2025-11-25');
+  if (version && !versions.includes(version))
+    return json({ error: "Unsupported version" }, 400);
   const p = msg.params ?? {};
   if (!object(p)) return error(-32602, "Invalid parameters");
   switch (msg.method) {
@@ -167,6 +169,8 @@ export function createAgent(site) {
   const { origin, paths, tools } = site;
   const links =
     "<" +
+    origin +
+    '/openapi.json>; rel="service-desc"; type="application/vnd.oai.openapi+json", <' +
     origin +
     '/.well-known/api-catalog>; rel="api-catalog", <' +
     origin +

@@ -13,6 +13,7 @@
 <a href="https://www.npmjs.com/package/rust-anything"><img src="https://img.shields.io/npm/v/rust-anything?style=flat&colorA=111111&colorB=b34a1a&label=npm" alt="npm версиясы"></a>
 <a href="https://github.com/erkamyaman/rust-anything/stargazers"><img src="https://img.shields.io/github/stars/erkamyaman/rust-anything?style=flat&colorA=111111&colorB=b34a1a&label=stars" alt="GitHub жылдыздары"></a>
 <a href="#лицензия"><img src="https://img.shields.io/badge/license-MIT-111111?style=flat&colorA=111111&colorB=b34a1a" alt="MIT лицензиясы"></a>
+<a href="../src"><img src="https://img.shields.io/badge/100%25-Rust-b34a1a?style=flat&colorA=111111&colorB=b34a1a" alt="100% Rust"></a>
 </p>
 
 Rust Anything программа эмне кыларын жазып алат, ошол эле киргизүүлөрдү Rust'ка каршы кайра ойнотот жана экөө кайсы жерде айырмаланарын көрсөтөт. Аны коддоо агенти менен же агентсиз жергиликтүү иштетиңиз. Аккаунт да, телеметрия да жок.
@@ -320,6 +321,15 @@ rust-anything сиздин компьютериңизде иштейт. CLI, а�
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="assets/sponsors/hydralabs-dark.svg">
       <img src="assets/sponsors/hydralabs-light.svg" width="800" alt="Компания демөөрчүсү: HydraLabs">
+    </picture>
+  </a>
+</p>
+
+<p align="center">
+  <a href="https://neon.com" rel="sponsored">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="assets/sponsors/neon-dark.svg">
+      <img src="assets/sponsors/neon-light.svg" width="800" alt="Компания демөөрчүсү: Neon">
     </picture>
   </a>
 </p>

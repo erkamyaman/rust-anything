@@ -1,5 +1,4 @@
 import { AgentCopyIcon } from '../site/icons'
-import { useEffect, useState } from 'react'
 import useCopy from '../useCopy'
 
 interface Props {
@@ -10,9 +9,7 @@ interface Props {
 }
 
 export default function AgentPrompt({ prompt, label, copiedLabel, preview }: Props) {
-  const [ready, setReady] = useState(false)
-  useEffect(() => setReady(true), [])
-  const { copy, copied, failed } = useCopy(prompt)
+  const { ready, copy, copied, failed } = useCopy(prompt)
   return (
     <div className="mb-5 flow-root rounded-lg border border-line bg-card px-3 py-2 text-sm" data-nosnippet="" data-agent-prompt="">
       <button

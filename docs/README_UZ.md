@@ -13,6 +13,7 @@
 <a href="https://www.npmjs.com/package/rust-anything"><img src="https://img.shields.io/npm/v/rust-anything?style=flat&colorA=111111&colorB=b34a1a&label=npm" alt="npm version"></a>
 <a href="https://github.com/erkamyaman/rust-anything/stargazers"><img src="https://img.shields.io/github/stars/erkamyaman/rust-anything?style=flat&colorA=111111&colorB=b34a1a&label=stars" alt="GitHub stars"></a>
 <a href="#litsenziya"><img src="https://img.shields.io/badge/license-MIT-111111?style=flat&colorA=111111&colorB=b34a1a" alt="MIT license"></a>
+<a href="../src"><img src="https://img.shields.io/badge/100%25-Rust-b34a1a?style=flat&colorA=111111&colorB=b34a1a" alt="100% Rust"></a>
 </p>
 
 Rust Anything dastur nima qilishini yozib oladi, xuddi shu kirish ma'lumotlarini Rust'ga qarshi qayta ishga tushiradi va ikkalasi qayerda farq qilishini ko'rsatadi. Uni kod yozuvchi agent bilan yoki agentsiz, lokal ishga tushiring. Akkaunt ham, telemetriya ham yo'q.
@@ -317,6 +318,15 @@ Kod bazangizni Rust'ga ko'chiryapsizmi? Rust'ga migratsiya bo'yicha konsalting x
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="assets/sponsors/hydralabs-dark.svg">
       <img src="assets/sponsors/hydralabs-light.svg" width="800" alt="Kompaniya homiysi: HydraLabs">
+    </picture>
+  </a>
+</p>
+
+<p align="center">
+  <a href="https://neon.com" rel="sponsored">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="assets/sponsors/neon-dark.svg">
+      <img src="assets/sponsors/neon-light.svg" width="800" alt="Kompaniya homiysi: Neon">
     </picture>
   </a>
 </p>

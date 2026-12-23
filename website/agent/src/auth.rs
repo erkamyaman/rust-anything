@@ -76,8 +76,10 @@ pub fn server_metadata(site: &Site) -> Value {
         "token_endpoint_auth_methods_supported": ["none"],
         "revocation_endpoint": format!("{o}/oauth2/revoke"),
         "revocation_endpoint_auth_methods_supported": ["none"],
-        "response_types_supported": [],
-        "grant_types_supported": [JWT_BEARER,"refresh_token"],
+        "authorization_endpoint": format!("{o}/oauth2/authorize"),
+        "response_types_supported": ["code"],
+        "code_challenge_methods_supported": ["S256"],
+        "grant_types_supported": [JWT_BEARER,"refresh_token","authorization_code"],
         "protected_resources": [o, site.endpoint()],
         "scopes_supported": [READ, WRITE],
         "service_documentation": format!("{o}/auth.md"),
@@ -304,15 +306,17 @@ impl<S: Store, T: Tools, L: Limits> Agent<'_, S, T, L> {
             Some("refresh_token") => {
                 return oauth_error(400, "invalid_grant", "Personal Agent sign-in is disabled.");
             }
-            Some(JWT_BEARER) => {}
+            Some(JWT_BEARER | "authorization_code") => {}
             Some(_) => {
-                return oauth_error(400, "unsupported_grant_type", "Use the JWT bearer grant.");
+                return oauth_error(
+                    400,
+                    "unsupported_grant_type",
+                    "Use JWT bearer or authorization code.",
+                );
             }
             None => return oauth_error(400, "invalid_request", "grant_type is missing."),
         }
-        let Some(assertion) = field("assertion") else {
-            return oauth_error(400, "invalid_request", "assertion is missing.");
-        };
+
         if let Some(resource) = field("resource") {
             let known = [
                 self.site.origin.to_string(),
@@ -350,8 +354,26 @@ impl<S: Store, T: Tools, L: Limits> Agent<'_, S, T, L> {
                 "The assertion is wrong, expired or revoked. Sign up again.",
             )
         };
-        let Some(id) = self.verify(assertion) else {
-            return invalid();
+        let id = if field("grant_type") == Some("authorization_code") {
+            match self.redeem(&fields).await {
+                Ok(Some(id)) => id,
+                Ok(None) => {
+                    return oauth_error(
+                        400,
+                        "invalid_grant",
+                        "Invalid or expired authorization code or proof.",
+                    );
+                }
+                Err(_) => return unavailable(),
+            }
+        } else {
+            let Some(assertion) = field("assertion") else {
+                return oauth_error(400, "invalid_request", "assertion is missing.");
+            };
+            let Some(id) = self.verify(assertion) else {
+                return invalid();
+            };
+            id
         };
         match self.store.registered(&id, self.now()).await {
             Ok(true) => {}

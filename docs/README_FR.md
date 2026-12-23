@@ -13,6 +13,7 @@
 <a href="https://www.npmjs.com/package/rust-anything"><img src="https://img.shields.io/npm/v/rust-anything?style=flat&colorA=111111&colorB=b34a1a&label=npm" alt="Version sur npm"></a>
 <a href="https://github.com/erkamyaman/rust-anything/stargazers"><img src="https://img.shields.io/github/stars/erkamyaman/rust-anything?style=flat&colorA=111111&colorB=b34a1a&label=stars" alt="Étoiles GitHub"></a>
 <a href="#licence"><img src="https://img.shields.io/badge/license-MIT-111111?style=flat&colorA=111111&colorB=b34a1a" alt="Licence MIT"></a>
+<a href="../src"><img src="https://img.shields.io/badge/100%25-Rust-b34a1a?style=flat&colorA=111111&colorB=b34a1a" alt="100% Rust"></a>
 </p>
 
 Rust Anything enregistre ce que fait un programme, rejoue les mêmes entrées contre Rust et vous montre où les deux diffèrent. Lancez-le en local, avec ou sans agent de code. Ni compte ni télémétrie.
@@ -320,6 +321,15 @@ Vous migrez une base de code vers Rust ? Je propose du conseil pour les migratio
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="assets/sponsors/hydralabs-dark.svg">
       <img src="assets/sponsors/hydralabs-light.svg" width="800" alt="Sponsor entreprise : HydraLabs">
+    </picture>
+  </a>
+</p>
+
+<p align="center">
+  <a href="https://neon.com" rel="sponsored">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="assets/sponsors/neon-dark.svg">
+      <img src="assets/sponsors/neon-light.svg" width="800" alt="Sponsor entreprise : Neon">
     </picture>
   </a>
 </p>

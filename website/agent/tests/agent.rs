@@ -1033,3 +1033,61 @@ fn poppy_binds_the_issuer_without_offering_account_access() {
         200
     );
 }
+
+#[test]
+fn local_task_consent_binds_client_redirect_and_one_time_proof() {
+    let w = World::default();
+    let client = "client_id=local-task-client&redirect_uri=http://127.0.0.1:49177/callback";
+    let form = format!(
+        "{client}&response_type=code&scope=tasks:read+tasks:write&state=abcdefghijklmnop&code_challenge_method=S256&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+    );
+    let consent = |method: &str, body: &str| {
+        w.ask(Request {
+            method: method.into(),
+            path: "/oauth2/authorize".into(),
+            headers: vec![
+                ("origin".into(), SITE.origin.into()),
+                ("content-type".into(), FORM.into()),
+            ],
+            body: body.into(),
+            ..Request::default()
+        })
+    };
+    assert_eq!(consent("GET", &form).status, 200);
+    assert_eq!(
+        consent("GET", &form.replace("127.0.0.1", "other.test")).status,
+        400
+    );
+    assert_eq!(consent("GET", &form.replace("S256", "plain")).status, 400);
+    assert!(
+        consent("POST", &format!("{form}&decision=deny"))
+            .header("location")
+            .unwrap()
+            .contains("error=access_denied")
+    );
+    let allow = || {
+        let res = consent("POST", &format!("{form}&decision=allow"));
+        assert_eq!(res.status, 303);
+        let code = res
+            .header("location")
+            .unwrap()
+            .split_once("?code=")
+            .unwrap()
+            .1
+            .split('&')
+            .next()
+            .unwrap();
+        format!(
+            "grant_type=authorization_code&{client}&code={code}&code_verifier=dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
+        )
+    };
+    let exchange = |body: &str| w.post("/oauth2/token", FORM, body, None).status;
+    let body = allow();
+    assert_eq!(exchange(&body.replace("dBj", "aBj")), 400);
+    assert_eq!(exchange(&body.replace("49177", "49178")), 400);
+    assert_eq!(exchange(&body), 200);
+    assert_eq!(exchange(&body), 400);
+    let expired = allow();
+    w.now.set(w.now.get() + 91_000);
+    assert_eq!(exchange(&expired), 400);
+}

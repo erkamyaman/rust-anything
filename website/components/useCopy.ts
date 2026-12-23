@@ -1,7 +1,11 @@
 import { useEffect, useState } from 'react'
 
 export default function useCopy(text: string) {
+  // False in the server's HTML: a click there does nothing until the page's script runs.
+  const [ready, setReady] = useState(false)
   const [result, setResult] = useState<{ text: string; copied: boolean } | null>(null)
+
+  useEffect(() => setReady(true), [])
 
   useEffect(() => {
     if (!result) return
@@ -18,5 +22,5 @@ export default function useCopy(text: string) {
     }
   }
 
-  return { copy, copied: result?.text === text && result.copied, failed: result?.text === text && !result.copied }
+  return { ready, copy, copied: result?.text === text && result.copied, failed: result?.text === text && !result.copied }
 }

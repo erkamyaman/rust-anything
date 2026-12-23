@@ -98,6 +98,7 @@ export default function Footer({ locale = 'en' }: { locale?: string }) {
             <a href="/pro/setup" lang="en" className="hover:text-fg">
               Pro setup
             </a>
+            <a href="/contact" lang="en" className="hover:text-fg">Contact</a>
             <a href="/privacy" lang="en" className="hover:text-fg">
               Privacy and cookies
             </a>

@@ -40,6 +40,23 @@ were refactors or tests. We found no new recording or profiling rule in those en
   was already present here. A new test in `src/delivery.rs` verifies that saving the same
   result again repairs a corrupt file even when its length stayed the same.
 
+## Retained results, 2026-12-23
+
+For [#2839](https://github.com/erkamyaman/rust-anything/issues/2839) we screened the changes
+from `8484551f` through `56cf98c8`. Most were website, CI and docs work, or changes to REA's
+own TypeScript tools: the source cache, CLI argument parser, user settings and compact MCP
+schemas. None of those have a counterpart here.
+
+- [REA's bounded failure summaries](https://github.com/morluto/rea/commit/8cd231a37b851dca9f6f8f26c88f40eacfea67be)
+  keep complete Unicode characters when cutting a message to a byte budget. rust-anything's
+  bounded process output cut the tail at a raw byte offset, so a two-byte character that
+  fitted could start as a replacement character. `process::Retention::Tail` now starts at the
+  next character boundary. Test: `a_bounded_tail_keeps_complete_unicode_characters` in
+  `src/process.rs`.
+- REA's repeated CLI option check, lone-surrogate config rejection and default-preserving
+  schema compaction were not adopted: clap rejects an invalid enum value on any occurrence,
+  serde_json refuses lone surrogates, and rust-anything's MCP schemas have no `$ref` defaults.
+
 ## The two projects
 
 | | rust-anything | REA |
@@ -164,7 +181,7 @@ options. **Adopted** (item 4).
 so (L18); `tests/tools.rs` checks tool and CLI parameters against each other and regenerates
 `docs/tools.md`; `tests/plugin.rs` pins every rule of the skill; mutation testing is run by hand
 with the rules in `docs/pitfalls.md`. There are no CLI transcript goldens, no comparison of CLI and
-MCP results, no schema check in other engines and no mutation job in CI: follow-ups 7 and 8.
+MCP results, no schema check in other engines and no mutation job in CI: follow-ups 6 and 7.
 
 ### 6. Running other programs
 
@@ -228,7 +245,7 @@ now also places compiled JavaScript at its source.
 `.rust-anything.bak` as the file before the first change, by design and with a test
 (`the_backup_keeps_the_file_as_it_was_before_the_first_change`). `doctor` checks runtimes, agent
 entries and the MCP server, and **now grades an unreadable version `unknown`** (item 4). The rest
-is follow-ups 6 and 9.
+is follow-ups 5 and 8.
 
 ### 10. Differential testing
 
@@ -332,6 +349,15 @@ Each item names its REA source, what changed, and the tests that hold it.
    `a_recording_made_under_another_runtime_is_noted_not_failed`,
    `verify_notes_the_runtime_only_when_asked`, and `a_changed_original_makes_the_recording_stale`
    in `tests/recording.rs` reads the runtime a real `record` saved.
+8. **The recorder in the recording's identity** (REA `src/filesystem/ProducerIdentity.ts`).
+   `recorded-from.json` also saves `producer`: the rust-anything release and SHA-256 of the
+   executable that contains, selects and runs the generated drivers. `diff` and `gate` note a
+   different release or build before attributing a mismatch to the port. A recording from before
+   this field existed says that its driver is unidentified and asks to be recorded again; `map`
+   still starts no program per crate. Tests: `a_recording_names_the_release_and_driver_producer`,
+   `a_recording_from_another_producer_is_noted`, and
+   `a_recording_from_before_producer_identity_is_noted`,
+   `verify_notes_the_producer_only_when_runtime_identity_is_asked_for` in `src/recording.rs`.
 
 ## Considered and not adopted
 
@@ -342,7 +368,7 @@ Each item names its REA source, what changed, and the tests that hold it.
   the delivery facts alone, which lead to the kept result, so nothing has to be refused.
 - **Replacing the first setup backup when the file changed since.** rust-anything's
   `.rust-anything.bak` is defined as the file before the first change, and a test holds it. REA's
-  extra recovery copy is additive and is in follow-up 9.
+  extra recovery copy is additive and is in follow-up 8.
 - **Content-addressed ids for every verdict** (REA's Evidence ids). A change to every JSON contract
   for a gain the recording digests already give where it matters (knowing what was checked).
   Revisit with follow-up 1.
@@ -372,43 +398,40 @@ Each item names its REA source, what changed, and the tests that hold it.
    the library, so a save during a build mismatches by construction. Today `src/harness.rs`
    carries workarounds for macOS clone times, WSL's whole-second times and saves during a build.
    REA: `src/process/DarwinHelperCache.ts`, `src/kuna/KunaCacheManifest.ts`.
-4. **The harness in the recording's identity**: the digest of the generated driver and the
-   rust-anything release that wrote it, next to the runtime item 7 saves, so a recording made by an
-   older driver says so before it is compared. REA: `src/filesystem/ProducerIdentity.ts`.
-5. **Pin app replay normalizers to the recording.** They live in
+4. **Pin app replay normalizers to the recording.** They live in
    `rust/app-cases/rust-anything.json`, which `lift` lists as a gap; whether widening one after
    `app record` lets a wrong front door pass was not checked in this change. REA counts each
    normalisation it applies (`src/application/environment/environmentCompareDiff.ts`).
-6. **A scoped `doctor`, and ownership apart from state** for agent entries (`--lang go` decides
+5. **A scoped `doctor`, and ownership apart from state** for agent entries (`--lang go` decides
    the exit code from Go's checks alone; an entry that points at a missing executable is "owned but
    stale" with one command to repair it). This session's own MCP server failed to start with
    "Executable not found in $PATH": the case REA reports with a repair command. REA:
    `src/application/DoctorScope.ts`, `src/application/ClientRegistrationStatus.ts`.
-7. **CLI transcript goldens and CLI/MCP result parity**: exit code, stdout and stderr for the
+6. **CLI transcript goldens and CLI/MCP result parity**: exit code, stdout and stderr for the
    error paths (no library built, a stale recording, an unknown command), recorded with an
    environment variable, orphans failing; and the `mini` fixture through `--json` and through MCP
    with equal results. REA: `tests/boundary/cli/cliParityGoldens.test.ts`,
    `tests/fixtures/cliMcpEvidenceParity.ts`.
-8. **Mutation testing in CI**: named targets checked to match at least one mutant, `--in-diff` on
+7. **Mutation testing in CI**: named targets checked to match at least one mutant, `--in-diff` on
    pull requests, a nightly sweep with `CARGO_TARGET_DIR` unset (pitfalls) that fails only on a
    failing baseline or an empty report. REA: `stryker.config.mjs`,
    `scripts/lib/reverse-tools-mutation-targets.mjs`.
-9. **Setup as plan, approval, apply**, with a recovery copy when the file changed since the first
+8. **Setup as plan, approval, apply**, with a recovery copy when the file changed since the first
    backup and foreign entries left alone. REA: `src/application/SetupPlan.ts`,
    `src/application/SetupRecoveryBackup.ts`,
    `src/application/ClientConfigurationPublication.ts`.
-10. **Proven builtins for TS effects**: resolve a callee through oxc's symbols to `require("fs")`,
+9. **Proven builtins for TS effects**: resolve a callee through oxc's symbols to `require("fs")`,
     an `import` or an unshadowed global before calling it a file, network or clock effect, and
     label the rest candidates. REA:
     `src/domain/javascript/javascriptSemanticDataEffectHelpers.ts`,
     `src/domain/javascript/javascriptSemanticGlobalReference.ts`.
-11. **`selftest` as a coverage matrix**: every `gate` check named by a plant that it must refuse,
+10. **`selftest` as a coverage matrix**: every `gate` check named by a plant that it must refuse,
     or by an exemption with a reason, and an accepted twin next to each refused plant so a check
     that refuses everything fails. REA:
     `tests/conformance/providerCapabilityConformance.test.ts`.
-12. **Counted differences in replay**: at most 20 per case with `differences_total` and
+11. **Counted differences in replay**: at most 20 per case with `differences_total` and
     `differences_omitted`, each with a category. REA:
     `src/application/environment/environmentCompareDiff.ts`.
-13. **Doc fact checks**: a test that compares the language and status tables of the README
+12. **Doc fact checks**: a test that compares the language and status tables of the README
     translations with `README.md` and names the file that drifted. REA:
     `scripts/lib/docs-facts.mjs`.

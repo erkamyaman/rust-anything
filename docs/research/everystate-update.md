@@ -41,6 +41,22 @@ The separate diff still determines whether the Rust port reproduced their outcom
   builds and packaging stay upstream. Rust Anything runs the original class in its own
   language. We added no dependency or new command.
 
+## Retained results, 2026-12-23
+
+For [#2838](https://github.com/erkamyaman/rust-anything/issues/2838) we screened the 18 commits
+from `0c1615d2` through `76d8caab`. None changed a rule this explorer shares:
+
+- [Fingerprint collisions](https://github.com/mattzcarey/everystate/pull/242) affect everystate's
+  hash of a TLA+ value. Rust Anything keys a state by its exact JSON (the instance fields and
+  every call's answer), so two distinct values cannot share a key.
+- [Refinement action properties](https://github.com/mattzcarey/everystate/pull/239),
+  [mutual recursion](https://github.com/mattzcarey/everystate/pull/264), `-continue`, temporal
+  checks, memory limits and the TLA+ name-in-scope rule belong to the TLA+ evaluator and stay
+  upstream. The search bounds, what a scenario counts as covered, and the DOT and JSON output
+  did not change.
+- The remaining commits are TLC runner, WebAssembly build, packaging and Windows install work
+  with no counterpart here.
+
 ## Reproduce
 
 ```sh

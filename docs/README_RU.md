@@ -13,6 +13,7 @@
 <a href="https://www.npmjs.com/package/rust-anything"><img src="https://img.shields.io/npm/v/rust-anything?style=flat&colorA=111111&colorB=b34a1a&label=npm" alt="Версия на npm"></a>
 <a href="https://github.com/erkamyaman/rust-anything/stargazers"><img src="https://img.shields.io/github/stars/erkamyaman/rust-anything?style=flat&colorA=111111&colorB=b34a1a&label=stars" alt="Звёзды на GitHub"></a>
 <a href="#лицензия"><img src="https://img.shields.io/badge/license-MIT-111111?style=flat&colorA=111111&colorB=b34a1a" alt="Лицензия MIT"></a>
+<a href="../src"><img src="https://img.shields.io/badge/100%25-Rust-b34a1a?style=flat&colorA=111111&colorB=b34a1a" alt="100% Rust"></a>
 </p>
 
 Rust Anything записывает, что делает программа, воспроизводит те же входные данные на Rust и показывает, где они расходятся. Запускайте его локально, с агентом для программирования или без него. Без аккаунта и телеметрии.
@@ -320,6 +321,15 @@ rust-anything работает на вашей машине. CLI, его лок�
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="assets/sponsors/hydralabs-dark.svg">
       <img src="assets/sponsors/hydralabs-light.svg" width="800" alt="Спонсор-компания: HydraLabs">
+    </picture>
+  </a>
+</p>
+
+<p align="center">
+  <a href="https://neon.com" rel="sponsored">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="assets/sponsors/neon-dark.svg">
+      <img src="assets/sponsors/neon-light.svg" width="800" alt="Спонсор-компания: Neon">
     </picture>
   </a>
 </p>

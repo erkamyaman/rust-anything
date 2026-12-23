@@ -88,7 +88,7 @@ const SHOWN = [0, 2, 3, 5]
 
 export default function Hero({ t, locale = 'en' }: { t: Messages['hero']; locale?: string }) {
   const [i, setI] = useState(0)
-  const { copy, copied, failed } = useCopy(t.agentPrompt)
+  const { ready, copy, copied, failed } = useCopy(t.agentPrompt)
   const tabs = useRef<(HTMLButtonElement | null)[]>([])
   const lang = LANGS[i]
   const count = lang.proof?.total ?? 0
@@ -152,7 +152,7 @@ export default function Hero({ t, locale = 'en' }: { t: Messages['hero']; locale
             </span>
             <div className="agent-head">
               <span className="agent-label">{t.agentLabel}</span>
-              <button type="button" onClick={copy}>
+              <button type="button" disabled={!ready} onClick={copy}>
                 <AgentCopyIcon copied={copied} />
                 <span className="swap-label" aria-live="polite">
                   <span aria-hidden={copied} data-on={!copied}>{t.copy}</span>

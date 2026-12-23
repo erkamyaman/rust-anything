@@ -92,4 +92,4 @@ They do not move one to one. Port the code that computes first. For a service, r
 
 Be aware of the limit: [Pro's](/pro#worth-it) speedup range needs at least five recorded functions in a language, and Go does not have them yet. For Go it answers "not enough evidence" instead of guessing. Its skills for [HTTP services](/pro#port-web-server), [CLIs](/pro#port-cli) and [database access](/pro#port-database-layer) do apply. If the speedup range is your only reason to subscribe and your code is Go, wait.
 
-Next: [Go reference](/docs/languages/go) · [Incremental Rust rewrite](/docs/migrate/incremental-rewrite) · [Port an HTTP server](/docs/whole-apps/servers)
+Next: [Rewrite in Rust](/docs/migrate/rewrite-in-rust) · [Go reference](/docs/languages/go) · [Incremental Rust rewrite](/docs/migrate/incremental-rewrite) · [Port an HTTP server](/docs/whole-apps/servers)

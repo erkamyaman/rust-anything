@@ -55,6 +55,7 @@ const LANGS = [
 
 const CODERABBIT = 'https://coderabbit.link/er-kam'
 const HYDRALABS = 'https://www.hydralabs.ai/pricing'
+const NEON = 'https://neon.com'
 const ATAK_DOMAIN = 'https://www.atakdomain.com/'
 const CONTEXT_MODE = 'https://contextmode.ai'
 
@@ -239,7 +240,7 @@ export default function Home({ hero, install, locale = 'en' }: { hero: React.Rea
               </div>
               <div className="how-aside how-swap">
                 {m.steps.map((s, i) => (
-                  <aside key={i} className={`ra-sv-${i}`}>
+                  <aside aria-label={s.title} key={i} className={`ra-sv-${i}`}>
                     <h3>{s.title}</h3>
                     <p>
                       <Rich text={s.text} />
@@ -473,6 +474,13 @@ export default function Home({ hero, install, locale = 'en' }: { hero: React.Rea
               <span className="sponsor-co">
                 <img src="/brands/hydralabs.png" width={36} height={36} alt="" loading="lazy" />
                 HydraLabs
+              </span>
+              <span className="sponsor-role">{m.companySponsor}</span>
+            </a>
+            <a href={NEON} rel="sponsored" className="sponsor-tier">
+              <span className="sponsor-co">
+                <img className="sponsor-wordmark only-light" src="/brands/neon.svg" width={119} height={34} alt="Neon" loading="lazy" />
+                <img className="sponsor-wordmark only-dark" src="/brands/neon-dark.svg" width={119} height={34} alt="Neon" loading="lazy" />
               </span>
               <span className="sponsor-role">{m.companySponsor}</span>
             </a>

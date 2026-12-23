@@ -4,6 +4,7 @@ pub mod card;
 pub mod cloudflare;
 pub mod http;
 pub mod memory;
+mod pkce;
 pub mod rpc;
 pub mod site;
 pub mod store;
@@ -27,6 +28,7 @@ pub const PATHS: &[&str] = &[
     "/auth.md",
     A2A_PATH,
     "/agent/identity",
+    "/oauth2/authorize",
     "/oauth2/token",
     "/oauth2/revoke",
 ];
@@ -114,6 +116,9 @@ impl<S: Store, T: Tools, L: Limits> Agent<'_, S, T, L> {
         }
         if !PATHS.contains(&path) {
             return Response::json(404, json!({ "error": "not_found" }));
+        }
+        if path == "/oauth2/authorize" {
+            return self.authorize(req, event).await;
         }
         if req.method != "POST" {
             return http::not_allowed("POST");

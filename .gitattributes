@@ -6,3 +6,6 @@
 tests/fixtures/cli/**/input.txt text eol=lf
 
 *.pdf binary
+
+* linguist-detectable=false
+*.rs linguist-detectable

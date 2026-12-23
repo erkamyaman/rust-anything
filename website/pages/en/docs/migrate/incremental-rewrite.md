@@ -103,4 +103,4 @@ Replay passes, fallback is 0%, every unit passes its gate and `lift` succeeds. T
 
 The whole path above is free. [Rust Anything Pro](/pro#skills) adds a skill that helps you choose the first module, checks for missing inputs around business rules and prepares a report you can print for the people who approve the release.
 
-Next: [Port a whole app](/docs/whole-apps/overview) · [Front door and wire](/docs/whole-apps/front-door) · [CLI parity](/docs/migrate/cli-parity)
+Next: [Rewrite in Rust](/docs/migrate/rewrite-in-rust) · [Port a whole app](/docs/whole-apps/overview) · [Front door and wire](/docs/whole-apps/front-door) · [CLI parity](/docs/migrate/cli-parity)

@@ -49,6 +49,7 @@ for (const locale of locales) {
 }
 for (const p of [
   "/about",
+  "/contact",
   "/pro",
   "/brand",
   "/verify",

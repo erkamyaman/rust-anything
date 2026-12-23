@@ -31,7 +31,7 @@ const LOCALE_LINKS = (rest: string) =>
   LOCALES.filter((l) => hasTranslation(rest, l.code)).map((l) => `<link rel="alternate" hreflang="${l.lang}" href="${SITE_ORIGIN}${withLocale(rest, l.code)}">`).join('') +
   `<link rel="alternate" hreflang="x-default" href="${SITE_ORIGIN}${withLocale(rest, 'en')}">`
 
-const ENGLISH_ONLY = new Set(['/about', '/brand', '/pro', '/pro/setup', '/verify', '/privacy', '/terms', '/kvkk'])
+const ENGLISH_ONLY = new Set(['/about', '/contact', '/brand', '/pro', '/pro/setup', '/verify', '/privacy', '/terms', '/kvkk'])
 
 const AUTHOR = { '@type': 'Person', name: 'Erkam Yaman', url: `${SITE_ORIGIN}/about` }
 

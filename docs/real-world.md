@@ -1003,6 +1003,38 @@ Two later measurements on Linux x86-64 cover different builds.
   across seven samples was 358 ms with automatic tiering and 242 ms with Wasm compilation
   disabled. Both figures include process startup.
 
+## Odoo's float_utils
+
+[Odoo](https://github.com/odoo/odoo) (LGPL-3.0, commit `58511ae6`) is a business suite in Python.
+`odoo/tools/float_utils.py` holds the rounding its accounting relies on: 461 lines that decide
+which way half a cent goes. Ported with rust-anything 6.3.0; the crate, the recorded cases and the
+checks are in [victorwhale/ledger-round](https://github.com/victorwhale/ledger-round).
+
+| Step | Result |
+| --- | --- |
+| `bridge --kind pyo3` | the seven functions in the module's `__all__` |
+| `record --inputs` | 8,436 cases: amounts, ties, unusual rounding steps and errors |
+| `gate --accept-known-diffs` | passes, 22 of 22 checks. 12 cases are accepted differences: a precision given as an int beyond 64 bits raises `OverflowError` in the port |
+| Odoo's own test file, unchanged | 5 of 5 test methods pass on the port |
+| random calls, half of them on or next to a tie, compared bit for bit | 40,000,000 on macOS arm64, none different; 3,000,000 on each of Linux x86-64, Linux arm64 and macOS arm64 in CI, none different |
+| seven mistakes put into the port on purpose | all seven reported on macOS; six on Linux, where the seventh changes nothing |
+| speed, per call | 1.7 to 2.8 times faster on an Apple laptop, which saves less than two microseconds. No whole Odoo workload was measured |
+
+What the port had to get right:
+
+- `2 ** x` in Python calls the C library's `pow`. Written as `2f64.powf(x)`, the compiler may turn
+  it into `exp2(x)`, whose last bit can differ, and here the last bit decides a tie. Two recorded
+  cases caught it on macOS; 300,000 random calls did not.
+- With an int step, `float_div` works on exact ints. A first version went through a double and was
+  one bit off in 7 of 20 million random calls.
+- `float_round(2.5, 0, rounding_method="UP")` returns the int `3`, although the signature says
+  `float`. The port returns an int too.
+
+The original itself depends on the machine: at 20 digits, `float_split(100.0, 20)` ends in `7105427`
+on macOS and `9947598` on Linux. That is 2 of the 8,436 recorded cases, so a recording made on
+one system can disagree with the original on another. The port calls the same C library and gives
+the original's answer on both.
+
 ## Fixtures written to stress the tool
 
 | Fixture | Exercises | Result |

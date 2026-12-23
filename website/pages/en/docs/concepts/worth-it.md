@@ -68,7 +68,7 @@ It only reads. It runs no project code, writes nothing and sends nothing. It sho
 
 An answer counts while the project's source files are the ones that were measured. After a change it is shown as out of date. The list is ordered by class, then by ceiling. A ceiling does not know how often a program runs, so a small gain in a program that runs all day can matter more than a large one in a script that runs once a month.
 
-A project that cannot be read is listed as skipped, with the reason. Saved answers hold folder names, function names and the command line: keep them on your machine. `projects`, `--results` and the classes need a version newer than 6.3.0.
+A project that cannot be read is listed as skipped, with the reason. Saved answers hold folder names, function names and the command line: keep them on your machine. `projects`, `--results` and the classes need Rust Anything 6.4.0 or newer.
 
 ## Rough cost
 

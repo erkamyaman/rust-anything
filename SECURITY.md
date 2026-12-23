@@ -7,7 +7,7 @@ Security fixes go into the latest release. Upgrade with `cargo install rust-anyt
 
 | Version | Supported |
 | --- | --- |
-| Latest release (5.x) | Yes |
+| Latest release (6.x) | Yes |
 | Older major versions | No |
 
 ## Reporting a vulnerability
@@ -37,9 +37,9 @@ not stop a port that reads `cases.jsonl` in the crate folder. Only plain text, n
 are changed: a unit whose functions return only lists, objects or errors, or that only has classes,
 gets the check skipped, and the gate can still pass.
 
-The MCP refusal of `force` and `accept_*`, the baseline kept by `go` and the variables hidden from
-the gate in the Action are guards against a mistaken or overeager agent. They are not isolation:
-code of the port and agents with a shell run with your permissions.
+The MCP refusal of `force`, `accept_*` and `allow_large_tolerance`, the baseline kept by `go` and
+the variables hidden from the gate in the Action are guards against a mistaken or overeager agent.
+They are not isolation: code of the port and agents with a shell run with your permissions.
 
 These are in scope:
 

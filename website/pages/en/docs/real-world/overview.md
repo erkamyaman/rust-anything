@@ -12,6 +12,7 @@ What happened when rust-anything met real code, and what changed in the tool bec
 
 | Port | What it is | Result |
 | --- | --- | --- |
+| [Prettier](/docs/real-world/prettier) | the code formatter, run from the command line | 17,224/17,224 recorded runs match, 92.1% of them in Rust alone; about 18x faster on 59 real files |
 | [json-server](/docs/real-world/json-server) | a whole Node server, ported end to end with `app record`, `front-door`, `wire` and `lift` | a pure Rust binary that passes 514/514 recorded HTTP cases; six units pass `gate` |
 | [Fuse.js](/docs/real-world/fuse-js) | fuzzy search, the path a search spends its time on | 3,414/3,414 cases match; 32x faster on 50,000 strings (5.3x on one core) |
 | [vercel/ms](/docs/real-world/vercel-ms) | a tiny duration parser, end to end | 975/975 cases match; 1.8x slower per call, 18x as a `parse` batch, about 1.2x slower as a `format` batch |

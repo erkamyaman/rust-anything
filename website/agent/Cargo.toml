@@ -15,6 +15,7 @@ cloudflare = ["dep:worker", "dep:futures-util", "dep:wasm-bindgen", "dep:uuid", 
 
 [dependencies]
 a2a = { package = "a2a-lf", version = "0.4.4" }
+base64 = "0.22"
 chrono = { version = "0.4", default-features = false, features = ["alloc"] }
 futures-util = { version = "0.3", default-features = false, optional = true }
 getrandom = "0.4"

@@ -1421,14 +1421,8 @@
     border-inline-start: 1px solid var(--line);
     padding-inline-start: 24px;
   }
-}
-@media (min-width: 1080px) {
-  .sponsor-tiers {
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-  }
-  .sponsor-tier + .sponsor-tier {
-    border-inline-start: 1px solid var(--line);
-    padding-inline-start: 24px;
+  .sponsor-tier:last-child:nth-child(odd) {
+    grid-column: 1 / -1;
   }
 }
 .sponsor-tier {
@@ -1452,6 +1446,28 @@
 }
 .sponsor-co img {
   border-radius: 8px;
+}
+.sponsor-co .sponsor-wordmark {
+  border-radius: 0;
+}
+@media (min-width: 1080px) {
+  .sponsor-tiers {
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+  }
+  .sponsor-tier:last-child:nth-child(odd) {
+    grid-column: auto;
+  }
+  .sponsor-tier {
+    padding-inline: 0 8px;
+  }
+  .sponsor-tier + .sponsor-tier {
+    border-inline-start: 1px solid var(--line);
+    padding-inline-start: 16px;
+  }
+  .sponsor-co {
+    gap: 10px;
+    font-size: 19px;
+  }
 }
 .sponsor-tier:hover .sponsor-co {
   color: var(--rust);

@@ -102,4 +102,4 @@ Yes, with Node 22.6 or newer.
 
 Everything on this page is free. [Rust Anything Pro](/pro#worth-it) scores your measurement against earlier TypeScript and JavaScript ports before you start. The answer can be sobering: for a made-up function that is 62% of a run, it gave a realistic range of 0.51x to 1.41x for the whole run and the verdict "not enough evidence yet" for a 1.3x goal. It also [looks up Rust crates](/pro#lookup) for your npm packages and names the differences.
 
-Next: [TypeScript reference](/docs/languages/typescript) · [napi-rs compared](/docs/compare/napi-rs) · [Cost and speedup](/docs/migrate/cost-and-speedup)
+Next: [Rewrite in Rust](/docs/migrate/rewrite-in-rust) · [TypeScript reference](/docs/languages/typescript) · [napi-rs compared](/docs/compare/napi-rs) · [Cost and speedup](/docs/migrate/cost-and-speedup)

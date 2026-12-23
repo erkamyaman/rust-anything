@@ -94,6 +94,21 @@ function domainSvg(d, name, t) {
 `
 }
 
+function neonSvg(name, t) {
+  const W = 800
+  const h = 56
+  const logo = readFileSync(join(OUT, `neon-logo-${name}.svg`), 'utf8')
+  const [, , vw, vh] = logo.match(/viewBox="([^"]+)"/)[1].split(/\s+/).map(Number)
+  const w = (h * vw) / vh
+  const placed = logo.replace(/<svg width="[^"]+" height="[^"]+"/, `<svg x="${(W - w) / 2}" y="${26 + h}" width="${w}" height="${h}"`)
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="190" viewBox="0 0 ${W} 190" ${FONT}>
+  <title>Sponsored by Neon</title>
+  <text x="${W / 2}" y="26" text-anchor="middle" font-size="13" font-weight="600" letter-spacing="1.5" fill="${t.muted}">SPONSORED BY</text>
+  ${placed.trim()}
+</svg>
+`
+}
+
 function peopleSvg(people, imgs, t) {
   const W = 800
   const R = 36
@@ -135,5 +150,6 @@ for (const [name, t] of Object.entries(THEMES)) {
   }
   writeFileSync(join(OUT, `sponsors-${name}.svg`), peopleSvg(people, peopleImgs, t))
   writeFileSync(join(OUT, `domain-${name}.svg`), domainSvg(DOMAIN, name, t))
+  writeFileSync(join(OUT, `neon-${name}.svg`), neonSvg(name, t))
 }
 console.log(`sponsors: ${COMPANIES.length} company, ${people.length} individual -> ${OUT}`)

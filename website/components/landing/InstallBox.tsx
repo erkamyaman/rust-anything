@@ -12,7 +12,7 @@ export default function InstallBox({ ui, agent }: { ui: Messages['ui']; agent: [
   ]
   const [tab, setTab] = useState('cargo')
   const current = OPTIONS.find((o) => o.key === tab) ?? OPTIONS[0]
-  const { copy, copied, failed } = useCopy(current.lines.join('\n'))
+  const { ready, copy, copied, failed } = useCopy(current.lines.join('\n'))
   return (
     <div className="panel">
       <div className="titlebar" role="group" aria-label={ui.installWith}>
@@ -29,6 +29,7 @@ export default function InstallBox({ ui, agent }: { ui: Messages['ui']; agent: [
         ))}
         <button
           type="button"
+          disabled={!ready}
           onClick={copy}
           className="ms-auto inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-xs text-[#8c959c] hover:text-[var(--screen-fg)]"
           title={ui.copyInstall}

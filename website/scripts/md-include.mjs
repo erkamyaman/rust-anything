@@ -40,6 +40,7 @@ const LINK_MAP = {
   'docs/real-world.md#x18n-the-case-study-repository': '/docs/real-world/x18n',
   'docs/real-world.md#vercelms': '/docs/real-world/vercel-ms',
   'docs/real-world.md#fusejs': '/docs/real-world/fuse-js',
+  'docs/real-world.md#prettier': '/docs/real-world/prettier',
   'docs/real-world.md#json-server': '/docs/real-world/json-server',
   'docs/real-world.md#fixtures-written-to-stress-the-tool': '/docs/real-world/fixtures',
   'docs/real-world.md#external-libraries-static-only': '/docs/real-world/fixtures',

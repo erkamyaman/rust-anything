@@ -12,6 +12,7 @@
     "rewrites": {
       "/": "/en",
       "/about": "/en/about",
+      "/contact": "/en/contact",
       "/brand": "/en/brand",
       "/pro": "/en/pro",
       "/pro/setup": "/en/pro-setup",

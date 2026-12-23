@@ -186,7 +186,7 @@ that shape):
 }
 ```
 
-The server refuses `force`, the `accept_*` arguments of `gate` and `dumped` of `app_record`, and tells the agent to ask you.
+The server refuses `force`, `allow_large_tolerance`, the `accept_*` arguments of `gate` and `dumped` of `app_record`, and tells the agent to ask you.
 To let your agent use them, start it with `"args": ["mcp", "--allow-loosening"]`.
 `rust-anything doctor` accepts both forms. Running `rust-anything setup` again writes the entry
 without `--allow-loosening`, so add it again if you still want it.

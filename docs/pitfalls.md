@@ -823,6 +823,11 @@ result, too: one applied with `sed` changed nothing, another did not compile, an
 recorder take ports; run next to other test runs they met `AddrInUse`. Run the pass that counts
 alone, and rerun a port collision before reading it as a regression.
 
+**Two checkers of the Node version gave two answers.** `analyze` had its own copy of the npm range
+rules and of the readers for `.nvmrc`, `mise.toml` and the rest that `doctor` and `bench` use, so
+a fix to one (an overflowing component, tabs in a hyphen range, a prerelease) left the other wrong.
+Both now read files and ranges through `src/node_engines.rs`; a new rule or file goes there.
+
 **A sweep with its own copy of a loader missed a field.** The search for `...` lines listed the
 expected files of a case itself and never looked at the `effects` key of the case's `.toml`,
 which `replay` reads first. Whoever compares says where each expected text comes from

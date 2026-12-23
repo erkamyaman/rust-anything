@@ -66,9 +66,12 @@ Install Rust Anything (npm i -g rust-anything, or cargo install rust-anything) a
 - [Port a whole app](https://rustanything.ai/docs/whole-apps/overview)
 - [Porting guide](https://rustanything.ai/docs/guides/porting)
 - [Rollout](https://rustanything.ai/docs/guides/rollout)
+- [Use a Neon branch as the test database](https://rustanything.ai/docs/guides/neon-test-database): reset a Postgres branch before every run and compare the rows each request writes
 
 ## Moving code to Rust
 
+- [Rewrite in Rust](https://rustanything.ai/docs/migrate/rewrite-in-rust): when a rewrite pays off, what real ones gained and the steps for one piece at a time
+- [Prettier rewritten in Rust](https://rustanything.ai/docs/real-world/prettier): a measured example with matching output, its speed and its limits
 - [Python to Rust](https://rustanything.ai/docs/migrate/python-to-rust): what to measure first, the steps, what breaks and when to stay on Python
 - [TypeScript to Rust](https://rustanything.ai/docs/migrate/typescript-to-rust): napi-rs, WebAssembly or a whole app, and why small functions often get slower
 - [Go to Rust](https://rustanything.ai/docs/migrate/go-to-rust): why function-by-function ports are usually slower, and what to do instead

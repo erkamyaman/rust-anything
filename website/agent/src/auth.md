@@ -91,3 +91,11 @@ More about the site: {docs}
 ## Personal Agent Protocol
 
 [Discover public browsing and MCP tools]({origin}/.well-known/poppy.json) through Poppy 1.0. Personal Agent sign-in is disabled. Public reads ignore Session claims. Poppy issues no refresh tokens here. Refresh requests return `invalid_grant`. Anonymous A2A task storage uses the separate assertion flow above.
+
+## Optional local app authorization
+
+A local client can request a **new anonymous task space** with OAuth authorization code and PKCE. This cannot link to a personal account or unlock paid tools.
+
+1. Bind only to `http://127.0.0.1:49177/callback` before opening the browser. Generate independent random state and verifier values from 32 random bytes each, base64url without padding.
+2. Open `{origin}/oauth2/authorize` with URL-encoded parameters `client_id=local-task-client`, `redirect_uri=http://127.0.0.1:49177/callback`, `response_type=code`, `scope=tasks:read tasks:write`, `state`, `code_challenge_method=S256` and `code_challenge` (base64url SHA-256 of the ASCII verifier without padding).
+3. Wait for consent. Verify state, close the listener and stop on denial. Within 90 seconds POST form fields `grant_type=authorization_code`, the same client ID and redirect URI, `code` and `code_verifier` to `{origin}/oauth2/token`. Use the returned bearer token as above. Each code works once.

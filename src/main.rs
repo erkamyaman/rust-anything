@@ -1002,8 +1002,8 @@ enum Cmd {
     /// environment variables and the places where it fails on purpose. A family that could not
     /// be listed in full says so, and only exports are ever called complete: commands, flags,
     /// routes and environment variables list what the detectors recognise, for a person to
-    /// attest. Inventory only: the exit code is 0, except with `--check`. `obligations waive` and
-    /// `obligations attest` record the decisions that `app lift` asks for.
+    /// attest. Inventory only: the exit code is 0, except with `--check`. `obligations waive`,
+    /// `obligations attest` and `obligations size` record a person's decisions.
     #[command(args_conflicts_with_subcommands = true)]
     Obligations {
         #[command(subcommand)]
@@ -1207,6 +1207,28 @@ enum ObligationsCmd {
         #[arg(long)]
         reason: String,
         /// Repository root.
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+    },
+    /// Allow one unit a larger Rust port, with the reason: it writes an ADR in rust/DECISIONS.md
+    /// and a `[[size]]` entry in rust/obligations-decisions.toml. Name the unit as the crate's
+    /// rust-anything.json does and pass its repository with `--repo`, or pass the crate with
+    /// `--crate-dir` to read both from that file. The maximum must be greater than the normal 3x
+    /// limit.
+    Size {
+        /// Unit as the crate's rust-anything.json names it; omit with --crate-dir.
+        #[arg(required_unless_present = "crate_dir", conflicts_with = "crate_dir")]
+        unit: Option<String>,
+        /// Maximum times the original's lines, plus the fixed allowance.
+        #[arg(long, value_parser = size_max)]
+        max: f64,
+        /// Why this unit needs a larger port; it goes in the ADR.
+        #[arg(long)]
+        reason: String,
+        /// Crate folder made by bridge; its rust-anything.json supplies the unit and repository.
+        #[arg(long, value_parser = absolute, conflicts_with = "repo")]
+        crate_dir: Option<PathBuf>,
+        /// Repository root. Defaults to the current folder when a unit is given.
         #[arg(long, default_value = ".")]
         repo: PathBuf,
     },
@@ -3866,6 +3888,7 @@ fn run() -> Result<ExitCode> {
                 reason,
                 repo,
             } => {
+                let repo = rust_anything::rules::repo_of(&repo);
                 let done = rust_anything::obligations::standing::waive(&repo, &items, &reason)?;
                 say!(
                     "Waived {} under {}, written in {} and {}:",
@@ -3883,11 +3906,39 @@ fn run() -> Result<ExitCode> {
                 reason,
                 repo,
             } => {
+                let repo = rust_anything::rules::repo_of(&repo);
                 let done = rust_anything::obligations::standing::attest(&repo, &families, &reason)?;
                 let names: Vec<&str> = done.families.iter().map(|f| f.label()).collect();
                 say!(
                     "Attested {} under {}, written in {} and {}.",
                     names.join(", "),
+                    done.adr,
+                    rust_anything::obligations::standing::ADR_FILE,
+                    rust_anything::obligations::standing::DECISIONS_FILE
+                );
+            }
+            ObligationsCmd::Size {
+                unit,
+                max,
+                reason,
+                crate_dir,
+                repo,
+            } => {
+                let (repo, unit) = match crate_dir {
+                    Some(crate_dir) => {
+                        let manifest = bridge::Manifest::load(&crate_dir)?;
+                        (manifest.root, manifest.unit)
+                    }
+                    None => (
+                        repo,
+                        unit.expect("clap requires a unit without --crate-dir"),
+                    ),
+                };
+                let done = rust_anything::obligations::standing::size(&repo, &unit, max, &reason)?;
+                say!(
+                    "Allowed {} up to {}x under {}, written in {} and {}.",
+                    done.unit,
+                    done.max,
                     done.adr,
                     rust_anything::obligations::standing::ADR_FILE,
                     rust_anything::obligations::standing::DECISIONS_FILE
@@ -3900,6 +3951,7 @@ fn run() -> Result<ExitCode> {
                 inputs,
                 json,
             } => {
+                let repo = rust_anything::rules::repo_of(&repo);
                 let report = rust_anything::obligations::standing::run_fallbacks(
                     &rust_anything::obligations::standing::FallbacksOptions {
                         repo: &repo,
@@ -3930,6 +3982,7 @@ fn run() -> Result<ExitCode> {
             exclude,
             ..
         } => {
+            let repo = rust_anything::rules::repo_of(&repo);
             if !(package.is_empty() && include.is_empty() && exclude.is_empty()) {
                 let root = rust_anything::walk::resolve_root(&repo)?;
                 let declared = rust_anything::obligations::source::read(&root)?;
@@ -4010,6 +4063,7 @@ fn run() -> Result<ExitCode> {
             include,
             exclude,
         } => {
+            let repo = rust_anything::rules::repo_of(&repo);
             let deliver = |value: serde_json::Value| {
                 rust_anything::delivery::deliver(
                     "obligations",
@@ -4942,6 +4996,18 @@ fn parse_match(arg: &str) -> Result<(String, serde_json::Value), String> {
 
 fn target_speedup(arg: &str) -> Result<f64, String> {
     rust_anything::worth_it::check_target(arg.parse().unwrap_or(f64::NAN))
+}
+
+fn size_max(arg: &str) -> Result<f64, String> {
+    let max = arg.parse::<f64>().map_err(|e| e.to_string())?;
+    if max.is_finite() && max > rust_anything::gate::MAX_GROWTH {
+        Ok(max)
+    } else {
+        Err(format!(
+            "must be a number greater than {}",
+            rust_anything::gate::MAX_GROWTH
+        ))
+    }
 }
 
 fn absolute(arg: &str) -> Result<PathBuf, String> {

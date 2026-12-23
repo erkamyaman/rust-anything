@@ -43,6 +43,28 @@
   color: var(--muted);
 }
 
+.void-md .sponsored-by {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 0.875rem;
+  color: var(--muted);
+}
+.void-md .sponsored-by a {
+  display: inline-flex;
+}
+.void-md .sponsored-by img {
+  margin: 0;
+  border-radius: 0;
+}
+.void-md .sponsored-by .on-dark,
+[data-theme='dark'] .void-md .sponsored-by .on-light {
+  display: none;
+}
+[data-theme='dark'] .void-md .sponsored-by .on-dark {
+  display: block;
+}
+
 .void-md a:not(.header-anchor) {
   color: var(--rust);
   text-decoration: underline;

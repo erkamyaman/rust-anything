@@ -210,3 +210,24 @@ if (!personal) {
   }
   console.log('Pro details, Pro Markdown and', skills.length, 'agent skills agree');
 }
+
+const api = await fetchJson('/openapi.json');
+assert.equal(api.openapi, '3.1.0');
+assert.equal(api.paths['/.well-known/search'].get.parameters[0].name, 'q');
+assert.equal(api.paths['/.well-known/mcp/server-card.json'].get.operationId, 'getPublicToolCard');
+for (const route of Object.values(api.paths)) {
+  assert.ok(route.get.responses[429].content['text/plain'].schema.$ref);
+}
+assert.equal((await fetchJson('/.well-known/mcp/server-card.json')).auth.type, 'none');
+const discovery = await fetch(base + '/mcp', {
+  method: 'POST',
+  headers: {
+    'Content-Type': 'application/json',
+    Accept: 'application/json, text/event-stream',
+    'MCP-Protocol-Version': '2026-07-28',
+    'MCP-Method': 'server/discover',
+  },
+  body: JSON.stringify({ jsonrpc: '2.0', method: 'server/discover', id: 1, params: {} }),
+});
+assert.equal(discovery.status, 200);
+assert.equal((await discovery.json()).error.code, -32601);
