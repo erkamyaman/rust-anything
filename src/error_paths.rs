@@ -1263,6 +1263,7 @@ pub fn real_after_tests(v: Option<i64>) -> i64 {
             no_messages: false,
             end_state: None,
             domain: Default::default(),
+            proved_dependencies: Vec::new(),
         };
 
         // 1 function that fails: recorded

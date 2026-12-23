@@ -331,6 +331,7 @@ mod tests {
             no_messages: false,
             end_state: None,
             domain: Default::default(),
+            proved_dependencies: Vec::new(),
         };
         let (root, text, module) = module_of(&m).unwrap();
         assert_eq!(root, dir);
@@ -404,6 +405,7 @@ mod tests {
             no_messages: false,
             end_state: None,
             domain: Default::default(),
+            proved_dependencies: Vec::new(),
         };
         let built = build_driver(&crate_dir, &m, false);
         let driver = String::from_utf8_lossy(
@@ -450,6 +452,7 @@ mod tests {
             no_messages: false,
             end_state: None,
             domain: Default::default(),
+            proved_dependencies: Vec::new(),
         };
         let release = dir.join("target/release");
         std::fs::create_dir_all(&release).unwrap();

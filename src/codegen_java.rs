@@ -2742,6 +2742,7 @@ public class Wildcards {
             no_messages: false,
             end_state: None,
             domain: Default::default(),
+            proved_dependencies: Vec::new(),
         };
         let mut api = crate::codegen::parse_port(&crate::codegen::port_rs(&manifest));
         crate::bridge::match_export_names(&manifest, &mut api);
@@ -2778,6 +2779,7 @@ public class Wildcards {
             no_messages: false,
             end_state: None,
             domain: Default::default(),
+            proved_dependencies: Vec::new(),
         };
         let native = native_class(&m, &crate::codegen::PortApi::default());
         assert!(native.contains("throw RustAnythingError.from(message);"));
@@ -2817,6 +2819,7 @@ public class Config {
             no_messages: false,
             end_state: None,
             domain: Default::default(),
+            proved_dependencies: Vec::new(),
         };
         let mut api = crate::codegen::parse_port(&crate::codegen::port_rs(&manifest));
         crate::bridge::match_export_names(&manifest, &mut api);
@@ -2876,6 +2879,7 @@ public class Collide {
             no_messages: false,
             end_state: None,
             domain: Default::default(),
+            proved_dependencies: Vec::new(),
         };
         let mut api = crate::codegen::parse_port(
             "pub fn append(raFx: &mut Vec<String>, raAfter: Vec<String>, raExpected: String, raOrigErr: String, raActual: String, raWant: String, raErr: String, raCopy0: String) -> Result<Vec<String>, String> { Ok(Vec::new()) }\n",
@@ -2961,6 +2965,7 @@ public class Sets {
             no_messages: false,
             end_state: None,
             domain: Default::default(),
+            proved_dependencies: Vec::new(),
         };
         let mut api = crate::codegen::parse_port(&crate::codegen::port_rs(&manifest));
         crate::bridge::match_export_names(&manifest, &mut api);
@@ -3025,6 +3030,7 @@ public class Sets {
             no_messages: false,
             end_state: None,
             domain: Default::default(),
+            proved_dependencies: Vec::new(),
         };
         let imports = imports_of(&manifest);
         assert_eq!(
@@ -3082,6 +3088,7 @@ public class Sets {
             no_messages: false,
             end_state: None,
             domain: Default::default(),
+            proved_dependencies: Vec::new(),
         };
         let mut api = crate::codegen::parse_port(&crate::codegen::port_rs(&manifest));
         crate::bridge::match_export_names(&manifest, &mut api);
@@ -3170,6 +3177,7 @@ public class Ping {
             no_messages: false,
             end_state: None,
             domain: Default::default(),
+            proved_dependencies: Vec::new(),
         };
         let mut api = crate::codegen::parse_port(
             "pub fn pong() -> Result<String, String> { Ok(\"pong\".into()) }\n\
@@ -3216,6 +3224,7 @@ public class Parser {
             no_messages: false,
             end_state: None,
             domain: Default::default(),
+            proved_dependencies: Vec::new(),
         };
         let mut api = crate::codegen::parse_port(
             "pub fn parse_int(s: String) -> Result<i64, String> { Ok(0) }\n\
@@ -3296,6 +3305,7 @@ public class Parser {
             no_messages: false,
             end_state: None,
             domain: Default::default(),
+            proved_dependencies: Vec::new(),
         };
         let custom = make(
             "package acme;\npublic class Foo {\n    public static My_List f(Foo$Set s, Custom_Optional o) { return null; }\n}\n",

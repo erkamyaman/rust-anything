@@ -5574,6 +5574,7 @@ mod source_tests {
             no_messages: false,
             end_state: None,
             domain: Default::default(),
+            proved_dependencies: Vec::new(),
         };
         let before = REPORT_READS.with(|c| c.get());
         let coverage = node_coverage(reports_dir.path(), &m)
