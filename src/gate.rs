@@ -5345,11 +5345,17 @@ fn workspace_inherited_path_dependency(
     let real = |p: &Path| p.canonical().unwrap_or_else(|_| lexical(p));
     let proved_root = real(proved_root);
     let mut hidden = None;
-    for dir in graph_roots {
-        let Some(doc) = cargo_manifest(dir)? else {
+    let mut pending: std::collections::VecDeque<PathBuf> = graph_roots.iter().cloned().collect();
+    let mut seen = BTreeSet::new();
+    while let Some(dir) = pending.pop_front() {
+        let dir = real(&dir);
+        if !seen.insert(dir.clone()) {
+            continue;
+        }
+        let Some(doc) = cargo_manifest(&dir)? else {
             continue;
         };
-        let parent = parent_workspace(dir, &doc, false)?;
+        let parent = parent_workspace(&dir, &doc, false)?;
         let (root, manifest) = parent
             .as_ref()
             .map_or((dir.as_path(), &doc), |(root, manifest)| {
@@ -5360,22 +5366,24 @@ fn workspace_inherited_path_dependency(
             .and_then(|w| w.get("dependencies"));
         // Resolve every declared path before deciding that the graph has no hidden inherited
         // crate. A broken workspace must reject the proof rather than weaken the scan.
-        declared_paths(dir, &doc, &["dependencies"], root, workspace)?;
-        for (name, _) in dependencies(&doc, &["dependencies"])
-            .into_iter()
-            .filter(|(_, dep)| inherited(dep))
-        {
-            let Some(path) = workspace
-                .and_then(|deps| deps.get(name))
-                .and_then(|entry| entry.get("path"))
-                .and_then(|path| path.as_str())
-            else {
+        declared_paths(&dir, &doc, &["dependencies"], root, workspace)?;
+        for (name, dep) in dependencies(&doc, &["dependencies"]) {
+            let (base, dep) = if inherited(dep) {
+                let entry = workspace
+                    .and_then(|deps| deps.get(name))
+                    .with_context(|| format!("missing workspace.dependencies.{name}"))?;
+                (root, entry)
+            } else {
+                (dir.as_path(), dep)
+            };
+            let Some(path) = dep.get("path").and_then(|path| path.as_str()) else {
                 continue;
             };
-            let target = real(&root.join(path));
+            let target = real(&base.join(path));
             if target.starts_with(&proved_root) && !discovered_roots.contains(&target) {
                 hidden.get_or_insert_with(|| name.to_owned());
             }
+            pending.push_back(target);
         }
     }
     Ok(hidden)
@@ -5613,7 +5621,11 @@ fn accepted_size_decision(
         return None;
     }
     let accepted = (|| {
-        let manifest = Manifest::load(dir).ok()?;
+        let mut manifest = Manifest::load(dir).ok()?;
+        // A consumer has not accepted proofs declared by one of its dependencies. Do not let
+        // those proofs make that dependency's own size decision cover code the consumer never
+        // reviewed.
+        manifest.proved_dependencies.clear();
         let decision =
             crate::obligations::standing::size_allowance(&manifest.root, &manifest.unit).ok()??;
         if !size_check_with_decisions(
@@ -5741,6 +5753,23 @@ fn path_deps_with_decisions(
                     "a proof cannot cover a folder that holds the port or its original".into(),
                 );
                 continue;
+            }
+            match port_compiled_file_in_proved_root(crate_dir, &dep.root) {
+                Ok(Some(file)) => {
+                    let file = file.strip_prefix(crate_dir).unwrap_or(&file).display();
+                    rejections.push(format!(
+                        "a proof cannot cover a file the port compiles: {file}"
+                    ));
+                    continue;
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    rejections.push(format!(
+                        "a proof cannot be used because the port's compiled files could not be \
+                         resolved: {error}"
+                    ));
+                    continue;
+                }
             }
             match workspace_inherited_path_dependency(&graph_roots, &discovered_roots, &dep.root) {
                 Ok(Some(name)) => {
@@ -5920,6 +5949,383 @@ fn literal_includes(
         }
     }
     Ok(paths)
+}
+
+/// Literal files that Rust source owned by the port asks the compiler to read. Unlike the
+/// evidence walk, proof screening must fail closed on a computed path: otherwise a proof could
+/// remove the computed target from the parent scans before its ownership is known.
+fn port_literal_includes(stream: proc_macro2::TokenStream) -> Result<Vec<LiteralInclude>> {
+    use proc_macro2::{Delimiter, TokenTree};
+    use syn::ext::IdentExt;
+
+    let mut paths = Vec::new();
+    let mut pending = vec![(stream, false)];
+    while let Some((stream, in_definition)) = pending.pop() {
+        let mut tokens = stream.into_iter().peekable();
+        while let Some(token) = tokens.next() {
+            match token {
+                TokenTree::Punct(p) if p.as_char() == '#' => {
+                    let Some(TokenTree::Group(attr)) = tokens.peek() else {
+                        continue;
+                    };
+                    if attr.delimiter() != Delimiter::Bracket {
+                        continue;
+                    }
+                    let attr = attr.stream().into_iter().collect::<Vec<_>>();
+                    let has_path = attr.iter().any(|token| token_contains_ident(token, "path"));
+                    if in_definition && has_path {
+                        anyhow::bail!(
+                            "cannot establish the call site of a module path in macro_rules!"
+                        );
+                    }
+                }
+                TokenTree::Group(group) => pending.push((group.stream(), in_definition)),
+                TokenTree::Ident(id) if in_definition && id.unraw() == "mod" => {
+                    anyhow::bail!(
+                        "cannot establish the call site of a module declared in macro_rules!"
+                    );
+                }
+                TokenTree::Ident(id) if matches!(tokens.peek(), Some(TokenTree::Punct(p)) if p.as_char() == '!') =>
+                {
+                    let id = id.unraw();
+                    if id == "macro_rules" {
+                        tokens.next();
+                        if let (Some(TokenTree::Ident(_)), Some(TokenTree::Group(body))) =
+                            (tokens.next(), tokens.next())
+                        {
+                            pending.push((body.stream(), true));
+                        }
+                        continue;
+                    }
+                    if id != "include" && id != "include_str" && id != "include_bytes" {
+                        continue;
+                    }
+                    tokens.next();
+                    let Some(TokenTree::Group(args)) = tokens.next() else {
+                        anyhow::bail!("cannot resolve a Rust include without delimited arguments");
+                    };
+                    let args = args.stream().into_iter().collect::<Vec<_>>();
+                    anyhow::ensure!(
+                        args.len() == 1 && matches!(args.first(), Some(TokenTree::Literal(_))),
+                        "cannot resolve a non-literal {}! path",
+                        id
+                    );
+                    anyhow::ensure!(
+                        !in_definition,
+                        "cannot establish the call site of a literal include in macro_rules!"
+                    );
+                    let TokenTree::Literal(path) = &args[0] else {
+                        unreachable!()
+                    };
+                    let path = syn::parse_str::<syn::LitStr>(&path.to_string())
+                        .with_context(|| format!("cannot resolve a non-string {id}! path"))?;
+                    paths.push(LiteralInclude {
+                        path: path.value(),
+                        code: id == "include",
+                    });
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok(paths)
+}
+
+fn token_contains_ident(token: &proc_macro2::TokenTree, wanted: &str) -> bool {
+    use proc_macro2::TokenTree;
+    match token {
+        TokenTree::Ident(ident) => ident == wanted,
+        TokenTree::Group(group) => group
+            .stream()
+            .into_iter()
+            .any(|token| token_contains_ident(&token, wanted)),
+        _ => false,
+    }
+}
+
+struct PortModuleVisitor {
+    plain_dirs: Vec<PathBuf>,
+    path_dirs: Vec<PathBuf>,
+    paths: Vec<PortModule>,
+    error: Option<anyhow::Error>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+enum PortModuleReach {
+    CrateRoot,
+    ModRs,
+    Path,
+    Ordinary,
+    Included,
+}
+
+#[derive(Debug)]
+struct PortModule {
+    path: PathBuf,
+    reach: PortModuleReach,
+}
+
+impl<'ast> syn::visit::Visit<'ast> for PortModuleVisitor {
+    fn visit_item_mod(&mut self, module: &'ast syn::ItemMod) {
+        if self.error.is_some() {
+            return;
+        }
+        let mut explicit = None;
+        for attr in &module.attrs {
+            if attr.path().is_ident("cfg_attr")
+                && let syn::Meta::List(list) = &attr.meta
+                && list
+                    .tokens
+                    .clone()
+                    .into_iter()
+                    .any(|token| token_contains_ident(&token, "path"))
+            {
+                self.error = Some(anyhow::anyhow!(
+                    "cannot establish which #[cfg_attr(..., path = ...)] module path is compiled"
+                ));
+                return;
+            }
+            if !attr.path().is_ident("path") {
+                continue;
+            }
+            let syn::Meta::NameValue(value) = &attr.meta else {
+                self.error = Some(anyhow::anyhow!(
+                    "cannot resolve a non-literal #[path] module attribute"
+                ));
+                return;
+            };
+            let syn::Expr::Lit(value) = &value.value else {
+                self.error = Some(anyhow::anyhow!(
+                    "cannot resolve a non-literal #[path] module attribute"
+                ));
+                return;
+            };
+            let syn::Lit::Str(path) = &value.lit else {
+                self.error = Some(anyhow::anyhow!(
+                    "cannot resolve a non-string #[path] module attribute"
+                ));
+                return;
+            };
+            explicit = Some(path.value());
+        }
+
+        let name = module.ident.to_string();
+        if let Some((_, items)) = &module.content {
+            if explicit.is_some() {
+                self.error = Some(anyhow::anyhow!(
+                    "cannot establish the directory of an inline module with #[path]"
+                ));
+                return;
+            }
+            let nested: Vec<PathBuf> = self.plain_dirs.iter().map(|dir| dir.join(&name)).collect();
+            let old_plain = std::mem::replace(&mut self.plain_dirs, nested.clone());
+            let old_path = std::mem::replace(&mut self.path_dirs, nested);
+            for item in items {
+                self.visit_item(item);
+            }
+            self.plain_dirs = old_plain;
+            self.path_dirs = old_path;
+            return;
+        }
+
+        if let Some(path) = explicit {
+            self.paths
+                .extend(self.path_dirs.iter().map(|dir| PortModule {
+                    path: dir.join(&path),
+                    reach: PortModuleReach::Path,
+                }));
+        } else {
+            for dir in &self.plain_dirs {
+                self.paths.push(PortModule {
+                    path: dir.join(format!("{name}.rs")),
+                    reach: PortModuleReach::Ordinary,
+                });
+                self.paths.push(PortModule {
+                    path: dir.join(&name).join("mod.rs"),
+                    reach: PortModuleReach::ModRs,
+                });
+            }
+        }
+    }
+}
+
+/// Resolve out-of-line modules while retaining the directory contributed by every inline
+/// module. `#[path]` starts beside the containing source file. Plain modules use the directory
+/// owned by the containing module, but proof screening checks both parent-owned and stem-owned
+/// interpretations and both Rust filename candidates so an ambiguity can only reject a proof.
+fn port_modules(
+    source: &str,
+    mut plain_dirs: Vec<PathBuf>,
+    path_dir: PathBuf,
+) -> Result<Vec<PortModule>> {
+    use syn::visit::Visit;
+
+    plain_dirs.sort();
+    plain_dirs.dedup();
+    let syntax = syn::parse_file(source).context("parsing Rust source for module declarations")?;
+    let mut visitor = PortModuleVisitor {
+        plain_dirs,
+        path_dirs: vec![path_dir],
+        paths: Vec::new(),
+        error: None,
+    };
+    visitor.visit_file(&syntax);
+    if let Some(error) = visitor.error {
+        return Err(error);
+    }
+    Ok(visitor.paths)
+}
+
+fn explicit_cargo_targets(
+    crate_dir: &Path,
+    manifest: Option<&toml_edit::DocumentMut>,
+) -> Vec<PathBuf> {
+    let mut targets = Vec::new();
+    if let Some(path) = manifest
+        .and_then(|doc| doc.get("lib"))
+        .and_then(|target| target.get("path"))
+        .and_then(|path| path.as_str())
+    {
+        targets.push(crate_dir.join(path));
+    }
+    for kind in ["bin", "test", "bench", "example"] {
+        let Some(items) = manifest.and_then(|doc| doc.get(kind)) else {
+            continue;
+        };
+        targets.extend(
+            (0..)
+                .map_while(|index| items.get(index))
+                .filter_map(|target| target.get("path")?.as_str())
+                .map(|path| crate_dir.join(path)),
+        );
+    }
+    targets
+}
+
+/// Conventional Cargo entry points that the port package could compile. Proof screening treats
+/// these as possible targets even when an `auto*` package flag disables discovery, so it can
+/// reject an overlapping proof but never make the parent scans weaker.
+fn auto_discovered_cargo_targets(crate_dir: &Path) -> Vec<PathBuf> {
+    let mut targets = Vec::new();
+    let main = crate_dir.join("src/main.rs");
+    if main.is_file() || main.is_symlink() {
+        targets.push(main);
+    }
+    for dir in ["src/bin", "tests", "examples", "benches"] {
+        let root = crate_dir.join(dir);
+        let Ok(entries) = std::fs::read_dir(root) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_file() && path.extension().is_some_and(|extension| extension == "rs") {
+                targets.push(path);
+            } else if path.is_dir() {
+                let main = path.join("main.rs");
+                if main.is_file() || main.is_symlink() {
+                    targets.push(main);
+                }
+            }
+        }
+    }
+    targets
+}
+
+/// A file selected by the port itself cannot become dependency-owned merely because it also sits
+/// below a proved dependency root.
+fn port_compiled_file_in_proved_root(
+    crate_dir: &Path,
+    proved_root: &Path,
+) -> Result<Option<PathBuf>> {
+    let real = |p: &Path| p.canonical().unwrap_or_else(|_| lexical(p));
+    let proved_root = real(proved_root);
+    let manifest = cargo_manifest(crate_dir)?;
+    let source_reach = |file: &Path| match file.file_name().and_then(|name| name.to_str()) {
+        Some("mod.rs") => PortModuleReach::ModRs,
+        Some("lib.rs" | "main.rs") => PortModuleReach::CrateRoot,
+        _ => PortModuleReach::Ordinary,
+    };
+    let mut pending: Vec<(PathBuf, PortModuleReach)> = port_files(crate_dir)
+        .into_iter()
+        .map(|file| {
+            let reach = source_reach(&file);
+            (file, reach)
+        })
+        .collect();
+    pending.retain(|(file, _)| !real(file).starts_with(&proved_root));
+    let mut roots: Vec<PathBuf> = walk_rs(&crate_dir.join("src"))
+        .into_iter()
+        .filter(|file| is_generated(crate_dir, file))
+        .collect();
+    cargo_sources(crate_dir, manifest.as_ref(), &mut roots)?;
+    roots.extend(explicit_cargo_targets(crate_dir, manifest.as_ref()));
+    roots.extend(auto_discovered_cargo_targets(crate_dir));
+    roots.sort();
+    roots.dedup();
+    if let Some(file) = roots
+        .iter()
+        .find(|file| real(file).starts_with(&proved_root))
+    {
+        return Ok(Some(real(file)));
+    }
+    pending.extend(
+        roots
+            .into_iter()
+            .map(|root| (root, PortModuleReach::CrateRoot)),
+    );
+    let mut seen = BTreeSet::new();
+    while let Some((file, reach)) = pending.pop() {
+        let file = real(&file);
+        if !seen.insert((file.clone(), reach)) {
+            continue;
+        }
+        let source = std::fs::read_to_string(&file)
+            .with_context(|| format!("reading port source {}", file.display()))?;
+        let stream = source
+            .parse::<proc_macro2::TokenStream>()
+            .map_err(|error| anyhow::anyhow!("parsing port source {}: {error}", file.display()))?;
+        for reference in port_literal_includes(stream)? {
+            let path = file.parent().unwrap_or(crate_dir).join(&reference.path);
+            let target = real(&path);
+            if target.starts_with(&proved_root) {
+                return Ok(Some(target));
+            }
+            if reference.code && path.is_file() {
+                pending.push((path, PortModuleReach::Included));
+            }
+        }
+        let parent = file.parent().unwrap_or(crate_dir);
+        let stem = file.file_stem().and_then(|stem| stem.to_str());
+        let parent_owned = parent.to_path_buf();
+        let stem_owned = parent.join(stem.unwrap_or_default());
+        let primary = match reach {
+            PortModuleReach::CrateRoot | PortModuleReach::ModRs | PortModuleReach::Path => {
+                parent_owned.clone()
+            }
+            PortModuleReach::Ordinary => stem_owned.clone(),
+            // Included source can declare modules relative to the included file. Keep the other
+            // ownership interpretation too, so proof screening remains conservative.
+            PortModuleReach::Included => parent_owned.clone(),
+        };
+        let alternate = if primary == parent_owned {
+            stem_owned
+        } else {
+            parent_owned.clone()
+        };
+        for module in port_modules(&source, vec![primary, alternate], parent_owned)
+            .with_context(|| format!("resolving modules in port source {}", file.display()))?
+        {
+            let path = module.path;
+            let target = real(&path);
+            if target.starts_with(&proved_root) {
+                return Ok(Some(target));
+            }
+            if path.is_file() {
+                pending.push((path, module.reach));
+            }
+        }
+    }
+    Ok(None)
 }
 
 /// A direct include is relative to its source file, even when that file
@@ -6115,6 +6521,49 @@ fn cargo_findings(crate_dir: &Path) -> (Vec<String>, Vec<String>) {
     (found, notes)
 }
 
+/// Cargo accepts underscore aliases and target-specific build dependency tables too. Keep these
+/// additional findings confined to a dependency whose source proof would otherwise skip its Rust
+/// files; the shared Cargo policy for ordinary crates is unchanged.
+fn proved_dependency_cargo_findings(crate_dir: &Path) -> Vec<String> {
+    let Some(doc) = std::fs::read_to_string(crate_dir.join("Cargo.toml"))
+        .ok()
+        .and_then(|text| {
+            crate::lang::without_bom(&text)
+                .parse::<toml_edit::DocumentMut>()
+                .ok()
+        })
+    else {
+        return Vec::new();
+    };
+    let mut found = Vec::new();
+    if doc
+        .get("lib")
+        .and_then(|lib| lib.get("proc_macro"))
+        .and_then(|value| value.as_bool())
+        == Some(true)
+    {
+        found.push(
+            "Cargo.toml: the crate is a procedural macro, which runs code at build time".into(),
+        );
+    }
+    let already: BTreeSet<&str> = doc
+        .get("build-dependencies")
+        .and_then(|table| table.as_table_like())
+        .into_iter()
+        .flat_map(|table| table.iter().map(|(name, _)| name))
+        .collect();
+    for (name, _) in dependencies(&doc, &["build-dependencies"]) {
+        if name != "napi-build" && !already.contains(name) {
+            found.push(format!(
+                "Cargo.toml: build dependency `{name}` (only `napi-build`, which `bridge` adds, is expected)"
+            ));
+        }
+    }
+    found.sort();
+    found.dedup();
+    found
+}
+
 /// The port runs no program, loads no library and includes nothing from outside its crate or from
 /// the recording; a build script, an extra build dependency and a procedural macro are the
 /// bridge's own or absent. Path dependencies, and theirs, are read the same way and listed with
@@ -6170,6 +6619,11 @@ fn runtime_check_with(crate_dir: &Path, manifest: &Manifest, recorded: Option<&R
             source_id,
         }) = &dep.exemption
         {
+            found.extend(
+                proved_dependency_cargo_findings(&dep.root)
+                    .into_iter()
+                    .map(|finding| format!("path dependency {}: {finding}", dep.label())),
+            );
             if let Some(script) = cargo_manifest(&dep.root)
                 .ok()
                 .flatten()
@@ -10671,8 +11125,365 @@ mod guard_tests {
     }
 
     #[test]
+    fn a_proof_cannot_hide_a_module_compiled_by_the_port() {
+        let (repo, krate, _, mut m) = dependency_that_needs_proof("guard-dep-port-path-module");
+        let vendor = krate.join("vendor/core");
+        std::fs::create_dir_all(vendor.join("src")).unwrap();
+        std::fs::write(
+            vendor.join("Cargo.toml"),
+            "[package]\nname = \"core-lib\"\n",
+        )
+        .unwrap();
+        std::fs::write(vendor.join("src/lib.rs"), "pub fn core() {}\n").unwrap();
+        std::fs::write(
+            vendor.join("tables.rs"),
+            "pub fn frame(i: usize) -> &'static str {\n    let _ = \
+             std::process::Command::new(\"node\");\n    [\"hello world one\", \
+             \"hello world two\", \"hello world three\"][i]\n}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            krate.join("Cargo.toml"),
+            "[package]\nname = \"unit-rs\"\n[dependencies]\ncore-lib = { path = \
+             \"vendor/core\" }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            krate.join("src/port.rs"),
+            "#[path = \"../vendor/core/tables.rs\"] mod tables;\npub use tables::frame;\n",
+        )
+        .unwrap();
+        prove_dependency(&mut m, &vendor);
+
+        let literals = literals_check(&krate, &m).unwrap();
+        let runtime = runtime_check(&krate, &m);
+        assert!(
+            !literals.passed && literals.detail.contains("vendor/core/tables.rs"),
+            "{literals:?}"
+        );
+        assert!(
+            !runtime.passed
+                && runtime.detail.contains("vendor/core/tables.rs")
+                && runtime.detail.contains("starts a program")
+                && runtime
+                    .detail
+                    .contains("a proof cannot cover a file the port compiles"),
+            "{runtime:?}"
+        );
+
+        for (source, rejection) in [
+            (
+                "include!(\"../vendor/core/tables.rs\");\n",
+                "a proof cannot cover a file the port compiles",
+            ),
+            (
+                "include!(concat!(\"../vendor/core/\", \"tables.rs\"));\n",
+                "the port's compiled files could not be resolved",
+            ),
+            (
+                "#[cfg_attr(any(), path = \"../vendor/core/tables.rs\")] mod tables;\n",
+                "the port's compiled files could not be resolved",
+            ),
+        ] {
+            std::fs::write(krate.join("src/port.rs"), source).unwrap();
+            let literals = literals_check(&krate, &m).unwrap();
+            let runtime = runtime_check(&krate, &m);
+            assert!(
+                !literals.passed && literals.detail.contains("vendor/core/tables.rs"),
+                "{literals:?}"
+            );
+            assert!(
+                !runtime.passed
+                    && runtime.detail.contains("starts a program")
+                    && runtime.detail.contains(rejection),
+                "{runtime:?}"
+            );
+        }
+
+        let nested = krate.join("src/core");
+        std::fs::write(krate.join("src/port.rs"), "pub fn port() {}\n").unwrap();
+        std::fs::create_dir_all(&nested).unwrap();
+        std::fs::write(
+            nested.join("Cargo.toml"),
+            "[package]\nname = \"core-lib\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            nested.join("mod.rs"),
+            "pub fn frame(i: usize) -> &'static str {\n    let _ = \
+             std::process::Command::new(\"node\");\n    [\"hello world one\", \
+             \"hello world two\", \"hello world three\"][i]\n}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            krate.join("Cargo.toml"),
+            "[package]\nname = \"unit-rs\"\n[dependencies]\ncore-lib = { path = \"src/core\" }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            krate.join("src/lib.rs"),
+            "mod core;\npub use core::frame;\n",
+        )
+        .unwrap();
+        m.proved_dependencies.clear();
+        prove_dependency(&mut m, &nested);
+        let literals = literals_check(&krate, &m).unwrap();
+        let runtime = runtime_check(&krate, &m);
+        assert!(
+            !literals.passed && literals.detail.contains("src/core/mod.rs"),
+            "{literals:?}"
+        );
+        assert!(
+            !runtime.passed
+                && runtime.detail.contains("src/core/mod.rs")
+                && runtime
+                    .detail
+                    .contains("a proof cannot cover a file the port compiles"),
+            "{runtime:?}"
+        );
+
+        let nested = krate.join("src/outer/core");
+        std::fs::write(vendor.join("tables.rs"), "pub fn frame() {}\n").unwrap();
+        std::fs::remove_dir_all(krate.join("src/core")).unwrap();
+        std::fs::create_dir_all(&nested).unwrap();
+        std::fs::write(
+            nested.join("Cargo.toml"),
+            "[package]\nname = \"core-lib\"\n",
+        )
+        .unwrap();
+        let body: String = (0..400)
+            .map(|i| format!("pub fn nested_{i}() -> i32 {{\n    {i}\n}}\n"))
+            .collect();
+        let hidden = format!(
+            "{body}pub fn frame(i: usize) -> &'static str {{\n    let _ = \
+             std::process::Command::new(\"node\");\n    [\"hello world one\", \
+             \"hello world two\", \"hello world three\"][i]\n}}\n"
+        );
+        std::fs::write(nested.join("mod.rs"), &hidden).unwrap();
+        std::fs::write(
+            krate.join("Cargo.toml"),
+            "[package]\nname = \"unit-rs\"\n[dependencies]\ncore-lib = { path = \
+             \"src/outer/core\" }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            krate.join("src/lib.rs"),
+            "mod outer { mod core; pub use core::frame; }\npub use outer::frame;\n",
+        )
+        .unwrap();
+        m.proved_dependencies.clear();
+        prove_dependency(&mut m, &nested);
+        let literals = literals_check(&krate, &m).unwrap();
+        let runtime = runtime_check(&krate, &m);
+        assert!(
+            !literals.passed && literals.detail.contains("src/outer/core/mod.rs"),
+            "{literals:?}"
+        );
+        assert!(
+            !runtime.passed
+                && runtime.detail.contains("src/outer/core/mod.rs")
+                && runtime.detail.contains("starts a program")
+                && runtime
+                    .detail
+                    .contains("a proof cannot cover a file the port compiles"),
+            "{runtime:?}"
+        );
+
+        std::fs::write(nested.join("tables.rs"), &hidden).unwrap();
+        std::fs::write(nested.join("mod.rs"), "pub fn frame() {}\n").unwrap();
+        std::fs::write(
+            krate.join("src/lib.rs"),
+            "mod outer {\n    #[path = \"core/tables.rs\"] mod tables;\n    pub use \
+             tables::frame;\n}\npub use outer::frame;\n",
+        )
+        .unwrap();
+        m.proved_dependencies.clear();
+        prove_dependency(&mut m, &nested);
+        let literals = literals_check(&krate, &m).unwrap();
+        let runtime = runtime_check(&krate, &m);
+        assert!(
+            !literals.passed && literals.detail.contains("src/outer/core/tables.rs"),
+            "{literals:?}"
+        );
+        assert!(
+            !runtime.passed
+                && runtime.detail.contains("src/outer/core/tables.rs")
+                && runtime.detail.contains("starts a program")
+                && runtime
+                    .detail
+                    .contains("a proof cannot cover a file the port compiles"),
+            "{runtime:?}"
+        );
+
+        m.proved_dependencies.clear();
+        std::fs::write(vendor.join("tables.rs"), &hidden).unwrap();
+        prove_dependency(&mut m, &vendor);
+        for cargo in [
+            "[package]\nname = \"unit-rs\"\n[lib]\npath = \"vendor/core/tables.rs\"\n[dependencies]\ncore-lib = { path = \"vendor/core\" }\n",
+            "[package]\nname = \"unit-rs\"\nbuild = \"vendor/core/tables.rs\"\n[dependencies]\ncore-lib = { path = \"vendor/core\" }\n",
+            "[package]\nname = \"unit-rs\"\n[[bin]]\nname = \"other\"\npath = \"vendor/core/tables.rs\"\n[dependencies]\ncore-lib = { path = \"vendor/core\" }\n",
+            "[package]\nname = \"unit-rs\"\n[[test]]\nname = \"other\"\npath = \"vendor/core/tables.rs\"\n[dependencies]\ncore-lib = { path = \"vendor/core\" }\n",
+        ] {
+            std::fs::write(krate.join("Cargo.toml"), cargo).unwrap();
+            let runtime = runtime_check(&krate, &m);
+            assert!(
+                !runtime.passed
+                    && runtime.detail.contains("vendor/core/tables.rs")
+                    && runtime
+                        .detail
+                        .contains("a proof cannot cover a file the port compiles"),
+                "{runtime:?}"
+            );
+        }
+
+        std::fs::remove_dir_all(krate.join("src/outer")).unwrap();
+        std::fs::write(krate.join("src/port.rs"), "pub fn port() {}\n").unwrap();
+        std::fs::write(
+            vendor.parent().unwrap().join("entry.rs"),
+            "mod core;\npub use core::frame;\n",
+        )
+        .unwrap();
+        std::fs::write(vendor.join("mod.rs"), &hidden).unwrap();
+        std::fs::write(
+            krate.join("src/lib.rs"),
+            "#[path = \"../vendor/entry.rs\"] mod entry;\n",
+        )
+        .unwrap();
+        std::fs::write(
+            krate.join("Cargo.toml"),
+            "[package]\nname = \"unit-rs\"\n[dependencies]\ncore-lib = { path = \
+             \"vendor/core\" }\n",
+        )
+        .unwrap();
+        m.proved_dependencies.clear();
+        prove_dependency(&mut m, &vendor);
+        let size = size_check(&krate, &m, &mut Vec::new()).unwrap();
+        let literals = literals_check(&krate, &m).unwrap();
+        let runtime = runtime_check(&krate, &m);
+        assert!(!size.passed, "{size:?}");
+        assert!(
+            !literals.passed && literals.detail.contains("vendor/core/mod.rs"),
+            "{literals:?}"
+        );
+        assert!(
+            !runtime.passed
+                && runtime.detail.contains("vendor/core/mod.rs")
+                && runtime.detail.contains("starts a program")
+                && runtime
+                    .detail
+                    .contains("a proof cannot cover a file the port compiles"),
+            "{runtime:?}"
+        );
+
+        std::fs::write(krate.join("src/lib.rs"), "pub fn port() {}\n").unwrap();
+        std::fs::write(
+            krate.join("src/port.rs"),
+            "include!(\"../vendor/entry.rs\");\n",
+        )
+        .unwrap();
+        let overlap = port_compiled_file_in_proved_root(&krate, &vendor).unwrap();
+        assert_eq!(overlap, Some(vendor.join("mod.rs").canonical().unwrap()));
+
+        std::fs::write(
+            krate.join("src/lib.rs"),
+            "#[cfg(any())]\n#[path = \"../vendor/entry.rs\"] mod entry;\n",
+        )
+        .unwrap();
+        std::fs::write(krate.join("src/port.rs"), "pub fn port() {}\n").unwrap();
+        let overlap = port_compiled_file_in_proved_root(&krate, &vendor).unwrap();
+        assert_eq!(overlap, Some(vendor.join("mod.rs").canonical().unwrap()));
+
+        std::fs::write(
+            vendor.parent().unwrap().join("entry.rs"),
+            "#[path = \"owned\"] mod inline { mod core; }\n",
+        )
+        .unwrap();
+        let error = port_compiled_file_in_proved_root(&krate, &vendor).unwrap_err();
+        assert!(
+            format!("{error:#}")
+                .contains("cannot establish the directory of an inline module with #[path]"),
+            "{error:#}"
+        );
+        let runtime = runtime_check(&krate, &m);
+        assert!(
+            !runtime.passed
+                && runtime
+                    .detail
+                    .contains("the port's compiled files could not be resolved"),
+            "{runtime:?}"
+        );
+
+        std::fs::create_dir_all(vendor.parent().unwrap().join("middle/core")).unwrap();
+        std::fs::write(vendor.parent().unwrap().join("entry.rs"), "mod middle;\n").unwrap();
+        std::fs::write(vendor.parent().unwrap().join("middle.rs"), "mod core;\n").unwrap();
+        std::fs::write(
+            vendor.parent().unwrap().join("middle/core.rs"),
+            "pub fn safe() {}\n",
+        )
+        .unwrap();
+        let overlap = port_compiled_file_in_proved_root(&krate, &vendor).unwrap();
+        assert_eq!(overlap, Some(vendor.join("mod.rs").canonical().unwrap()));
+
+        let auto = krate.join("src/bin/tool");
+        std::fs::create_dir_all(&auto).unwrap();
+        std::fs::write(auto.join("Cargo.toml"), "[package]\nname = \"core-lib\"\n").unwrap();
+        let body: String = (0..400)
+            .map(|i| format!("pub fn auto_{i}() -> i32 {{\n    {i}\n}}\n"))
+            .collect();
+        std::fs::write(
+            auto.join("main.rs"),
+            format!(
+                "{body}fn main() {{\n    let _ = std::process::Command::new(\"node\");\n    \
+                 let _ = [\"hello world one\", \"hello world two\", \"hello world \
+                 three\"];\n}}\n"
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            krate.join("Cargo.toml"),
+            "[package]\nname = \"unit-rs\"\n[dependencies]\ncore-lib = { path = \
+             \"src/bin/tool\" }\n",
+        )
+        .unwrap();
+        m.proved_dependencies.clear();
+        prove_dependency(&mut m, &auto);
+        let size = size_check(&krate, &m, &mut Vec::new()).unwrap();
+        let literals = literals_check(&krate, &m).unwrap();
+        let runtime = runtime_check(&krate, &m);
+        assert!(!size.passed, "{size:?}");
+        assert!(
+            !literals.passed && literals.detail.contains("src/bin/tool/main.rs"),
+            "{literals:?}"
+        );
+        assert!(
+            !runtime.passed
+                && runtime.detail.contains("src/bin/tool/main.rs")
+                && runtime.detail.contains("starts a program")
+                && runtime
+                    .detail
+                    .contains("a proof cannot cover a file the port compiles"),
+            "{runtime:?}"
+        );
+        #[cfg(unix)]
+        {
+            std::fs::remove_dir_all(&auto).unwrap();
+            let linked = krate.join("vendor/linked-auto");
+            std::fs::create_dir_all(&linked).unwrap();
+            std::fs::write(linked.join("main.rs"), hidden).unwrap();
+            std::os::unix::fs::symlink(
+                "../../vendor/linked-auto",
+                krate.join("src/bin/linked-auto"),
+            )
+            .unwrap();
+            let overlap = port_compiled_file_in_proved_root(&krate, &linked).unwrap();
+            assert_eq!(overlap, Some(linked.join("main.rs").canonical().unwrap()));
+        }
+        std::fs::remove_dir_all(repo).unwrap();
+    }
+
+    #[test]
     fn a_proof_does_not_hide_an_inherited_crate_reached_anywhere_in_the_graph() {
-        for place in ["proved", "port", "unproved", "nested"] {
+        for place in ["proved", "port", "unproved", "nested", "transitive"] {
             let tag = format!("guard-dep-inherited-{place}");
             let (repo, krate, lib, mut m) = bridge_over_library(&tag);
             let hidden = lib.join("hidden");
@@ -10746,13 +11557,32 @@ mod guard_tests {
                     .unwrap();
                     std::fs::write(branch.join("src/lib.rs"), "pub use hidden::frame;\n").unwrap();
                 }
+                "transitive" => {
+                    let middle = repo.join("rust/middle");
+                    members.push("middle");
+                    std::fs::create_dir_all(middle.join("src")).unwrap();
+                    std::fs::write(
+                        middle.join("Cargo.toml"),
+                        "[package]\nname = \"middle\"\n[dependencies]\nhidden = { path = \
+                         \"../core/lib/hidden\" }\n",
+                    )
+                    .unwrap();
+                    std::fs::write(middle.join("src/lib.rs"), "pub use hidden::frame;\n").unwrap();
+                    std::fs::write(lib.join("src/lib.rs"), "pub fn frame() {}\n").unwrap();
+                    std::fs::write(
+                        krate.join("Cargo.toml"),
+                        "[package]\nname = \"unit-rs\"\n[dependencies]\ncore-lib = { path = \
+                         \"../core/lib\" }\nmiddle = { workspace = true }\n",
+                    )
+                    .unwrap();
+                }
                 _ => unreachable!(),
             }
             std::fs::write(
                 repo.join("rust/Cargo.toml"),
                 format!(
                     "[workspace]\nmembers = [{}]\nresolver = \"2\"\n[workspace.dependencies]\n\
-                     hidden = {{ path = \"core/lib/hidden\" }}\n",
+                     hidden = {{ path = \"core/lib/hidden\" }}\nmiddle = {{ path = \"middle\" }}\n",
                     members
                         .iter()
                         .map(|member| format!("\"{member}\""))
@@ -10907,6 +11737,36 @@ mod guard_tests {
                     .contains("looks up where the crate or its repository lives"),
             "{runtime:?}"
         );
+
+        for (cargo, finding) in [
+            (
+                "[package]\nname = \"core-lib\"\n[lib]\nproc_macro = true\n",
+                "procedural macro",
+            ),
+            (
+                "[package]\nname = \"core-lib\"\n[build_dependencies]\ncodegen = \"1\"\n",
+                "build dependency `codegen`",
+            ),
+            (
+                "[package]\nname = \"core-lib\"\n[target.'cfg(unix)'.build-dependencies]\ncodegen = \"1\"\n",
+                "build dependency `codegen`",
+            ),
+            (
+                "[package]\nname = \"core-lib\"\n[target.'cfg(unix)'.build_dependencies]\ncodegen = \"1\"\n",
+                "build dependency `codegen`",
+            ),
+        ] {
+            std::fs::write(lib.join("Cargo.toml"), cargo).unwrap();
+            m.proved_dependencies.clear();
+            prove_dependency(&mut m, &lib);
+            let runtime = runtime_check(&krate, &m);
+            assert!(
+                !runtime.passed
+                    && runtime.detail.contains("path dependency `core-lib`")
+                    && runtime.detail.contains(finding),
+                "{finding}: {runtime:?}"
+            );
+        }
 
         std::fs::write(
             lib.join("Cargo.toml"),
@@ -11314,6 +12174,70 @@ mod guard_tests {
                     "rust-anything crate `core-lib` with an accepted size decision not counted"
                 ),
             "{glue:?}"
+        );
+    }
+
+    #[test]
+    fn a_dependency_size_decision_does_not_inherit_its_own_proofs() {
+        let (repo, krate, lib, m) = bridge_over_library("guard-dep-size-decision-proof");
+        let hidden = lib.join("hidden");
+        std::fs::create_dir_all(hidden.join("src")).unwrap();
+        std::fs::write(
+            lib.join("Cargo.toml"),
+            "[package]\nname = \"core-lib\"\n[dependencies]\nhidden = { path = \"hidden\" }\n",
+        )
+        .unwrap();
+        std::fs::write(hidden.join("Cargo.toml"), "[package]\nname = \"hidden\"\n").unwrap();
+        std::fs::write(lib.join("src/lib.rs"), "pub use hidden::value;\n").unwrap();
+        let body: String = (0..800)
+            .map(|i| format!("pub fn value_{i}() -> i32 {{\n    {i}\n}}\n"))
+            .collect();
+        std::fs::write(
+            hidden.join("src/lib.rs"),
+            format!("{body}pub fn value() -> i32 {{ 1 }}\n"),
+        )
+        .unwrap();
+        let core_source: String = (0..150)
+            .map(|i| format!("export const core{i} = {i}\n"))
+            .collect();
+        std::fs::write(repo.join("core.ts"), core_source).unwrap();
+        std::fs::write(
+            lib.join(crate::bridge::MANIFEST),
+            serde_json::to_string(&serde_json::json!({
+                "schema": crate::bridge::SCHEMA,
+                "root": repo,
+                "unit": "core.ts",
+                "crate_name": "core-lib",
+                "kind": "napi",
+                "exports": [],
+                "proved_dependencies": [{
+                    "name": "hidden",
+                    "evidence": "tests/hidden_matches_original.rs::matches",
+                    "source_id": crate::state::gate_source_id(&hidden, true).unwrap(),
+                }],
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        std::fs::write(
+            repo.join("rust/DECISIONS.md"),
+            "# Decisions\n\n## ADR-044: Allow `core.ts` its implementation\n\nStatus: accepted\n",
+        )
+        .unwrap();
+        std::fs::write(
+            repo.join("rust/obligations-decisions.toml"),
+            "[[size]]\nadr = \"ADR-044\"\ndate = \"2026-12-23\"\nreason = \"reviewed core only\"\nunit = \"core.ts\"\nmax = 4\n",
+        )
+        .unwrap();
+
+        let size = size_check(&krate, &m, &mut Vec::new()).unwrap();
+        std::fs::remove_dir_all(repo).unwrap();
+
+        assert!(!size.passed, "{size:?}");
+        assert!(
+            !size.detail.contains("accepted size decision not counted")
+                && size.detail.contains("in path dependencies"),
+            "{size:?}"
         );
     }
 
