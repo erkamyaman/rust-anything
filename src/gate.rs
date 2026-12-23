@@ -588,16 +588,20 @@ fn size_check(crate_dir: &Path, manifest: &Manifest, notes: &mut Vec<String>) ->
     if source == 0 {
         return None;
     }
-    let mut files = port_files(crate_dir);
+    let graph = path_deps(crate_dir, manifest);
+    let mut files = without_proved_dependency_files(port_files(crate_dir), &graph.deps);
     let own = files.len();
     let (mut counted, mut gated, mut proved) = (Vec::new(), Vec::new(), Vec::new());
-    for dep in path_deps(crate_dir, manifest).0 {
+    for dep in &graph.deps {
         match &dep.exemption {
             Some(SizeExemption::Gated(_)) => gated.push(format!("`{}`", dep.name)),
             Some(SizeExemption::Decision { .. }) => proved.push(format!("`{}`", dep.name)),
             None => {
                 counted.push(format!("`{}`", dep.name));
-                files.extend(dep_files(&dep, crate_dir));
+                files.extend(without_proved_dependency_files(
+                    dep_files(dep, crate_dir),
+                    &graph.deps,
+                ));
             }
         }
     }
@@ -1769,7 +1773,8 @@ fn literals_check_with(
     let mut lone: Vec<String> = Vec::new();
     let mut reads = Vec::new();
     let mut templates = 0usize;
-    for file in with_dep_files(crate_dir, manifest, source_rs(crate_dir), false) {
+    let deps = path_deps(crate_dir, manifest);
+    for file in with_dep_files(crate_dir, source_rs(crate_dir), &deps.deps, false) {
         if is_generated(crate_dir, &file) {
             continue;
         }
@@ -2059,7 +2064,8 @@ pub fn spawns_check(crate_dir: &Path, manifest: &Manifest) -> Check {
         .join("\n");
     let original_spawns = ORIGINAL_SPAWNS.iter().any(|t| original.contains(t));
     let mut found = Vec::new();
-    for file in with_dep_files(crate_dir, manifest, port_files(crate_dir), true) {
+    let (deps, _) = discovered_path_deps(crate_dir);
+    for file in with_dep_files(crate_dir, port_files(crate_dir), &deps, true) {
         let Ok(text) = std::fs::read_to_string(&file) else {
             continue;
         };
@@ -4952,6 +4958,20 @@ struct PathDep {
     exemption: Option<SizeExemption>,
     /// Why a declaration in the parent manifest did not become an exemption.
     proof_rejection: Option<String>,
+    /// Other Cargo edges that resolve to the same crate root.
+    aliases: Vec<PathDepAlias>,
+}
+
+struct PathDepAlias {
+    name: String,
+    spelled: String,
+    via: Option<String>,
+}
+
+struct PathDeps {
+    deps: Vec<PathDep>,
+    over: bool,
+    unmatched_proofs: Vec<String>,
 }
 
 enum SizeExemption {
@@ -5313,67 +5333,125 @@ fn gated_crate(dir: &Path) -> Option<String> {
     ))
 }
 
-/// The port's path dependencies and theirs, each once, nearest first; and whether there were
-/// more than `MAX_PATH_DEPS`.
-fn path_deps(crate_dir: &Path, manifest: &Manifest) -> (Vec<PathDep>, bool) {
+/// Discover the port's path dependencies and theirs, each root once and nearest first. Keep every
+/// Cargo edge to a root so a proof can name an alias that was not the first edge encountered.
+fn discovered_path_deps(crate_dir: &Path) -> (Vec<PathDep>, bool) {
     let real = |p: &Path| p.canonical().unwrap_or_else(|_| lexical(p));
-    let mut seen = BTreeSet::from([real(crate_dir)]);
+    let mut seen: std::collections::BTreeMap<PathBuf, Option<usize>> =
+        std::collections::BTreeMap::from([(real(crate_dir), None)]);
     let mut out: Vec<PathDep> = Vec::new();
     let mut queue = std::collections::VecDeque::from([(crate_dir.to_path_buf(), None)]);
     let mut over = false;
     while let Some((dir, via)) = queue.pop_front() {
         for (name, spelled) in named_path_deps(&dir) {
             let root = lexical(&dir.join(&spelled));
-            if !seen.insert(real(&root)) {
+            let key = real(&root);
+            if let Some(existing) = seen.get(&key) {
+                if let Some(index) = *existing {
+                    out[index].aliases.push(PathDepAlias {
+                        name,
+                        spelled,
+                        via: via.clone(),
+                    });
+                }
                 continue;
             }
             if out.len() == MAX_PATH_DEPS {
                 over = true;
                 continue;
             }
+            let index = out.len();
+            seen.insert(key, Some(index));
             queue.push_back((root.clone(), Some(name.clone())));
-            let proof = manifest
-                .proved_dependencies
-                .iter()
-                .find(|proof| proof.name == name);
-            let current = proof.and_then(|_| crate::state::gate_source_id(&root, true).ok());
-            let decision = proof.and_then(|proof| {
-                let current = current.as_ref()?;
-                (proof.source_id.as_deref() == Some(current.as_str())).then(|| {
-                    SizeExemption::Decision {
-                        evidence: proof.evidence.clone(),
-                        source_id: current.clone(),
-                    }
-                })
-            });
-            let proof_rejection = proof.filter(|_| decision.is_none()).map(|proof| {
-                match (&proof.source_id, &current) {
-                    (None, Some(current)) => format!(
-                        "the proof `{}` has no source_id; after that evidence passes, pin it to \
-                         current source {current}",
-                        proof.evidence
-                    ),
-                    (Some(pinned), Some(current)) => format!(
-                        "the proof `{}` is stale (pinned {pinned}, current {current})",
-                        proof.evidence
-                    ),
-                    (_, None) => format!(
-                        "the proof `{}` could not fingerprint this dependency",
-                        proof.evidence
-                    ),
-                }
-            });
             out.push(PathDep {
-                exemption: decision.or_else(|| gated_crate(&root).map(SizeExemption::Gated)),
-                proof_rejection,
+                exemption: None,
+                proof_rejection: None,
                 name,
                 spelled,
                 via: via.clone(),
                 root,
+                aliases: Vec::new(),
             });
         }
     }
     (out, over)
+}
+
+/// Evaluate declarations only after discovery has collected every Cargo edge for each root.
+fn path_deps(crate_dir: &Path, manifest: &Manifest) -> PathDeps {
+    let (mut deps, over) = discovered_path_deps(crate_dir);
+    let mut resolved = BTreeSet::new();
+    for dep in &mut deps {
+        let mut current = None;
+        let mut decision = None;
+        let mut rejections = Vec::new();
+        let edges = std::iter::once(PathDepAlias {
+            name: dep.name.clone(),
+            spelled: dep.spelled.clone(),
+            via: dep.via.clone(),
+        })
+        .chain(dep.aliases.iter().map(|edge| PathDepAlias {
+            name: edge.name.clone(),
+            spelled: edge.spelled.clone(),
+            via: edge.via.clone(),
+        }));
+        for edge in edges {
+            let Some(proof) = manifest
+                .proved_dependencies
+                .iter()
+                .find(|proof| proof.name == edge.name)
+            else {
+                continue;
+            };
+            resolved.insert(proof.name.clone());
+            let current =
+                current.get_or_insert_with(|| crate::state::gate_source_id(&dep.root, true).ok());
+            if let Some(source_id) = current
+                && proof.source_id.as_deref() == Some(source_id.as_str())
+            {
+                if decision.is_none() {
+                    decision = Some(SizeExemption::Decision {
+                        evidence: proof.evidence.clone(),
+                        source_id: source_id.clone(),
+                    });
+                    dep.name = edge.name;
+                    dep.spelled = edge.spelled;
+                    dep.via = edge.via;
+                }
+                continue;
+            }
+            rejections.push(match (&proof.source_id, current.as_ref()) {
+                (None, Some(current)) => format!(
+                    "the proof `{}` has no source_id; after that evidence passes, pin it to \
+                     current source {current}",
+                    proof.evidence
+                ),
+                (Some(pinned), Some(current)) => format!(
+                    "the proof `{}` is stale (pinned {pinned}, current {current})",
+                    proof.evidence
+                ),
+                (_, None) => format!(
+                    "the proof `{}` could not fingerprint this dependency",
+                    proof.evidence
+                ),
+            });
+        }
+        rejections.sort();
+        rejections.dedup();
+        dep.proof_rejection = (!rejections.is_empty()).then(|| rejections.join("; "));
+        dep.exemption = decision.or_else(|| gated_crate(&dep.root).map(SizeExemption::Gated));
+    }
+    let unmatched_proofs = manifest
+        .proved_dependencies
+        .iter()
+        .filter(|proof| !resolved.contains(&proof.name))
+        .map(|proof| proof.name.clone())
+        .collect();
+    PathDeps {
+        deps,
+        over,
+        unmatched_proofs,
+    }
 }
 
 /// The Rust files of a path dependency that cargo can compile into the port: those under its
@@ -5384,6 +5462,21 @@ fn dep_files(dep: &PathDep, crate_dir: &Path) -> Vec<PathBuf> {
     if crate_dir.starts_with(&dep.root) {
         files.retain(|f| !f.starts_with(crate_dir));
     }
+    files
+}
+
+/// Remove files below independently proved dependency roots, including when an unproved
+/// enclosing dependency's recursive walk found them first.
+fn without_proved_dependency_files(mut files: Vec<PathBuf>, deps: &[PathDep]) -> Vec<PathBuf> {
+    let proved: Vec<PathBuf> = deps
+        .iter()
+        .filter(|dep| matches!(dep.exemption, Some(SizeExemption::Decision { .. })))
+        .map(|dep| lexical(&dep.root))
+        .collect();
+    files.retain(|file| {
+        let file = lexical(file);
+        !proved.iter().any(|root| file.starts_with(root))
+    });
     files
 }
 
@@ -5559,14 +5652,17 @@ pub(crate) fn evidence_sources(dir: &Path) -> Result<Vec<PathBuf>> {
 /// `files` and the Rust files of every path dependency, each once.
 fn with_dep_files(
     crate_dir: &Path,
-    manifest: &Manifest,
     mut files: Vec<PathBuf>,
+    deps: &[PathDep],
     include_proved: bool,
 ) -> Vec<PathBuf> {
-    for dep in path_deps(crate_dir, manifest).0 {
+    for dep in deps {
         if include_proved || !matches!(&dep.exemption, Some(SizeExemption::Decision { .. })) {
-            files.extend(dep_files(&dep, crate_dir));
+            files.extend(dep_files(dep, crate_dir));
         }
+    }
+    if !include_proved {
+        files = without_proved_dependency_files(files, deps);
     }
     let mut seen = HashSet::new();
     files.retain(|f| seen.insert(f.clone()));
@@ -5655,18 +5751,27 @@ fn runtime_check_with(crate_dir: &Path, manifest: &Manifest, recorded: Option<&R
     let (mut found, mut notes) = cargo_findings(crate_dir);
     let real = |p: &Path| p.canonical().unwrap_or_else(|_| lexical(p));
     let (bridged, unit) = (real(crate_dir), real(&manifest.root.join(&manifest.unit)));
-    let mut files: Vec<(PathBuf, bool, Option<PathBuf>)> = walk_rs(crate_dir)
-        .into_iter()
-        .map(|f| (f, false, None))
-        .collect();
-    let (deps, over) = path_deps(crate_dir, manifest);
-    if over {
+    let graph = path_deps(crate_dir, manifest);
+    let parent_files = without_proved_dependency_files(walk_rs(crate_dir), &graph.deps);
+    let mut files: Vec<(PathBuf, bool, Option<PathBuf>)> =
+        parent_files.into_iter().map(|f| (f, false, None)).collect();
+    if graph.over {
         found.push(format!(
             "Cargo.toml: more than {MAX_PATH_DEPS} path dependencies, counting those of path \
              dependencies: the rest would not be read"
         ));
     }
-    for dep in &deps {
+    for name in &graph.unmatched_proofs {
+        notes.push(if graph.over {
+            format!(
+                "proved dependency `{name}` matched no discovered dependency edge before path \
+                 dependency traversal stopped at {MAX_PATH_DEPS} roots"
+            )
+        } else {
+            format!("proved dependency `{name}` matches no discovered dependency edge")
+        });
+    }
+    for dep in &graph.deps {
         if let Some(SizeExemption::Decision {
             evidence,
             source_id,
@@ -5674,13 +5779,17 @@ fn runtime_check_with(crate_dir: &Path, manifest: &Manifest, recorded: Option<&R
         {
             notes.push(format!(
                 "path dependency {} is proved by `{evidence}` on source {source_id}: left out of \
-                 `size`, `literals` and `runtime`; `spawns` still reads it",
-                dep.label()
+                 `size`, `literals` and `runtime`; `spawns` still reads it{}",
+                dep.label(),
+                dep.proof_rejection
+                    .as_ref()
+                    .map(|why| format!("; {why}"))
+                    .unwrap_or_default()
             ));
             continue;
         }
         let own = !bridged.starts_with(real(&dep.root)) && !unit.starts_with(real(&dep.root));
-        let read = dep_files(dep, crate_dir);
+        let read = without_proved_dependency_files(dep_files(dep, crate_dir), &graph.deps);
         let shown: Vec<String> = read
             .iter()
             .take(MAX_PATH_DEPS)
@@ -5707,8 +5816,12 @@ fn runtime_check_with(crate_dir: &Path, manifest: &Manifest, recorded: Option<&R
         notes.push(match &dep.exemption {
             Some(SizeExemption::Gated(gate)) => format!(
                 "path dependency {} is a gated rust-anything crate ({gate}): read like the port, \
-                 {listed}, and left out of `size`",
-                dep.label()
+                 {listed}, and left out of `size`{}",
+                dep.label(),
+                dep.proof_rejection
+                    .as_ref()
+                    .map(|why| format!("; {why}"))
+                    .unwrap_or_default()
             ),
             Some(SizeExemption::Decision { .. }) => unreachable!(),
             None => format!(
@@ -9712,16 +9825,42 @@ mod guard_tests {
         (repo, krate, lib, m)
     }
 
-    fn prove_dependency(manifest: &mut Manifest, dependency: &Path) -> String {
+    fn prove_named_dependency(manifest: &mut Manifest, dependency: &Path, name: &str) -> String {
         let source_id = crate::state::gate_source_id(dependency, true).unwrap();
         manifest
             .proved_dependencies
             .push(crate::bridge::ProvedDependency {
-                name: "core-lib".into(),
+                name: name.into(),
                 evidence: "tests/core_lib_matches_go.rs::matches_golden_output".into(),
                 source_id: Some(source_id.clone()),
             });
         source_id
+    }
+
+    fn prove_dependency(manifest: &mut Manifest, dependency: &Path) -> String {
+        prove_named_dependency(manifest, dependency, "core-lib")
+    }
+
+    fn mark_dependency_gated(dependency: &Path, manifest: &Manifest) {
+        let mut own = serde_json::to_value(manifest).unwrap();
+        own["crate_name"] = serde_json::json!("core-lib");
+        own["proved_dependencies"] = serde_json::json!([]);
+        std::fs::write(
+            dependency.join(crate::bridge::MANIFEST),
+            serde_json::to_string(&own).unwrap(),
+        )
+        .unwrap();
+        crate::state::save(
+            dependency,
+            crate::state::LAST_GATE,
+            &serde_json::json!({
+                "stamp": {"schema": "gate", "at": "2026-12-07T10:00:00Z", "port": crate::state::port_version(dependency)},
+                "gate_input_id": crate::state::gate_source_id(dependency, true).unwrap(),
+                "verifier_id": crate::verifier::id(dependency).unwrap(),
+                "passed": true,
+                "behavior": {"matched": 200, "total": 200},
+            }),
+        );
     }
 
     #[test]
@@ -9765,6 +9904,101 @@ mod guard_tests {
                     .detail
                     .contains("left out of `size`, `literals` and `runtime`"),
             "{runtime:?}"
+        );
+        std::fs::remove_dir_all(repo).unwrap();
+    }
+
+    #[test]
+    fn a_proof_can_name_a_renamed_edge_to_an_already_discovered_root() {
+        let (repo, krate, lib, mut m) = dependency_that_needs_proof("guard-dep-renamed-proof");
+        std::fs::write(
+            krate.join("Cargo.toml"),
+            "[package]\nname = \"unit-rs\"\n[dependencies]\ncore-lib = { path = \"../core/lib\" }\nrenamed-core = { package = \"core-lib\", path = \"../core/lib\" }\n",
+        )
+        .unwrap();
+        prove_named_dependency(&mut m, &lib, "renamed-core");
+
+        let size = size_check(&krate, &m, &mut Vec::new()).unwrap();
+        let literals = literals_check(&krate, &m).unwrap();
+        let runtime = runtime_check(&krate, &m);
+        let spawns = spawns_check(&krate, &m);
+        assert!(
+            size.passed
+                && size
+                    .detail
+                    .contains("proved path dependency `renamed-core` not counted"),
+            "{size:?}"
+        );
+        assert!(literals.passed, "{literals:?}");
+        assert!(
+            runtime.passed && runtime.detail.contains("`renamed-core`"),
+            "{runtime:?}"
+        );
+        assert!(
+            !spawns.passed && spawns.detail.contains("core/lib/src/lib.rs"),
+            "{spawns:?}"
+        );
+        std::fs::remove_dir_all(repo).unwrap();
+    }
+
+    #[test]
+    fn a_proved_nested_dependency_is_removed_from_parent_scans_but_not_spawns() {
+        let (repo, krate, lib, mut m) = dependency_that_needs_proof("guard-dep-nested-proof");
+        let nested = krate.join("vendor/core-lib");
+        std::fs::create_dir_all(nested.parent().unwrap()).unwrap();
+        std::fs::rename(&lib, &nested).unwrap();
+        std::fs::write(
+            krate.join("Cargo.toml"),
+            "[package]\nname = \"unit-rs\"\n[dependencies]\ncore-lib = { path = \"vendor/core-lib\" }\n",
+        )
+        .unwrap();
+        prove_dependency(&mut m, &nested);
+
+        let size = size_check(&krate, &m, &mut Vec::new()).unwrap();
+        let literals = literals_check(&krate, &m).unwrap();
+        let runtime = runtime_check(&krate, &m);
+        let spawns = spawns_check(&krate, &m);
+        assert!(size.passed, "{size:?}");
+        assert!(literals.passed, "{literals:?}");
+        assert!(runtime.passed, "{runtime:?}");
+        assert!(
+            !spawns.passed && spawns.detail.contains("vendor/core-lib/src/lib.rs"),
+            "{spawns:?}"
+        );
+        std::fs::remove_dir_all(repo).unwrap();
+    }
+
+    #[test]
+    fn a_proved_dependency_nested_in_an_unproved_dependency_is_not_scanned() {
+        let (repo, krate, lib, mut m) = dependency_that_needs_proof("guard-dep-nested-in-unproved");
+        let vendor = krate.join("vendor");
+        let nested = vendor.join("core");
+        std::fs::create_dir_all(vendor.join("src")).unwrap();
+        std::fs::rename(&lib, &nested).unwrap();
+        std::fs::write(
+            krate.join("Cargo.toml"),
+            "[package]\nname = \"unit-rs\"\n[dependencies]\nvendor = { path = \"vendor\" }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            vendor.join("Cargo.toml"),
+            "[package]\nname = \"vendor\"\n[dependencies]\ncore-lib = { path = \"core\" }\n",
+        )
+        .unwrap();
+        std::fs::write(vendor.join("src/lib.rs"), "pub use core_lib::frame;\n").unwrap();
+        std::fs::write(krate.join("src/port.rs"), "pub use vendor::frame;\n").unwrap();
+        prove_dependency(&mut m, &nested);
+
+        let size = size_check(&krate, &m, &mut Vec::new()).unwrap();
+        let literals = literals_check(&krate, &m).unwrap();
+        let runtime = runtime_check(&krate, &m);
+        let spawns = spawns_check(&krate, &m);
+        assert!(size.passed, "{size:?}");
+        assert!(literals.passed, "{literals:?}");
+        assert!(runtime.passed, "{runtime:?}");
+        assert!(
+            !spawns.passed && spawns.detail.contains("vendor/core/src/lib.rs"),
+            "{spawns:?}"
         );
         std::fs::remove_dir_all(repo).unwrap();
     }
@@ -9816,6 +10050,75 @@ mod guard_tests {
             "{runtime:?}"
         );
         assert!(!spawns.passed && spawns.detail.contains("core/lib/src/lib.rs"));
+        std::fs::remove_dir_all(repo).unwrap();
+    }
+
+    #[test]
+    fn a_gated_dependency_still_reports_a_rejected_proof() {
+        let (repo, krate, lib, m) = bridge_over_library("guard-dep-gated-proof-rejection");
+        std::fs::write(lib.join("src/lib.rs"), "pub fn frame() {}\n").unwrap();
+        mark_dependency_gated(&lib, &m);
+
+        for (source_id, expected) in [
+            (None, "has no source_id"),
+            (Some("0".repeat(64)), "is stale"),
+        ] {
+            let mut with_proof = m.clone();
+            with_proof
+                .proved_dependencies
+                .push(crate::bridge::ProvedDependency {
+                    name: "core-lib".into(),
+                    evidence: "tests/core_lib_matches_go.rs::matches_golden_output".into(),
+                    source_id,
+                });
+            let runtime = runtime_check(&krate, &with_proof);
+            assert!(
+                runtime.passed
+                    && runtime.detail.contains("gated rust-anything crate")
+                    && runtime.detail.contains(expected),
+                "{runtime:?}"
+            );
+        }
+        std::fs::remove_dir_all(repo).unwrap();
+    }
+
+    #[test]
+    fn unmatched_proofs_distinguish_complete_and_stopped_dependency_traversal() {
+        let (repo, krate, _, mut m) = bridge_over_library("guard-dep-unmatched-proof");
+        m.proved_dependencies.push(crate::bridge::ProvedDependency {
+            name: "missing-edge".into(),
+            evidence: "tests/review.rs::covers_dependency".into(),
+            source_id: Some("0".repeat(64)),
+        });
+        let complete = runtime_check(&krate, &m);
+        assert!(
+            complete
+                .detail
+                .contains("proved dependency `missing-edge` matches no discovered dependency edge")
+                && !complete.detail.contains("traversal stopped"),
+            "{complete:?}"
+        );
+
+        let mut cargo = "[package]\nname = \"unit-rs\"\n[dependencies]\n".to_string();
+        for i in 0..=MAX_PATH_DEPS {
+            let dep = krate.join(format!("deps/dep-{i}"));
+            std::fs::create_dir_all(dep.join("src")).unwrap();
+            std::fs::write(
+                dep.join("Cargo.toml"),
+                format!("[package]\nname = \"dep-{i}\"\n"),
+            )
+            .unwrap();
+            std::fs::write(dep.join("src/lib.rs"), "pub fn value() -> u8 { 1 }\n").unwrap();
+            cargo.push_str(&format!("dep-{i} = {{ path = \"deps/dep-{i}\" }}\n"));
+        }
+        std::fs::write(krate.join("Cargo.toml"), cargo).unwrap();
+        let stopped = runtime_check(&krate, &m);
+        assert!(
+            stopped.detail.contains(
+                "proved dependency `missing-edge` matched no discovered dependency edge before path dependency traversal stopped"
+            ),
+            "{stopped:?}"
+        );
         std::fs::remove_dir_all(repo).unwrap();
     }
 

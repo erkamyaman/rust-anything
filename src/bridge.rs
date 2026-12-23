@@ -1252,7 +1252,9 @@ impl Manifest {
             );
             anyhow::ensure!(
                 proved.insert(&proof.name),
-                "parsing {}: proved dependency `{}` is listed more than once",
+                "parsing {}: proved dependency `{}` is listed more than once; proof names select \
+                 Cargo dependency edges, so distinct dependencies that reuse one Cargo name \
+                 cannot both be proved yet",
                 path.display(),
                 proof.name
             );
@@ -4443,6 +4445,16 @@ mod tests {
                 .unwrap_err()
                 .to_string()
                 .contains("needs named evidence")
+        );
+        let duplicate = format!(
+            r#"{base},"proved_dependencies":[{{"name":"shared","evidence":"first","source_id":"{source_id}"}},{{"name":"shared","evidence":"second","source_id":"{source_id}"}}]}}"#
+        );
+        let error = Manifest::parse(&duplicate, dir).unwrap_err().to_string();
+        assert!(
+            error.contains(
+                "distinct dependencies that reuse one Cargo name cannot both be proved yet"
+            ),
+            "{error}"
         );
     }
 
