@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- `rust-anything.json` can list `proved_dependencies`: a path dependency named by its Cargo name, the evidence that proves it, and a `source_id` pinned to its current inputs. While the pin holds, `gate` leaves that dependency's own source out of `size`, `literals` and `runtime`; `spawns` still reads it, its Cargo build-time findings (procedural macro, build script, build dependencies) still fail, and the port's files and unproved dependencies inside it stay checked. A missing or stale pin, or a name that matches no dependency, is reported and the dependency is checked as before. The trust comparison treats adding a proof or changing its name, evidence or pin as a weaker check that needs owner acceptance (#2867).
+- `rust-anything.json` can list `proved_dependencies`: a path dependency named by its Cargo name, the evidence that proves it, and a `source_id` pinned to its current inputs. While the pin holds, `gate` leaves that dependency's own source out of `size`, `literals` and `runtime`; `spawns` still reads it, its Cargo build-time findings (procedural macro, build script, build dependencies) still fail, a non-default active build script is reported and stays in the runtime source scan, and the port's files and unproved dependencies inside it stay checked. A proof is rejected when its folder holds the port or original, or when any discovered crate has an unreadable workspace or an undiscovered `{ workspace = true }` path crate below the proved root; a missing or stale pin, or a name that matches no dependency, is likewise reported and the dependency is checked as before. The trust comparison treats adding a proof or changing its name, evidence or pin as a weaker check that needs owner acceptance (#2867).
 
 ## 6.4.0 (2026-12-23)
 

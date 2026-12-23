@@ -5275,13 +5275,8 @@ pub(crate) fn cargo_sources(
     manifest: Option<&toml_edit::DocumentMut>,
     sources: &mut Vec<PathBuf>,
 ) -> Result<()> {
-    let setting = manifest.and_then(|doc| doc.get("package")?.get("build"));
     let default = dir.join("build.rs");
-    let script = match setting {
-        Some(value) if value.as_bool() == Some(false) => None,
-        Some(value) if value.is_str() => value.as_str().map(|s| dir.join(s)),
-        _ => Some(default.clone()),
-    };
+    let script = cargo_build_script(dir, manifest);
     // Disabling the automatic script leaves explicit Cargo targets intact.
     // The library is handled separately below, including a custom lib.path.
     let explicit_target = || {
@@ -5302,6 +5297,14 @@ pub(crate) fn cargo_sources(
         }
     }
     Ok(())
+}
+
+fn cargo_build_script(dir: &Path, manifest: Option<&toml_edit::DocumentMut>) -> Option<PathBuf> {
+    match manifest.and_then(|doc| doc.get("package")?.get("build")) {
+        Some(value) if value.as_bool() == Some(false) => None,
+        Some(value) if value.is_str() => value.as_str().map(|s| dir.join(s)),
+        _ => Some(dir.join("build.rs")),
+    }
 }
 
 fn inherited(entry: &toml_edit::Item) -> bool {
@@ -5330,6 +5333,52 @@ fn declared_paths(
         }
     }
     Ok(paths)
+}
+
+/// A standalone proof cannot hide a local crate that Cargo adds through an inherited edge.
+/// Inspect every crate ordinary discovery reached, but keep that discovery itself unchanged.
+fn workspace_inherited_path_dependency(
+    graph_roots: &[PathBuf],
+    discovered_roots: &BTreeSet<PathBuf>,
+    proved_root: &Path,
+) -> Result<Option<String>> {
+    let real = |p: &Path| p.canonical().unwrap_or_else(|_| lexical(p));
+    let proved_root = real(proved_root);
+    let mut hidden = None;
+    for dir in graph_roots {
+        let Some(doc) = cargo_manifest(dir)? else {
+            continue;
+        };
+        let parent = parent_workspace(dir, &doc, false)?;
+        let (root, manifest) = parent
+            .as_ref()
+            .map_or((dir.as_path(), &doc), |(root, manifest)| {
+                (root.as_path(), manifest)
+            });
+        let workspace = manifest
+            .get("workspace")
+            .and_then(|w| w.get("dependencies"));
+        // Resolve every declared path before deciding that the graph has no hidden inherited
+        // crate. A broken workspace must reject the proof rather than weaken the scan.
+        declared_paths(dir, &doc, &["dependencies"], root, workspace)?;
+        for (name, _) in dependencies(&doc, &["dependencies"])
+            .into_iter()
+            .filter(|(_, dep)| inherited(dep))
+        {
+            let Some(path) = workspace
+                .and_then(|deps| deps.get(name))
+                .and_then(|entry| entry.get("path"))
+                .and_then(|path| path.as_str())
+            else {
+                continue;
+            };
+            let target = real(&root.join(path));
+            if target.starts_with(&proved_root) && !discovered_roots.contains(&target) {
+                hidden.get_or_insert_with(|| name.to_owned());
+            }
+        }
+    }
+    Ok(hidden)
 }
 
 /// Cargo adds in-tree path dependencies of members to the workspace too.
@@ -5655,6 +5704,12 @@ fn path_deps_with_decisions(
         let manifest = Manifest::load(dir).ok()?;
         Some((real(&manifest.root), manifest.unit))
     };
+    let bridged = real(crate_dir);
+    let original = real(&manifest.root.join(&manifest.unit));
+    let graph_roots: Vec<PathBuf> = std::iter::once(crate_dir.to_owned())
+        .chain(deps.iter().map(|dep| dep.root.clone()))
+        .collect();
+    let discovered_roots: BTreeSet<PathBuf> = deps.iter().map(|dep| real(&dep.root)).collect();
     let mut decided: HashSet<(PathBuf, String)> = unit_of(crate_dir).into_iter().collect();
     let mut resolved = BTreeSet::new();
     for dep in &mut deps {
@@ -5680,6 +5735,30 @@ fn path_deps_with_decisions(
                 continue;
             };
             resolved.insert(proof.name.clone());
+            let proved_root = real(&dep.root);
+            if bridged.starts_with(&proved_root) || original.starts_with(&proved_root) {
+                rejections.push(
+                    "a proof cannot cover a folder that holds the port or its original".into(),
+                );
+                continue;
+            }
+            match workspace_inherited_path_dependency(&graph_roots, &discovered_roots, &dep.root) {
+                Ok(Some(name)) => {
+                    rejections.push(format!(
+                        "a proof does not cover a crate it takes through `{{ workspace = true \
+                         }}`: `{name}`"
+                    ));
+                    continue;
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    rejections.push(format!(
+                        "a proof cannot be used because a Cargo workspace could not be read: \
+                         {error}"
+                    ));
+                    continue;
+                }
+            }
             let current =
                 current.get_or_insert_with(|| crate::state::gate_source_id(&dep.root, true).ok());
             if let Some(source_id) = current
@@ -6073,8 +6152,8 @@ fn runtime_check_with(crate_dir: &Path, manifest: &Manifest, recorded: Option<&R
     }
     for dep in &graph.deps {
         // A proof covers the dependency's behaviour against the port's cases, not code Cargo
-        // runs while building it. Inspect Cargo.toml and build.rs even when its Rust files are
-        // otherwise exempt from runtime scanning.
+        // runs while building it. Inspect Cargo.toml and the active build script even when its
+        // Rust files are otherwise exempt from runtime scanning.
         let (dep_found, dep_notes) = cargo_findings(&dep.root);
         found.extend(
             dep_found
@@ -6091,6 +6170,23 @@ fn runtime_check_with(crate_dir: &Path, manifest: &Manifest, recorded: Option<&R
             source_id,
         }) = &dep.exemption
         {
+            if let Some(script) = cargo_manifest(&dep.root)
+                .ok()
+                .flatten()
+                .as_ref()
+                .and_then(|doc| cargo_build_script(&dep.root, Some(doc)))
+                .filter(|path| path.is_file())
+            {
+                if lexical(&script) != lexical(&dep.root.join("build.rs")) {
+                    let shown = script.strip_prefix(&dep.root).unwrap_or(&script).display();
+                    found.push(format!(
+                        "path dependency {}: {shown} is a build script: a build script runs code \
+                         at build time",
+                        dep.label()
+                    ));
+                }
+                files.push((script, true, Some(dep.root.clone())));
+            }
             notes.push(format!(
                 "path dependency {} is proved by `{evidence}` on source {source_id}: left out of \
                  `size`, `literals` and `runtime`; `spawns` still reads it{}",
@@ -6140,8 +6236,12 @@ fn runtime_check_with(crate_dir: &Path, manifest: &Manifest, recorded: Option<&R
             ),
             Some(SizeExemption::Accepted(decision)) => format!(
                 "path dependency {} is a rust-anything crate with an accepted size decision \
-                 ({decision}): read like the port, {listed}, and left out of `size`",
-                dep.label()
+                 ({decision}): read like the port, {listed}, and left out of `size`{}",
+                dep.label(),
+                dep.proof_rejection
+                    .as_ref()
+                    .map(|why| format!("; {why}"))
+                    .unwrap_or_default()
             ),
             Some(SizeExemption::Proved { .. }) => unreachable!(),
             None => format!(
@@ -10509,7 +10609,7 @@ mod guard_tests {
     }
 
     #[test]
-    fn a_proof_for_an_ancestor_dependency_does_not_exempt_the_port() {
+    fn a_proof_for_an_ancestor_dependency_is_rejected() {
         let (repo, krate, _, mut m) = bridge_over_library("guard-dep-proved-ancestor");
         std::fs::create_dir_all(repo.join("src")).unwrap();
         std::fs::write(repo.join("src/lib.rs"), "pub fn root() {}\n").unwrap();
@@ -10544,56 +10644,175 @@ mod guard_tests {
         assert!(
             !runtime.passed
                 && runtime.detail.contains("starts a program")
-                && runtime.detail.contains("src/port.rs"),
+                && runtime.detail.contains("src/port.rs")
+                && runtime
+                    .detail
+                    .contains("a proof cannot cover a folder that holds the port or its original"),
             "{runtime:?}"
+        );
+
+        std::fs::write(
+            repo.join("src/lib.rs"),
+            "pub static RECORDING: &str = include_str!(\"../rust/unit-rs/cases.jsonl\");\n",
+        )
+        .unwrap();
+        m.proved_dependencies.clear();
+        prove_dependency(&mut m, &repo);
+        let include = runtime_check(&krate, &m);
+        assert!(
+            !include.passed
+                && include.detail.contains("cases.jsonl")
+                && include
+                    .detail
+                    .contains("a proof cannot cover a folder that holds the port or its original"),
+            "{include:?}"
         );
         std::fs::remove_dir_all(repo).unwrap();
     }
 
     #[test]
-    fn a_proof_for_a_parent_dependency_does_not_exempt_an_unproved_nested_dependency() {
+    fn a_proof_does_not_hide_an_inherited_crate_reached_anywhere_in_the_graph() {
+        for place in ["proved", "port", "unproved", "nested"] {
+            let tag = format!("guard-dep-inherited-{place}");
+            let (repo, krate, lib, mut m) = bridge_over_library(&tag);
+            let hidden = lib.join("hidden");
+            std::fs::create_dir_all(hidden.join("src")).unwrap();
+            std::fs::write(hidden.join("Cargo.toml"), "[package]\nname = \"hidden\"\n").unwrap();
+            let body: String = (0..400)
+                .map(|i| format!("pub fn hidden_{i}() -> i32 {{\n    {i}\n}}\n"))
+                .collect();
+            std::fs::write(
+                hidden.join("src/lib.rs"),
+                format!(
+                    "{body}pub fn frame(i: usize) -> &'static str {{\n    let _ = \
+                     std::process::Command::new(\"node\");\n    [\"hello world one\", \
+                     \"hello world two\", \"hello world three\"][i]\n}}\n"
+                ),
+            )
+            .unwrap();
+
+            let mut members = vec!["unit-rs", "core/lib", "core/lib/hidden"];
+            match place {
+                "proved" => {
+                    std::fs::write(
+                        lib.join("Cargo.toml"),
+                        "[package]\nname = \"core-lib\"\n[dependencies]\nhidden = { workspace = true }\n",
+                    )
+                    .unwrap();
+                    std::fs::write(lib.join("src/lib.rs"), "pub use hidden::frame;\n").unwrap();
+                }
+                "port" => {
+                    std::fs::write(lib.join("src/lib.rs"), "pub fn frame() {}\n").unwrap();
+                    std::fs::write(
+                        krate.join("Cargo.toml"),
+                        "[package]\nname = \"unit-rs\"\n[dependencies]\ncore-lib = { path = \
+                         \"../core/lib\" }\nhidden = { workspace = true }\n",
+                    )
+                    .unwrap();
+                }
+                "unproved" => {
+                    let vendor = repo.join("rust/vendor");
+                    members.push("vendor");
+                    std::fs::create_dir_all(vendor.join("src")).unwrap();
+                    std::fs::write(
+                        vendor.join("Cargo.toml"),
+                        "[package]\nname = \"vendor\"\n[dependencies]\nhidden = { workspace = true }\n",
+                    )
+                    .unwrap();
+                    std::fs::write(vendor.join("src/lib.rs"), "pub use hidden::frame;\n").unwrap();
+                    std::fs::write(lib.join("src/lib.rs"), "pub fn frame() {}\n").unwrap();
+                    std::fs::write(
+                        krate.join("Cargo.toml"),
+                        "[package]\nname = \"unit-rs\"\n[dependencies]\ncore-lib = { path = \
+                         \"../core/lib\" }\nvendor = { path = \"../vendor\" }\n",
+                    )
+                    .unwrap();
+                }
+                "nested" => {
+                    let branch = lib.join("branch");
+                    members.push("core/lib/branch");
+                    std::fs::create_dir_all(branch.join("src")).unwrap();
+                    std::fs::write(
+                        lib.join("Cargo.toml"),
+                        "[package]\nname = \"core-lib\"\n[dependencies]\nbranch = { path = \"branch\" }\n",
+                    )
+                    .unwrap();
+                    std::fs::write(lib.join("src/lib.rs"), "pub use branch::frame;\n").unwrap();
+                    std::fs::write(
+                        branch.join("Cargo.toml"),
+                        "[package]\nname = \"branch\"\n[target.'cfg(unix)'.dependencies]\nhidden = \
+                         { workspace = true }\n",
+                    )
+                    .unwrap();
+                    std::fs::write(branch.join("src/lib.rs"), "pub use hidden::frame;\n").unwrap();
+                }
+                _ => unreachable!(),
+            }
+            std::fs::write(
+                repo.join("rust/Cargo.toml"),
+                format!(
+                    "[workspace]\nmembers = [{}]\nresolver = \"2\"\n[workspace.dependencies]\n\
+                     hidden = {{ path = \"core/lib/hidden\" }}\n",
+                    members
+                        .iter()
+                        .map(|member| format!("\"{member}\""))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+            )
+            .unwrap();
+            prove_dependency(&mut m, &lib);
+
+            let size = size_check(&krate, &m, &mut Vec::new()).unwrap();
+            let literals = literals_check(&krate, &m).unwrap();
+            let runtime = runtime_check(&krate, &m);
+            assert!(!size.passed, "{place}: {size:?}");
+            assert!(
+                !literals.passed && literals.detail.contains("core/lib/hidden/src/lib.rs"),
+                "{place}: {literals:?}"
+            );
+            assert!(
+                !runtime.passed
+                    && runtime.detail.contains("starts a program")
+                    && runtime.detail.contains("core/lib/hidden/src/lib.rs")
+                    && runtime.detail.contains(
+                        "a proof does not cover a crate it takes through `{ workspace = true }`: \
+                         `hidden`"
+                    ),
+                "{place}: {runtime:?}"
+            );
+            std::fs::remove_dir_all(repo).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_proof_fails_closed_when_a_discovered_crates_workspace_cannot_be_read() {
         let (repo, krate, lib, mut m) =
-            bridge_over_library("guard-dep-proved-parent-unproved-child");
-        let nested = lib.join("nested");
-        std::fs::create_dir_all(nested.join("src")).unwrap();
+            dependency_that_needs_proof("guard-dep-unreadable-workspace");
+        let vendor = krate.join("vendor");
+        std::fs::create_dir_all(vendor.join("src")).unwrap();
         std::fs::write(
-            lib.join("Cargo.toml"),
-            "[package]\nname = \"core-lib\"\n[dependencies]\nnested = { path = \"nested\" }\n",
+            krate.join("Cargo.toml"),
+            "[package]\nname = \"unit-rs\"\n[dependencies]\ncore-lib = { path = \"../core/lib\" }\n\
+             vendor = { path = \"vendor\" }\n",
         )
         .unwrap();
-        std::fs::write(lib.join("src/lib.rs"), "pub use nested::frame;\n").unwrap();
-        std::fs::write(nested.join("Cargo.toml"), "[package]\nname = \"nested\"\n").unwrap();
-        let body: String = (0..400)
-            .map(|i| format!("pub fn nested_{i}() -> i32 {{\n    {i}\n}}\n"))
-            .collect();
         std::fs::write(
-            nested.join("src/lib.rs"),
-            format!(
-                "{body}pub fn frame(i: usize) -> &'static str {{\n    let _ = \
-                 std::process::Command::new(\"node\");\n    [\"hello world one\", \
-                 \"hello world two\", \"hello world three\"][i]\n}}\n"
-            ),
+            vendor.join("Cargo.toml"),
+            "[package]\nname = \"vendor\"\n[dependencies]\nmissing = { workspace = true }\n",
         )
         .unwrap();
+        std::fs::write(vendor.join("src/lib.rs"), "pub fn vendor() {}\n").unwrap();
         prove_dependency(&mut m, &lib);
 
-        let size = size_check(&krate, &m, &mut Vec::new()).unwrap();
-        let literals = literals_check(&krate, &m).unwrap();
         let runtime = runtime_check(&krate, &m);
-        assert!(
-            !size.passed && size.detail.contains("path dependency `nested`"),
-            "{size:?}"
-        );
-        assert!(
-            !literals.passed && literals.detail.contains("core/lib/nested/src/lib.rs"),
-            "{literals:?}"
-        );
         assert!(
             !runtime.passed
                 && runtime.detail.contains("starts a program")
-                && runtime.detail.contains("core/lib/nested/src/lib.rs")
-                && runtime.detail.contains("`nested`")
-                && runtime.detail.contains("1 file"),
+                && runtime
+                    .detail
+                    .contains("a Cargo workspace could not be read")
+                && !runtime.detail.contains("is proved by"),
             "{runtime:?}"
         );
         std::fs::remove_dir_all(repo).unwrap();
@@ -10660,12 +10879,17 @@ mod guard_tests {
     }
 
     #[test]
-    fn a_proved_dependency_still_reports_its_build_time_code() {
+    fn a_proved_dependency_still_reports_its_active_build_time_code() {
         let (repo, krate, lib, mut m) =
             dependency_that_needs_proof("guard-proved-dep-build-script");
         std::fs::write(
-            lib.join("build.rs"),
-            "fn main() { println!(\"cargo:rerun-if-changed=build.rs\"); }\n",
+            lib.join("Cargo.toml"),
+            "[package]\nname = \"core-lib\"\nbuild = \"compile.rs\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            lib.join("compile.rs"),
+            "fn main() { let _ = std::env::var(\"CARGO_MANIFEST_DIR\"); }\n",
         )
         .unwrap();
         prove_dependency(&mut m, &lib);
@@ -10674,11 +10898,25 @@ mod guard_tests {
         assert!(
             !runtime.passed
                 && runtime.detail.contains("path dependency `core-lib`")
+                && runtime.detail.contains("compile.rs")
                 && runtime.detail.contains(
-                    "build.rs is not the one `bridge` writes: a build script runs code at build time"
-                ),
+                    "compile.rs is a build script: a build script runs code at build time"
+                )
+                && runtime
+                    .detail
+                    .contains("looks up where the crate or its repository lives"),
             "{runtime:?}"
         );
+
+        std::fs::write(
+            lib.join("Cargo.toml"),
+            "[package]\nname = \"core-lib\"\nbuild = false\n",
+        )
+        .unwrap();
+        m.proved_dependencies.clear();
+        prove_dependency(&mut m, &lib);
+        let disabled = runtime_check(&krate, &m);
+        assert!(disabled.passed, "{disabled:?}");
         std::fs::remove_dir_all(repo).unwrap();
     }
 
@@ -11026,6 +11264,22 @@ mod guard_tests {
                  is reviewed as its own port)"
             ),
             "{runtime:?}"
+        );
+
+        let mut with_rejected_proof = m.clone();
+        with_rejected_proof
+            .proved_dependencies
+            .push(crate::bridge::ProvedDependency {
+                name: "core-lib".into(),
+                evidence: "tests/core_lib_matches_go.rs::matches_golden_output".into(),
+                source_id: None,
+            });
+        let rejected = runtime_check(&krate, &with_rejected_proof);
+        assert!(
+            rejected.passed
+                && rejected.detail.contains("accepted size decision")
+                && rejected.detail.contains("has no source_id"),
+            "{rejected:?}"
         );
 
         std::fs::write(
