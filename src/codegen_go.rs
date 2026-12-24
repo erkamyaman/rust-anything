@@ -3050,6 +3050,7 @@ mod tests {
             no_messages: false,
             end_state: None,
             domain: Default::default(),
+            proved_dependencies: Vec::new(),
         };
         let mut api = crate::codegen::parse_port(&crate::codegen::port_rs(&manifest));
         crate::bridge::match_export_names(&manifest, &mut api);
@@ -3223,6 +3224,7 @@ func Json(raw uint64) uint64 { return raw }"#,
             no_messages: false,
             end_state: None,
             domain: Default::default(),
+            proved_dependencies: Vec::new(),
         };
         let mut api = crate::codegen::parse_port(&crate::codegen::port_rs(&manifest));
         crate::bridge::match_export_names(&manifest, &mut api);
@@ -3330,6 +3332,7 @@ func Json(raw uint64) uint64 { return raw }"#,
             no_messages: false,
             end_state: None,
             domain: Default::default(),
+            proved_dependencies: Vec::new(),
         };
         let mut api = crate::codegen::parse_port(&crate::codegen::port_rs(&manifest));
         crate::bridge::match_export_names(&manifest, &mut api);
@@ -3388,6 +3391,7 @@ func Json(raw uint64) uint64 { return raw }"#,
             no_messages: false,
             end_state: None,
             domain: Default::default(),
+            proved_dependencies: Vec::new(),
         };
         let mut api = crate::codegen::parse_port(&crate::codegen::port_rs(&manifest));
         crate::bridge::match_export_names(&manifest, &mut api);
@@ -3422,6 +3426,7 @@ func Json(raw uint64) uint64 { return raw }"#,
             no_messages: false,
             end_state: None,
             domain: Default::default(),
+            proved_dependencies: Vec::new(),
         };
         let mut api = crate::codegen::parse_port(&crate::codegen::port_rs(&manifest));
         crate::bridge::match_export_names(&manifest, &mut api);
@@ -3483,6 +3488,7 @@ func Label(mode string, orig string) string { return mode + orig }"#,
             no_messages: false,
             end_state: None,
             domain: Default::default(),
+            proved_dependencies: Vec::new(),
         };
         let s = shadow(&manifest, "example.com/addr");
         assert!(
@@ -3564,6 +3570,7 @@ func Lookup(id int) (string, error) {
             no_messages: false,
             end_state: None,
             domain: Default::default(),
+            proved_dependencies: Vec::new(),
         };
         let mut api = crate::codegen::parse_port(&crate::codegen::port_rs(&manifest));
         crate::bridge::match_export_names(&manifest, &mut api);
@@ -3662,6 +3669,7 @@ func Lookup(id int) (string, error) {
             no_messages: false,
             end_state: None,
             domain: Default::default(),
+            proved_dependencies: Vec::new(),
         };
         let drv = driver(&manifest, "example.com/app/store");
         std::fs::write(dir.join("drv/main.go"), drv).unwrap();
@@ -3757,6 +3765,7 @@ func Filled() Result { return Result{Z: 1, A: map[string]int{"x": 3}} }
             no_messages: false,
             end_state: None,
             domain: Default::default(),
+            proved_dependencies: Vec::new(),
         };
         std::fs::write(
             dir.join("drv/main.go"),
@@ -3860,6 +3869,7 @@ func SortWithNilMap(values []map[string]int) {
             no_messages: false,
             end_state: None,
             domain: Default::default(),
+            proved_dependencies: Vec::new(),
         };
         std::fs::write(
             dir.join("drv/main.go"),
@@ -3927,6 +3937,7 @@ func Echo(s string) (string, error) { return s, nil }
             no_messages: false,
             end_state: None,
             domain: Default::default(),
+            proved_dependencies: Vec::new(),
         };
         let mut api = crate::codegen::parse_port(
             "pub fn pong() -> Result<String, String> { Ok(\"pong\".into()) }\n\
@@ -3987,6 +3998,7 @@ func Check(items []Item) {
             no_messages: false,
             end_state: None,
             domain: Default::default(),
+            proved_dependencies: Vec::new(),
         };
         std::fs::create_dir_all(dir.join("check")).unwrap();
         std::fs::write(
@@ -4163,6 +4175,7 @@ func Sum32(xs []float32) float64 {
             no_messages: false,
             end_state: None,
             domain: Default::default(),
+            proved_dependencies: Vec::new(),
         };
         std::fs::write(
             dir.join("drv/main.go"),
@@ -4281,6 +4294,7 @@ func FOo(r Row) Row { return r }
             no_messages: false,
             end_state: None,
             domain: Default::default(),
+            proved_dependencies: Vec::new(),
         };
         let mut api = crate::codegen::parse_port(&crate::codegen::port_rs(&manifest));
         crate::bridge::match_export_names(&manifest, &mut api);

@@ -1043,6 +1043,7 @@ mod tests {
             no_messages: false,
             end_state: None,
             domain: Default::default(),
+            proved_dependencies: Vec::new(),
         };
         let shadow = shadow_c(&m);
         let free = shadow.find("free(copy_buf)").unwrap();
@@ -1127,6 +1128,7 @@ mod tests {
             no_messages: false,
             end_state: None,
             domain: Default::default(),
+            proved_dependencies: Vec::new(),
         };
         let shadow = shadow_c(&m);
         assert!(shadow.contains("int differ_ = 0;"), "{shadow}");
@@ -1219,6 +1221,7 @@ mod tests {
             no_messages: false,
             end_state: None,
             domain: Default::default(),
+            proved_dependencies: Vec::new(),
         };
         let port = port_rs(&m);
         assert!(port.contains("pub fn r#mod("), "{port}");
@@ -1250,6 +1253,7 @@ mod tests {
             no_messages: false,
             end_state: None,
             domain: Default::default(),
+            proved_dependencies: Vec::new(),
         };
         let port = port_rs(&m);
         assert!(port.contains("pub fn self_("), "{port}");
@@ -1368,6 +1372,7 @@ mod tests {
             no_messages: false,
             end_state: None,
             domain: Default::default(),
+            proved_dependencies: Vec::new(),
         };
         let def = rust_struct(&CStruct {
             c_name: "struct match".into(),

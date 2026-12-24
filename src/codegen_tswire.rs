@@ -928,6 +928,7 @@ mod tests {
             no_messages: false,
             end_state: None,
             domain: Default::default(),
+            proved_dependencies: Vec::new(),
         }
     }
 
@@ -1043,6 +1044,7 @@ mod tests {
             no_messages: false,
             end_state: None,
             domain: Default::default(),
+            proved_dependencies: Vec::new(),
         };
         let api = crate::codegen::parse_port(&crate::codegen::port_rs(&m));
         let lib = napi_rs(&m, &api);
@@ -1114,6 +1116,7 @@ mod tests {
             no_messages: false,
             end_state: None,
             domain: Default::default(),
+            proved_dependencies: Vec::new(),
         };
         let api = crate::codegen::parse_port(&crate::codegen::port_rs(&m));
         let js = index_cjs(&m, &api);
@@ -1179,6 +1182,7 @@ mod tests {
             no_messages: false,
             end_state: None,
             domain: Default::default(),
+            proved_dependencies: Vec::new(),
         };
         let api = crate::codegen::parse_port(
             "/// Port of `twice`\npub fn twice(n: f64) -> f64 {\n    n * 2.0\n}\n",

@@ -1434,6 +1434,7 @@ mod tests {
             no_messages: false,
             end_state: None,
             domain: Default::default(),
+            proved_dependencies: Vec::new(),
         };
         let cs = wrapper(&m, &Default::default());
         let a = cs.find("WriteBack(a,").unwrap();
@@ -1496,6 +1497,7 @@ mod tests {
             no_messages: false,
             end_state: None,
             domain: Default::default(),
+            proved_dependencies: Vec::new(),
         };
 
         let single = manifest_with(vec![exp(
@@ -1576,6 +1578,7 @@ mod tests {
             no_messages: false,
             end_state: None,
             domain: Default::default(),
+            proved_dependencies: Vec::new(),
         };
         let cs = wrapper(&m, &Default::default());
         // Every parameter keeps its name; the three locals move out of their way.
@@ -1633,6 +1636,7 @@ mod tests {
             no_messages: false,
             end_state: None,
             domain: Default::default(),
+            proved_dependencies: Vec::new(),
         };
         let t = &targets(&m)["@class"];
         assert_eq!(t["original"], "Acme.Tools.Runner");
@@ -1666,6 +1670,7 @@ mod tests {
             no_messages: false,
             end_state: None,
             domain: Default::default(),
+            proved_dependencies: Vec::new(),
         };
         assert_eq!(wrapper_path(&make("native")), "cs/Native.cs");
         assert_eq!(wrapper_path(&make("foo_native")), "cs/FooNative.cs");

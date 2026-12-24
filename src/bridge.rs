@@ -213,6 +213,24 @@ pub struct Manifest {
     pub end_state: Option<EndState>,
     #[serde(default, skip_serializing_if = "Domain::is_empty")]
     pub domain: Domain,
+    /// Path dependencies proved independently of this bridge. The source id pins the named
+    /// evidence to the dependency inputs it covered; `gate` checks the dependency normally when
+    /// the pin is stale.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub proved_dependencies: Vec<ProvedDependency>,
+}
+
+/// Independent evidence for a path dependency that cannot be bridged itself.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProvedDependency {
+    /// The Cargo dependency name, including a renamed dependency's local name.
+    pub name: String,
+    /// The test, golden file, or other reviewable evidence that proves this dependency.
+    pub evidence: String,
+    /// The complete dependency input fingerprint the evidence proved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -1225,6 +1243,39 @@ impl Manifest {
             };
             anyhow::anyhow!("parsing {}: {e}{hint}", path.display())
         })?;
+        let mut proved = std::collections::BTreeSet::new();
+        for proof in &manifest.proved_dependencies {
+            anyhow::ensure!(
+                !proof.name.trim().is_empty(),
+                "parsing {}: a proved dependency needs a non-empty name",
+                path.display()
+            );
+            anyhow::ensure!(
+                proved.insert(&proof.name),
+                "parsing {}: proved dependency `{}` is listed more than once; proof names select \
+                 Cargo dependency edges, so distinct dependencies that reuse one Cargo name \
+                 cannot both be proved yet",
+                path.display(),
+                proof.name
+            );
+            anyhow::ensure!(
+                !proof.evidence.trim().is_empty(),
+                "parsing {}: proved dependency `{}` needs named evidence",
+                path.display(),
+                proof.name
+            );
+            if let Some(source_id) = &proof.source_id {
+                anyhow::ensure!(
+                    source_id.len() == 64
+                        && source_id
+                            .bytes()
+                            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)),
+                    "parsing {}: proved dependency `{}` needs a 64-character lowercase hexadecimal source_id",
+                    path.display(),
+                    proof.name
+                );
+            }
+        }
         // The crate name names files inside the crate (`include/<lib>.h`, and
         // `python/<lib>/__init__.py`): `bridge` refuses a `--name` that would put one of them
         // outside the folder, so a manifest read from a repository is judged by the same rule.
@@ -3533,6 +3584,7 @@ fn bridge_selected(
         no_messages: false,
         end_state: None,
         domain: Default::default(),
+        proved_dependencies: Vec::new(),
     };
     validate_names(&manifest)?;
     // A crate inside its repository names the root relatively, so the committed manifest is
@@ -4414,6 +4466,69 @@ mod tests {
             "{out}"
         );
         assert_eq!(with_rayon(&manifest, out.clone()).unwrap(), out);
+    }
+
+    #[test]
+    fn proved_dependencies_require_named_evidence_and_validate_a_present_source_pin() {
+        let dir = Path::new("crate");
+        let base = r#"{"schema":"rust-anything/bridge@1","root":".","unit":"f.py","language":"python","kind":"pyo3","crate_name":"f-rs","exports":[]"#;
+        let source_id = "a".repeat(64);
+        let valid = format!(
+            r#"{base},"proved_dependencies":[{{"name":"core-lib","evidence":"tests/golden.rs::matches_go","source_id":"{source_id}"}}]}}"#
+        );
+        let manifest = Manifest::parse(&valid, dir).unwrap();
+        assert_eq!(
+            manifest.proved_dependencies,
+            [ProvedDependency {
+                name: "core-lib".into(),
+                evidence: "tests/golden.rs::matches_go".into(),
+                source_id: Some(source_id.clone()),
+            }]
+        );
+        assert!(
+            serde_json::to_string(&manifest)
+                .unwrap()
+                .contains("proved_dependencies")
+        );
+
+        let missing_pin = format!(
+            r#"{base},"proved_dependencies":[{{"name":"core-lib","evidence":"tests/golden.rs::matches_go"}}]}}"#
+        );
+        assert_eq!(
+            Manifest::parse(&missing_pin, dir)
+                .unwrap()
+                .proved_dependencies[0]
+                .source_id,
+            None
+        );
+        let short_pin = format!(
+            r#"{base},"proved_dependencies":[{{"name":"core-lib","evidence":"tests/golden.rs::matches_go","source_id":"abc"}}]}}"#
+        );
+        assert!(
+            Manifest::parse(&short_pin, dir)
+                .unwrap_err()
+                .to_string()
+                .contains("64-character lowercase hexadecimal source_id")
+        );
+        let blank_evidence = format!(
+            r#"{base},"proved_dependencies":[{{"name":"core-lib","evidence":" ","source_id":"{source_id}"}}]}}"#
+        );
+        assert!(
+            Manifest::parse(&blank_evidence, dir)
+                .unwrap_err()
+                .to_string()
+                .contains("needs named evidence")
+        );
+        let duplicate = format!(
+            r#"{base},"proved_dependencies":[{{"name":"shared","evidence":"first","source_id":"{source_id}"}},{{"name":"shared","evidence":"second","source_id":"{source_id}"}}]}}"#
+        );
+        let error = Manifest::parse(&duplicate, dir).unwrap_err().to_string();
+        assert!(
+            error.contains(
+                "distinct dependencies that reuse one Cargo name cannot both be proved yet"
+            ),
+            "{error}"
+        );
     }
 
     #[test]

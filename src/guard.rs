@@ -687,6 +687,37 @@ fn manifest_changes(before: &Snapshot, now: &Snapshot, out: &mut Vec<Change>) {
             &json!([tolerance, new.float_tolerance]),
         ));
     }
+    for proof in &new.proved_dependencies {
+        match old.and_then(|m| {
+            m.proved_dependencies
+                .iter()
+                .find(|before| before.name == proof.name)
+        }) {
+            None => out.push(change(
+                format!("{MANIFEST}: proved dependency `{}` is new", proof.name),
+                &json!(proof),
+            )),
+            Some(before) if before.evidence != proof.evidence => {
+                let pin = (before.source_id != proof.source_id).then_some(" and source_id");
+                out.push(change(
+                    format!(
+                        "{MANIFEST}: proved dependency `{}` changed evidence{}",
+                        proof.name,
+                        pin.unwrap_or_default()
+                    ),
+                    &json!([before, proof]),
+                ));
+            }
+            Some(before) if before.source_id != proof.source_id => out.push(change(
+                format!(
+                    "{MANIFEST}: proved dependency `{}` changed source_id",
+                    proof.name
+                ),
+                &json!([before, proof]),
+            )),
+            Some(_) => {}
+        }
+    }
     for (on, what) in [
         (
             new.ignore_key_order && !old.is_some_and(|m| m.ignore_key_order),
@@ -1718,6 +1749,14 @@ mod tests {
                 "known-failures.txt: 1 new entry for `f`",
             ),
             ((MANIFEST, edited(|m| m["float_tolerance"] = json!(0.1))), "float tolerance is larger, none -> 0.1"),
+            (
+                (MANIFEST, edited(|m| m["proved_dependencies"] = json!([{
+                    "name": "core-lib",
+                    "evidence": "tests/core.rs::matches",
+                    "source_id": "a".repeat(64),
+                }]))),
+                "proved dependency `core-lib` is new",
+            ),
             ((MANIFEST, edited(|m| m["ignore_key_order"] = json!(true))), "key order is now ignored"),
             ((MANIFEST, edited(|m| m["messages"] = json!(false))), "error messages are no longer compared"),
             ((MANIFEST, edited(|m| m["no_messages"] = json!(true))), "error text is now ignored"),
@@ -1866,6 +1905,83 @@ mod tests {
             assert!(!found.detail.contains("secret"), "{}", found.detail);
             assert!(opts.trust.reviewed.is_none());
         }
+    }
+
+    #[test]
+    fn proof_edits_need_the_same_owner_acceptance_as_other_weaker_checks() {
+        let proof = |name: &str, evidence: &str, source: char| {
+            json!({
+                "name": name,
+                "evidence": evidence,
+                "source_id": source.to_string().repeat(64),
+            })
+        };
+        for (label, changed, expected) in [
+            (
+                "name",
+                proof("renamed-core", "tests/core.rs::matches", 'a'),
+                "proved dependency `renamed-core` is new",
+            ),
+            (
+                "evidence",
+                proof("core-lib", "tests/core.rs::covers_more", 'a'),
+                "proved dependency `core-lib` changed evidence",
+            ),
+            (
+                "source pin",
+                proof("core-lib", "tests/core.rs::matches", 'b'),
+                "proved dependency `core-lib` changed source_id",
+            ),
+        ] {
+            let repo = Repo::new();
+            repo.put(
+                MANIFEST,
+                &edited(|m| {
+                    m["proved_dependencies"] =
+                        json!([proof("core-lib", "tests/core.rs::matches", 'a')]);
+                }),
+            );
+            repo.commit();
+            repo.put(
+                MANIFEST,
+                &edited(|m| m["proved_dependencies"] = json!([changed])),
+            );
+
+            let (found, opts, _) = repo.check("main", &[]);
+            assert!(!found.passed, "{label}: {}", found.detail);
+            assert!(found.detail.contains(expected), "{label}: {}", found.detail);
+            assert!(opts.trust.reviewed.is_none());
+            let digest = digest_in(&found.detail);
+            let (accepted, opts, notes) = repo.check("main", std::slice::from_ref(&digest));
+            assert!(accepted.passed, "{label}: {}", accepted.detail);
+            assert!(opts.trust.reviewed.is_some());
+            assert!(
+                notes[0].contains(&digest) && notes[0].contains(expected),
+                "{label}: {notes:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn removing_a_proved_dependency_is_not_a_weaker_check() {
+        let repo = Repo::new();
+        repo.put(
+            MANIFEST,
+            &edited(|m| {
+                m["proved_dependencies"] = json!([{
+                    "name": "core-lib",
+                    "evidence": "tests/core.rs::matches",
+                    "source_id": "a".repeat(64),
+                }]);
+            }),
+        );
+        repo.commit();
+        repo.put(MANIFEST, &edited(|m| m["proved_dependencies"] = json!([])));
+
+        let (found, opts, notes) = repo.check("main", &[]);
+        assert!(found.passed, "{}", found.detail);
+        assert!(opts.trust.reviewed.is_some());
+        assert!(notes.is_empty(), "{notes:?}");
     }
 
     #[test]
