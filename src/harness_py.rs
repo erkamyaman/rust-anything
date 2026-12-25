@@ -875,15 +875,17 @@ PIN_CASE = None
 
 def pin_clock():
     """With RUST_ANYTHING_NOW_MS set: a fixed clock and mulberry32 behind `random` and, as a
-    stream of its own, `uuid.uuid4`. PIN_CASE(index) restarts both before each case, and
-    PIN_CASE(None) goes back to the UUIDs of module imports (see rust-anything's
-    `pinned.rs`)."""
+    stream of its own, `uuid.uuid4`. PIN_CASE restarts both before each case. UUIDs made while
+    a module is imported come from a third stream that no case restarts (see rust-anything's
+    `pinned.rs`). Threads that draw at the same time get values in the order they happen to run,
+    so a recording of them may not repeat."""
     global PIN_CASE, PINNED_DATETIME
     now = os.environ.get("RUST_ANYTHING_NOW_MS")
     if now is None:
         return
     import datetime as dt
     import random as rnd
+    import threading
     import uuid
     now_ms = int(now)
     seconds = now_ms / 1000
@@ -914,7 +916,8 @@ def pin_clock():
     state = [seed]
     # The starts are 2**30 draws or more apart in the generator's one cycle of 2**32.
     import_ids = [(seed + (1 << 30)) & 0xFFFFFFFF]
-    ids = import_ids
+    case_ids = [(seed + (1 << 31)) & 0xFFFFFFFF]
+    ids_lock = threading.RLock()
 
     def next_u32(state=state):
         s = (state[0] + 0x6D2B79F5) & 0xFFFFFFFF
@@ -950,17 +953,21 @@ def pin_clock():
 
     # The real one reads os.urandom, which no seed reaches.
     def uuid4():
-        return uuid.UUID(int=sum(next_u32(ids) << (32 * i) for i in range(4)), version=4)
+        ids, frame = case_ids, sys._getframe(1)
+        while frame:
+            # A call can import a module too, and later cases keep what that module made.
+            if frame.f_code.co_filename.startswith("<frozen importlib._bootstrap"):
+                ids = import_ids
+                break
+            frame = frame.f_back
+        with ids_lock:
+            return uuid.UUID(int=sum(next_u32(ids) << (32 * i) for i in range(4)), version=4)
 
     uuid.uuid4 = uuid4
 
     def pin_case(index):
-        nonlocal ids
-        if index is None:
-            ids = import_ids
-            return
-        ids = [(seed + (1 << 31)) & 0xFFFFFFFF]
         state[0] = seed
+        case_ids[0] = (seed + (1 << 31)) & 0xFFFFFFFF
         inst.gauss_next = None
         os.environ["RUST_ANYTHING_CASE"] = str(index)
 
@@ -1367,8 +1374,6 @@ def record(inputs_path, out_path):
                 with open(progress, "a", encoding="utf-8") as p:
                     p.write("%d\n" % index)
             if c["module"] not in modules:
-                if PIN_CASE:
-                    PIN_CASE(None)
                 modules[c["module"]] = load(c["module"])
             if PIN_CASE:
                 PIN_CASE(index)

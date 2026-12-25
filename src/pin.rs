@@ -368,8 +368,9 @@ pub fn uuid4(real: impl FnOnce() -> u128) -> u128 {
     }
 }
 
-/// `uuid4` for a UUID the original makes while its module is imported (`ID = uuid.uuid4()` at
-/// module level). Keep it in a `LazyLock`; several go in one, drawn in the original's order.
+/// `uuid4` for a UUID the original makes while a module is imported (`ID = uuid.uuid4()` at
+/// module level), also when a call imports that module. Keep it in a `LazyLock`; several go in
+/// one, drawn in the order the original imports them.
 pub fn import_uuid4(real: impl FnOnce() -> u128) -> u128 {
     match seed() {
         Some(seed) => next_uuid4(&mut streams().import_uuid, seed.wrapping_add(1 << 30)),
