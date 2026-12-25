@@ -884,20 +884,22 @@ fn pinned_uuid4_is_recorded_and_matched_by_a_python_port() {
         "import random\n\
          import threading\n\
          import uuid\n\
+         from concurrent.futures import ThreadPoolExecutor\n\
          from uuid import uuid4\n\n\
-         LOADED = uuid4()\n\n\n\
+         LOADED = uuid4()\n\
+         STARTED = ThreadPoolExecutor().submit(uuid4).result()\n\n\n\
          def new_ids(name: str) -> str:\n    \
          import pyuuid_lazy\n    \
          ids = [pyuuid_lazy.ID, uuid.uuid4()]\n    \
          worker = threading.Thread(target=lambda: ids.append(uuid4()))\n    \
          worker.start()\n    \
          worker.join()\n    \
-         return f\"{name}|{random.getrandbits(32)}|{LOADED.hex}|{ids[0].hex}|{ids[1]}|{ids[2].hex}\"\n",
+         return f\"{name}|{random.getrandbits(32)}|{LOADED.hex}|{STARTED.hex}|{ids[0].hex}|{ids[1]}|{ids[2].hex}\"\n",
         // `random` is drawn first here and last in the original: the UUIDs do not move it.
         "use std::sync::LazyLock;\n\n\
          mod pinned;\n\n\
-         static IMPORTED: LazyLock<[u128; 2]> =\n    \
-         LazyLock::new(|| [pinned::import_uuid4(|| 0), pinned::import_uuid4(|| 0)]);\n\n\
+         static IMPORTED: LazyLock<[u128; 3]> =\n    \
+         LazyLock::new(|| [(); 3].map(|()| pinned::import_uuid4(|| 0)));\n\n\
          pub fn new_ids(name: String) -> Result<String, String> {\n    \
          let n = pinned::getrandbits(32);\n    \
          let h = format!(\"{:032x}\", pinned::uuid4(|| 0));\n    \
@@ -905,8 +907,8 @@ fn pinned_uuid4_is_recorded_and_matched_by_a_python_port() {
          .join()\n        \
          .map_err(|_| \"RuntimeError: worker\")?;\n    \
          let first = [&h[..8], &h[8..12], &h[12..16], &h[16..20], &h[20..]].join(\"-\");\n    \
-         let [loaded, lazy] = *IMPORTED;\n    \
-         Ok(format!(\"{name}|{n}|{loaded:032x}|{lazy:032x}|{first}|{last:032x}\"))\n}\n",
+         let [loaded, started, lazy] = *IMPORTED;\n    \
+         Ok(format!(\"{name}|{n}|{loaded:032x}|{started:032x}|{lazy:032x}|{first}|{last:032x}\"))\n}\n",
     );
     // Imported by the first call and kept for the later ones.
     std::fs::write(
@@ -929,12 +931,12 @@ fn pinned_uuid4_is_recorded_and_matched_by_a_python_port() {
             .as_str()
             .unwrap()
             .rsplit('|')
-            .take(4)
+            .take(5)
             .map(|id| id.replace('-', ""))
             .collect();
         assert_eq!(
             ids.len(),
-            4,
+            5,
             "an id made by an import or in a worker was repeated: {line}"
         );
     }
