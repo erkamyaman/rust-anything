@@ -62,8 +62,9 @@ a string. Only a plain parameter name as an operand or call argument counts: `(x
 - **numpy**: `record` cannot generate `np.ndarray` arguments. Record the app instead, or port the
   function with a caller that takes plain lists. Code under numba, Cython or `@jax.jit` is already
   machine code: porting it gains little speed.
-- **Clock and random** (`time.time`, `datetime.now`, `random`): `record --pin-clock` fixes them,
-  and the port reads the same values from `src/port/pinned.rs`.
+- **Clock and random** (`time.time`, `datetime.now`, `random`, `uuid.uuid4`): `record --pin-clock`
+  fixes them, and the port reads the same values from `src/port/pinned.rs`. Give
+  `pinned::uuid4(real)` a real generator, such as the `uuid` crate's `new_v4`, for production.
 
 ## Recording
 

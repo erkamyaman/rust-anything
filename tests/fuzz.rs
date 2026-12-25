@@ -873,6 +873,53 @@ fn pinned_clock_and_random_numbers_are_recorded_and_matched_by_a_python_port() {
 }
 
 #[test]
+fn pinned_uuid4_is_recorded_and_matched_by_a_python_port() {
+    if !common::have("python3") {
+        return;
+    }
+    let (repo, dir) = bridged_py(
+        "pyuuid",
+        "pyuuid_ids.py",
+        "pyuuid-ids-rs",
+        "import random\n\
+         import uuid\n\
+         from uuid import uuid4\n\n\n\
+         def new_ids(name: str) -> str:\n    \
+         return f\"{name}|{uuid.uuid4()}|{random.getrandbits(32)}|{uuid4().hex}\"\n",
+        "mod pinned;\n\n\
+         pub fn new_ids(name: String) -> Result<String, String> {\n    \
+         let h = format!(\"{:032x}\", pinned::uuid4(|| 0));\n    \
+         let n = pinned::getrandbits(32);\n    \
+         let last = pinned::uuid4(|| 0);\n    \
+         let first = [&h[..8], &h[8..12], &h[12..16], &h[16..20], &h[20..]].join(\"-\");\n    \
+         Ok(format!(\"{name}|{first}|{n}|{last:032x}\"))\n}\n",
+    );
+    rust_anything::pin::set(&dir, true).unwrap();
+    record(&dir, 20);
+    let cases = std::fs::read_to_string(dir.join(harness::CASES)).unwrap();
+    record(&dir, 20);
+    assert_eq!(
+        std::fs::read_to_string(dir.join(harness::CASES)).unwrap(),
+        cases,
+        "a pinned recording is the same every time"
+    );
+
+    harness::build(&dir).unwrap();
+    let matched = diff(&dir);
+    assert_eq!(matched.failed, 0, "{:?}", matched.mismatches);
+    assert!(matched.total > 20);
+    let fmt = Command::new("cargo")
+        .arg("fmt")
+        .current_dir(&dir)
+        .status()
+        .unwrap();
+    assert!(fmt.success());
+    let gate = rust_anything::gate::gate(&dir, &[]).unwrap();
+    assert!(gate.passed, "{:?}", gate.checks);
+    std::fs::remove_dir_all(&repo).unwrap();
+}
+
+#[test]
 fn a_negative_or_nan_time_names_the_range_and_the_value() {
     // `--time -1` (with a space) used to be refused by clap as an unexpected argument, and the
     // other spellings got "`--time` takes seconds". The check runs before the crate is read.

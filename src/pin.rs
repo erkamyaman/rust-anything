@@ -5,7 +5,7 @@
 //! `fuzz` and `gate` start the original and the port with `RUST_ANYTHING_NOW_MS`,
 //! `RUST_ANYTHING_SEED` and `TZ=UTC`. The JS and Python drivers replace the clock (`Date.now()`,
 //! `new Date()`; `time.time`, `datetime.now`) with that instant and the random numbers
-//! (`Math.random`; the `random` module) with mulberry32 from that seed. Before each case they
+//! (`Math.random`; the `random` module and `uuid.uuid4`) with mulberry32 from that seed. Before each case they
 //! restart the generator and set `RUST_ANYTHING_CASE`, so a case's numbers do not depend on the
 //! cases before it. The port reproduces both with the helper in [`HELPER`].
 
@@ -57,28 +57,36 @@ pub fn supported(m: &Manifest) -> bool {
 
 static PINNED: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"\bnew Date\b|\bDate\.now\b|\bDate\(|\bMath\.random\b|\btime\.time(_ns)?\(|\bfrom time import\b|\b(utc)?now\(|\btoday\(|\brandom\.[a-z]|\bfrom random import[\s(]+[a-z*]",
+        r"\bnew Date\b|\bDate\.now\b|\bDate\(|\bMath\.random\b|\btime\.time(_ns)?\(|\bfrom time import\b|\b(utc)?now\(|\btoday\(|\brandom\.[a-z]|\bfrom random import[\s(]+[a-z*]|\buuid4\b",
     )
     .unwrap()
 });
 static NOT_PINNED: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"\bperformance\b|\bhrtime\b|\bcrypto\b|\buptime\b|\brandomUUID\b|\bgetRandomValues\b|\breadFile|\bfetch\(|\bmonotonic|\bperf_counter|\bprocess_time|\bthread_time|\bclock_gettime|\burandom\b|\bgetrandom\b|\bSystemRandom\b|\bRandom\(\s*\)|\bsecrets\b|\buuid|\btempfile\b|\bopen\(",
+        r"\bperformance\b|\bhrtime\b|\bcrypto\b|\buptime\b|\brandomUUID\b|\bgetRandomValues\b|\breadFile|\bfetch\(|\bmonotonic|\bperf_counter|\bprocess_time|\bthread_time|\bclock_gettime|\burandom\b|\bgetrandom\b|\bSystemRandom\b|\bRandom\(\s*\)|\bsecrets\b|\btempfile\b|\bopen\(",
     )
     .unwrap()
 });
+/// The UUIDs pinning does not reach: in Python, all but the standard library's `uuid4`.
+static UUID_NOT_PINNED_PY: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\buuid[1-35-8]\b|\buuid_utils\b").unwrap());
+static UUID_NOT_PINNED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\buuid").unwrap());
 
 pub(crate) fn would_settle(crate_dir: &Path, m: &Manifest) -> bool {
     if !supported(m) || !matches!(load(crate_dir), Ok(None)) {
         return false;
     }
     let files = crate::recording::original_digests(crate_dir, m).unwrap_or_default();
+    let uuid_not_pinned = match m.language {
+        Lang::Python => &UUID_NOT_PINNED_PY,
+        _ => &UUID_NOT_PINNED,
+    };
     let mut reads_pinned = false;
     for file in files.keys() {
         let Ok(text) = std::fs::read_to_string(m.root.join(file)) else {
             return false;
         };
-        if NOT_PINNED.is_match(&text) {
+        if NOT_PINNED.is_match(&text) || uuid_not_pinned.is_match(&text) {
             return false;
         }
         reads_pinned |= PINNED.is_match(&text);
@@ -239,7 +247,8 @@ pub const HELPER_RS: &str = r#"//! The clock and random numbers the original saw
 //! time from the low end; `randint`, `choice`, `shuffle` and the other `random` functions are
 //! CPython's own on top of those two, drawing indexes with `randbelow`. `random.seed()` does
 //! nothing while pinned. `Date.now()`, `new Date()` and `Date()` read `now_ms()`; `time.time()`,
-//! `datetime.now()`, `datetime.utcnow()` and `date.today()` read `now_secs()`.
+//! `datetime.now()`, `datetime.utcnow()` and `date.today()` read `now_secs()`. `uuid.uuid4()` is
+//! `getrandbits(128)` with the version and variant bits set.
 
 #![allow(dead_code)]
 
@@ -317,6 +326,19 @@ pub fn randbelow(n: u64) -> u64 {
         }
     }
 }
+
+/// The bits of Python's `uuid.uuid4()`, most significant first, as `uuid.UUID(int=...)` takes
+/// them. `real` makes the UUID when nothing is pinned (in production): the numbers above then
+/// start from a 32-bit clock seed, which would repeat ids. With the `uuid` crate (feature `v4`):
+/// `Uuid::from_u128(pinned::uuid4(|| Uuid::new_v4().as_u128())).to_string()`.
+pub fn uuid4(real: impl FnOnce() -> u128) -> u128 {
+    if var::<u32>("RUST_ANYTHING_SEED").is_none() {
+        return real();
+    }
+    let low = u128::from(getrandbits(64));
+    let bits = low | (u128::from(getrandbits(64)) << 64);
+    (bits & !(0xF000 << 64) & !(0xC000 << 48)) | (0x4000 << 64) | (0x8000 << 48)
+}
 "#;
 
 #[cfg(test)]
@@ -337,21 +359,30 @@ mod tests {
 
     #[test]
     fn generated_randbelow_rejects_a_zero_upper_bound() {
-        let dir = std::env::temp_dir().join(format!(
-            "rust-anything-pin-randbelow-{}",
-            std::process::id()
-        ));
+        run_helper_test(
+            "randbelow",
+            "#[should_panic(expected = \"randbelow requires a positive upper bound\")]\nfn helper_test() {\n    randbelow(0);\n}",
+        );
+    }
+
+    /// The helper's own numbers come from a 32-bit clock seed in production, too few for ids.
+    #[test]
+    fn generated_uuid4_asks_the_caller_for_the_real_one_when_not_pinned() {
+        run_helper_test(
+            "uuid4",
+            "fn helper_test() {\n    assert_eq!(uuid4(|| 42), 42);\n}",
+        );
+    }
+
+    /// Compiles the generated helper with `helper_test` and runs it without the pinned variables.
+    fn run_helper_test(tag: &str, helper_test: &str) {
+        let dir =
+            std::env::temp_dir().join(format!("rust-anything-pin-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
 
         let helper = dir.join("helper.rs");
-        std::fs::write(
-            &helper,
-            format!(
-                "{HELPER_RS}\n#[test]\n#[should_panic(expected = \"randbelow requires a positive upper bound\")]\nfn randbelow_rejects_a_zero_upper_bound() {{\n    randbelow(0);\n}}\n"
-            ),
-        )
-        .unwrap();
+        std::fs::write(&helper, format!("{HELPER_RS}\n#[test]\n{helper_test}\n")).unwrap();
 
         let executable = dir.join(if cfg!(windows) {
             "helper.exe"
@@ -373,8 +404,11 @@ mod tests {
         );
 
         let output = std::process::Command::new(&executable)
-            .arg("randbelow_rejects_a_zero_upper_bound")
+            .arg("helper_test")
             .arg("--exact")
+            .env_remove(NOW_MS)
+            .env_remove(SEED)
+            .env_remove(CASE)
             .output()
             .unwrap_or_else(|error| panic!("could not run generated helper: {error}"));
         let _ = std::fs::remove_dir_all(&dir);
@@ -382,7 +416,7 @@ mod tests {
         let stdout = String::from_utf8_lossy(&output.stdout);
         assert!(
             output.status.success() && stdout.contains("1 passed"),
-            "generated helper's zero-bound regression test failed:\n{stdout}"
+            "the generated helper's {tag} test failed:\n{stdout}"
         );
     }
 
@@ -576,9 +610,12 @@ mod tests {
         let both = settles(
             "import random\nr = random.Random()\ndef f():\n    return r.random() + random.random()\n",
         );
+        let uuid4 = settles("import uuid\ndef f():\n    return str(uuid.uuid4())\n");
+        let uuid1 =
+            settles("from uuid import uuid1, uuid4\ndef f():\n    return f'{uuid1()}{uuid4()}'\n");
         std::fs::remove_dir_all(&dir).unwrap();
-        assert_eq!((module, named), (true, true));
-        assert_eq!((own, imported, both), (false, false, false));
+        assert_eq!((module, named, uuid4), (true, true, true));
+        assert_eq!((own, imported, both, uuid1), (false, false, false, false));
     }
 
     #[test]

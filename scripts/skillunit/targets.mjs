@@ -50,8 +50,8 @@ without \`--lang\` or a workload command.`,
   \`--sandbox\` isolates the original during recording and cannot be used with \`--from-tests\`.
 - \`--pin-clock\` pins \`Date.now()\`, \`new Date()\` and \`Math.random()\` on TS/JS N-API.
   In Python it pins \`time.time()\`, \`time.time_ns()\`, \`datetime.now()\`, \`datetime.utcnow()\`,
-  \`datetime.today()\`, \`date.today()\` and module-level \`random\` draws. Pass other sources
-  such as \`time.monotonic()\` as inputs. Use \`--no-pin-clock\` to undo pinning.
+  \`datetime.today()\`, \`date.today()\`, \`uuid.uuid4()\` and module-level \`random\` draws.
+  Pass other sources such as \`time.monotonic()\` as inputs. Use \`--no-pin-clock\` to undo pinning.
 - On TS/JS units, \`bridge --as-json <TYPE_PARAM>\` can send a generic data parameter as JSON.`,
 
   'cli-error-matching': `- Go, C and Swift compare error text by default. With \`record --no-messages\`, Go still

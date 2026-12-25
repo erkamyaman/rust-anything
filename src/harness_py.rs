@@ -874,14 +874,16 @@ PIN_CASE = None
 
 
 def pin_clock():
-    """With RUST_ANYTHING_NOW_MS set: a fixed clock and mulberry32 behind `random`, restarted
-    from RUST_ANYTHING_SEED by PIN_CASE before each case (see rust-anything's `pinned.rs`)."""
+    """With RUST_ANYTHING_NOW_MS set: a fixed clock and mulberry32 behind `random` and
+    `uuid.uuid4`, restarted from RUST_ANYTHING_SEED by PIN_CASE before each case (see
+    rust-anything's `pinned.rs`)."""
     global PIN_CASE, PINNED_DATETIME
     now = os.environ.get("RUST_ANYTHING_NOW_MS")
     if now is None:
         return
     import datetime as dt
     import random as rnd
+    import uuid
     now_ms = int(now)
     seconds = now_ms / 1000
     seed = int(os.environ.get("RUST_ANYTHING_SEED", "0")) & 0xFFFFFFFF
@@ -941,6 +943,8 @@ def pin_clock():
     for name in rnd.__all__:
         if not isinstance(getattr(rnd, name, None), type) and callable(getattr(inst, name, None)):
             setattr(rnd, name, getattr(inst, name))
+    # The real one reads os.urandom, which no seed reaches.
+    uuid.uuid4 = lambda: uuid.UUID(int=inst.getrandbits(128), version=4)
 
     def pin_case(index):
         state[0] = seed
