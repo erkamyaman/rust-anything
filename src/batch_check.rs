@@ -848,6 +848,24 @@ pub(crate) fn extract_case_args<'a>(
             port_kwargs = Some(values);
         }
     }
+    let mut keyword_uses: HashMap<&str, usize> = HashMap::new();
+    for (i, (rust_name, _)) in f.params.iter().enumerate() {
+        if args.get(i).is_some() {
+            continue;
+        }
+        let orig_name = export
+            .and_then(|e| e.params.get(i))
+            .map(|p| p.name.as_str());
+        let key = kwargs.and_then(|kw| {
+            orig_name
+                .and_then(|n| kw.get_key_value(n))
+                .or_else(|| kw.get_key_value(rust_name.trim_start_matches("r#")))
+                .map(|(key, _)| key.as_str())
+        });
+        if let Some(key) = key {
+            *keyword_uses.entry(key).or_default() += 1;
+        }
+    }
     let mut out = Vec::with_capacity(f.params.len());
     for (i, (rust_name, ty)) in f.params.iter().enumerate() {
         if let Some(raw) = args.get(i) {
@@ -867,8 +885,10 @@ pub(crate) fn extract_case_args<'a>(
                 .or_else(|| kw.get_key_value(rust_name.trim_start_matches("r#")))
         });
         if let Some((key, raw)) = kw_val {
+            let uses = keyword_uses.get(key.as_str()).copied().unwrap_or(0);
             let port = match port_kwargs.as_mut() {
-                Some(values) => Cow::Owned(values.remove(key.as_str())?),
+                Some(values) if uses <= 1 => Cow::Owned(values.remove(key.as_str())?),
+                Some(values) => Cow::Owned(values.get(key.as_str())?.clone()),
                 None => Cow::Borrowed(raw),
             };
             out.push(CaseArg { raw, port });
@@ -5256,6 +5276,31 @@ fn main() {{\n\
             let args = extract_case_args(&case, &f, None, Lang::Python).unwrap();
             assert_eq!(emit(args[0].port.as_ref(), "Value"), expected);
         }
+    }
+
+    #[test]
+    fn batch_and_bench_reuse_snapshot_keyword_for_duplicate_parameters() {
+        let f = PortFn {
+            js_name: "score".into(),
+            rust_name: "score".into(),
+            params: vec![
+                ("value".into(), "i64".into()),
+                ("value".into(), "i64".into()),
+            ],
+            ret: "bool".into(),
+            fallible: false,
+            is_async: false,
+        };
+        let case = json!({
+            "fn": "score",
+            "args": [],
+            "kwargs": {"value": 2},
+            "python_initialized": {"kwargs": {"value": 2}}
+        });
+        assert!(crate::recording::validate_python_initialized(&case).is_ok());
+        let args = extract_case_args(&case, &f, None, Lang::Python).unwrap();
+        assert_eq!(args.len(), 2);
+        assert!(args.iter().all(|arg| arg.port.as_ref() == &json!(2)));
     }
 
     #[test]
