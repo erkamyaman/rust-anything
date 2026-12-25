@@ -882,17 +882,28 @@ fn pinned_uuid4_is_recorded_and_matched_by_a_python_port() {
         "pyuuid_ids.py",
         "pyuuid-ids-rs",
         "import random\n\
+         import threading\n\
          import uuid\n\
-         from uuid import uuid4\n\n\n\
+         from uuid import uuid4\n\n\
+         LOADED = uuid4()\n\n\n\
          def new_ids(name: str) -> str:\n    \
-         return f\"{name}|{uuid.uuid4()}|{random.getrandbits(32)}|{uuid4().hex}\"\n",
-        "mod pinned;\n\n\
+         ids = [uuid.uuid4()]\n    \
+         worker = threading.Thread(target=lambda: ids.append(uuid4()))\n    \
+         worker.start()\n    \
+         worker.join()\n    \
+         return f\"{name}|{random.getrandbits(32)}|{LOADED.hex}|{ids[0]}|{ids[1].hex}\"\n",
+        // `random` is drawn first here and last in the original: the UUIDs do not move it.
+        "use std::sync::LazyLock;\n\n\
+         mod pinned;\n\n\
+         static LOADED: LazyLock<u128> = LazyLock::new(|| pinned::import_uuid4(|| 0));\n\n\
          pub fn new_ids(name: String) -> Result<String, String> {\n    \
-         let h = format!(\"{:032x}\", pinned::uuid4(|| 0));\n    \
          let n = pinned::getrandbits(32);\n    \
-         let last = pinned::uuid4(|| 0);\n    \
+         let h = format!(\"{:032x}\", pinned::uuid4(|| 0));\n    \
+         let last = std::thread::spawn(|| pinned::uuid4(|| 0))\n        \
+         .join()\n        \
+         .map_err(|_| \"RuntimeError: worker\")?;\n    \
          let first = [&h[..8], &h[8..12], &h[12..16], &h[16..20], &h[20..]].join(\"-\");\n    \
-         Ok(format!(\"{name}|{first}|{n}|{last:032x}\"))\n}\n",
+         Ok(format!(\"{name}|{n}|{:032x}|{first}|{last:032x}\", *LOADED))\n}\n",
     );
     rust_anything::pin::set(&dir, true).unwrap();
     record(&dir, 20);
@@ -903,6 +914,20 @@ fn pinned_uuid4_is_recorded_and_matched_by_a_python_port() {
         cases,
         "a pinned recording is the same every time"
     );
+    for line in cases.lines() {
+        let case: serde_json::Value = serde_json::from_str(line).unwrap();
+        let ids: Vec<String> = case["ok"]
+            .as_str()
+            .unwrap()
+            .rsplit('|')
+            .take(3)
+            .map(|id| id.replace('-', ""))
+            .collect();
+        assert!(
+            ids[0] != ids[1] && ids[1] != ids[2] && ids[0] != ids[2],
+            "an id made while the module loaded or in a worker was repeated: {line}"
+        );
+    }
 
     harness::build(&dir).unwrap();
     let matched = diff(&dir);

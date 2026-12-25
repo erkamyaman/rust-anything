@@ -874,9 +874,10 @@ PIN_CASE = None
 
 
 def pin_clock():
-    """With RUST_ANYTHING_NOW_MS set: a fixed clock and mulberry32 behind `random` and
-    `uuid.uuid4`, restarted from RUST_ANYTHING_SEED by PIN_CASE before each case (see
-    rust-anything's `pinned.rs`)."""
+    """With RUST_ANYTHING_NOW_MS set: a fixed clock and mulberry32 behind `random` and, as a
+    stream of its own, `uuid.uuid4`. PIN_CASE(index) restarts both before each case, and
+    PIN_CASE(None) goes back to the UUIDs of module imports (see rust-anything's
+    `pinned.rs`)."""
     global PIN_CASE, PINNED_DATETIME
     now = os.environ.get("RUST_ANYTHING_NOW_MS")
     if now is None:
@@ -911,8 +912,11 @@ def pin_clock():
     dt.date = pinned_type(base_date, {"today": lambda cls: base_date.fromtimestamp(seconds)})
     PINNED_DATETIME = dt
     state = [seed]
+    # The starts are 2**30 draws or more apart in the generator's one cycle of 2**32.
+    import_ids = [(seed + (1 << 30)) & 0xFFFFFFFF]
+    ids = import_ids
 
-    def next_u32():
+    def next_u32(state=state):
         s = (state[0] + 0x6D2B79F5) & 0xFFFFFFFF
         state[0] = s
         t = ((s ^ (s >> 15)) * (s | 1)) & 0xFFFFFFFF
@@ -943,10 +947,19 @@ def pin_clock():
     for name in rnd.__all__:
         if not isinstance(getattr(rnd, name, None), type) and callable(getattr(inst, name, None)):
             setattr(rnd, name, getattr(inst, name))
+
     # The real one reads os.urandom, which no seed reaches.
-    uuid.uuid4 = lambda: uuid.UUID(int=inst.getrandbits(128), version=4)
+    def uuid4():
+        return uuid.UUID(int=sum(next_u32(ids) << (32 * i) for i in range(4)), version=4)
+
+    uuid.uuid4 = uuid4
 
     def pin_case(index):
+        nonlocal ids
+        if index is None:
+            ids = import_ids
+            return
+        ids = [(seed + (1 << 31)) & 0xFFFFFFFF]
         state[0] = seed
         inst.gauss_next = None
         os.environ["RUST_ANYTHING_CASE"] = str(index)
@@ -1354,6 +1367,8 @@ def record(inputs_path, out_path):
                 with open(progress, "a", encoding="utf-8") as p:
                     p.write("%d\n" % index)
             if c["module"] not in modules:
+                if PIN_CASE:
+                    PIN_CASE(None)
                 modules[c["module"]] = load(c["module"])
             if PIN_CASE:
                 PIN_CASE(index)

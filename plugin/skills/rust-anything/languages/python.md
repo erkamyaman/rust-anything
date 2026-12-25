@@ -63,8 +63,10 @@ a string. Only a plain parameter name as an operand or call argument counts: `(x
   function with a caller that takes plain lists. Code under numba, Cython or `@jax.jit` is already
   machine code: porting it gains little speed.
 - **Clock and random** (`time.time`, `datetime.now`, `random`, `uuid.uuid4`): `record --pin-clock`
-  fixes them, and the port reads the same values from `src/port/pinned.rs`. Give
-  `pinned::uuid4(real)` a real generator, such as the `uuid` crate's `new_v4`, for production.
+  fixes them, and the port reads the same values from `src/port/pinned.rs`. For production, give
+  `pinned::uuid4(real)` a real generator, such as `|| Uuid::new_v4().as_u128()` with the `uuid`
+  crate. Use `pinned::import_uuid4(real)` for a UUID made while the module is imported. If an
+  older `pinned.rs` lacks these functions, delete it and run `record --pin-clock` again.
 
 ## Recording
 
