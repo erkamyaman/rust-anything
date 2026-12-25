@@ -715,6 +715,12 @@ def dec(v, hashable=False, initialized=False, instances=None, snapshot_field=Fal
         return [child(x) for x in v]
     if not isinstance(v, dict):
         return v
+    # A mappingproxy is a class namespace whose attributes include descriptors the
+    # recorder cannot replay. Keep its type with an empty namespace rather than
+    # failing an initialized snapshot that carries a class (e.g. `__objclass__`).
+    if snapshot_field and set(v) in ({"$repr"}, {"$repr", "text"}) and v.get("$repr") == "mappingproxy":
+        import types
+        return types.MappingProxyType({})
     # A repr, array summary or cycle marker does not carry enough
     # information to rebuild its object graph. Passing a dict to PyO3
     # here would fabricate a successful input the live call never saw.
@@ -2226,6 +2232,75 @@ print(json.dumps(out))
         let checks: serde_json::Map<String, Value> =
             serde_json::from_slice(&output.stdout).unwrap();
         assert!(checks.len() >= 10, "{checks:?}");
+        for (name, ok) in &checks {
+            assert_eq!(ok, &Value::Bool(true), "{name}: {checks:?}");
+        }
+    }
+
+    /// A class namespace is a mappingproxy: an initialized snapshot holding an enum
+    /// member or a class carries one in `__objclass__`/attrs. Replaying it must not
+    /// fail on the lossy marker.
+    #[test]
+    fn the_driver_replays_a_snapshot_with_a_mappingproxy() {
+        if !Command::new(python().unwrap())
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| o.status.success())
+        {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!(
+            "rust-anything-driver-py-mappingproxy-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let driver = dir.join("driver.py");
+        std::fs::write(&driver, DRIVER_PY).unwrap();
+        let script = r#"
+import sys, importlib.util, json, enum
+spec = importlib.util.spec_from_file_location("driver", sys.argv[1])
+m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+class Mode(enum.Enum):
+    FAST = "fast"
+class Settings:
+    threshold = 7
+enum_member = m.enc(Mode.FAST, qualify=True)
+assert enum_member["attrs"]["__objclass__"]["attrs"].get("$repr") == "mappingproxy", enum_member
+replayed = m.dec(enum_member, initialized=True)
+class_snapshot = m.enc(Settings, qualify=True)
+class_replayed = m.dec(class_snapshot, initialized=True)
+out = {
+    "enum_member_name_and_value": replayed._name_ == "FAST" and replayed._value_ == "fast",
+    "enum_class_namespace_empty": vars(replayed.__objclass__) == {},
+    "class_namespace_replays": vars(class_replayed) == {},
+    "mappingproxy_markers": all(
+        type(m.dec(marker, snapshot_field=True)).__name__ == "mappingproxy"
+        and len(m.dec(marker, snapshot_field=True)) == 0
+        for marker in ({"$repr": "mappingproxy"}, {"$repr": "mappingproxy", "text": "mappingproxy({'a': 1})"})
+    ),
+}
+for opaque in [{"$repr": "Token"}, {"$repr": "Token", "text": "value"}, {"$numpy": {}}, {"$cycle": True}]:
+    try:
+        m.dec({"$object": {"$module": "__main__", "name": "Box"}, "attrs": {"value": opaque}}, initialized=True)
+    except m.SnapshotError as e:
+        assert "lossy" in str(e)
+    else:
+        raise AssertionError("a lossy snapshot turned into a dictionary")
+out["other_opaque_still_refused"] = True
+print(json.dumps(out))
+"#;
+        let output = Command::new(python().unwrap())
+            .arg("-c")
+            .arg(script)
+            .arg(&driver)
+            .output()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(output.status.success(), "{output:?}");
+        let checks: serde_json::Map<String, Value> =
+            serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(checks.len(), 5, "{checks:?}");
         for (name, ok) in &checks {
             assert_eq!(ok, &Value::Bool(true), "{name}: {checks:?}");
         }

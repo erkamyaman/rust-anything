@@ -296,7 +296,12 @@ fn generate(
             for (arg, (ty, _)) in args.iter().zip(&types) {
                 let escapes =
                     crate::batch_check::escapes_for(manifest.language, api.uses_json_value, ty);
-                match crate::batch_check::rust_expr_with(arg.port, ty, escapes, &mut serde_here) {
+                match crate::batch_check::rust_expr_with(
+                    arg.port.as_ref(),
+                    ty,
+                    escapes,
+                    &mut serde_here,
+                ) {
                     Some((expr, _)) => parts.push(expr),
                     None => {
                         written = false;

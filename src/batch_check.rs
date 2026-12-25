@@ -5,6 +5,7 @@
 //! defines a custom `<Fn>Index`, this module groups the recorded cases of `<fn>` by the other
 //! parameters, generates `tests/rust_anything_batch.rs`, and runs it with `cargo test`.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
 use std::io::Write as _;
@@ -729,7 +730,51 @@ pub(crate) struct CaseArg<'a> {
     /// Constructor input, used to identify and report the original case.
     raw: &'a Value,
     /// What the binding sees after Python's __post_init__ has run.
-    pub(crate) port: &'a Value,
+    pub(crate) port: Cow<'a, Value>,
+}
+
+/// The driver's lossy marker for a class namespace (`enc` writes it when it
+/// reaches `vars(cls)`).
+fn python_mappingproxy_marker(fields: &serde_json::Map<String, Value>) -> bool {
+    fields.get("$repr").and_then(Value::as_str) == Some("mappingproxy")
+        && (fields.len() == 1 || fields.len() == 2 && fields.contains_key("text"))
+}
+
+/// Match the value `dec(..., snapshot_field=True)` returns for a snapshot that
+/// holds an enum member or a class: a mappingproxy marker used as an object's
+/// `attrs` decodes to an empty namespace. The driver turns that into a carrier
+/// instance with an empty dict, so the port sees `attrs: {}`.
+fn python_snapshot_port(value: &Value) -> Value {
+    fn normalize(value: &mut Value) {
+        match value {
+            Value::Array(items) => items.iter_mut().for_each(normalize),
+            Value::Object(fields) => {
+                let descriptor = fields.len() == 2
+                    && fields
+                        .get("$object")
+                        .and_then(Value::as_object)
+                        .is_some_and(|d| {
+                            d.len() == 2
+                                && d.get("$module").is_some_and(Value::is_string)
+                                && d.get("name").is_some_and(Value::is_string)
+                        })
+                    && fields.get("attrs").is_some_and(Value::is_object);
+                if descriptor
+                    && fields
+                        .get("attrs")
+                        .and_then(Value::as_object)
+                        .is_some_and(python_mappingproxy_marker)
+                {
+                    fields.insert("attrs".into(), Value::Object(serde_json::Map::new()));
+                }
+                fields.values_mut().for_each(normalize);
+            }
+            _ => {}
+        }
+    }
+    let mut normalized = value.clone();
+    normalize(&mut normalized);
+    normalized
 }
 
 /// Validation has already paired every saved descriptor with its raw
@@ -768,20 +813,29 @@ pub(crate) fn extract_case_args<'a>(
     let kwargs = case.get("kwargs").and_then(Value::as_object);
     // Each snapshot replaces a whole argument list or keyword map. Partial
     // lists or different keys cannot safely be paired with the raw recording.
-    let mut port_args = args;
-    let mut port_kwargs = kwargs;
+    let mut port_args = None;
+    let mut port_kwargs = None;
     if lang == Lang::Python
         && let Some(snapshot) = case.get("python_initialized")
     {
         crate::recording::validate_python_initialized(case).ok()?;
         if let Some(values) = snapshot.get("args") {
-            port_args = values.as_array()?;
-            if !port_args.iter().all(python_snapshot_supported) {
+            let values: Vec<Value> = values
+                .as_array()?
+                .iter()
+                .map(python_snapshot_port)
+                .collect();
+            if !values.iter().all(python_snapshot_supported) {
                 return None;
             }
+            port_args = Some(values);
         }
         if let Some(values) = snapshot.get("kwargs") {
-            let values = values.as_object()?;
+            let values: serde_json::Map<String, Value> = values
+                .as_object()?
+                .iter()
+                .map(|(key, value)| (key.clone(), python_snapshot_port(value)))
+                .collect();
             if !values.values().all(python_snapshot_supported) {
                 return None;
             }
@@ -791,10 +845,11 @@ pub(crate) fn extract_case_args<'a>(
     let mut out = Vec::with_capacity(f.params.len());
     for (i, (rust_name, ty)) in f.params.iter().enumerate() {
         if let Some(raw) = args.get(i) {
-            out.push(CaseArg {
-                raw,
-                port: port_args.get(i)?,
-            });
+            let port = match &port_args {
+                Some(values) => Cow::Owned(values.get(i)?.clone()),
+                None => Cow::Borrowed(raw),
+            };
+            out.push(CaseArg { raw, port });
             continue;
         }
         let orig_name = export
@@ -806,14 +861,15 @@ pub(crate) fn extract_case_args<'a>(
                 .or_else(|| kw.get_key_value(rust_name.trim_start_matches("r#")))
         });
         if let Some((key, raw)) = kw_val {
-            out.push(CaseArg {
-                raw,
-                port: port_kwargs?.get(key)?,
-            });
+            let port = match &port_kwargs {
+                Some(values) => Cow::Owned(values.get(key)?.clone()),
+                None => Cow::Borrowed(raw),
+            };
+            out.push(CaseArg { raw, port });
         } else if is_option_ty(ty) {
             out.push(CaseArg {
                 raw: &Value::Null,
-                port: &Value::Null,
+                port: Cow::Borrowed(&Value::Null),
             });
         } else {
             return None;
@@ -1231,9 +1287,13 @@ fn build_batch_test_body(
             ));
             continue;
         };
-        let Some((item_expr, _)) =
-            rust_expr_for(ctx, cb, full_args[s.item].port, &s.item_ty, uses_serde)
-        else {
+        let Some((item_expr, _)) = rust_expr_for(
+            ctx,
+            cb,
+            full_args[s.item].port.as_ref(),
+            &s.item_ty,
+            uses_serde,
+        ) else {
             leave_out(format!("items not readable as `{}`", s.item_ty));
             continue;
         };
@@ -1243,7 +1303,7 @@ fn build_batch_test_body(
         let mut unreadable_fixed = None;
         for (idx, (_, fty)) in fixed_indices.iter().zip(&fixed_params) {
             let arg = &full_args[*idx];
-            match rust_expr_for(ctx, cb, arg.port, fty, uses_serde) {
+            match rust_expr_for(ctx, cb, arg.port.as_ref(), fty, uses_serde) {
                 Some((expr, key)) => {
                     fixed_exprs.push(expr);
                     fixed_keys.push(key);
@@ -3343,7 +3403,7 @@ mod tests {
             extract_case_args(&case, &f, None, Lang::Python)
                 .unwrap()
                 .into_iter()
-                .map(|arg| arg.port.clone())
+                .map(|arg| arg.port.as_ref().clone())
                 .collect::<Vec<_>>()
         };
         let positional = values(json!({"fn": "label", "args": [1.0, "-"]}));
@@ -5050,7 +5110,7 @@ fn main() {{\n\
             assert_eq!(shown_case_args(&case), Some(json!([raw, {"rows":[raw]}])));
             for (i, (name, ty)) in f.params.iter().enumerate() {
                 let (_, key) = rust_expr_with(
-                    args[i].port,
+                    args[i].port.as_ref(),
                     ty,
                     escapes_for(Lang::Python, false, ty),
                     &mut false,
@@ -5066,7 +5126,7 @@ fn main() {{\n\
                 assert_eq!(value, &json!({"$object":"Limits","attrs":{"low":low}}));
             }
             let ts = extract_case_args(&case, &f, None, Lang::Ts).unwrap();
-            assert!(ts.iter().all(|arg| arg.raw == arg.port));
+            assert!(ts.iter().all(|arg| arg.raw == arg.port.as_ref()));
         }
         for invalid in [
             json!({"args":[]}),
@@ -5109,9 +5169,12 @@ fn main() {{\n\
         ] {
             let args = extract_case_args(&case, &f, None, Lang::Python).unwrap();
             assert_eq!(args[0].raw, &raw);
-            assert_eq!(args[0].port, &saved);
-            assert_eq!(emit(args[1].port, "Value"), escaped);
-            assert_eq!(emit(args[1].port, "HashMap<String, String>"), marker);
+            assert_eq!(args[0].port.as_ref(), &saved);
+            assert_eq!(emit(args[1].port.as_ref(), "Value"), escaped);
+            assert_eq!(
+                emit(args[1].port.as_ref(), "HashMap<String, String>"),
+                marker
+            );
         }
         let mixed = |item| json!({"$object":{"$tuple":[item,marker,escaped]}});
         let case = json!({"fn":"score","args":[raw,mixed(raw.clone())],
@@ -5119,7 +5182,7 @@ fn main() {{\n\
         let args = extract_case_args(&case, &f, None, Lang::Python).unwrap();
         let ready = json!({"$object":"Row","attrs":{"price":5}});
         assert_eq!(
-            emit(args[1].port, "Value"),
+            emit(args[1].port.as_ref(), "Value"),
             json!({"$object":{"$tuple":[ready,escaped,escaped]}})
         );
         assert!(!python_snapshot_supported(&mixed(row(marker.clone()))));
@@ -5132,6 +5195,61 @@ fn main() {{\n\
         )
         .unwrap();
         assert_eq!(result, format!("V:[J:{marker}]"));
+    }
+
+    #[test]
+    fn batch_and_bench_accept_python_snapshot_mappingproxy_attrs() {
+        let f = PortFn {
+            js_name: "score".into(),
+            rust_name: "score".into(),
+            params: vec![("row".into(), "Value".into())],
+            ret: "bool".into(),
+            fallible: false,
+            is_async: false,
+        };
+        let saved = json!({
+            "$object": {"$module": "pkg", "name": "Holder"},
+            "attrs": {
+                "mode": {
+                    "$object": {"$module": "pkg", "name": "Mode"},
+                    "attrs": {
+                        "__objclass__": {
+                            "$object": {"$module": "enum", "name": "EnumType"},
+                            "attrs": {"$repr": "mappingproxy"}
+                        }
+                    }
+                },
+                "kind": {
+                    "$object": {"$module": "builtins", "name": "type"},
+                    "attrs": {"$repr": "mappingproxy", "text": "mappingproxy({'threshold': 7})"}
+                }
+            }
+        });
+        let emit = |value: &Value, ty| {
+            let (_, key) =
+                rust_expr_with(value, ty, escapes_for(Lang::Python, false, ty), &mut false)
+                    .unwrap();
+            serde_json::from_str::<Value>(key.strip_prefix("J:").unwrap()).unwrap()
+        };
+        let expected = json!({
+            "$object": "Holder",
+            "attrs": {
+                "mode": {
+                    "$object": "Mode",
+                    "attrs": {"__objclass__": {"$object": "EnumType", "attrs": {}}}
+                },
+                "kind": {"$object": "type", "attrs": {}}
+            }
+        });
+        for case in [
+            json!({"fn":"score","args":[saved],"python_initialized":{"args":[saved]}}),
+            json!({"fn":"score","args":[],"kwargs":{"row":saved},
+                "python_initialized":{"kwargs":{"row":saved}}}),
+        ] {
+            assert!(crate::recording::validate_python_initialized(&case).is_ok());
+            let args = extract_case_args(&case, &f, None, Lang::Python).unwrap();
+            assert_eq!(emit(args[0].port.as_ref(), "Value"), expected);
+        }
     }
 
     #[test]
@@ -5163,13 +5281,15 @@ fn main() {{\n\
             json!({"$complex":[1,2]}),
             json!({"$repr":"object"}),
             json!({"$repr":"Token","text":"Token(1)"}),
+            json!({"$repr":"mappingproxy"}),
+            json!({"$repr":"mappingproxy","text":"mappingproxy({'a': 1})"}),
             json!({"$cycle":true}),
         ] {
             let literal = json!({"$object":marker});
             let escaped = row(literal.clone());
             let case = json!({"fn":"score","args":[raw],"python_initialized":{"args":[escaped]}});
             let args = extract_case_args(&case, &f, None, Lang::Python).unwrap();
-            assert_eq!(args[0].port["attrs"]["prices"][0], literal);
+            assert_eq!(args[0].port.as_ref()["attrs"]["prices"][0], literal);
             assert!(!python_snapshot_supported(&row(marker.clone())));
             assert!(!python_snapshot_supported(&row(
                 json!({"$object":{"$tuple":[marker]}})
