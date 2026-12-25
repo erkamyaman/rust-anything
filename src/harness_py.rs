@@ -715,12 +715,6 @@ def dec(v, hashable=False, initialized=False, instances=None, snapshot_field=Fal
         return [child(x) for x in v]
     if not isinstance(v, dict):
         return v
-    # A mappingproxy is a class namespace whose attributes include descriptors the
-    # recorder cannot replay. Keep its type with an empty namespace rather than
-    # failing an initialized snapshot that carries a class (e.g. `__objclass__`).
-    if snapshot_field and set(v) in ({"$repr"}, {"$repr", "text"}) and v.get("$repr") == "mappingproxy":
-        import types
-        return types.MappingProxyType({})
     # A repr, array summary or cycle marker does not carry enough
     # information to rebuild its object graph. Passing a dict to PyO3
     # here would fabricate a successful input the live call never saw.
@@ -846,7 +840,14 @@ def dec(v, hashable=False, initialized=False, instances=None, snapshot_field=Fal
             if initialized:
                 # enc escaped a marker-shaped attribute dictionary as a
                 # whole. Decode that layer exactly once, including literals.
-                attrs = dec(v["attrs"], initialized=True, snapshot_field=True)
+                # A class namespace is a mappingproxy whose attributes include
+                # descriptors the recorder cannot replay. Keep its type with
+                # an empty namespace rather than failing a class snapshot.
+                if set(v["attrs"]) in ({"$repr"}, {"$repr", "text"}) and v["attrs"].get("$repr") == "mappingproxy":
+                    import types
+                    attrs = types.MappingProxyType({})
+                else:
+                    attrs = dec(v["attrs"], initialized=True, snapshot_field=True)
             else:
                 attrs = {k: child(x) for k, x in v["attrs"].items()}
             vars(instance).update(attrs)
@@ -2274,13 +2275,16 @@ out = {
     "enum_member_name_and_value": replayed._name_ == "FAST" and replayed._value_ == "fast",
     "enum_class_namespace_empty": vars(replayed.__objclass__) == {},
     "class_namespace_replays": vars(class_replayed) == {},
-    "mappingproxy_markers": all(
-        type(m.dec(marker, snapshot_field=True)).__name__ == "mappingproxy"
-        and len(m.dec(marker, snapshot_field=True)) == 0
-        for marker in ({"$repr": "mappingproxy"}, {"$repr": "mappingproxy", "text": "mappingproxy({'a': 1})"})
-    ),
 }
-for opaque in [{"$repr": "Token"}, {"$repr": "Token", "text": "value"}, {"$numpy": {}}, {"$cycle": True}]:
+for marker in ({"$repr": "mappingproxy"}, {"$repr": "mappingproxy", "text": "mappingproxy({'a': 1})"}):
+    try:
+        m.dec(marker, snapshot_field=True)
+    except m.SnapshotError as e:
+        assert "lossy" in str(e)
+    else:
+        raise AssertionError("an ordinary mappingproxy field turned into an empty namespace")
+out["ordinary_mappingproxy_refused"] = True
+for opaque in [{"$repr": "mappingproxy"}, {"$repr": "mappingproxy", "text": "mappingproxy({'a': 1})"}, {"$repr": "Token"}, {"$repr": "Token", "text": "value"}, {"$numpy": {}}, {"$cycle": True}]:
     try:
         m.dec({"$object": {"$module": "__main__", "name": "Box"}, "attrs": {"value": opaque}}, initialized=True)
     except m.SnapshotError as e:

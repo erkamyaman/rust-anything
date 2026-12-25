@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Python: an initialized snapshot that holds an enum member or class replays instead of failing with `SnapshotError: cannot replay a lossy Python attribute snapshot`, and batch checks and `bench` accept the same snapshot. A lossy `mappingproxy` class namespace marker decodes to an empty `MappingProxyType`; other lossy attribute markers are still refused.
+- Python: an initialized snapshot that holds an enum member or class replays instead of failing with `SnapshotError: cannot replay a lossy Python attribute snapshot`, and batch checks and `bench` accept the same snapshot. A lossy `mappingproxy` marker used as a class namespace (an object's `attrs`) decodes to an empty `MappingProxyType`; other lossy attribute markers, including a `mappingproxy` in an ordinary field, are still refused.
 - Python: `record`, `fuzz` and `held-out` build instances of a dataclass imported from another package of the project (`from ..core.models import Manifest`, `from app.core.models import Manifest`), or through a package that re-exports it. Only the file's own folder was searched, so the function was given plain dicts and every case ended in `AttributeError` (#2936).
 - Python: `bridge` and `gate` name the functions and classes a module's `__all__` leaves out, with their lines. Such a function was in neither the exports nor the list of what stays in Python, and nothing said so (#2937).
 - Python: a `datetime`, `date`, `time`, `timedelta` or `range` argument reaches the port as the marker a result already uses, such as `{"$datetime": "2026-01-01T00:00:00"}`. It raised `TypeError: unsupported argument type`. `record --inputs` reads the same markers as those values instead of plain dicts; write a dict with such a key under `$object` (#2926).

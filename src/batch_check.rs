@@ -749,6 +749,12 @@ fn python_snapshot_port(value: &Value) -> Value {
         match value {
             Value::Array(items) => items.iter_mut().for_each(normalize),
             Value::Object(fields) => {
+                if fields.len() == 1
+                    && let Some(Value::Object(literal)) = fields.get_mut("$object")
+                {
+                    literal.values_mut().for_each(normalize);
+                    return;
+                }
                 let descriptor = fields.len() == 2
                     && fields
                         .get("$object")
@@ -813,8 +819,8 @@ pub(crate) fn extract_case_args<'a>(
     let kwargs = case.get("kwargs").and_then(Value::as_object);
     // Each snapshot replaces a whole argument list or keyword map. Partial
     // lists or different keys cannot safely be paired with the raw recording.
-    let mut port_args = None;
-    let mut port_kwargs = None;
+    let mut port_args: Option<Vec<Value>> = None;
+    let mut port_kwargs: Option<serde_json::Map<String, Value>> = None;
     if lang == Lang::Python
         && let Some(snapshot) = case.get("python_initialized")
     {
@@ -845,8 +851,8 @@ pub(crate) fn extract_case_args<'a>(
     let mut out = Vec::with_capacity(f.params.len());
     for (i, (rust_name, ty)) in f.params.iter().enumerate() {
         if let Some(raw) = args.get(i) {
-            let port = match &port_args {
-                Some(values) => Cow::Owned(values.get(i)?.clone()),
+            let port = match port_args.as_mut() {
+                Some(values) => Cow::Owned(std::mem::take(values.get_mut(i)?)),
                 None => Cow::Borrowed(raw),
             };
             out.push(CaseArg { raw, port });
@@ -861,8 +867,8 @@ pub(crate) fn extract_case_args<'a>(
                 .or_else(|| kw.get_key_value(rust_name.trim_start_matches("r#")))
         });
         if let Some((key, raw)) = kw_val {
-            let port = match &port_kwargs {
-                Some(values) => Cow::Owned(values.get(key)?.clone()),
+            let port = match port_kwargs.as_mut() {
+                Some(values) => Cow::Owned(values.remove(key.as_str())?),
                 None => Cow::Borrowed(raw),
             };
             out.push(CaseArg { raw, port });
@@ -5250,6 +5256,31 @@ fn main() {{\n\
             let args = extract_case_args(&case, &f, None, Lang::Python).unwrap();
             assert_eq!(emit(args[0].port.as_ref(), "Value"), expected);
         }
+    }
+
+    #[test]
+    fn batch_and_bench_reject_mappingproxy_inside_escaped_literal_descriptor() {
+        let f = PortFn {
+            js_name: "score".into(),
+            rust_name: "score".into(),
+            params: vec![("row".into(), "Value".into())],
+            ret: "bool".into(),
+            fallible: false,
+            is_async: false,
+        };
+        let literal = json!({
+            "$object": {
+                "$object": {"$module": "pkg", "name": "Thing"},
+                "attrs": {"$repr": "mappingproxy"}
+            }
+        });
+        let row = |value: &Value| json!({"$object":{"$module":"pkg","name":"Row"},"attrs":{"value":value}});
+        let saved = row(&literal);
+        assert_eq!(python_snapshot_port(&saved), saved);
+        assert!(!python_snapshot_supported(&python_snapshot_port(&saved)));
+        let case = json!({"fn":"score","args":[saved],"python_initialized":{"args":[saved]}});
+        assert!(crate::recording::validate_python_initialized(&case).is_ok());
+        assert!(extract_case_args(&case, &f, None, Lang::Python).is_none());
     }
 
     #[test]
