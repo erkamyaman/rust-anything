@@ -840,7 +840,14 @@ def dec(v, hashable=False, initialized=False, instances=None, snapshot_field=Fal
             if initialized:
                 # enc escaped a marker-shaped attribute dictionary as a
                 # whole. Decode that layer exactly once, including literals.
-                attrs = dec(v["attrs"], initialized=True, snapshot_field=True)
+                # A class namespace is a mappingproxy whose attributes include
+                # descriptors the recorder cannot replay. Keep its type with
+                # an empty namespace rather than failing a class snapshot.
+                if set(v["attrs"]) in ({"$repr"}, {"$repr", "text"}) and v["attrs"].get("$repr") == "mappingproxy":
+                    import types
+                    attrs = types.MappingProxyType({})
+                else:
+                    attrs = dec(v["attrs"], initialized=True, snapshot_field=True)
             else:
                 attrs = {k: child(x) for k, x in v["attrs"].items()}
             vars(instance).update(attrs)
@@ -2226,6 +2233,78 @@ print(json.dumps(out))
         let checks: serde_json::Map<String, Value> =
             serde_json::from_slice(&output.stdout).unwrap();
         assert!(checks.len() >= 10, "{checks:?}");
+        for (name, ok) in &checks {
+            assert_eq!(ok, &Value::Bool(true), "{name}: {checks:?}");
+        }
+    }
+
+    /// A class namespace is a mappingproxy: an initialized snapshot holding an enum
+    /// member or a class carries one in `__objclass__`/attrs. Replaying it must not
+    /// fail on the lossy marker.
+    #[test]
+    fn the_driver_replays_a_snapshot_with_a_mappingproxy() {
+        if !Command::new(python().unwrap())
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| o.status.success())
+        {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!(
+            "rust-anything-driver-py-mappingproxy-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let driver = dir.join("driver.py");
+        std::fs::write(&driver, DRIVER_PY).unwrap();
+        let script = r#"
+import sys, importlib.util, json, enum
+spec = importlib.util.spec_from_file_location("driver", sys.argv[1])
+m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+class Mode(enum.Enum):
+    FAST = "fast"
+class Settings:
+    threshold = 7
+enum_member = m.enc(Mode.FAST, qualify=True)
+assert enum_member["attrs"]["__objclass__"]["attrs"].get("$repr") == "mappingproxy", enum_member
+replayed = m.dec(enum_member, initialized=True)
+class_snapshot = m.enc(Settings, qualify=True)
+class_replayed = m.dec(class_snapshot, initialized=True)
+out = {
+    "enum_member_name_and_value": replayed._name_ == "FAST" and replayed._value_ == "fast",
+    "enum_class_namespace_empty": vars(replayed.__objclass__) == {},
+    "class_namespace_replays": vars(class_replayed) == {},
+}
+for marker in ({"$repr": "mappingproxy"}, {"$repr": "mappingproxy", "text": "mappingproxy({'a': 1})"}):
+    try:
+        m.dec(marker, snapshot_field=True)
+    except m.SnapshotError as e:
+        assert "lossy" in str(e)
+    else:
+        raise AssertionError("an ordinary mappingproxy field turned into an empty namespace")
+out["ordinary_mappingproxy_refused"] = True
+for opaque in [{"$repr": "mappingproxy"}, {"$repr": "mappingproxy", "text": "mappingproxy({'a': 1})"}, {"$repr": "Token"}, {"$repr": "Token", "text": "value"}, {"$numpy": {}}, {"$cycle": True}]:
+    try:
+        m.dec({"$object": {"$module": "__main__", "name": "Box"}, "attrs": {"value": opaque}}, initialized=True)
+    except m.SnapshotError as e:
+        assert "lossy" in str(e)
+    else:
+        raise AssertionError("a lossy snapshot turned into a dictionary")
+out["other_opaque_still_refused"] = True
+print(json.dumps(out))
+"#;
+        let output = Command::new(python().unwrap())
+            .arg("-c")
+            .arg(script)
+            .arg(&driver)
+            .output()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(output.status.success(), "{output:?}");
+        let checks: serde_json::Map<String, Value> =
+            serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(checks.len(), 5, "{checks:?}");
         for (name, ok) in &checks {
             assert_eq!(ok, &Value::Bool(true), "{name}: {checks:?}");
         }
