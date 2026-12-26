@@ -35,7 +35,20 @@ const CONFIG: &str = r#"disallowed-methods = [
 ]
 "#;
 
-pub(super) type Spawns = BTreeSet<(PathBuf, usize, Option<String>)>;
+/// How a process start names its program.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Program {
+    /// A string literal: the scan can compare it with the original's interpreters and entry.
+    Literal(String),
+    /// A program derived from `current_exe`: the binary starts itself (or a sibling it ships).
+    SelfExe,
+    /// A local bound from an expression that names one of the binaries the lift ships.
+    Product,
+    /// Anything else: the lift cannot tell whether it is the original.
+    Unknown,
+}
+
+pub(super) type Spawns = BTreeSet<(PathBuf, usize, Program)>;
 
 type Features = BTreeSet<String>;
 
@@ -52,7 +65,13 @@ impl HostGraph {
         self.dependencies.keys()
     }
 
-    pub(super) fn scan(&mut self, dir: &Path, target: &Path, app: bool) -> Result<Spawns> {
+    pub(super) fn scan(
+        &mut self,
+        dir: &Path,
+        target: &Path,
+        app: bool,
+        products: &BTreeSet<String>,
+    ) -> Result<Spawns> {
         let manifest = dir.join("Cargo.toml").canonicalize()?;
         let tools = match &self.tools {
             Some(tools) => tools,
@@ -62,6 +81,7 @@ impl HostGraph {
             manifest: &manifest,
             target,
             tools,
+            products,
         };
         let mut spawns = Spawns::new();
         let defaults = probe.run(None, app.then_some(&mut self.dependencies), &mut spawns)?;
@@ -120,6 +140,8 @@ struct Probe<'a> {
     manifest: &'a Path,
     target: &'a Path,
     tools: &'a ProbeTools,
+    /// Binary names the lifted app and its staged crates ship (`bridge`, `bb-cli`, ...).
+    products: &'a BTreeSet<String>,
 }
 
 impl Probe<'_> {
@@ -304,7 +326,7 @@ impl Probe<'_> {
             let tokens = source
                 .parse::<TokenStream>()
                 .map_err(|_| anyhow::anyhow!("cannot inspect {}", path.display()))?;
-            let syntax = Syntax::parse(tokens);
+            let syntax = Syntax::parse(tokens, self.products);
             for sites in groups.values() {
                 syntax.classify(path, sites, spawns);
             }
@@ -354,13 +376,22 @@ type Sites = BTreeMap<usize, (usize, Kind)>;
 // Record only syntactic relationships; never infer a method's identity by name.
 #[derive(Default)]
 struct Syntax {
-    literals: BTreeMap<usize, String>,
+    programs: BTreeMap<usize, Program>,
     receivers: BTreeMap<usize, usize>,
+    /// Names bound in the current function or block to a value derived from `current_exe`.
+    self_locals: Vec<BTreeSet<String>>,
+    /// Names bound in the current function or block to a path naming a shipped binary.
+    product_locals: Vec<BTreeSet<String>>,
+    /// Binary names the lift ships (`bridge`, `bb-cli`, ...).
+    products: BTreeSet<String>,
 }
 
 impl Syntax {
-    fn parse(tokens: TokenStream) -> Self {
-        let mut syntax = Self::default();
+    fn parse(tokens: TokenStream, products: &BTreeSet<String>) -> Self {
+        let mut syntax = Self {
+            products: products.clone(),
+            ..Self::default()
+        };
         if let Ok(file) = syn::parse2::<syn::File>(tokens.clone()) {
             syntax.visit_file(&file);
         } else if let Ok(stmts) = syn::Block::parse_within.parse2(tokens) {
@@ -377,10 +408,11 @@ impl Syntax {
                 Kind::Builder => continue,
                 Kind::Exec if self.fresh(end, sites) => continue,
                 Kind::Exec => {
-                    spawns.insert((path.to_owned(), line, None));
+                    spawns.insert((path.to_owned(), line, Program::Unknown));
                 }
                 Kind::New => {
-                    spawns.insert((path.to_owned(), line, self.literals.get(&end).cloned()));
+                    let program = self.programs.get(&end).cloned().unwrap_or(Program::Unknown);
+                    spawns.insert((path.to_owned(), line, program));
                 }
             }
         }
@@ -418,10 +450,29 @@ impl<'ast> Visit<'ast> for Syntax {
     fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
         let end = call.func.span().byte_range().end;
         if let Some(arg) = call.args.first() {
-            self.receiver(end, arg);
-            self.literal(end, arg);
+            self.argument(end, arg);
         }
         syn::visit::visit_expr_call(self, call);
+    }
+
+    fn visit_block(&mut self, block: &'ast syn::Block) {
+        self.self_locals.push(BTreeSet::new());
+        self.product_locals.push(BTreeSet::new());
+        syn::visit::visit_block(self, block);
+        self.self_locals.pop();
+        self.product_locals.pop();
+    }
+
+    fn visit_local(&mut self, local: &'ast syn::Local) {
+        syn::visit::visit_local(self, local);
+        let Some(init) = &local.init else {
+            return;
+        };
+        if self.is_direct_self(&init.expr) {
+            self.bind_pat(&local.pat, true);
+        } else if self.names_product(&init.expr) {
+            self.bind_pat(&local.pat, false);
+        }
     }
 
     fn visit_item_macro(&mut self, item: &'ast syn::ItemMacro) {
@@ -448,14 +499,153 @@ impl<'ast> Visit<'ast> for Syntax {
 }
 
 impl Syntax {
-    fn literal(&mut self, end: usize, mut arg: &Expr) {
-        while let Expr::Reference(r) = arg {
-            arg = &r.expr;
+    fn argument(&mut self, end: usize, arg: &Expr) {
+        self.receiver(end, arg);
+        let program = self.program(arg);
+        self.programs.insert(end, program);
+    }
+
+    /// A literal program keeps its text; a program derived from `current_exe` is marked as the
+    /// binary starting itself; anything else stays unknown so the lift still refuses it.
+    fn program(&self, mut arg: &Expr) -> Program {
+        while let Expr::Reference(reference) = arg {
+            arg = &reference.expr;
+        }
+        while let Expr::Paren(paren) = arg {
+            arg = &paren.expr;
         }
         if let Expr::Lit(lit) = arg
-            && let syn::Lit::Str(s) = &lit.lit
+            && let syn::Lit::Str(text) = &lit.lit
         {
-            self.literals.insert(end, s.value());
+            return Program::Literal(text.value());
+        }
+        if let Expr::Path(path) = arg
+            && let Some(ident) = path.path.get_ident()
+        {
+            let name = ident.to_string();
+            if self.is_self_local(&name) {
+                return Program::SelfExe;
+            }
+            if self
+                .product_locals
+                .iter()
+                .any(|scope| scope.contains(&name))
+            {
+                return Program::Product;
+            }
+        }
+        if self.is_direct_self(arg) {
+            Program::SelfExe
+        } else {
+            Program::Unknown
+        }
+    }
+
+    fn is_self_local(&self, name: &str) -> bool {
+        self.self_locals.iter().any(|scope| scope.contains(name))
+    }
+
+    /// Whether a string literal names one of the binaries the lift ships: `bridge`, `bridge.exe`,
+    /// `bb-cli`, `bb-cli.exe` and so on. A local bound from an expression containing one is a
+    /// product entry point, not the original.
+    fn is_product_name(&self, value: &str) -> bool {
+        self.products
+            .iter()
+            .any(|name| value == name || value.strip_suffix(".exe") == Some(name.as_str()))
+    }
+
+    fn names_product(&self, expr: &Expr) -> bool {
+        struct ProductScan<'a> {
+            syntax: &'a Syntax,
+            found: bool,
+        }
+        impl<'ast> Visit<'ast> for ProductScan<'_> {
+            fn visit_lit(&mut self, lit: &'ast syn::Lit) {
+                if let syn::Lit::Str(text) = lit
+                    && self.syntax.is_product_name(&text.value())
+                {
+                    self.found = true;
+                }
+                syn::visit::visit_lit(self, lit);
+            }
+        }
+        let mut scan = ProductScan {
+            syntax: self,
+            found: false,
+        };
+        scan.visit_expr(expr);
+        scan.found
+    }
+
+    /// A program is the current executable when it is a `current_exe` call, a method chain rooted
+    /// at one, or a local bound directly from one. A parameter, or an `if`/`match`/helper call
+    /// that merely contains a self local, is not recognized: it stays unknown and still blocks.
+    fn is_direct_self(&self, expr: &Expr) -> bool {
+        let mut expr = expr;
+        loop {
+            match expr {
+                Expr::Reference(reference) => expr = &reference.expr,
+                Expr::Paren(paren) => expr = &paren.expr,
+                Expr::Try(try_expr) => expr = &try_expr.expr,
+                Expr::Await(await_expr) => expr = &await_expr.base,
+                Expr::MethodCall(call) => expr = &call.receiver,
+                Expr::Field(field) => expr = &field.base,
+                Expr::Call(call) => {
+                    return matches!(&*call.func, Expr::Path(path)
+                        if path.path.segments.last().is_some_and(|segment| segment.ident == "current_exe"));
+                }
+                _ => return false,
+            }
+        }
+    }
+
+    fn bind(&mut self, ident: &syn::Ident, self_bound: bool) {
+        let name = ident.to_string();
+        if name == "_" {
+            return;
+        }
+        let locals = if self_bound {
+            &mut self.self_locals
+        } else {
+            &mut self.product_locals
+        };
+        if let Some(scope) = locals.last_mut() {
+            scope.insert(name);
+        }
+    }
+
+    fn bind_pat(&mut self, pat: &syn::Pat, self_bound: bool) {
+        match pat {
+            syn::Pat::Ident(ident) => self.bind(&ident.ident, self_bound),
+            syn::Pat::Paren(paren) => self.bind_pat(&paren.pat, self_bound),
+            syn::Pat::Reference(reference) => self.bind_pat(&reference.pat, self_bound),
+            syn::Pat::Type(typed) => self.bind_pat(&typed.pat, self_bound),
+            syn::Pat::Tuple(tuple) => {
+                for elem in &tuple.elems {
+                    self.bind_pat(elem, self_bound);
+                }
+            }
+            syn::Pat::TupleStruct(tuple) => {
+                for elem in &tuple.elems {
+                    self.bind_pat(elem, self_bound);
+                }
+            }
+            syn::Pat::Struct(strukt) => {
+                for field in &strukt.fields {
+                    self.bind_pat(&field.pat, self_bound);
+                }
+            }
+            syn::Pat::Slice(slice) => {
+                for elem in &slice.elems {
+                    self.bind_pat(elem, self_bound);
+                }
+            }
+            syn::Pat::Or(or) => {
+                for case in &or.cases {
+                    self.bind_pat(case, self_bound);
+                }
+            }
+            _ => {}
         }
     }
 
@@ -472,7 +662,7 @@ impl Syntax {
                     && group.delimiter() == proc_macro2::Delimiter::Parenthesis
                     && let Ok(arg) = syn::parse2::<Expr>(group.stream())
                 {
-                    self.literal(end, &arg);
+                    self.argument(end, &arg);
                 } else if statement_start && group.delimiter() == proc_macro2::Delimiter::Brace {
                     // Descend only into standalone blocks. A metavariable or
                     // repetition can supply the `!` before an invocation group.
