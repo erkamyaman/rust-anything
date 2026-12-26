@@ -679,7 +679,7 @@ pub fn go_wrapper(m: &Manifest, api: &PortApi) -> Result<String, String> {
             "string" => format!(
                 "\ttotal := 0\n\tfor _, s := range items {{\n\t\ttotal += len(s)\n\t}}\n\
                  \tbytes := make([]byte, 0, total)\n\tlens := make([]C.size_t, len(items))\n\
-                 \tfor i, s := range items {{\n\t\tbytes = append(bytes, s...)\n\t\tlens[i] = C.size_t(len(s))\n\t}}\n\
+                 \tfor i, s := range items {{\n\t\tbytes = append(bytes, rustAnythingText(s)...)\n\t\tlens[i] = C.size_t(len(s))\n\t}}\n\
                  \th := C.rust_anything_b_{name}_new(rustAnythingBytes(bytes), C.size_t(len(bytes)), rustAnythingPtr(lens), C.size_t(len(items)))\n"
             ),
             c => {

@@ -207,6 +207,8 @@ container. While you work, and when a port you are making needs a fix in rust-an
     versioned paths with spaces, cgo).
   - `tests/go_maps.rs`: nil and empty Go maps reach the port as empty maps.
   - `tests/go_unsigned.rs`: Go `uint64`, `uint` and `uintptr` keep their range in the port.
+  - `tests/go_invalid_utf8.rs`: a Go string that is not valid UTF-8 is refused on every way into the port,
+    and a valid one, U+FFFD included, arrives unchanged.
   - `tests/go_names.rs`: Go functions whose names are not ASCII build and reach the port.
   - `tests/go_zero_arg_wire_clippy.rs`: a zero-argument Go export generates a crate that passes clippy, also when no
     export of the unit takes an argument.

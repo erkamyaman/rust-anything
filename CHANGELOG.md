@@ -4,6 +4,7 @@
 
 - Python exports that call `os.process_cpu_count()` stay in Python. The number of CPUs available to the process can differ from the recording.
 
+- Go: a string argument that is not valid UTF-8 is refused with a panic that says so, in typed calls, batches, the binary wire and the JSON dispatcher, map keys included. It used to reach the port with its invalid bytes replaced by U+FFFD, one per byte through JSON and one per sequence elsewhere, so the port could answer differently from the original without a word. Such strings still do not cross; an export over `[]byte` carries any bytes (#2922).
 - Python: `record`, `fuzz` and `held-out` build instances of a dataclass imported from another package of the project (`from ..core.models import Manifest`, `from app.core.models import Manifest`), or through a package that re-exports it. Only the file's own folder was searched, so the function was given plain dicts and every case ended in `AttributeError` (#2936).
 - Python: `bridge` and `gate` name the functions and classes a module's `__all__` leaves out, with their lines. Such a function was in neither the exports nor the list of what stays in Python, and nothing said so (#2937).
 - Python: a `datetime`, `date`, `time`, `timedelta` or `range` argument reaches the port as the marker a result already uses, such as `{"$datetime": "2026-01-01T00:00:00"}`. It raised `TypeError: unsupported argument type`. `record --inputs` reads the same markers as those values instead of plain dicts; write a dict with such a key under `$object` (#2926).

@@ -657,7 +657,7 @@ pub fn wrapper(m: &Manifest, api: &crate::codegen::PortApi) -> String {
          char *rust_anything_call(const char *name, const char *args);\n\
          void rust_anything_free(char *ptr);\n\
          void rust_anything_take(void *held, uint8_t *out);\n{typed_c}*/\nimport \"C\"\n\n\
-         import (\n\t\"encoding/binary\"\n\t\"encoding/json\"\n\t\"errors\"\n{extra_imports}\t\"math\"\n\t\"reflect\"\n\t\"runtime\"\n\t\"sync\"\n\trustAnythingUnicode \"unicode\"\n\t\"unsafe\"\n)\n\nvar _ = binary.LittleEndian\nvar _ = runtime.KeepAlive\nvar _ sync.RWMutex\n\n\
+         import (\n\t\"encoding/binary\"\n\t\"encoding/json\"\n\t\"errors\"\n{extra_imports}\t\"math\"\n\t\"reflect\"\n\t\"runtime\"\n\t\"sync\"\n\trustAnythingUnicode \"unicode\"\n\trustAnythingUTF8 \"unicode/utf8\"\n\t\"unsafe\"\n)\n\nvar _ = binary.LittleEndian\nvar _ = runtime.KeepAlive\nvar _ sync.RWMutex\n\n\
          var RustAnythingStdout interface{{ Write([]byte) (int, error) }}\n",
         pkg = package_name(m),
         unit = m.unit,
@@ -676,6 +676,46 @@ type rustAnythingAnswer struct {
 	Panic *string         `json:"panic"`
 }
 
+// rustAnythingText is a string on its way to the port. A Go string holds any bytes and a Rust
+// String only UTF-8, so one that is not valid UTF-8 is refused instead of reaching the port
+// changed.
+func rustAnythingText(s string) string {
+	if !rustAnythingUTF8.ValidString(s) {
+		panic("rust-anything: a string argument is not valid UTF-8, and the port's String cannot hold it")
+	}
+	return s
+}
+
+// rustAnythingTexts checks every string encoding/json would write for v, map keys included.
+func rustAnythingTexts(v reflect.Value) {
+	switch v.Kind() {
+	case reflect.String:
+		rustAnythingText(v.String())
+	case reflect.Interface, reflect.Pointer:
+		if !v.IsNil() {
+			rustAnythingTexts(v.Elem())
+		}
+	case reflect.Slice, reflect.Array:
+		if v.Type().Elem().Kind() == reflect.Uint8 {
+			return
+		}
+		for i := 0; i < v.Len(); i++ {
+			rustAnythingTexts(v.Index(i))
+		}
+	case reflect.Map:
+		for it := v.MapRange(); it.Next(); {
+			rustAnythingTexts(it.Key())
+			rustAnythingTexts(it.Value())
+		}
+	case reflect.Struct:
+		for i := 0; i < v.NumField(); i++ {
+			if field := v.Type().Field(i); field.IsExported() && field.Tag.Get("json") != "-" {
+				rustAnythingTexts(v.Field(i))
+			}
+		}
+	}
+}
+
 func rustAnythingCall(name string, args ...any) (json.RawMessage, error) {
 	for i, a := range args {
 		args[i] = rustAnythingEncode(a)
@@ -683,6 +723,11 @@ func rustAnythingCall(name string, args ...any) (json.RawMessage, error) {
 	encoded, err := json.Marshal(args)
 	if err != nil {
 		panic(err)
+	}
+	// encoding/json writes an invalid byte as the six characters \ufffd, and newer Go versions as
+	// a literal U+FFFD. Only then is there anything to look for; a real U+FFFD passes the check.
+	if text := string(encoded); strings.Contains(text, `\ufffd`) || strings.Contains(text, "\uFFFD") {
+		rustAnythingTexts(reflect.ValueOf(args))
 	}
 	cName := C.CString(name)
 	defer C.free(unsafe.Pointer(cName))
@@ -998,6 +1043,7 @@ func rustAnythingCopyBack(target, source any) {
 const TYPED_HELPERS_GO: &str = r#"
 // rustAnythingStr is a string's bytes for C, without copying; nil for "".
 func rustAnythingStr(s string) *C.uint8_t {
+	rustAnythingText(s)
 	if len(s) == 0 {
 		return nil
 	}
@@ -1525,6 +1571,7 @@ func cwBool(b []byte, v bool) []byte {
 	return append(b, 0)
 }
 func cwStr(b []byte, s string) []byte {
+	rustAnythingText(s)
 	b = append(b, 1)
 	b = cwU32(b, len(s))
 	return append(b, s...)

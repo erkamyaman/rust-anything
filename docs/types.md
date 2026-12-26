@@ -169,6 +169,10 @@ A trailing `error` result is dropped from the port type: the Rust function retur
 Go one returns an error. Two or more other results cross as one `serde_json::Value` array. An
 `error` parameter, a generic function and a variadic one are refused.
 
+A Go string may hold any bytes and a Rust `String` only UTF-8. The wrapper panics on a string argument
+that is not valid UTF-8, wherever it sits, instead of passing it on changed; a function that has to
+take such bytes can take `[]byte`.
+
 A struct with an unexported field or a `json:"-"` field is refused as well, and the reason names the
 field: the wrapper writes only the visible fields, so the port would never see its value.
 
