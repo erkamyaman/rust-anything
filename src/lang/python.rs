@@ -4729,8 +4729,10 @@ fn plain_string_literal(item: Node, source: &str) -> Option<String> {
     Some(content)
 }
 
-/// The values of a list or tuple made only of plain string literals (comments allowed).
+/// The values of a list or tuple made only of plain string literals (comments allowed), also
+/// inside parentheses: `__all__ = (['a'])` is still that list.
 fn string_literals(node: Node, source: &str) -> Option<Vec<String>> {
+    let node = unwrap_parens(node);
     if !matches!(node.kind(), "list" | "tuple" | "expression_list") {
         return None;
     }
@@ -8428,6 +8430,22 @@ def total(xs: collections.abc.Sequence[int], m: collections.abc.Mapping[str, int
         let source =
             "__all__: list[str]\n__all__: list[str] = [\n    r'a',  # first\n    \"_c\",\n]\n";
         assert_eq!(exported(source), ["a", "_c"]);
+    }
+
+    #[test]
+    fn a_parenthesized_all_list_is_read() {
+        assert_eq!(exported("__all__ = (['_c'])\n"), ["_c"]);
+        assert_eq!(
+            exported("__all__ = ((\n    'a',  # first\n    '_c',\n))\n"),
+            ["a", "_c"]
+        );
+        assert_eq!(
+            exported("__all__ = ['a']\n__all__ += (['_c'])\n"),
+            ["a", "_c"]
+        );
+        assert_eq!(exported("__all__: list[str] = (['_c'])\n"), ["_c"]);
+        // A parenthesized string is a string, not a list of names.
+        assert_eq!(exported("__all__ = ('a')\n"), ["a", "b"]);
     }
 
     #[test]
