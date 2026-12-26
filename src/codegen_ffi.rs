@@ -7,10 +7,12 @@
 //! the original names and signatures, so callers do not change.
 
 use crate::MIN_RUST;
+use std::collections::HashSet;
 use std::fmt::Write as _;
 
 use crate::bridge::Manifest;
 use crate::codegen::{PortApi, PortFn};
+use crate::codegen_go::{GoStringShape, go_string_shape};
 use crate::lang::Lang;
 
 /// The Cargo feature that owns the process-global native bridge symbols. It is on by default for
@@ -31,8 +33,20 @@ pub fn java_native_class(m: &Manifest) -> String {
     format!("{out}Native")
 }
 
-fn arg_expr(ty: &str, i: usize) -> String {
-    match ty.trim().strip_prefix("&mut ").unwrap_or(ty.trim()) {
+fn arg_expr_for(shape: GoStringShape, ty: &str, i: usize) -> String {
+    let base = ty.trim().strip_prefix("&mut ").unwrap_or(ty.trim());
+    match (shape, base) {
+        (GoStringShape::Scalar, "Vec<u8>") => return format!("go_bytes_arg(args, {i})?"),
+        (GoStringShape::Scalar, "Option<Vec<u8>>") => {
+            return format!("opt_go_bytes_arg(args, {i})?");
+        }
+        (GoStringShape::Seq, "Vec<Vec<u8>>") => return format!("go_bytes_vec_arg(args, {i})?"),
+        (GoStringShape::Seq, "Option<Vec<Vec<u8>>>") => {
+            return format!("opt_go_bytes_vec_arg(args, {i})?");
+        }
+        _ => {}
+    }
+    match base {
         "f64" => format!("num(args, {i})?"),
         "Option<f64>" => format!("opt_num(args, {i})?"),
         "Vec<f64>" => format!("num_vec(args, {i})?"),
@@ -41,7 +55,25 @@ fn arg_expr(ty: &str, i: usize) -> String {
     }
 }
 
-fn out_expr(f: &PortFn) -> &'static str {
+#[cfg(test)]
+fn arg_expr(ty: &str, i: usize) -> String {
+    arg_expr_for(GoStringShape::None, ty, i)
+}
+
+fn out_expr_for(shape: GoStringShape, f: &PortFn) -> &'static str {
+    match (shape, f.ret.as_str()) {
+        (GoStringShape::Scalar, "Vec<u8>") => return "out_go_bytes(&out)",
+        (GoStringShape::Scalar, "Option<Vec<u8>>") => {
+            return "out.as_deref().map_or(Value::Null, out_go_bytes)";
+        }
+        (GoStringShape::Seq, "Vec<Vec<u8>>") => {
+            return "Value::Array(out.iter().map(Vec::as_slice).map(out_go_bytes).collect())";
+        }
+        (GoStringShape::Seq, "Option<Vec<Vec<u8>>>") => {
+            return "out.as_ref().map_or(Value::Null, |v| Value::Array(v.iter().map(Vec::as_slice).map(out_go_bytes).collect()))";
+        }
+        _ => {}
+    }
     match f.ret.as_str() {
         "f64" => "out_num(out)",
         "Option<f64>" => "out.map_or(Value::Null, out_num)",
@@ -54,9 +86,32 @@ fn out_expr(f: &PortFn) -> &'static str {
     }
 }
 
+#[cfg(test)]
+fn out_expr(f: &PortFn) -> &'static str {
+    out_expr_for(GoStringShape::None, f)
+}
+
 /// A port value as JSON, by its type: floats keep NaN, infinities and -0.
-fn json_of(ty: &str, x: &str) -> String {
-    match ty.trim() {
+fn json_of_for(shape: GoStringShape, ty: &str, x: &str) -> String {
+    let base = ty.trim().strip_prefix("&mut ").unwrap_or(ty.trim());
+    match (shape, base) {
+        (GoStringShape::Scalar, "Vec<u8>") => return format!("out_go_bytes(&{x})"),
+        (GoStringShape::Scalar, "Option<Vec<u8>>") => {
+            return format!("{x}.as_deref().map_or(Value::Null, out_go_bytes)");
+        }
+        (GoStringShape::Seq, "Vec<Vec<u8>>") => {
+            return format!(
+                "Value::Array({x}.iter().map(Vec::as_slice).map(out_go_bytes).collect())"
+            );
+        }
+        (GoStringShape::Seq, "Option<Vec<Vec<u8>>>") => {
+            return format!(
+                "{x}.as_ref().map_or(Value::Null, |v| Value::Array(v.iter().map(Vec::as_slice).map(out_go_bytes).collect()))"
+            );
+        }
+        _ => {}
+    }
+    match base {
         "f64" => format!("out_num({x})"),
         "Option<f64>" => format!("{x}.map_or(Value::Null, out_num)"),
         "Vec<f64>" => format!("Value::Array({x}.iter().map(|n| out_num(*n)).collect())"),
@@ -78,7 +133,35 @@ fn binder(index: usize) -> String {
 /// The arm of a function whose port changes arguments or prints: it answers
 /// `{"ret", "after": [changed arguments], "error", "stdout"}` as one value, so the wrapper can
 /// hand each part back to its caller.
-fn effects_arm(f: &PortFn) -> String {
+fn param_shapes(
+    m: &Manifest,
+    f: &PortFn,
+    defined_strings: &HashSet<String>,
+) -> (Vec<GoStringShape>, GoStringShape) {
+    if m.language != Lang::Go {
+        return (Vec::new(), GoStringShape::None);
+    }
+    let Some(export) = m.exports.iter().find(|e| e.name == f.js_name) else {
+        return (Vec::new(), GoStringShape::None);
+    };
+    let params = export
+        .params
+        .iter()
+        .map(|p| {
+            p.native_type
+                .as_deref()
+                .map_or(GoStringShape::None, |t| go_string_shape(t, defined_strings))
+        })
+        .collect();
+    let (results, _) = crate::codegen_go::results(export);
+    let ret = match results.as_slice() {
+        [r] => go_string_shape(r, defined_strings),
+        _ => GoStringShape::None,
+    };
+    (params, ret)
+}
+
+fn effects_arm_for(param_shapes: &[GoStringShape], ret_shape: GoStringShape, f: &PortFn) -> String {
     let visible = f.visible();
     // The sink of what the port prints is the one binder past the caller's arguments.
     let sink = binder(visible.len());
@@ -98,12 +181,13 @@ fn effects_arm(f: &PortFn) -> String {
         .collect();
     let mut body = String::new();
     for (i, (_, t, mutable)) in visible.iter().enumerate() {
+        let shape = param_shapes.get(i).copied().unwrap_or(GoStringShape::None);
         let _ = writeln!(
             body,
             "            let {}{} = {};",
             if *mutable { "mut " } else { "" },
             binder(i),
-            arg_expr(t, i)
+            arg_expr_for(shape, t, i)
         );
     }
     if f.prints() {
@@ -130,7 +214,7 @@ fn effects_arm(f: &PortFn) -> String {
     let ok = if unit {
         "Value::Null".to_string()
     } else {
-        json_of(&f.ret, "out")
+        json_of_for(ret_shape, &f.ret, "out")
     };
     let _ = writeln!(
         body,
@@ -142,7 +226,10 @@ fn effects_arm(f: &PortFn) -> String {
         .iter()
         .enumerate()
         .filter(|(_, (_, _, m))| *m)
-        .map(|(i, (_, t, _))| json_of(t, &binder(i)))
+        .map(|(i, (_, t, _))| {
+            let shape = param_shapes.get(i).copied().unwrap_or(GoStringShape::None);
+            json_of_for(shape, t, &binder(i))
+        })
         .collect();
     let _ = writeln!(
         body,
@@ -153,18 +240,90 @@ fn effects_arm(f: &PortFn) -> String {
     format!("        \"{}\" => {{\n{body}        }}\n", f.js_name)
 }
 
+#[cfg(test)]
+fn effects_arm(f: &PortFn) -> String {
+    effects_arm_for(&[], GoStringShape::None, f)
+}
+
+const GO_BYTES_HELPERS: &str = r#"
+/// A Go string argument as raw bytes: valid UTF-8 arrives as a JSON string and invalid UTF-8 as
+/// `{"$bytes": [0..255, ...]}`.
+#[allow(dead_code)]
+fn go_bytes_arg(args: &[Value], i: usize) -> Result<Vec<u8>, String> {
+    match args.get(i) {
+        Some(Value::String(s)) => Ok(s.as_bytes().to_vec()),
+        Some(Value::Object(o)) if o.len() == 1 => {
+            let items = o
+                .get("$bytes")
+                .and_then(Value::as_array)
+                .ok_or_else(|| format!("argument {i}: expected a string or $bytes marker"))?;
+            items
+                .iter()
+                .map(|b| {
+                    b.as_u64()
+                        .and_then(|n| u8::try_from(n).ok())
+                        .ok_or_else(|| format!("argument {i}: invalid byte in $bytes marker"))
+                })
+                .collect()
+        }
+        _ => arg(args, i),
+    }
+}
+
+#[allow(dead_code)]
+fn opt_go_bytes_arg(args: &[Value], i: usize) -> Result<Option<Vec<u8>>, String> {
+    match args.get(i) {
+        None | Some(Value::Null) => Ok(None),
+        Some(_) => go_bytes_arg(args, i).map(Some),
+    }
+}
+
+#[allow(dead_code)]
+fn go_bytes_vec_arg(args: &[Value], i: usize) -> Result<Vec<Vec<u8>>, String> {
+    match args.get(i) {
+        Some(Value::Array(items)) => (0..items.len()).map(|j| go_bytes_arg(items, j)).collect(),
+        _ => arg(args, i),
+    }
+}
+
+#[allow(dead_code)]
+fn opt_go_bytes_vec_arg(args: &[Value], i: usize) -> Result<Option<Vec<Vec<u8>>>, String> {
+    match args.get(i) {
+        None | Some(Value::Null) => Ok(None),
+        Some(_) => go_bytes_vec_arg(args, i).map(Some),
+    }
+}
+
+#[allow(dead_code)]
+fn out_go_bytes(bytes: &[u8]) -> Value {
+    match std::str::from_utf8(bytes) {
+        Ok(s) => Value::String(s.to_owned()),
+        Err(_) => json!({"$bytes": bytes}),
+    }
+}
+"#;
+
 pub fn lib_rs(m: &Manifest, api: &PortApi) -> String {
+    let defined_strings = if m.language == Lang::Go {
+        crate::lang::go::defined_string_keys(&crate::codegen_go::unit_sources(m))
+    } else {
+        HashSet::new()
+    };
     let mut arms = String::new();
     for f in &api.functions {
+        let (p_shapes, ret_shape) = param_shapes(m, f, &defined_strings);
         if f.has_effects() {
-            arms.push_str(&effects_arm(f));
+            arms.push_str(&effects_arm_for(&p_shapes, ret_shape, f));
             continue;
         }
         let args: Vec<String> = f
             .params
             .iter()
             .enumerate()
-            .map(|(i, (_, t))| arg_expr(t, i))
+            .map(|(i, (_, t))| {
+                let shape = p_shapes.get(i).copied().unwrap_or(GoStringShape::None);
+                arg_expr_for(shape, t, i)
+            })
             .collect();
         let call = format!("port::{}({})", f.rust_name, args.join(", "));
         let call = if f.fallible { format!("{call}?") } else { call };
@@ -177,7 +336,7 @@ pub fn lib_rs(m: &Manifest, api: &PortApi) -> String {
             arms,
             "        \"{name}\" => {{\n            {binding} {call};\n            Ok({out})\n        }}",
             name = f.js_name,
-            out = out_expr(f),
+            out = out_expr_for(ret_shape, f),
         );
     }
     // With no argument to read in any arm, a plain `args` fails the gate's `clippy -D warnings`.
@@ -262,6 +421,11 @@ pub unsafe extern "C" fn rust_anything_free(ptr: *mut c_char) {
     } else {
         "use std::ffi::{CStr, CString, c_char};\n\nuse serde_json::{Value, json};\n"
     };
+    let go_helpers = if m.language == Lang::Go {
+        GO_BYTES_HELPERS
+    } else {
+        ""
+    };
     format!(
         r#"//! The {lang} bridge for `{unit}`, generated by rust-anything from `src/port.rs`: a JSON
 //! dispatcher over the port, and its entry point. Regenerate with `rust-anything refresh`.
@@ -328,7 +492,7 @@ fn out_num(x: f64) -> Value {{
         json!(x)
     }}
 }}
-
+{go_helpers}
 #[cfg_attr(not(feature = "bridge-exports"), allow(dead_code))]
 fn dispatch(name: &str, {dispatch_args}: &[Value]) -> Result<Value, String> {{
     match name {{
@@ -639,5 +803,86 @@ mod tests {
                 "{arm}"
             );
         }
+    }
+
+    #[test]
+    fn go_json_dispatcher_supports_byte_exact_vec_u8_only_for_go_string_types() {
+        let mut go = manifest("bytes-rs");
+        go.language = Lang::Go;
+        go.exports = crate::lang::go::exports(
+            "bytes.go",
+            "package bytes\n\
+             func Test(s string, xs []string) string { return s }\n\
+             func Opt(s string, xs []string) []string { return xs }\n\
+             func FixedBytes(b [2]byte) [2]byte { return b }\n",
+        );
+        let api = PortApi {
+            functions: vec![
+                PortFn {
+                    js_name: "Test".into(),
+                    rust_name: "test".into(),
+                    params: vec![
+                        ("s".into(), "Vec<u8>".into()),
+                        ("xs".into(), "Vec<Vec<u8>>".into()),
+                    ],
+                    ret: "Vec<u8>".into(),
+                    fallible: false,
+                    is_async: false,
+                },
+                PortFn {
+                    js_name: "Opt".into(),
+                    rust_name: "opt".into(),
+                    params: vec![
+                        ("s".into(), "Option<Vec<u8>>".into()),
+                        ("xs".into(), "Option<Vec<Vec<u8>>>".into()),
+                    ],
+                    ret: "Option<Vec<Vec<u8>>>".into(),
+                    fallible: true,
+                    is_async: false,
+                },
+                // Negative control: `[2]byte` is a fixed byte array, NOT a Go string; using
+                // `Vec<u8>` in the port must stay on plain JSON array serialization.
+                PortFn {
+                    js_name: "FixedBytes".into(),
+                    rust_name: "fixed_bytes".into(),
+                    params: vec![("b".into(), "Vec<u8>".into())],
+                    ret: "Vec<u8>".into(),
+                    fallible: true,
+                    is_async: false,
+                },
+            ],
+            ..Default::default()
+        };
+        let lib = lib_rs(&go, &api);
+        assert!(lib.contains("fn go_bytes_arg("), "{lib}");
+        assert!(lib.contains("fn out_go_bytes("), "{lib}");
+        assert!(
+            lib.contains("port::test(go_bytes_arg(args, 0)?, go_bytes_vec_arg(args, 1)?)"),
+            "{lib}"
+        );
+        assert!(lib.contains("Ok(out_go_bytes(&out))"), "{lib}");
+        assert!(
+            lib.contains("port::opt(opt_go_bytes_arg(args, 0)?, opt_go_bytes_vec_arg(args, 1)?)?"),
+            "{lib}"
+        );
+        assert!(
+            lib.contains("out.as_ref().map_or(Value::Null, |v| Value::Array(v.iter().map(Vec::as_slice).map(out_go_bytes).collect()))"),
+            "{lib}"
+        );
+        let fixed_arm = &lib[lib.find("\"FixedBytes\"").unwrap()..];
+        let fixed_arm = &fixed_arm[..fixed_arm.find("        _ =>").unwrap()];
+        assert!(
+            fixed_arm.contains("port::fixed_bytes(arg(args, 0)?)?"),
+            "{fixed_arm}"
+        );
+        assert!(
+            fixed_arm.contains("serde_json::to_value(out).map_err(|e| e.to_string())?"),
+            "{fixed_arm}"
+        );
+        assert!(!fixed_arm.contains("go_bytes"), "{fixed_arm}");
+
+        // Non-Go crates must not emit unused Go byte-string helpers.
+        let java = lib_rs(&manifest("java-rs"), &PortApi::default());
+        assert!(!java.contains("fn go_bytes_arg("), "{java}");
     }
 }

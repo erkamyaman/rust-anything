@@ -178,7 +178,18 @@ pub fn rust_read(t: &Ty, rust: &str, schema: &str) -> Option<String> {
     let structural = rust_read_structural(t, rust, schema);
     if structural.is_none() && contains_value_ident(rust) {
         return Some(format!(
-            "serde_json::from_value(wire::read_value(r, {})?).map_err(|e| format!(\"TypeError: {{e}}\"))?",
+            "{{ let mut v = wire::read_value(r, {})?; \
+             if wire::has_bytes_marker(&v) {{ \
+                 match serde_json::from_value(v.clone()) {{ \
+                     Ok(val) => val, \
+                     Err(e) => {{ \
+                         wire::replace_bytes_markers(&mut v); \
+                         serde_json::from_value(v).map_err(|_| format!(\"TypeError: {{e}}\"))? \
+                     }} \
+                 }} \
+             }} else {{ \
+                 serde_json::from_value(v).map_err(|e| format!(\"TypeError: {{e}}\"))? \
+             }} }}",
             schema_ref(schema)
         ));
     }
@@ -191,6 +202,7 @@ fn rust_read_structural(t: &Ty, rust: &str, schema: &str) -> Option<String> {
         Ty::F64(_) if rust == "f64" => "r.f64()?".into(),
         Ty::Bool if rust == "bool" => "r.bool()?".into(),
         Ty::Str if rust == "String" => "r.string()?".into(),
+        Ty::Str if rust == "Vec<u8>" => "r.bytes()?".into(),
         Ty::Opt { inner, .. } => match generic_arg(rust, "Option") {
             Some(inner_rust) => format!(
                 "r.opt(|r| {})?",
@@ -298,6 +310,7 @@ fn rust_write_structural(
         Ty::F64(_) if rust == "f64" => format!("w.f64(*{expr});"),
         Ty::Bool if rust == "bool" => format!("w.bool(*{expr});"),
         Ty::Str if rust == "String" => format!("w.string({expr});"),
+        Ty::Str if rust == "Vec<u8>" => format!("w.bytes({expr});"),
         Ty::Opt { inner, .. } => {
             let inner_schema = format!("{schema}.inner()");
             match generic_arg(rust, "Option") {
@@ -408,6 +421,20 @@ pub struct Reader<'a> {
     at: usize,
 }
 
+/// Decodes `bytes` as UTF-8, emitting one U+FFFD per invalid byte (matching Go's `range`,
+/// `utf8.DecodeRune` and `encoding/json`) rather than collapsing multi-byte invalid prefixes.
+pub fn from_utf8_per_byte(bytes: &[u8]) -> String {
+    if let Ok(valid) = std::str::from_utf8(bytes) {
+        return valid.to_owned();
+    }
+    let mut out = String::with_capacity(bytes.len());
+    for chunk in bytes.utf8_chunks() {
+        out.push_str(chunk.valid());
+        out.extend(std::iter::repeat_n('\u{FFFD}', chunk.invalid().len()));
+    }
+    out
+}
+
 const SHORT: &str = "TypeError: wire data ended early";
 
 impl<'a> Reader<'a> {
@@ -451,11 +478,25 @@ impl<'a> Reader<'a> {
             return Ok(None);
         }
         let n = self.count()?;
-        Ok(Some(String::from_utf8_lossy(self.take(n)?).into_owned()))
+        Ok(Some(from_utf8_per_byte(self.take(n)?)))
     }
 
     pub fn string(&mut self) -> Result<String, String> {
         self.opt_string()?
+            .ok_or_else(|| "NullPointerException: null string".to_string())
+    }
+
+    /// Raw bytes of a string; `None` for null.
+    pub fn opt_bytes(&mut self) -> Result<Option<Vec<u8>>, String> {
+        if self.tag()? == 0 {
+            return Ok(None);
+        }
+        let n = self.count()?;
+        Ok(Some(self.take(n)?.to_vec()))
+    }
+
+    pub fn bytes(&mut self) -> Result<Vec<u8>, String> {
+        self.opt_bytes()?
             .ok_or_else(|| "NullPointerException: null string".to_string())
     }
 
@@ -559,10 +600,14 @@ impl Writer {
         self.0.push(u8::from(v));
     }
 
-    pub fn string(&mut self, s: &str) {
+    pub fn bytes(&mut self, bytes: &[u8]) {
         self.tag(1);
-        self.count(s.len());
-        self.0.extend_from_slice(s.as_bytes());
+        self.count(bytes.len());
+        self.0.extend_from_slice(bytes);
+    }
+
+    pub fn string(&mut self, s: &str) {
+        self.bytes(s.as_bytes());
     }
 
     /// A JS string from a Rust one (well-formed: tag 1).
@@ -620,7 +665,7 @@ pub fn read_value(r: &mut Reader, schema: &Schema) -> Result<Value, String> {
         Schema::I64 => json!(r.i64()?),
         Schema::F64 => float_value(r.f64()?),
         Schema::Bool => Value::Bool(r.bool()?),
-        Schema::Str => r.opt_string()?.map_or(Value::Null, Value::String),
+        Schema::Str => r.opt_bytes()?.map_or(Value::Null, bytes_string),
         Schema::Opt(inner) => r.opt(|r| read_value(r, inner))?.unwrap_or(Value::Null),
         Schema::List(item) => {
             if r.tag()? == 0 {
@@ -719,6 +764,14 @@ fn js_number(x: f64) -> Value {
     float_value(x)
 }
 
+/// A wire string as JSON: valid UTF-8 stays a string, invalid bytes cross as `{"$bytes": [...]}`.
+fn bytes_string(bytes: Vec<u8>) -> Value {
+    match String::from_utf8(bytes) {
+        Ok(s) => Value::String(s),
+        Err(err) => json!({"$bytes": err.into_bytes()}),
+    }
+}
+
 /// A JS string as JSON: lone surrogates as `{"$utf16": [...]}`.
 fn js_string(units: Vec<u16>) -> Value {
     match String::from_utf16(&units) {
@@ -804,6 +857,56 @@ const REVIVED: [&str; 8] = [
 
 fn marker<'v>(v: &'v Value, key: &str) -> Option<&'v Value> {
     v.as_object().filter(|o| o.len() == 1).and_then(|o| o.get(key))
+}
+
+fn bytes_marker(v: &Value) -> Option<Vec<u8>> {
+    marker(v, "$bytes")?
+        .as_array()?
+        .iter()
+        .map(|b| b.as_u64().and_then(|n| u8::try_from(n).ok()))
+        .collect()
+}
+
+/// Whether `v` holds a `{"$bytes": [0..255, ...]}` marker at any depth.
+pub fn has_bytes_marker(v: &Value) -> bool {
+    if bytes_marker(v).is_some() {
+        return true;
+    }
+    match v {
+        Value::Array(items) => items.iter().any(has_bytes_marker),
+        Value::Object(map) => map.values().any(has_bytes_marker),
+        _ => false,
+    }
+}
+
+/// Replaces every `{"$bytes": [0..255, ...]}` marker in `v` with per-byte U+FFFD text.
+pub fn replace_bytes_markers(v: &mut Value) {
+    if let Some(bytes) = bytes_marker(v) {
+        *v = Value::String(from_utf8_per_byte(&bytes));
+        return;
+    }
+    match v {
+        Value::Array(items) => {
+            for item in items {
+                replace_bytes_markers(item);
+            }
+        }
+        Value::Object(map) => {
+            for val in map.values_mut() {
+                replace_bytes_markers(val);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn write_bytes(w: &mut Writer, v: &Value) -> Option<()> {
+    if let Value::String(s) = v {
+        w.string(s);
+        return Some(());
+    }
+    w.bytes(&bytes_marker(v)?);
+    Some(())
 }
 
 fn write_units16(w: &mut Writer, v: &Value) -> Option<()> {
@@ -937,8 +1040,7 @@ pub fn write_value(w: &mut Writer, v: &Value, schema: &Schema) -> Result<(), Str
         Schema::Bool => w.bool(v.as_bool().ok_or_else(|| mismatch("a bool", v))?),
         Schema::Str => match v {
             Value::Null => w.tag(0),
-            Value::String(s) => w.string(s),
-            _ => return Err(mismatch("a string", v)),
+            _ => write_bytes(w, v).ok_or_else(|| mismatch("a string", v))?,
         },
         Schema::Opt(inner) => {
             if v.is_null() {
@@ -1362,11 +1464,18 @@ mod tests {
             );
         }
         // Genuine `Value` inside an unmatched container still routes through `read_value` / `write_value`.
+        let mixed_read = rust_read(&strings, "HashMap<String, Value>", "S").unwrap();
+        assert!(mixed_read.contains("wire::read_value"), "{mixed_read}");
         assert!(
-            rust_read(&strings, "HashMap<String, Value>", "S")
-                .unwrap()
-                .contains("wire::read_value"),
+            mixed_read.contains("wire::has_bytes_marker"),
+            "{mixed_read}"
         );
+        assert!(
+            mixed_read.contains("wire::replace_bytes_markers"),
+            "{mixed_read}"
+        );
+        // `WIRE_RS` must rely on `serde_json` alone (no `serde::`), as JS/TS ports omit `serde`.
+        assert!(!WIRE_RS.contains("serde::"));
         assert!(
             rust_write(
                 &strings,
@@ -1392,5 +1501,27 @@ mod tests {
             assert!(write.contains("wire::write_dyn"), "{custom_float}: {write}");
             assert!(!write.contains("w.f64("), "{custom_float}: {write}");
         }
+    }
+
+    #[test]
+    fn wire_strings_decode_per_byte_and_support_raw_bytes_vec_u8() {
+        assert_eq!(rust_read(&Ty::Str, "Vec<u8>", "S").unwrap(), "r.bytes()?");
+        assert_eq!(
+            rust_write(&Ty::Str, "Vec<u8>", "out", "S", 0).unwrap(),
+            "w.bytes(out);"
+        );
+        let byte_list = list(Ty::Str);
+        assert_eq!(
+            rust_read(&byte_list, "Vec<Vec<u8>>", "S").unwrap(),
+            "r.list(|r| r.bytes())?"
+        );
+        assert_eq!(
+            rust_write(&byte_list, "Vec<Vec<u8>>", "out", "S", 0).unwrap(),
+            "w.tag(1); w.count(out.len()); for x0 in out.iter() { w.bytes(x0); }"
+        );
+        // #2922: `opt_string` must replace each invalid UTF-8 byte individually rather than using
+        // `String::from_utf8_lossy` maximal-subpart collapsing.
+        assert!(WIRE_RS.contains("pub fn from_utf8_per_byte("));
+        assert!(!WIRE_RS.contains("String::from_utf8_lossy"));
     }
 }

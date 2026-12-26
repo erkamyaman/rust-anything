@@ -172,6 +172,13 @@ Go one returns an error. Two or more other results cross as one `serde_json::Val
 A struct with an unexported field or a `json:"-"` field is refused as well, and the reason names the
 field: the wrapper writes only the visible fields, so the port would never see its value.
 
+Go strings can hold arbitrary non-UTF-8 bytes. A port that keeps `String` receives one U+FFFD per
+invalid byte (matching Go's `range` and `utf8.DecodeRune`); a port that needs byte-exact string
+round-trips can declare a Go `string` parameter or result as `Vec<u8>` (or `Vec<Vec<u8>>` for
+`[]string` / `[N]string`, or `serde_json::Value` using `{"$bytes": [...]}`) in `src/port.rs` and
+run `rust-anything refresh`. Batch item and result types still use `String`, while fixed Go batch
+`string` parameters accept `Vec<u8>`.
+
 ## C
 
 `bridge` passes C scalars at the C ABI, so the port keeps their width and sign.

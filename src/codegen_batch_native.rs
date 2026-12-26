@@ -270,8 +270,8 @@ struct GoBatch<'a> {
     e: &'a ExportedFn,
     s: crate::codegen_batch::Spec<'a>,
     item: crate::codegen_go::Typed,
-    /// `(name, Go type, typed)` of the other parameters, in order.
-    fixed: Vec<(String, String, crate::codegen_go::Typed)>,
+    /// `(name, Go type, port Rust type, typed)` of the other parameters, in order.
+    fixed: Vec<(String, String, String, crate::codegen_go::Typed)>,
     result: String,
     result_c: &'static str,
     fallible: bool,
@@ -304,8 +304,19 @@ fn go_batches<'a>(m: &'a Manifest, api: &'a PortApi) -> Result<Vec<GoBatch<'a>>,
         let mut fixed = Vec::new();
         for (i, p) in e.params.iter().enumerate().filter(|(i, _)| *i != s.item) {
             let (go, t) = typed(p)?;
-            let rust = &s.f.params[i].0;
-            fixed.push((rust.clone(), go, t));
+            let (rust, port_ty) = &s.f.params[i];
+            let port_norm = if port_ty.trim() == "&str" {
+                "String"
+            } else {
+                port_ty.trim()
+            };
+            if !crate::codegen_go::typed_port_matches(&t, port_norm) {
+                return Err(format!(
+                    "Go batch parameter `{}` (`{go}`) does not match port type `{port_ty}`",
+                    p.name
+                ));
+            }
+            fixed.push((rust.clone(), go, port_norm.to_string(), t));
         }
         let (results, fallible) = crate::codegen_go::results(e);
         let [result] = results.as_slice() else {
@@ -354,16 +365,21 @@ fn go_item_params(item_c: &str) -> (&'static str, &'static str) {
 
 /// The other parameters in C and Rust; strings as bytes and length.
 fn go_fixed_params(
-    fixed: &[(String, String, crate::codegen_go::Typed)],
+    fixed: &[(String, String, String, crate::codegen_go::Typed)],
 ) -> (Vec<String>, Vec<String>, String) {
     let (mut c, mut rust, mut convert) = (Vec::new(), Vec::new(), String::new());
-    for (n, _, t) in fixed {
+    for (n, _, port_ty, t) in fixed {
         if t.c == "string" {
             c.push(format!("const uint8_t *{n}_ptr, size_t {n}_len"));
             rust.push(format!("{n}_ptr: *const u8, {n}_len: usize"));
+            let helper = if port_ty == "Vec<u8>" {
+                "go_bytes"
+            } else {
+                "go_str"
+            };
             let _ = writeln!(
                 convert,
-                "    // SAFETY: Go passes the string's bytes and length.\n    let {n} = unsafe {{ crate::go_str({n}_ptr, {n}_len) }};"
+                "    // SAFETY: Go passes the string's bytes and length.\n    let {n} = unsafe {{ crate::{helper}({n}_ptr, {n}_len) }};"
             );
         } else {
             c.push(format!("{} {n}", t.c));
@@ -503,7 +519,7 @@ unsafe fn batch_strings(bytes: *const u8, bytes_len: usize, lens: *const usize, 
     lens.iter()
         .map(|&n| {
             let end = at.saturating_add(n).min(bytes.len());
-            let s = String::from_utf8_lossy(&bytes[at.min(end)..end]).into_owned();
+            let s = crate::wire::from_utf8_per_byte(&bytes[at.min(end)..end]);
             at = end;
             s
         })
@@ -697,10 +713,10 @@ pub fn go_wrapper(m: &Manifest, api: &PortApi) -> Result<String, String> {
         let params: Vec<String> = g
             .fixed
             .iter()
-            .map(|(n, go, _)| format!("{n} {go}"))
+            .map(|(n, go, ..)| format!("{n} {go}"))
             .collect();
         let mut args = String::new();
-        for (n, _, t) in &g.fixed {
+        for (n, _, _, t) in &g.fixed {
             let _ = write!(
                 args,
                 ", {}",
@@ -1951,5 +1967,22 @@ pub fn score(text: String, opts: serde_json::Value, error: i64, guard: i64) -> f
             java_rank_src.contains(", double min, String[] slot_);"),
             "{java_rank_src}"
         );
+    }
+
+    #[test]
+    fn go_batch_accepts_borrowed_str_fixed_parameters() {
+        let m = manifest(
+            crate::lang::Lang::Go,
+            "strkit.go",
+            "package strkit\n\nfunc Join(item string, sep string) string { return item + sep }\n",
+            "Join:item",
+        );
+        let mut api = crate::codegen::parse_port(
+            "pub fn join(item: String, sep: &str) -> Result<String, String> {\n    \
+             Ok(format!(\"{item}{sep}\"))\n}\n",
+        );
+        crate::bridge::match_export_names(&m, &mut api);
+        let rs = go_rs(&m, &api).unwrap_or_else(|e| panic!("go_rs rejected &str fixed param: {e}"));
+        assert!(rs.contains("crate::go_str(sep_ptr, sep_len)"), "{rs}");
     }
 }
