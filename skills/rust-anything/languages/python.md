@@ -66,7 +66,9 @@ a string. Only a plain parameter name as an operand or call argument counts: `(x
   fixes them, and the port reads the same values from `src/port/pinned.rs`. For production, give
   `pinned::uuid4(real)` a real generator, such as `|| Uuid::new_v4().as_u128()` with the `uuid`
   crate. Use `pinned::import_uuid4(real)` for a UUID made while the module is imported. If an
-  older `pinned.rs` lacks these functions, delete it and run `record --pin-clock` again.
+  older `pinned.rs` lacks these functions, delete it and run `record --pin-clock` again with the
+  options and inputs used before, including inputs kept by `fuzz`: recording without them loses
+  those cases.
 
 ## Recording
 
