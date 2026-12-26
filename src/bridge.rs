@@ -213,6 +213,25 @@ pub struct Manifest {
     pub end_state: Option<EndState>,
     #[serde(default, skip_serializing_if = "Domain::is_empty")]
     pub domain: Domain,
+    /// Path dependencies proved against the original by a named test in this crate: `gate`
+    /// leaves them out of `size`, `literals`, `runtime` and `spawns`, pinned to the sources the
+    /// test proved. A changed dependency is read like the port again until its pin is renewed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub proved: Vec<ProvedDep>,
+}
+
+/// One path dependency proved by a test in the port (`proved` in `rust-anything.json`).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ProvedDep {
+    /// The dependency's name in `Cargo.toml`.
+    pub crate_name: String,
+    /// The test that proves it: a `fn` name under `src/` or `tests/`, or a file path such as
+    /// `tests/proved.rs`.
+    pub test: String,
+    /// The dependency's source id when the pin was written. A passing `gate` fills it in when
+    /// it is absent; a changed dependency no longer matches and is named with its current id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gate_input_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -1240,14 +1259,26 @@ impl Manifest {
         Ok(manifest)
     }
 
-    /// Writes the manifest back, keeping a relative root relative.
+    /// Writes the manifest back, keeping a relative root relative and keeping the
+    /// `legacy_recording` marker `recording::verify` reads straight from the file.
     pub fn save(&self, crate_dir: &Path) -> Result<()> {
         let mut m = self.clone();
         if let Some(written) = m.root_written.take() {
             m.root = written;
         }
         let path = crate_dir.join(MANIFEST);
-        write_atomic(&path, &(serde_json::to_string_pretty(&m)? + "\n"))
+        let preserve_legacy = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|t| {
+                serde_json::from_str::<serde_json::Value>(crate::lang::without_bom(&t)).ok()
+            })
+            .and_then(|v| v.get("legacy_recording").and_then(|b| b.as_bool()))
+            .unwrap_or(false);
+        let mut value = serde_json::to_value(&m)?;
+        if preserve_legacy && let Some(object) = value.as_object_mut() {
+            object.insert("legacy_recording".into(), serde_json::Value::Bool(true));
+        }
+        write_atomic(&path, &(serde_json::to_string_pretty(&value)? + "\n"))
             .with_context(|| format!("writing {}", path.display()))
     }
 
@@ -2255,6 +2286,7 @@ pub fn drop_batches_as(crate_dir: &Path, specs: &[String], flag: &str) -> Result
         }
     };
     let still = java_batch_files(&Manifest {
+        proved: Vec::new(),
         batches: kept.clone(),
         ..manifest.clone()
     });
@@ -3556,6 +3588,7 @@ fn bridge_selected(
     let utf16 =
         lang == crate::lang::Lang::Ts && unit.risks.iter().any(|r| r.risk == Risk::StringOffsets);
     let mut manifest = Manifest {
+        proved: Vec::new(),
         schema: SCHEMA.into(),
         root: root.clone(),
         root_written: None,

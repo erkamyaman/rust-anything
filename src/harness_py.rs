@@ -1658,6 +1658,7 @@ mod tests {
 
     fn manifest(crate_name: &str) -> Manifest {
         Manifest {
+            proved: Vec::new(),
             schema: String::new(),
             root: PathBuf::new(),
             root_written: None,
