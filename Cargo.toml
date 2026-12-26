@@ -54,7 +54,7 @@ syn = { version = "3", features = ["full", "visit"] }
 toml_edit = "0.25"
 tree-sitter = "0.27.2"
 tree-sitter-c = "0.24.2"
-tree-sitter-c-sharp = "0.24.0"
+tree-sitter-c-sharp = "0.25.0"
 tree-sitter-go = "0.25.0"
 tree-sitter-java = "0.23.5"
 tree-sitter-kotlin-ng = "1.1.0"
