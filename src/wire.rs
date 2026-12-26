@@ -178,7 +178,18 @@ pub fn rust_read(t: &Ty, rust: &str, schema: &str) -> Option<String> {
     let structural = rust_read_structural(t, rust, schema);
     if structural.is_none() && contains_value_ident(rust) {
         return Some(format!(
-            "serde_json::from_value(wire::read_value(r, {})?).map_err(|e| format!(\"TypeError: {{e}}\"))?",
+            "{{ let mut v = wire::read_value(r, {})?; \
+             if wire::has_bytes_marker(&v) {{ \
+                 match serde_json::from_value(v.clone()) {{ \
+                     Ok(val) => val, \
+                     Err(e) => {{ \
+                         wire::replace_bytes_markers(&mut v); \
+                         serde_json::from_value(v).map_err(|_| format!(\"TypeError: {{e}}\"))? \
+                     }} \
+                 }} \
+             }} else {{ \
+                 serde_json::from_value(v).map_err(|e| format!(\"TypeError: {{e}}\"))? \
+             }} }}",
             schema_ref(schema)
         ));
     }
@@ -848,17 +859,53 @@ fn marker<'v>(v: &'v Value, key: &str) -> Option<&'v Value> {
     v.as_object().filter(|o| o.len() == 1).and_then(|o| o.get(key))
 }
 
+fn bytes_marker(v: &Value) -> Option<Vec<u8>> {
+    marker(v, "$bytes")?
+        .as_array()?
+        .iter()
+        .map(|b| b.as_u64().and_then(|n| u8::try_from(n).ok()))
+        .collect()
+}
+
+/// Whether `v` holds a `{"$bytes": [0..255, ...]}` marker at any depth.
+pub fn has_bytes_marker(v: &Value) -> bool {
+    if bytes_marker(v).is_some() {
+        return true;
+    }
+    match v {
+        Value::Array(items) => items.iter().any(has_bytes_marker),
+        Value::Object(map) => map.values().any(has_bytes_marker),
+        _ => false,
+    }
+}
+
+/// Replaces every `{"$bytes": [0..255, ...]}` marker in `v` with per-byte U+FFFD text.
+pub fn replace_bytes_markers(v: &mut Value) {
+    if let Some(bytes) = bytes_marker(v) {
+        *v = Value::String(from_utf8_per_byte(&bytes));
+        return;
+    }
+    match v {
+        Value::Array(items) => {
+            for item in items {
+                replace_bytes_markers(item);
+            }
+        }
+        Value::Object(map) => {
+            for val in map.values_mut() {
+                replace_bytes_markers(val);
+            }
+        }
+        _ => {}
+    }
+}
+
 fn write_bytes(w: &mut Writer, v: &Value) -> Option<()> {
     if let Value::String(s) = v {
         w.string(s);
         return Some(());
     }
-    let bytes: Vec<u8> = marker(v, "$bytes")?
-        .as_array()?
-        .iter()
-        .map(|b| b.as_u64().and_then(|b| u8::try_from(b).ok()))
-        .collect::<Option<_>>()?;
-    w.bytes(&bytes);
+    w.bytes(&bytes_marker(v)?);
     Some(())
 }
 
@@ -1417,11 +1464,18 @@ mod tests {
             );
         }
         // Genuine `Value` inside an unmatched container still routes through `read_value` / `write_value`.
+        let mixed_read = rust_read(&strings, "HashMap<String, Value>", "S").unwrap();
+        assert!(mixed_read.contains("wire::read_value"), "{mixed_read}");
         assert!(
-            rust_read(&strings, "HashMap<String, Value>", "S")
-                .unwrap()
-                .contains("wire::read_value"),
+            mixed_read.contains("wire::has_bytes_marker"),
+            "{mixed_read}"
         );
+        assert!(
+            mixed_read.contains("wire::replace_bytes_markers"),
+            "{mixed_read}"
+        );
+        // `WIRE_RS` must rely on `serde_json` alone (no `serde::`), as JS/TS ports omit `serde`.
+        assert!(!WIRE_RS.contains("serde::"));
         assert!(
             rust_write(
                 &strings,

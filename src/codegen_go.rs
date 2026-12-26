@@ -433,9 +433,9 @@ func rustAnythingStringType(t reflect.Type) bool {
 		}
 		seen[t] = true
 		switch t.Kind() {
-		case reflect.String:
+		case reflect.String, reflect.Interface:
 			return true
-		case reflect.Slice, reflect.Array:
+		case reflect.Pointer, reflect.Slice, reflect.Array:
 			return contains(t.Elem())
 		case reflect.Map:
 			return t.Key().Kind() == reflect.String && contains(t.Elem())
@@ -450,6 +450,11 @@ func rustAnythingStringType(t reflect.Type) bool {
 		return false
 	}
 	return contains(t)
+}
+
+func rustAnythingMayHaveBytesMarker(trimmed json.RawMessage) bool {
+	s := string(trimmed)
+	return strings.Contains(s, "$bytes") || strings.Contains(s, `\u`)
 }
 
 func rustAnythingDecodeBytesMarker(trimmed json.RawMessage) (string, error) {
@@ -494,7 +499,7 @@ func rustAnythingDecodeBytesMarker(trimmed json.RawMessage) (string, error) {
 func rustAnythingDecode(raw json.RawMessage, target any) error {
 	rv := reflect.ValueOf(target).Elem()
 	trimmed := rustAnythingTrimJSON(raw)
-	if len(trimmed) > 0 && (rustAnythingFloatType(rv.Type()) || (strings.Contains(string(trimmed), "\"$bytes\"") && rustAnythingStringType(rv.Type()))) {
+	if len(trimmed) > 0 && (rustAnythingFloatType(rv.Type()) || ((rv.Kind() == reflect.String && trimmed[0] == '{') || (rustAnythingMayHaveBytesMarker(trimmed) && rustAnythingStringType(rv.Type())))) {
 		switch rv.Kind() {
 		case reflect.String:
 			if trimmed[0] != '{' {
@@ -505,6 +510,17 @@ func rustAnythingDecode(raw json.RawMessage, target any) error {
 				return err
 			}
 			rv.SetString(s)
+			return nil
+		case reflect.Pointer:
+			if string(trimmed) == "null" {
+				rv.Set(reflect.Zero(rv.Type()))
+				return nil
+			}
+			elem := reflect.New(rv.Type().Elem())
+			if err := rustAnythingDecode(raw, elem.Interface()); err != nil {
+				return err
+			}
+			rv.Set(elem)
 			return nil
 		case reflect.Float32, reflect.Float64:
 			if trimmed[0] != '{' {
@@ -1035,15 +1051,42 @@ pub(crate) fn go_string_shape(go_ty: &str, defined_strings: &HashSet<String>) ->
     GoStringShape::None
 }
 
+fn is_pure_json_value_type(ty: &str) -> bool {
+    let ty = ty.trim();
+    if matches!(ty, "Value" | "serde_json::Value") {
+        return true;
+    }
+    for head in ["Option", "Vec"] {
+        if let Some(inner) = ty
+            .strip_prefix(head)
+            .and_then(|s| s.strip_prefix('<'))
+            .and_then(|s| s.strip_suffix('>'))
+        {
+            return is_pure_json_value_type(inner);
+        }
+    }
+    for head in ["HashMap", "BTreeMap", "IndexMap"] {
+        let rest = ty
+            .strip_prefix(head)
+            .or_else(|| ty.strip_prefix(&format!("std::collections::{head}")));
+        if let Some(args) = rest
+            .and_then(|s| s.strip_prefix('<'))
+            .and_then(|s| s.strip_suffix('>'))
+            && let Some((k, v)) = args.split_once(',')
+            && k.trim() == "String"
+        {
+            return is_pure_json_value_type(v);
+        }
+    }
+    false
+}
+
 fn port_takes_bytes_json(go_ty: &str, port_ty: &str, defined_strings: &HashSet<String>) -> bool {
     let base = port_ty
         .trim()
         .strip_prefix("&mut ")
         .unwrap_or(port_ty.trim());
-    if base
-        .split(|c: char| !c.is_alphanumeric() && c != '_')
-        .any(|word| word == "Value")
-    {
+    if is_pure_json_value_type(base) {
         return true;
     }
     match go_string_shape(go_ty, defined_strings) {
@@ -1054,15 +1097,15 @@ fn port_takes_bytes_json(go_ty: &str, port_ty: &str, defined_strings: &HashSet<S
 }
 
 const BYTES_ENCODE_HELPERS_GO: &str = r#"
-func rustAnythingHasInvalidUTF8(rv reflect.Value) bool {
-	if !rv.IsValid() {
+func rustAnythingHasInvalidUTF8(rv reflect.Value, depth int) bool {
+	if !rv.IsValid() || depth > 64 {
 		return false
 	}
 	switch rv.Kind() {
 	case reflect.String:
 		return !rustAnythingUtf8.ValidString(rv.String())
 	case reflect.Pointer, reflect.Interface:
-		return !rv.IsNil() && rustAnythingHasInvalidUTF8(rv.Elem())
+		return !rv.IsNil() && rustAnythingHasInvalidUTF8(rv.Elem(), depth+1)
 	case reflect.Slice, reflect.Array:
 		if rv.Kind() == reflect.Slice && rv.IsNil() {
 			return false
@@ -1071,7 +1114,7 @@ func rustAnythingHasInvalidUTF8(rv reflect.Value) bool {
 			return false
 		}
 		for i := 0; i < rv.Len(); i++ {
-			if rustAnythingHasInvalidUTF8(rv.Index(i)) {
+			if rustAnythingHasInvalidUTF8(rv.Index(i), depth+1) {
 				return true
 			}
 		}
@@ -1080,7 +1123,7 @@ func rustAnythingHasInvalidUTF8(rv reflect.Value) bool {
 			return false
 		}
 		for iter := rv.MapRange(); iter.Next(); {
-			if rustAnythingHasInvalidUTF8(iter.Value()) {
+			if rustAnythingHasInvalidUTF8(iter.Value(), depth+1) {
 				return true
 			}
 		}
@@ -1091,7 +1134,7 @@ func rustAnythingHasInvalidUTF8(rv reflect.Value) bool {
 		t := rv.Type()
 		for i := 0; i < t.NumField(); i++ {
 			field := t.Field(i)
-			if field.IsExported() && field.Tag.Get("json") != "-" && rustAnythingHasInvalidUTF8(rv.Field(i)) {
+			if field.IsExported() && field.Tag.Get("json") != "-" && rustAnythingHasInvalidUTF8(rv.Field(i), depth+1) {
 				return true
 			}
 		}
@@ -1100,21 +1143,38 @@ func rustAnythingHasInvalidUTF8(rv reflect.Value) bool {
 }
 
 // rustAnythingEncodeBytes preserves invalid UTF-8 strings at any depth as `{"$bytes": [...]}`
-// for JSON-path ports that accept byte-exact strings (`Vec<u8>` or `serde_json::Value`), leaving
-// values whose strings are already valid UTF-8 untouched.
+// for JSON-path ports that accept byte-exact strings (`Vec<u8>` or `serde_json::Value`), while
+// also encoding non-finite floats and nil string-keyed maps before any container's element type
+// is erased to `[]any`. Values whose strings are all valid UTF-8 are returned untouched.
 func rustAnythingEncodeBytes(v any) any {
 	rv := reflect.ValueOf(v)
-	if !rustAnythingHasInvalidUTF8(rv) {
+	if !rustAnythingHasInvalidUTF8(rv, 0) {
 		return v
 	}
-	return rustAnythingEncodeBytesValue(rv)
+	return rustAnythingEncodeBytesValue(rv, 0)
 }
 
-func rustAnythingEncodeBytesValue(rv reflect.Value) any {
+func rustAnythingEncodeBytesValue(rv reflect.Value, depth int) any {
 	if !rv.IsValid() {
 		return nil
 	}
+	if depth > 64 {
+		return rv.Interface()
+	}
 	switch rv.Kind() {
+	case reflect.Float32, reflect.Float64:
+		f := rv.Float()
+		switch {
+		case math.IsNaN(f):
+			return map[string]string{"$num": "NaN"}
+		case math.IsInf(f, 1):
+			return map[string]string{"$num": "Infinity"}
+		case math.IsInf(f, -1):
+			return map[string]string{"$num": "-Infinity"}
+		case f == 0 && math.Signbit(f):
+			return map[string]string{"$num": "-0"}
+		}
+		return rv.Interface()
 	case reflect.String:
 		s := rv.String()
 		if rustAnythingUtf8.ValidString(s) {
@@ -1129,29 +1189,36 @@ func rustAnythingEncodeBytesValue(rv reflect.Value) any {
 		if rv.IsNil() {
 			return nil
 		}
-		return rustAnythingEncodeBytesValue(rv.Elem())
+		return rustAnythingEncodeBytesValue(rv.Elem(), depth+1)
 	case reflect.Slice, reflect.Array:
 		if rv.Kind() == reflect.Slice && rv.IsNil() {
 			return rv.Interface()
 		}
-		if !rustAnythingStringType(rv.Type().Elem()) {
+		if rv.Kind() == reflect.Slice && rv.Type().Elem().Kind() == reflect.Uint8 {
+			return rv.Interface()
+		}
+		elem := rv.Type().Elem()
+		for i := 0; i < 64 && elem.Kind() == reflect.Pointer; i++ {
+			elem = elem.Elem()
+		}
+		if !rustAnythingStringType(elem) && !rustAnythingFloatType(elem) && !rustAnythingMapType(elem) {
 			return rv.Interface()
 		}
 		out := make([]any, rv.Len())
 		for i := range out {
-			out[i] = rustAnythingEncodeBytesValue(rv.Index(i))
+			out[i] = rustAnythingEncodeBytesValue(rv.Index(i), depth+1)
 		}
 		return out
 	case reflect.Map:
-		if rv.IsNil() {
-			return map[string]any{}
-		}
 		if rv.Type().Key().Kind() != reflect.String {
 			return rv.Interface()
 		}
+		if rv.IsNil() {
+			return map[string]any{}
+		}
 		out := make(map[string]any, rv.Len())
 		for iter := rv.MapRange(); iter.Next(); {
-			out[iter.Key().String()] = rustAnythingEncodeBytesValue(iter.Value())
+			out[iter.Key().String()] = rustAnythingEncodeBytesValue(iter.Value(), depth+1)
 		}
 		return out
 	case reflect.Struct:
@@ -1168,7 +1235,7 @@ func rustAnythingEncodeBytesValue(rv reflect.Value) any {
 			if omit && rustAnythingJSONEmpty(value) {
 				continue
 			}
-			out[name] = rustAnythingEncodeBytesValue(value)
+			out[name] = rustAnythingEncodeBytesValue(value, depth+1)
 		}
 		return out
 	}

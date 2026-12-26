@@ -27,6 +27,16 @@ type Row struct {
 	Text string `json:"text"`
 }
 
+type FloatRow struct {
+	Text string  `json:"text"`
+	N    float64 `json:"n"`
+}
+
+type MixedRow struct {
+	Text string         `json:"text"`
+	Meta map[string]int `json:"meta"`
+}
+
 func Lower(s string) string {
 	return strings.ToLower(s)
 }
@@ -136,6 +146,38 @@ func MutateSlice(xs []string) {
 	if len(xs) > 0 {
 		xs[0] = LowerASCII(xs[0])
 	}
+}
+
+func TagFloatRowsWithUint(rows []FloatRow, id uint64) []FloatRow {
+	if id == 0 {
+		return rows
+	}
+	return rows
+}
+
+func TagFloatArrayWithUint(rows [2]FloatRow, id uint64) [2]FloatRow {
+	if id == 0 {
+		return rows
+	}
+	return rows
+}
+
+func TagNestedFloatRowsWithUint(rows [][]FloatRow, id uint64) [][]FloatRow {
+	if id == 0 {
+		return rows
+	}
+	return rows
+}
+
+func EchoMixedRow(r MixedRow) MixedRow {
+	return r
+}
+
+func EchoMixedRowWithUint(r MixedRow, id uint64) MixedRow {
+	if id == 0 {
+		return r
+	}
+	return r
 }
 "#;
 
@@ -247,6 +289,37 @@ pub fn mutate_slice(xs: &mut Vec<Vec<u8>>) -> Result<(), String> {
     }
     Ok(())
 }
+
+pub fn tag_float_rows_with_uint(rows: Value, _id: u64) -> Result<Value, String> {
+    Ok(rows)
+}
+
+pub fn tag_float_array_with_uint(rows: Value, _id: u64) -> Result<Value, String> {
+    Ok(rows)
+}
+
+pub fn tag_nested_float_rows_with_uint(rows: Value, _id: u64) -> Result<Value, String> {
+    Ok(rows)
+}
+
+#[derive(serde::Deserialize, serde::Serialize)]
+pub struct MixedRow<T> {
+    pub text: String,
+    pub meta: T,
+}
+
+pub fn echo_mixed_row(
+    r: crate::port::MixedRow<Value>,
+) -> Result<crate::port::MixedRow<Value>, String> {
+    Ok(r)
+}
+
+pub fn echo_mixed_row_with_uint(
+    r: crate::port::MixedRow<Value>,
+    _id: u64,
+) -> Result<crate::port::MixedRow<Value>, String> {
+    Ok(r)
+}
 "#;
 
 const GO_TEST: &str = r#"package pystr
@@ -254,6 +327,8 @@ const GO_TEST: &str = r#"package pystr
 import (
 	"bytes"
 	"encoding/hex"
+	"encoding/json"
+	"math"
 	"strings"
 	"testing"
 )
@@ -390,6 +465,73 @@ func TestInvalidUTF8AcrossBridgePaths(t *testing.T) {
 	if mut[0] != "a\xe1\x80b" || mut[1] != "KEEP" {
 		t.Fatalf("MutateSlice: got %s, %q", hex.EncodeToString([]byte(mut[0])), mut[1])
 	}
+
+	// 5) JSON fallback slices, fixed arrays, and nested slices carrying BOTH invalid UTF-8 and
+	//    non-finite floats (NaN, +Inf, -Inf, -0) must preserve both `$bytes` and `$num` markers.
+	fRows := []FloatRow{
+		{Text: "a\xe1\x80", N: math.NaN()},
+		{Text: "ok", N: math.Inf(1)},
+		{Text: "z\xff", N: math.Copysign(0, -1)},
+	}
+	gotFRows := TagFloatRowsWithUint(fRows, 9)
+	if len(gotFRows) != 3 ||
+		gotFRows[0].Text != "a\xe1\x80" || !math.IsNaN(gotFRows[0].N) ||
+		gotFRows[1].Text != "ok" || !math.IsInf(gotFRows[1].N, 1) ||
+		gotFRows[2].Text != "z\xff" || gotFRows[2].N != 0 || !math.Signbit(gotFRows[2].N) {
+		t.Fatalf("TagFloatRowsWithUint: got %+v", gotFRows)
+	}
+	fArr := [2]FloatRow{
+		{Text: "ok", N: math.NaN()},
+		{Text: "b\xe0\xa0", N: math.Inf(-1)},
+	}
+	gotFArr := TagFloatArrayWithUint(fArr, 9)
+	if gotFArr[0].Text != "ok" || !math.IsNaN(gotFArr[0].N) ||
+		gotFArr[1].Text != "b\xe0\xa0" || !math.IsInf(gotFArr[1].N, -1) {
+		t.Fatalf("TagFloatArrayWithUint: got %+v", gotFArr)
+	}
+	gotNested := TagNestedFloatRowsWithUint([][]FloatRow{fRows[:2]}, 9)
+	if len(gotNested) != 1 || len(gotNested[0]) != 2 ||
+		gotNested[0][0].Text != "a\xe1\x80" || !math.IsNaN(gotNested[0][0].N) ||
+		gotNested[0][1].Text != "ok" || !math.IsInf(gotNested[0][1].N, 1) {
+		t.Fatalf("TagNestedFloatRowsWithUint: got %+v", gotNested)
+	}
+
+	// Interface slices (`[]any`) carrying invalid UTF-8 strings and non-finite floats must also
+	// encode both `$bytes` and `$num` markers cleanly.
+	anyEncoded, err := json.Marshal(rustAnythingEncode(rustAnythingEncodeBytes([]any{string([]byte{0xff}), math.NaN()})))
+	if err != nil {
+		t.Fatalf("rustAnythingEncodeBytes([]any) failed to marshal: %v", err)
+	}
+	if string(anyEncoded) != `[{"$bytes":[255]},{"$num":"NaN"}]` {
+		t.Fatalf("rustAnythingEncodeBytes([]any): got %s", anyEncoded)
+	}
+
+	// 6) Binary wire & JSON fallback mixed aggregates (`MixedRow<Value>` with typed `text: String`
+	//    + `meta: Value`) must decode invalid UTF-8 in `text` via per-byte U+FFFD rather than
+	//    failing serde deserialization.
+	mixed := EchoMixedRow(MixedRow{Text: "a\xe1\x80", Meta: map[string]int{"k": 1}})
+	if mixed.Text != "a\ufffd\ufffd" || mixed.Meta["k"] != 1 {
+		t.Fatalf("EchoMixedRow: got text=%s meta=%v", hex.EncodeToString([]byte(mixed.Text)), mixed.Meta)
+	}
+	mixedJSON := EchoMixedRowWithUint(MixedRow{Text: "a\xe1\x80", Meta: map[string]int{"k": 2}}, 9)
+	if mixedJSON.Text != "a\ufffd\ufffd" || mixedJSON.Meta["k"] != 2 {
+		t.Fatalf("EchoMixedRowWithUint: got text=%s meta=%v", hex.EncodeToString([]byte(mixedJSON.Text)), mixedJSON.Meta)
+	}
+
+	// 7) Escaped JSON marker keys (`\u0024bytes`) must decode at top level and inside structs,
+	//    while ordinary strings with unicode escapes keep their decoded text.
+	var escapedStr string
+	if err := rustAnythingDecode(json.RawMessage(`{"\u0024bytes":[225,128]}`), &escapedStr); err != nil || escapedStr != "\xe1\x80" {
+		t.Fatalf("escaped top-level $bytes: err=%v got=%s", err, hex.EncodeToString([]byte(escapedStr)))
+	}
+	var escapedRow Row
+	if err := rustAnythingDecode(json.RawMessage(`{"text":{"\u0024bytes":[120,255]}}`), &escapedRow); err != nil || escapedRow.Text != "x\xff" {
+		t.Fatalf("escaped struct $bytes: err=%v got=%s", err, hex.EncodeToString([]byte(escapedRow.Text)))
+	}
+	var plainEscaped string
+	if err := rustAnythingDecode(json.RawMessage(`"h\u00e9llo"`), &plainEscaped); err != nil || plainEscaped != "héllo" {
+		t.Fatalf("plain unicode escape string: err=%v got=%q", err, plainEscaped)
+	}
 }
 "#;
 
@@ -442,11 +584,13 @@ fn go_string_ports_match_go_invalid_utf8_and_byte_exact_vec_u8() {
         &inputs,
         concat!(
             "{\"fn\":\"Lower\",\"args\":[{\"$bytes\":[225,128]}]}\n",
+            "{\"fn\":\"Lower\",\"args\":[{\"\\u0024bytes\":[225,128]}]}\n",
             "{\"fn\":\"LowerASCII\",\"args\":[{\"$bytes\":[65,225,128,66]}]}\n",
             "{\"fn\":\"Strip\",\"args\":[{\"$bytes\":[32,97,224,160,98,9]}]}\n",
             "{\"fn\":\"Prefix\",\"args\":[{\"$bytes\":[97,225,128]},2]}\n",
             "{\"fn\":\"EchoSlice\",\"args\":[[{\"$bytes\":[97,225,128,98]},\"ok\"]]}\n",
             "{\"fn\":\"EchoRow\",\"args\":[{\"text\":{\"$bytes\":[120,255]}}]}\n",
+            "{\"fn\":\"EchoRow\",\"args\":[{\"text\":{\"\\u0024bytes\":[120,255]}}]}\n",
             "{\"fn\":\"TagWithUint\",\"args\":[{\"$bytes\":[65,225,128,66]},9007199254740993]}\n",
             "{\"fn\":\"TagRowWithUint\",\"args\":[{\"text\":{\"$bytes\":[120,224,160,255]}},9]}\n",
             "{\"fn\":\"EchoLabel\",\"args\":[{\"$bytes\":[76,225,128]}]}\n",
@@ -472,9 +616,25 @@ fn go_string_ports_match_go_invalid_utf8_and_byte_exact_vec_u8() {
     })
     .unwrap();
     assert_eq!(
-        recorded.cases, 13,
-        "expected 13 valid cases (4 malformed $bytes markers rejected): {recorded:?}"
+        recorded.cases, 15,
+        "expected 15 valid cases (4 malformed $bytes markers rejected): {recorded:?}"
     );
+    let cases = std::fs::read_to_string(out.join(harness::CASES)).unwrap();
+    let cases: Vec<serde_json::Value> = cases
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    for (i, line) in std::fs::read_to_string(&inputs)
+        .unwrap()
+        .lines()
+        .enumerate()
+    {
+        let input: serde_json::Value = serde_json::from_str(line).unwrap();
+        let found = cases
+            .iter()
+            .any(|case| case["fn"] == input["fn"] && case["args"] == input["args"]);
+        assert_eq!(found, i < 15, "unexpected recording status for {input}");
+    }
 
     harness::build(&out).unwrap();
     let diff = harness::diff(&DiffOptions {
@@ -485,7 +645,7 @@ fn go_string_ports_match_go_invalid_utf8_and_byte_exact_vec_u8() {
         node_args: &[],
     })
     .unwrap();
-    assert_eq!((diff.failed, diff.passed), (0, 13), "{diff:#?}");
+    assert_eq!((diff.failed, diff.passed), (0, 15), "{diff:#?}");
 
     std::fs::write(out.join("go/pystr_test.go"), GO_TEST).unwrap();
     let go_test = process::output(
@@ -579,6 +739,9 @@ func TestBatchInvalidUTF8(t *testing.T) {
 	rawBatch := NewHasRawSepBatch(items)
 	defer rawBatch.Close()
 	hits := rawBatch.Run(sep)
+	if len(hits) != len(items) {
+		t.Fatalf("HasRawSep returned %d results, want %d", len(hits), len(items))
+	}
 	for i, hit := range hits {
 		if !hit {
 			t.Fatalf("HasRawSep item %d: got false, want true", i)

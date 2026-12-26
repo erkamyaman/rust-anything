@@ -305,13 +305,18 @@ fn go_batches<'a>(m: &'a Manifest, api: &'a PortApi) -> Result<Vec<GoBatch<'a>>,
         for (i, p) in e.params.iter().enumerate().filter(|(i, _)| *i != s.item) {
             let (go, t) = typed(p)?;
             let (rust, port_ty) = &s.f.params[i];
-            if !crate::codegen_go::typed_port_matches(&t, port_ty) {
+            let port_norm = if port_ty.trim() == "&str" {
+                "String"
+            } else {
+                port_ty.trim()
+            };
+            if !crate::codegen_go::typed_port_matches(&t, port_norm) {
                 return Err(format!(
                     "Go batch parameter `{}` (`{go}`) does not match port type `{port_ty}`",
                     p.name
                 ));
             }
-            fixed.push((rust.clone(), go, port_ty.clone(), t));
+            fixed.push((rust.clone(), go, port_norm.to_string(), t));
         }
         let (results, fallible) = crate::codegen_go::results(e);
         let [result] = results.as_slice() else {
@@ -1962,5 +1967,22 @@ pub fn score(text: String, opts: serde_json::Value, error: i64, guard: i64) -> f
             java_rank_src.contains(", double min, String[] slot_);"),
             "{java_rank_src}"
         );
+    }
+
+    #[test]
+    fn go_batch_accepts_borrowed_str_fixed_parameters() {
+        let m = manifest(
+            crate::lang::Lang::Go,
+            "strkit.go",
+            "package strkit\n\nfunc Join(item string, sep string) string { return item + sep }\n",
+            "Join:item",
+        );
+        let mut api = crate::codegen::parse_port(
+            "pub fn join(item: String, sep: &str) -> Result<String, String> {\n    \
+             Ok(format!(\"{item}{sep}\"))\n}\n",
+        );
+        crate::bridge::match_export_names(&m, &mut api);
+        let rs = go_rs(&m, &api).unwrap_or_else(|e| panic!("go_rs rejected &str fixed param: {e}"));
+        assert!(rs.contains("crate::go_str(sep_ptr, sep_len)"), "{rs}");
     }
 }
