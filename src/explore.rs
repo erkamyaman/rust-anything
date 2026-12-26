@@ -1994,8 +1994,7 @@ fn create_new_file(path: &Path, text: &str) -> Result<()> {
 }
 
 pub fn recorded(crate_dir: &Path) -> Option<Vec<Summary>> {
-    let text = std::fs::read_to_string(crate_dir.join(crate::recording::RECORDED_FROM)).ok()?;
-    let value: Value = serde_json::from_str(&text).ok()?;
+    let value = crate::recording::saved_from(crate_dir)?;
     serde_json::from_value(value.get("explored")?.clone()).ok()
 }
 
@@ -3342,5 +3341,18 @@ mod tests {
         let text = class_source(&dir, "s.ts").unwrap();
         assert!(text.contains("export type Mode"), "{text:?}");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn reads_exploration_results_after_a_utf8_bom() {
+        let dir = crate::app::temp_dir("explore-receipt-bom").unwrap();
+        std::fs::write(
+            dir.join(crate::recording::RECORDED_FROM),
+            "\u{feff}{\"explored\":[]}",
+        )
+        .unwrap();
+        let results = recorded(&dir);
+        std::fs::remove_dir_all(dir).unwrap();
+        assert!(results.unwrap().is_empty());
     }
 }

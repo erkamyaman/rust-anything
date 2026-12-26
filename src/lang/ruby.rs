@@ -1082,6 +1082,14 @@ fn literal_type(value: &str) -> Option<&'static str> {
     }
 }
 
+fn tag_rest<'a>(line: &'a str, tag: &str) -> Option<&'a str> {
+    let rest = line.strip_prefix(tag)?;
+    rest.chars()
+        .next()
+        .is_some_and(char::is_whitespace)
+        .then(|| rest.trim_start())
+}
+
 fn method_fn(
     path: &str,
     module: &str,
@@ -1093,18 +1101,17 @@ fn method_fn(
     let doc = doc_above(lines, node.start_position().row);
     let yard_param = |p: &str| {
         doc.iter().find_map(|l| {
-            let rest = l.strip_prefix("@param ")?;
+            let rest = tag_rest(l, "@param")?;
             // YARD takes the name and the type in either order: `@param name [Type]` and
             // `@param [Type] name`.
-            let (pname, types) = if rest.trim_start().starts_with('[') {
-                let close = rest.trim_start().find(']')?;
-                let types = &rest.trim_start()[1..close];
-                let after = rest.trim_start()[close + 1..].trim_start();
+            let (pname, types) = if let Some(after_open) = rest.strip_prefix('[') {
+                let (types, after) = after_open.split_once(']')?;
                 let pname = after.split_whitespace().next()?;
                 (pname, types)
             } else {
-                let (pname, rest) = rest.split_once(' ')?;
-                let types = rest.trim().strip_prefix('[')?.split(']').next()?;
+                let split = rest.find(char::is_whitespace)?;
+                let (pname, rest) = rest.split_at(split);
+                let types = rest.trim_start().strip_prefix('[')?.split(']').next()?;
                 (pname, types)
             };
             if pname.trim_start_matches(':').trim_end_matches(':') != p {
@@ -1116,7 +1123,7 @@ fn method_fn(
     let returns = doc
         .iter()
         .find_map(|l| {
-            let rest = l.strip_prefix("@return ")?.trim().strip_prefix('[')?;
+            let rest = tag_rest(l, "@return")?.strip_prefix('[')?;
             Some(yard_to_ts(rest.split(']').next()?))
         })
         .unwrap_or_else(|| "unknown".into());
@@ -2493,5 +2500,36 @@ end; gem "puma"
         let (deps, dev) = gem_names(gemfile);
         assert_eq!(deps, vec!["rack", "puma"]);
         assert_eq!(dev, vec!["rspec", "factory_bot", "minitest"]);
+    }
+
+    #[test]
+    fn yard_tags_handle_aligned_spaces_and_tabs() {
+        let src = "\
+module Demo
+  # @param  text   [String]
+  # @param\tcount\t[Integer]
+  # @param\t[Boolean]\tflag
+  # @return\t[String]
+  def self.format(text, count, flag)
+    text
+  end
+
+  # @parameter text [String]
+  # @returns [Integer]
+  def self.ignored(text)
+    text
+  end
+end
+";
+        let fns = exports("demo.rb", src);
+        let fmt = fns.iter().find(|f| f.name == "format").unwrap();
+        assert_eq!(fmt.params[0].ts_type, "string");
+        assert_eq!(fmt.params[1].ts_type, "int");
+        assert_eq!(fmt.params[2].ts_type, "boolean");
+        assert_eq!(fmt.returns, "string");
+
+        let ign = fns.iter().find(|f| f.name == "ignored").unwrap();
+        assert_eq!(ign.params[0].ts_type, "unknown");
+        assert_eq!(ign.returns, "unknown");
     }
 }
