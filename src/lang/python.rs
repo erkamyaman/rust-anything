@@ -1616,18 +1616,22 @@ pub fn resolve_with(
         };
         return try_module(&base).map_or(Resolution::Unresolved, Resolution::File);
     }
+    let segments: Vec<&str> = spec.split('.').collect();
     let path = spec.replace('.', "/");
-    for &root in &paths.roots {
-        let base = if root.is_empty() {
-            path.clone()
-        } else {
-            format!("{root}/{path}")
-        };
-        if let Some(i) = try_module(&base) {
-            return Resolution::File(i);
+    // A module compiled into the interpreter is found before any `sys.path` entry, so a
+    // `sys.py` at a package root never answers `import sys` either.
+    if !BUILT_IN.contains(&segments[0]) {
+        for &root in &paths.roots {
+            let base = if root.is_empty() {
+                path.clone()
+            } else {
+                format!("{root}/{path}")
+            };
+            if let Some(i) = try_module(&base) {
+                return Resolution::File(i);
+            }
         }
     }
-    let segments: Vec<&str> = spec.split('.').collect();
     // A script's own folder is first on `sys.path`: a module beside the importing file is the
     // workspace's, whatever the package roots are. A module compiled into the interpreter is
     // found before any path is searched, so a sibling `sys.py` never answers `import sys`.
@@ -7674,6 +7678,66 @@ def total(xs: collections.abc.Sequence[int], m: collections.abc.Mapping[str, int
             Resolution::External(name) => assert_eq!(name, "yaml"),
             _ => panic!("yaml: not external"),
         }
+    }
+
+    #[test]
+    fn builtin_imports_take_precedence_over_the_workspace_root() {
+        let ws = Workspace {
+            packages: vec![],
+            files: vec![],
+        };
+        let index = HashMap::from([("sys.py", 0), ("json.py", 1)]);
+        assert!(matches!(
+            resolve("consumer.py", "json", &index, &ws),
+            Resolution::File(1)
+        ));
+        assert!(matches!(
+            resolve("consumer.py", "sys", &index, &ws),
+            Resolution::Stdlib
+        ));
+    }
+
+    #[test]
+    fn builtin_imports_take_precedence_over_a_package_source_root() {
+        let ws = Workspace {
+            packages: vec![Package {
+                name: "pkg".into(),
+                dir: String::new(),
+                src_root: "src".into(),
+                deps: vec![],
+                dev_deps: vec![],
+                namespaces: vec![],
+            }],
+            files: vec![],
+        };
+        let index = HashMap::from([("src/sys.py", 0), ("src/sys/sub.py", 1)]);
+        assert!(matches!(
+            resolve("consumer.py", "sys", &index, &ws),
+            Resolution::Stdlib
+        ));
+        assert!(matches!(
+            resolve("consumer.py", "sys.sub", &index, &ws),
+            Resolution::Stdlib
+        ));
+    }
+
+    #[test]
+    fn a_relative_import_can_resolve_a_file_with_a_builtin_name() {
+        let ws = Workspace {
+            packages: vec![],
+            files: vec![],
+        };
+        let index = HashMap::from([("pkg/__init__.py", 0), ("pkg/mod.py", 1), ("pkg/sys.py", 2)]);
+        let facts = scan("from . import sys\n");
+        let import = facts
+            .imports
+            .iter()
+            .find(|i| i.specifier == ".sys")
+            .unwrap();
+        assert!(matches!(
+            resolve("pkg/mod.py", &import.specifier, &index, &ws),
+            Resolution::File(2)
+        ));
     }
 
     #[test]
