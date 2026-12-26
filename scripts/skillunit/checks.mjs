@@ -94,7 +94,7 @@ unit('cli-record-options', skill, {
   assert.match(fromTests, /def self\.data\?/);
   assert.ok(text.includes(`up to ${bound} calls per exported function`));
   assert.match(text, /Date\.now\(\).*Math\.random\(\)/);
-  assert.match(text, /time\.time\(\).*Pass other sources.*time\.monotonic\(\)/);
+  assert.match(text, /time\.time\(\).*uuid\.uuid4\(\).*Pass other sources.*time\.monotonic\(\)/);
 });
 
 unit('cli-error-matching', skill, { record: ['--messages', '--no-messages'] }, (text) => {

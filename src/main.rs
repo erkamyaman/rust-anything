@@ -297,9 +297,10 @@ enum Cmd {
         /// Python): sets `TZ=UTC` for the original and the port (so naive `datetime.now()`/
         /// `today()` and `date.today()` record in UTC), and pins `Date.now()`, `new Date()` and
         /// `Math.random` in JS, and `time.time()`, `time.time_ns()`, `datetime.now()`/`today()`,
-        /// `datetime.utcnow()`, `date.today()` and `random` (`pinned::random()` for
+        /// `datetime.utcnow()`, `date.today()`, `random` (`pinned::random()` for
         /// `random.random()`, `pinned::randbelow()` / `getrandbits()` for `randint`, `randrange`,
-        /// `choice` and `shuffle`) in Python, saved in `pinned.json` and read by the port from
+        /// `choice` and `shuffle`) and `uuid.uuid4()` (`pinned::uuid4(real)`, where `real` makes
+        /// the UUID in production) in Python, saved in `pinned.json` and read by the port from
         /// `src/port/pinned.rs`. Kept for later runs until `--no-pin-clock`.
         #[arg(long, conflicts_with = "no_pin_clock")]
         pin_clock: bool,

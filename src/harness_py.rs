@@ -874,14 +874,19 @@ PIN_CASE = None
 
 
 def pin_clock():
-    """With RUST_ANYTHING_NOW_MS set: a fixed clock and mulberry32 behind `random`, restarted
-    from RUST_ANYTHING_SEED by PIN_CASE before each case (see rust-anything's `pinned.rs`)."""
+    """With RUST_ANYTHING_NOW_MS set: a fixed clock and mulberry32 behind `random` and, as a
+    stream of its own, `uuid.uuid4`. PIN_CASE(index) restarts both before each case. UUIDs made
+    while a module is imported come from a third stream that no case restarts, and
+    PIN_CASE(None) goes back to it before a module is loaded (see rust-anything's `pinned.rs`). Threads that draw at the same time get values in the order they happen to run,
+    so a recording of them may not repeat."""
     global PIN_CASE, PINNED_DATETIME
     now = os.environ.get("RUST_ANYTHING_NOW_MS")
     if now is None:
         return
     import datetime as dt
     import random as rnd
+    import threading
+    import uuid
     now_ms = int(now)
     seconds = now_ms / 1000
     seed = int(os.environ.get("RUST_ANYTHING_SEED", "0")) & 0xFFFFFFFF
@@ -909,8 +914,12 @@ def pin_clock():
     dt.date = pinned_type(base_date, {"today": lambda cls: base_date.fromtimestamp(seconds)})
     PINNED_DATETIME = dt
     state = [seed]
+    # The starts are 2**30 draws or more apart in the generator's one cycle of 2**32.
+    import_ids = [(seed + (1 << 30)) & 0xFFFFFFFF]
+    ids = import_ids
+    ids_lock = threading.RLock()
 
-    def next_u32():
+    def next_u32(state=state):
         s = (state[0] + 0x6D2B79F5) & 0xFFFFFFFF
         state[0] = s
         t = ((s ^ (s >> 15)) * (s | 1)) & 0xFFFFFFFF
@@ -942,7 +951,27 @@ def pin_clock():
         if not isinstance(getattr(rnd, name, None), type) and callable(getattr(inst, name, None)):
             setattr(rnd, name, getattr(inst, name))
 
+    # The real one reads os.urandom, which no seed reaches.
+    def uuid4():
+        stream, frame = ids, sys._getframe(1)
+        while frame:
+            # A call can import a module too, and later cases keep what that module made.
+            if frame.f_code.co_filename.startswith("<frozen importlib._bootstrap"):
+                stream = import_ids
+                break
+            frame = frame.f_back
+        with ids_lock:
+            return uuid.UUID(int=sum(next_u32(stream) << (32 * i) for i in range(4)), version=4)
+
+    uuid.uuid4 = uuid4
+
     def pin_case(index):
+        nonlocal ids
+        if index is None:
+            # For the threads a module starts while it loads: no import is on their stack.
+            ids = import_ids
+            return
+        ids = [(seed + (1 << 31)) & 0xFFFFFFFF]
         state[0] = seed
         inst.gauss_next = None
         os.environ["RUST_ANYTHING_CASE"] = str(index)
@@ -1350,6 +1379,8 @@ def record(inputs_path, out_path):
                 with open(progress, "a", encoding="utf-8") as p:
                     p.write("%d\n" % index)
             if c["module"] not in modules:
+                if PIN_CASE:
+                    PIN_CASE(None)
                 modules[c["module"]] = load(c["module"])
             if PIN_CASE:
                 PIN_CASE(index)

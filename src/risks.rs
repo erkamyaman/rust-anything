@@ -286,9 +286,9 @@ impl Risk {
                 "Results that depend on the time or on random numbers differ on every run, so a \
                  plain recording cannot pin them down. Record with `record --pin-clock` (TS/JS with \
                  the napi bridge, Python): `Date.now()`, `new Date()` and `Math.random` (`time.time`, \
-                 `datetime.now` and `random`) then return fixed values during record, diff and \
-                 gate, and the port reads the same ones from `src/port/pinned.rs` (`now_ms()`, \
-                 `random()`, a documented mulberry32). Or pass the time and the seed in as \
+                 `datetime.now`, `random` and `uuid.uuid4`) then return fixed values during record, \
+                 diff and gate, and the port reads the same ones from `src/port/pinned.rs` (`now_ms()`, \
+                 `random()`, `uuid4(real)`, a documented mulberry32). Or pass the time and the seed in as \
                  parameters."
             }
             Self::PipelineOutput => {

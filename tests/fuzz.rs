@@ -873,6 +873,90 @@ fn pinned_clock_and_random_numbers_are_recorded_and_matched_by_a_python_port() {
 }
 
 #[test]
+fn pinned_uuid4_is_recorded_and_matched_by_a_python_port() {
+    if !common::have("python3") {
+        return;
+    }
+    let (repo, dir) = bridged_py(
+        "pyuuid",
+        "pyuuid_ids.py",
+        "pyuuid-ids-rs",
+        "import random\n\
+         import threading\n\
+         import uuid\n\
+         from concurrent.futures import ThreadPoolExecutor\n\
+         from uuid import uuid4\n\n\
+         LOADED = uuid4()\n\
+         STARTED = ThreadPoolExecutor().submit(uuid4).result()\n\n\n\
+         def new_ids(name: str) -> str:\n    \
+         import pyuuid_lazy\n    \
+         ids = [pyuuid_lazy.ID, uuid.uuid4()]\n    \
+         worker = threading.Thread(target=lambda: ids.append(uuid4()))\n    \
+         worker.start()\n    \
+         worker.join()\n    \
+         return f\"{name}|{random.getrandbits(32)}|{LOADED.hex}|{STARTED.hex}|{ids[0].hex}|{ids[1]}|{ids[2].hex}\"\n",
+        // `random` is drawn first here and last in the original: the UUIDs do not move it.
+        "use std::sync::LazyLock;\n\n\
+         mod pinned;\n\n\
+         static IMPORTED: LazyLock<[u128; 3]> =\n    \
+         LazyLock::new(|| [(); 3].map(|()| pinned::import_uuid4(|| 0)));\n\n\
+         pub fn new_ids(name: String) -> Result<String, String> {\n    \
+         let n = pinned::getrandbits(32);\n    \
+         let h = format!(\"{:032x}\", pinned::uuid4(|| 0));\n    \
+         let last = std::thread::spawn(|| pinned::uuid4(|| 0))\n        \
+         .join()\n        \
+         .map_err(|_| \"RuntimeError: worker\")?;\n    \
+         let first = [&h[..8], &h[8..12], &h[12..16], &h[16..20], &h[20..]].join(\"-\");\n    \
+         let [loaded, started, lazy] = *IMPORTED;\n    \
+         Ok(format!(\"{name}|{n}|{loaded:032x}|{started:032x}|{lazy:032x}|{first}|{last:032x}\"))\n}\n",
+    );
+    // Imported by the first call and kept for the later ones.
+    std::fs::write(
+        repo.join("pyuuid_lazy.py"),
+        "import uuid\n\nID = uuid.uuid4()\n",
+    )
+    .unwrap();
+    rust_anything::pin::set(&dir, true).unwrap();
+    record(&dir, 20);
+    let cases = std::fs::read_to_string(dir.join(harness::CASES)).unwrap();
+    record(&dir, 20);
+    assert_eq!(
+        std::fs::read_to_string(dir.join(harness::CASES)).unwrap(),
+        cases,
+        "a pinned recording is the same every time"
+    );
+    for line in cases.lines() {
+        let case: serde_json::Value = serde_json::from_str(line).unwrap();
+        let ids: std::collections::HashSet<String> = case["ok"]
+            .as_str()
+            .unwrap()
+            .rsplit('|')
+            .take(5)
+            .map(|id| id.replace('-', ""))
+            .collect();
+        assert_eq!(
+            ids.len(),
+            5,
+            "an id made by an import or in a worker was repeated: {line}"
+        );
+    }
+
+    harness::build(&dir).unwrap();
+    let matched = diff(&dir);
+    assert_eq!(matched.failed, 0, "{:?}", matched.mismatches);
+    assert!(matched.total > 20);
+    let fmt = Command::new("cargo")
+        .arg("fmt")
+        .current_dir(&dir)
+        .status()
+        .unwrap();
+    assert!(fmt.success());
+    let gate = rust_anything::gate::gate(&dir, &[]).unwrap();
+    assert!(gate.passed, "{:?}", gate.checks);
+    std::fs::remove_dir_all(&repo).unwrap();
+}
+
+#[test]
 fn a_negative_or_nan_time_names_the_range_and_the_value() {
     // `--time -1` (with a space) used to be refused by clap as an unexpected argument, and the
     // other spellings got "`--time` takes seconds". The check runs before the crate is read.
