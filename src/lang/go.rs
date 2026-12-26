@@ -34,9 +34,153 @@ pub(crate) fn mod_directive<'a>(go_mod: &'a str, directive: &str) -> Option<&'a 
     })
 }
 
-/// The module path declared in a go.mod.
+/// The module path declared in a go.mod. A file without a grouped `module (` ... `)` block is
+/// read as before; a path never starts with `(`.
 pub fn module_path(go_mod: &str) -> Option<String> {
-    mod_directive(go_mod, "module").and_then(module_name)
+    let lines: Vec<&str> = super::without_bom(go_mod)
+        .lines()
+        .map(|line| go_mod_code(line).trim_matches(go_space))
+        .collect();
+    if !top_level(&lines).any(|line| module_block(line).is_some()) {
+        return mod_directive(go_mod, "module")
+            .filter(|path| !path.starts_with('('))
+            .and_then(module_name);
+    }
+    grouped_module_path(&lines)
+}
+
+/// The lines outside other blocks (`require (` ... `)`); an unclosed block hides the rest.
+fn top_level<'a>(lines: &'a [&'a str]) -> impl Iterator<Item = &'a str> + 'a {
+    let mut inside = false;
+    lines.iter().copied().filter(move |line| {
+        if inside {
+            inside = *line != ")";
+            return false;
+        }
+        inside = other_block(line);
+        !inside
+    })
+}
+
+/// Whether `line` opens a block other than `module (`. Such an opener never holds a quote.
+fn other_block(line: &str) -> bool {
+    line.ends_with('(') && !line.contains(['"', '`']) && module_block(line).is_none()
+}
+
+/// The characters the go.mod lexer skips between tokens on a line.
+fn go_space(c: char) -> bool {
+    matches!(c, ' ' | '\t' | '\r')
+}
+
+/// Characters that end a go.mod word.
+const PUNCTUATION: &str = "()[]{},";
+
+/// For a `module (` or `module ()` line, whether the block already closes on that line.
+fn module_block(line: &str) -> Option<bool> {
+    let inside = line
+        .strip_prefix("module")?
+        .trim_start_matches(go_space)
+        .strip_prefix('(')?;
+    match inside.trim_start_matches(go_space) {
+        "" => Some(false),
+        ")" => Some(true),
+        _ => None,
+    }
+}
+
+/// The module path of a go.mod that uses the grouped form, which the go tool also accepts. It is
+/// read only when the file's module statements are plain: one non-empty block with one entry, or
+/// empty blocks beside one single-line declaration. Anything else gives no path.
+fn grouped_module_path(lines: &[&str]) -> Option<String> {
+    let (mut single, mut grouped, mut blocks, mut bare) = (None, None, 0, false);
+    let mut lines = lines.iter().copied();
+    while let Some(line) = lines.next() {
+        if let Some(closed_here) = module_block(line) {
+            // `module ()` is an empty block: it declares nothing.
+            if closed_here {
+                continue;
+            }
+            let (mut path, mut closed) = (None, false);
+            for line in lines.by_ref() {
+                match line {
+                    "" => {}
+                    ")" => {
+                        closed = true;
+                        break;
+                    }
+                    // One token per entry; a second entry repeats the module statement.
+                    _ if path.is_none() && one_go_mod_token(line) => path = Some(line),
+                    _ => return None,
+                }
+            }
+            if !closed {
+                return None;
+            }
+            if path.is_some() {
+                grouped = path;
+                blocks += 1;
+            }
+        } else if let Some(rest) = line.strip_prefix("module").filter(|rest| {
+            // The go.mod lexer ends the `module` word at a space or any punctuation.
+            rest.is_empty() || rest.starts_with(|c: char| go_space(c) || PUNCTUATION.contains(c))
+        }) {
+            let mut words = rest.split(go_space).filter(|word| !word.is_empty());
+            match (words.next(), words.next()) {
+                (None, _) => bare = true,
+                // One token, as the go tool requires; `module ( path` is not one.
+                (Some(path), None) if single.is_none() && one_go_mod_token(path) => {
+                    single = Some(path)
+                }
+                _ => return None,
+            }
+        } else if other_block(line) {
+            // Entries of other blocks (`replace (` ... `)`) are not module statements.
+            lines.by_ref().find(|line| *line == ")")?;
+        }
+    }
+    match (single, grouped, bare) {
+        (Some(path), None, false) => module_name(path),
+        (None, Some(path), false) if blocks == 1 => module_name(path),
+        _ => None,
+    }
+}
+
+/// `line` without its `//` comment. A `//` inside a quoted string belongs to the string.
+fn go_mod_code(line: &str) -> &str {
+    let (mut quote, mut escaped) = (None, false);
+    for (i, c) in line.char_indices() {
+        match quote {
+            Some(_) if escaped => escaped = false,
+            Some('"') if c == '\\' => escaped = true,
+            Some(q) if c == q => quote = None,
+            Some(_) => {}
+            None if c == '"' || c == '`' => quote = Some(c),
+            None if line[i..].starts_with("//") => return &line[..i],
+            None => {}
+        }
+    }
+    line
+}
+
+/// Whether `entry` is a single go.mod token: one closed quoted string, or a word of printable ASCII
+/// without brackets, commas, quotes or `/*`. Anything else is left unread.
+fn one_go_mod_token(entry: &str) -> bool {
+    if let Some(body) = entry.strip_prefix('"') {
+        let mut escaped = false;
+        for (i, c) in body.char_indices() {
+            match c {
+                _ if escaped => escaped = false,
+                '\\' => escaped = true,
+                '"' => return i + 1 == body.len(),
+                _ => {}
+            }
+        }
+        return false;
+    }
+    entry
+        .chars()
+        .all(|c| c.is_ascii_graphic() && !PUNCTUATION.contains(c) && !"\"'`".contains(c))
+        && !entry.contains("/*")
 }
 
 fn module_name(path: &str) -> Option<String> {
@@ -3880,6 +4024,150 @@ require "test.invalid/\u0061" v1.0.0"#;
         assert_eq!(module_path(input).as_deref(), Some("example.test/quoted"));
         assert_eq!(requirements(input), ["test.invalid/a"]);
         assert_eq!(module_path(r#"module "bad\xZZ""#), None);
+    }
+
+    #[test]
+    fn grouped_module_directive_names_the_module() {
+        let grouped = "module ( // the module\n  example.com/demo\n)\n\ngo 1.21\n";
+        assert_eq!(module_path(grouped).as_deref(), Some("example.com/demo"));
+        assert_eq!(
+            module_path("module (\n\t\"example.com/\\x71uoted\"\n) // end\n").as_deref(),
+            Some("example.com/quoted")
+        );
+        assert_eq!(
+            module_path("module(\nexample.com/demo\n)\n").as_deref(),
+            Some("example.com/demo")
+        );
+        assert_eq!(
+            module_path("module (\n\n  // only a comment\n)\nmodule example.com/demo\n").as_deref(),
+            Some("example.com/demo")
+        );
+        assert_eq!(
+            module_path(&format!("{grouped}replace (\n  module => ./other\n)\n")).as_deref(),
+            Some("example.com/demo")
+        );
+        assert_eq!(
+            module_path("module\nmodule example.com/demo\n").as_deref(),
+            Some("example.com/demo")
+        );
+        assert_eq!(
+            module_path("module (\n  \"example.com/a//b\" // c\n)\n").as_deref(),
+            Some("example.com/a//b")
+        );
+        assert_eq!(
+            module_path("replace example.com/dep => \"./local(//dir\"\nmodule example.com/demo\n")
+                .as_deref(),
+            Some("example.com/demo")
+        );
+        assert_eq!(
+            module_path("replace example.com/dep => \"./local(\nmodule example.com/demo\n")
+                .as_deref(),
+            Some("example.com/demo")
+        );
+        // Files without a grouped block read as before, malformed ones included.
+        for (input, path) in [
+            ("\u{A0}module example.com/demo\n", "example.com/demo"),
+            ("require (\nmodule example.com/demo\n", "example.com/demo"),
+            (
+                "module(example.com/bad)\nmodule example.com/demo\n",
+                "example.com/demo",
+            ),
+        ] {
+            assert_eq!(module_path(input).as_deref(), Some(path), "{input}");
+        }
+        assert_eq!(module_path("module\u{A0}(\nexample.com/demo\n)\n"), None);
+        assert_eq!(
+            module_path("module example.com/demo\nrequire (\nmodule(\n").as_deref(),
+            Some("example.com/demo")
+        );
+        assert_eq!(
+            module_path("module ()\nmodule example.com/demo extra\n"),
+            None
+        );
+        assert_eq!(
+            module_path("module example.com/demo\nmodule \u{C}(\nexample.com/other\n)\n")
+                .as_deref(),
+            Some("example.com/demo")
+        );
+        assert_eq!(
+            module_path("module (\nexample.com/demo\n)\nmodule)\n"),
+            None
+        );
+        assert_eq!(
+            module_path("module example.com/demo\nmodulex (\nmodule(\n)\n").as_deref(),
+            Some("example.com/demo")
+        );
+        assert_eq!(module_path("module ()\nmodule\"example.com/demo\"\n"), None);
+        assert_eq!(module_path("module (\n)\n"), None);
+        assert_eq!(module_path("module ()\n"), None);
+        for empty in ["module ()", "module ( )"] {
+            assert_eq!(
+                module_path(&format!("{empty}\nmodule example.com/demo\n")).as_deref(),
+                Some("example.com/demo")
+            );
+        }
+        assert_eq!(
+            module_path("module(\n  \"example.com/demo\" // c\n)\n").as_deref(),
+            Some("example.com/demo")
+        );
+        assert_eq!(
+            module_path("module (\n  \"example.com/a,b\"\n)\n").as_deref(),
+            Some("example.com/a,b")
+        );
+        for rejected in [
+            "module (\n  \"example.com/a\"\"example.com/b\"\n)\n",
+            "module (\n  \"example.com/demo\n)\n",
+            "module (\n  example.com/a'b\n)\n",
+            "module (\n  example.com/a/*b\n)\n",
+            "module (example.com/demo)\n",
+            "module ( example.com/demo\nmodule example.com/demo\n",
+            "module (\n  example.com/a\n)\nmodule (\n  example.com/b\n)\n",
+            "module (\n  example.com/a\n)\nmodule example.com/b\n",
+            "module example.com/a\nmodule (\n  example.com/b\n)\n",
+            "module (\n  example.com/a\u{1}b\n)\n",
+            "module (\n  example.com/a b\n)\n",
+            "module (\n  example.com/a\u{200B}b\n)\n",
+            "module (\n\u{A0}example.com/demo\n)\n",
+            "module (\n  example.com/a[b]\n)\n",
+            "module\nmodule (\n  example.com/demo\n)\n",
+            "module (\n  example.com/demo\n)\nmodule\n",
+        ] {
+            assert_eq!(module_path(rejected), None, "{rejected}");
+        }
+        assert_eq!(module_path("module (\n  example.com/a,b\n)\n"), None);
+        assert_eq!(module_path("module ( example.com/demo\n)\n"), None);
+        assert_eq!(
+            module_path("module (\n  example.com/a\n  example.com/b\n)\n"),
+            None
+        );
+        assert_eq!(module_path("module (\n  example.com/demo\n"), None);
+
+        let scratch = crate::app::temp_dir("grouped-go-module").unwrap();
+        std::fs::create_dir_all(scratch.join("sub")).unwrap();
+        std::fs::write(scratch.join("go.mod"), grouped).unwrap();
+        std::fs::write(
+            scratch.join("base.go"),
+            "package demo\n\nimport \"example.com/demo/sub\"\n\nfunc Base() int { return sub.Value() }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            scratch.join("sub/sub.go"),
+            "package sub\n\nfunc Value() int { return 1 }\n",
+        )
+        .unwrap();
+        let workspace = discover(&scratch).unwrap();
+        std::fs::remove_dir_all(scratch).unwrap();
+        let index: HashMap<&str, usize> = workspace
+            .files
+            .iter()
+            .enumerate()
+            .map(|(i, file)| (file.path.as_str(), i))
+            .collect();
+        let sub = index["sub/sub.go"];
+        assert!(matches!(
+            resolve("example.com/demo/sub", &index, &workspace),
+            super::super::Resolution::File(i) if i == sub
+        ));
     }
 
     #[test]
