@@ -128,7 +128,7 @@ pub(crate) fn dependencies(text: &str) -> (Vec<String>, Vec<String>) {
     let mut seen_deps: HashSet<String> = deps.iter().cloned().collect();
     let mut seen_dev: HashSet<String> = dev.iter().cloned().collect();
     static GRADLE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r#"\b(implementation|api|compile|compileOnly|compileOnlyApi|runtimeOnly|testImplementation|testCompile|testCompileOnly|testRuntimeOnly|androidTestImplementation)\s*(?:\(?\s*['"]([^:'"\s]+:[^:'"\s]+)|\(([^()]*)\))"#).expect("valid Gradle dependency pattern")
+        regex::Regex::new(r#"\b(implementation|api|compile|compileOnly|compileOnlyApi|runtimeOnly|testImplementation|testCompile|testCompileOnly|testRuntimeOnly|androidTestImplementation)(?:\s*\(?\s*['"]([^:'"\s]+:[^:'"\s]+)|\s*\(([^()]*)\)|[ \t]+([^\r\n;{}()]+))"#).expect("valid Gradle dependency pattern")
     });
     let clean = syntax::without_slash_comments(text);
     let code = super::effects::blank(super::Lang::Java, &clean);
@@ -171,9 +171,9 @@ pub(crate) fn dependencies(text: &str) -> (Vec<String>, Vec<String>) {
         let kind = &c[1];
         let name = if let Some(coordinates) = c.get(2) {
             coordinates.as_str().to_owned()
-        } else {
+        } else if let Some(args) = c.get(3).or_else(|| c.get(4)) {
             let (mut group, mut artifact) = (None, None);
-            for part in c[3].split(',') {
+            for part in args.as_str().split(',') {
                 let Some(arg) = ARG.captures(part) else {
                     continue;
                 };
@@ -188,6 +188,8 @@ pub(crate) fn dependencies(text: &str) -> (Vec<String>, Vec<String>) {
                 continue;
             };
             format!("{g}:{a}")
+        } else {
+            continue;
         };
         let (target, seen) = if kind.starts_with("test") || kind.starts_with("androidTest") {
             (&mut dev, &mut seen_dev)
@@ -3664,5 +3666,19 @@ class Reader { static String home() { return getenv("HOME"); } }"#;
             gradle_dev,
             vec!["org.junit.jupiter:junit-jupiter", "junit:junit"]
         );
+    }
+
+    #[test]
+    fn gradle_unparenthesized_groovy_map_notation_is_parsed() {
+        let gradle = "dependencies {\n\
+            implementation group: 'com.google.guava', name: 'guava', version: '33.0.0-jre'\n\
+            api group: \"org.slf4j\", name: \"slf4j-api\", version: \"2.0.12\" {\n\
+                transitive = false\n\
+            }\n\
+            testImplementation group: 'org.junit.jupiter', name: 'junit-jupiter', version: '5.10.2'\n\
+        }\n";
+        let (deps, dev) = dependencies(gradle);
+        assert_eq!(deps, vec!["com.google.guava:guava", "org.slf4j:slf4j-api"]);
+        assert_eq!(dev, vec!["org.junit.jupiter:junit-jupiter"]);
     }
 }
