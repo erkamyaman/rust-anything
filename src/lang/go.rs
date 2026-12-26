@@ -329,6 +329,11 @@ fn is_unix_goos(os: &str) -> bool {
 }
 
 fn tag_on(tag: &str) -> bool {
+    let tag = if tag == "boringcrypto" {
+        "goexperiment.boringcrypto"
+    } else {
+        tag
+    };
     if WORKLOAD_TAGS.with_borrow(|tags| match tags {
         Some(tags) => tags.split([',', ' ', '\t']).any(|t| t == tag),
         None => target().build_tags.contains(tag),
@@ -428,6 +433,9 @@ fn build_expr_holds(expr: &str, tag_on: fn(&str) -> bool) -> Option<bool> {
 /// The old `// +build` lines: each line is an OR of comma-separated ANDs, and the lines AND.
 fn legacy_build_holds(lines: &[&str], tag_on: fn(&str) -> bool) -> bool {
     lines.iter().all(|line| {
+        if line.is_empty() {
+            return tag_on("ignore");
+        }
         line.split_whitespace().any(|term| {
             term.split(',').all(|part| {
                 let (negated, tag) = match part.strip_prefix('!') {
@@ -526,7 +534,7 @@ fn header_applies(source: &str, tag_on: fn(&str) -> bool) -> Option<bool> {
             && let Some(expr) = comment
                 .trim_start()
                 .strip_prefix("+build")
-                .filter(|s| s.starts_with(char::is_whitespace))
+                .filter(|s| s.is_empty() || s.starts_with(char::is_whitespace))
         {
             plus_build.push(expr.trim());
         }
@@ -5897,6 +5905,43 @@ require ()\n";
     }
 
     #[test]
+    fn boringcrypto_constraints_use_the_goexperiment_tag() {
+        let source = "//go:build boringcrypto\n\npackage demo\n";
+        {
+            let _target = target_scope_with(|| {
+                Some(BuildTarget {
+                    os: "linux".into(),
+                    arch: "amd64".into(),
+                    tags: HashSet::from(["goexperiment.boringcrypto".into()]),
+                    ..BuildTarget::fallback()
+                })
+            });
+            assert_eq!(file_applies("boring.go", source), Some(true));
+            let legacy = "// +build boringcrypto\n\npackage demo\n";
+            assert_eq!(file_applies("boring.go", legacy), Some(true));
+        }
+
+        let _target = target_scope_with(|| {
+            Some(BuildTarget {
+                os: "linux".into(),
+                arch: "amd64".into(),
+                ..BuildTarget::fallback()
+            })
+        });
+        assert_eq!(file_applies("boring.go", source), Some(false));
+        {
+            let _tags = workload_tags(&["go".into(), "test".into(), "-tags=boringcrypto".into()]);
+            assert_eq!(file_applies("boring.go", source), Some(false));
+        }
+        let _tags = workload_tags(&[
+            "go".into(),
+            "test".into(),
+            "-tags=goexperiment.boringcrypto".into(),
+        ]);
+        assert_eq!(file_applies("boring.go", source), Some(true));
+    }
+
+    #[test]
     fn explicit_build_tags_are_scoped_to_the_workload() {
         let source = "//go:build rare_custom_mode && café\n\npackage demo";
         assert!(!host_applies("api.go", source));
@@ -5975,6 +6020,27 @@ require ()\n";
 
         let source = "// +build linux\n/* License */\n\npackage demo\n";
         assert_eq!(header_applies(source, tag_on), Some(true));
+    }
+
+    #[test]
+    fn bare_legacy_build_constraints_use_the_ignore_tag() {
+        for source in [
+            "// +build\n\npackage demo\n",
+            "// +build \n\npackage demo\n",
+        ] {
+            assert_eq!(header_applies(source, |_| false), Some(false), "{source:?}");
+            assert_eq!(
+                header_applies(source, |tag| tag == "ignore"),
+                Some(true),
+                "{source:?}"
+            );
+        }
+
+        let source = "// +buildfoo\n\npackage demo\n";
+        assert_eq!(header_applies(source, |_| false), Some(true));
+
+        let source = "// +build\npackage demo\n";
+        assert_eq!(header_applies(source, |_| false), Some(true));
     }
 
     #[test]
