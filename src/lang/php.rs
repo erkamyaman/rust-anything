@@ -651,38 +651,31 @@ pub fn php_to_ts(t: &str) -> String {
 }
 
 fn unwrap_outer_parens(s: &str) -> &str {
-    let mut cur = s.trim();
-    let mut pairs: Vec<&str> = Vec::new();
-    while let Some(inner) = cur
-        .strip_prefix('(')
-        .and_then(|rest| rest.strip_suffix(')'))
-    {
+    let trimmed = s.trim();
+    let (mut cur, mut pairs) = (trimmed, Vec::new());
+    while let Some(inner) = cur.strip_prefix('(').and_then(|r| r.strip_suffix(')')) {
         cur = inner.trim();
         pairs.push(cur);
     }
-    if pairs.is_empty() {
-        return s.trim();
-    }
-    let max_pairs = pairs.len();
-    let mut depth = max_pairs;
-    let mut min_depth = max_pairs;
+    let (mut depth, mut min_depth) = (pairs.len(), pairs.len());
     for ch in cur.chars() {
         match ch {
             '(' => depth += 1,
-            ')' => {
-                let Some(next) = depth.checked_sub(1) else {
-                    return s.trim();
-                };
-                depth = next;
-                min_depth = min_depth.min(depth);
-            }
+            ')' => match depth.checked_sub(1) {
+                Some(next) => {
+                    depth = next;
+                    min_depth = min_depth.min(depth);
+                }
+                None => return trimmed,
+            },
             _ => {}
         }
     }
-    if depth != max_pairs || min_depth == 0 {
-        return s.trim();
+    if depth == pairs.len() && min_depth > 0 {
+        pairs[min_depth - 1]
+    } else {
+        trimmed
     }
-    pairs[min_depth - 1]
 }
 
 fn list_of(inner: &str) -> String {
@@ -693,25 +686,38 @@ fn list_of(inner: &str) -> String {
     }
 }
 
-/// A tag body split into its type and the rest: a type may hold a space (`array<string, int>` or
-/// `(int) | bool`), so the split happens at the first space outside `<>`, `()`, `[]` and `{}` that
-/// does not border a union/intersection operator (`|` or `&`).
+fn starts_with_intersection_amp(suffix: &str) -> bool {
+    let Some(after) = suffix.strip_prefix('&') else {
+        return false;
+    };
+    match after.chars().next() {
+        Some(c) if c.is_whitespace() || matches!(c, '(' | '\\') => true,
+        Some(c) if c.is_ascii_alphabetic() || c == '_' => {
+            !after.split_whitespace().next().unwrap_or("").contains(';')
+        }
+        _ => false,
+    }
+}
+
+/// Splits a tag body into its type and the rest outside `<>`, `()`, `[]`, and `{}` without
+/// breaking spaced union/intersection operators (`|` or `&`).
 fn type_and_rest(rest: &str) -> Option<(&str, &str)> {
     let rest = rest.trim_start();
     if rest.is_empty() {
         return None;
     }
-    let mut depth = 0i32;
-    for (i, c) in rest.char_indices() {
+    let (mut depth, mut chars) = (0i32, rest.char_indices().peekable());
+    while let Some((i, c)) = chars.next() {
         match c {
             '<' | '(' | '[' | '{' => depth += 1,
             '>' | ')' | ']' | '}' => depth -= 1,
             c if c.is_whitespace() && depth == 0 => {
-                let prefix = rest[..i].trim_end();
-                let suffix = rest[i..].trim_start();
+                while chars.next_if(|&(_, nc)| nc.is_whitespace()).is_some() {}
+                let next_idx = chars.peek().map_or(rest.len(), |&(j, _)| j);
+                let (prefix, suffix) = (&rest[..i], &rest[next_idx..]);
                 if prefix.ends_with(['|', '&'])
                     || suffix.starts_with('|')
-                    || (suffix.starts_with('&') && !suffix[1..].starts_with('$'))
+                    || starts_with_intersection_amp(suffix)
                 {
                     continue;
                 }
@@ -3039,32 +3045,33 @@ $dyn = preg_match(pattern: "/$re/", subject: $s);
 
     #[test]
     fn php_to_ts_unwraps_parenthesized_phpdoc_types() {
-        assert_eq!(php_to_ts("(int|string)[]"), "(int | string)[]");
-        assert_eq!(php_to_ts("(?int)[]"), "(int | undefined)[]");
-        assert_eq!(php_to_ts("(string|null)[]"), "(string | undefined)[]");
-        assert_eq!(php_to_ts("((int|string))[]"), "(int | string)[]");
-        assert_eq!(php_to_ts("((((int|string))))[]"), "(int | string)[]");
-        assert_eq!(php_to_ts("(int|string)|bool"), "int | string | boolean");
-        assert_eq!(php_to_ts("(int)|(string)"), "int | string");
-        assert_eq!(php_to_ts("((int)|(string))"), "int | string");
-        assert_eq!(php_to_ts("(Foo&Bar)|null"), "unknown | undefined");
-    }
-
-    #[test]
-    fn phpdoc_spaced_union_in_return_is_not_truncated() {
-        assert_eq!(type_and_rest("(int) | bool"), Some(("(int) | bool", "")));
-        assert_eq!(
-            type_and_rest("(int) | bool $x description"),
-            Some(("(int) | bool", "$x description"))
-        );
-        let src = r#"<?php
-/**
- * @return (int) | bool
- */
-function pick() { return 1; }
-"#;
+        for (raw, want) in [
+            ("(int|string)[]", "(int | string)[]"),
+            ("(?int)[]", "(int | undefined)[]"),
+            ("(string|null)[]", "(string | undefined)[]"),
+            ("((((int|string))))[]", "(int | string)[]"),
+            ("(int|string)|bool", "int | string | boolean"),
+            ("(int)|(string)", "int | string"),
+            ("((int)|(string))", "int | string"),
+            ("(Foo&Bar)|null", "unknown | undefined"),
+        ] {
+            assert_eq!(php_to_ts(raw), want);
+        }
+        for (input, expected) in [
+            ("(int) | bool", ("(int) | bool", "")),
+            ("(int) | bool $x desc", ("(int) | bool", "$x desc")),
+            ("string &mdash; text", ("string", "&mdash; text")),
+            ("string &#8212; text", ("string", "&#8212; text")),
+            ("Foo & Bar", ("Foo & Bar", "")),
+            ("(Foo) & Bar", ("(Foo) & Bar", "")),
+            ("Foo &Bar", ("Foo &Bar", "")),
+            (r"Foo &\Bar", (r"Foo &\Bar", "")),
+        ] {
+            assert_eq!(type_and_rest(input), Some(expected));
+        }
+        let src = "<?php\n/** @return (int) | bool */\nfunction pick() { return 1; }\n/** @return string &mdash; formatted text */\nfunction label() { return \"ok\"; }\n";
         let ex = exports("test.php", src);
-        assert_eq!(ex.len(), 1);
         assert_eq!(ex[0].returns, "int | boolean");
+        assert_eq!(ex[1].returns, "string");
     }
 }
