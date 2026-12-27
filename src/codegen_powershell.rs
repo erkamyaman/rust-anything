@@ -271,6 +271,33 @@ fn native_var(m: &Manifest) -> String {
     format!("RustAnything_{}", m.lib_name())
 }
 
+/// The expression that reads a bound parameter's current value back out of the wrapper
+/// function's local scope, for a parameter whose name may hold characters `param(${...})`
+/// lets through unchanged.
+///
+/// `${name}` cannot express a `:`: PowerShell always reads a colon inside `${...}` as a
+/// scope or drive qualifier (`${a:b}` means variable `b` in scope `a`), and no backtick
+/// escape suppresses that, so a colon-bearing name silently reads as `$null` instead of the
+/// real value. Such a name is read through the `Variable:` drive instead, via a
+/// single-quoted literal (its only escape rule is doubling `'`, so no other character in
+/// the name needs special handling). Every other name keeps the `${...}` form, with `` ` ``,
+/// `{` and `}` backtick-escaped — the open brace also needs it; leaving it bare is a parse
+/// error ("Use `{ instead of { in variable names"), not just a wrong read.
+fn read_param(name: &str) -> String {
+    if name.contains(':') {
+        format!(
+            "(Get-Item -LiteralPath ('Variable:' + '{}')).Value",
+            name.replace('\'', "''")
+        )
+    } else {
+        let escaped = name
+            .replace('`', "``")
+            .replace('{', "`{")
+            .replace('}', "`}");
+        format!("${{{escaped}}}")
+    }
+}
+
 pub fn wrapper(m: &Manifest) -> String {
     let lib = m.lib_name();
     let var = native_var(m);
@@ -299,8 +326,7 @@ pub fn wrapper(m: &Manifest) -> String {
         }
         let _ = writeln!(out, "    ${args_var} = [object[]]::new({})", f.params.len());
         for (i, p) in f.params.iter().enumerate() {
-            let escaped = p.name.replace('`', "``").replace('}', "`}");
-            let _ = writeln!(out, "    ${args_var}[{i}] = ${{{escaped}}}");
+            let _ = writeln!(out, "    ${args_var}[{i}] = {}", read_param(&p.name));
         }
         let _ = writeln!(
             out,
@@ -698,6 +724,41 @@ mod tests {
             ps.contains(
                 "    & $script:RustAnythingCodec.Call $script:RustAnything_calc_tools 'version' $rustAnythingArgs"
             ),
+            "{ps}"
+        );
+    }
+
+    #[test]
+    fn a_curly_named_parameter_with_a_colon_or_a_brace_is_read_back_correctly() {
+        let m = manifest(
+            "weird-names",
+            vec![ExportedFn {
+                name: "lookup".into(),
+                prototype: Some(
+                    "param([string]${Section:Key}, [string]${my`{brace`}name})".into(),
+                ),
+                params: vec![param("Section:Key"), param("my{brace}name")],
+                ..Default::default()
+            }],
+        );
+
+        let ps = wrapper(&m);
+
+        // A name with a colon can't be read through `${...}` at all (a colon there is always a
+        // scope/drive qualifier, with no escape that suppresses it), so it is read through the
+        // `Variable:` drive instead.
+        assert!(
+            ps.contains(
+                "    $rustAnythingArgs[0] = (Get-Item -LiteralPath ('Variable:' + 'Section:Key')).Value"
+            ),
+            "{ps}"
+        );
+
+        // A name with braces keeps the `${...}` form, but both braces must be backtick-escaped:
+        // a bare open brace is a parse error ("Use `{ instead of { in variable names"), not just
+        // a wrong read.
+        assert!(
+            ps.contains("    $rustAnythingArgs[1] = ${my`{brace`}name}"),
             "{ps}"
         );
     }
