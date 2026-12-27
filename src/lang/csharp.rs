@@ -1134,13 +1134,12 @@ impl<'a> FolderIndex<'a> {
 }
 
 pub fn resolve(spec: &str, ws: &Workspace, folders: &FolderIndex) -> super::Resolution {
-    let first = spec.split('.').next().unwrap_or("");
-    if first == "System"
-        || (first == "Microsoft"
-            && !spec.starts_with("Microsoft.Extensions")
-            && !spec.starts_with("Microsoft.AspNetCore")
-            && !spec.starts_with("Microsoft.EntityFrameworkCore"))
-    {
+    let mut parts = spec.split('.');
+    let first = parts.next().unwrap_or("");
+    // Of `Microsoft`, .NET itself holds these; the rest (`Microsoft.Data.SqlClient`,
+    // `Microsoft.Identity.Client`) comes from NuGet.
+    let in_runtime = matches!(parts.next(), Some("CSharp" | "VisualBasic" | "Win32"));
+    if first == "System" || (first == "Microsoft" && in_runtime) {
         return super::Resolution::Stdlib;
     }
     for p in &ws.packages {
@@ -1156,7 +1155,10 @@ pub fn resolve(spec: &str, ws: &Workspace, folders: &FolderIndex) -> super::Reso
     if ws.packages.iter().any(|p| spec == p.name) {
         return super::Resolution::Stdlib;
     }
-    super::Resolution::External(spec.split('.').take(2).collect::<Vec<_>>().join("."))
+    let external = crate::crates::longest_prefix("csharp", spec)
+        .map(str::to_string)
+        .unwrap_or_else(|| spec.split('.').take(2).collect::<Vec<_>>().join("."));
+    super::Resolution::External(external)
 }
 
 /// Rust counterparts of common NuGet packages, by package id or namespace.
@@ -2322,6 +2324,42 @@ fn exports_in(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_microsoft_package_is_not_the_runtime() {
+        let ws = Workspace {
+            packages: Vec::new(),
+            files: Vec::new(),
+        };
+        let folders = FolderIndex::new(&HashMap::new());
+        for spec in [
+            "System.Text.Json",
+            "Microsoft.Win32",
+            "Microsoft.CSharp.RuntimeBinder",
+        ] {
+            assert!(
+                matches!(
+                    resolve(spec, &ws, &folders),
+                    crate::lang::Resolution::Stdlib
+                ),
+                "{spec}"
+            );
+        }
+        for (spec, package) in [
+            ("Microsoft.Data.SqlClient", "Microsoft.Data.SqlClient"),
+            ("Microsoft.Data.Sqlite", "Microsoft.Data.Sqlite"),
+            ("Microsoft.Identity.Client", "Microsoft.Identity"),
+            (
+                "Microsoft.EntityFrameworkCore.Metadata",
+                "Microsoft.EntityFrameworkCore",
+            ),
+        ] {
+            assert!(
+                matches!(resolve(spec, &ws, &folders), crate::lang::Resolution::External(name) if name == package),
+                "{spec}"
+            );
+        }
+    }
+
     #[test]
     fn raw_regex_is_static() {
         let f = scan(
