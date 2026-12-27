@@ -271,31 +271,39 @@ fn native_var(m: &Manifest) -> String {
     format!("RustAnything_{}", m.lib_name())
 }
 
-/// The expression that reads a bound parameter's current value back out of the wrapper
-/// function's local scope, for a parameter whose name may hold characters `param(${...})`
-/// lets through unchanged.
+/// The expression that reads a parameter's value back inside the wrapper function.
 ///
-/// `${name}` cannot express a `:`: PowerShell always reads a colon inside `${...}` as a
-/// scope or drive qualifier (`${a:b}` means variable `b` in scope `a`), and no backtick
-/// escape suppresses that, so a colon-bearing name silently reads as `$null` instead of the
-/// real value. Such a name is read through the `Variable:` drive instead, via a
-/// single-quoted literal (its only escape rule is doubling `'`, so no other character in
-/// the name needs special handling). Every other name keeps the `${...}` form, with `` ` ``,
-/// `{` and `}` backtick-escaped — the open brace also needs it; leaving it bare is a parse
-/// error ("Use `{ instead of { in variable names"), not just a wrong read.
+/// In `${a:b}` PowerShell takes `a` as a scope or drive, and no escape prevents it, so
+/// `${Section:Key}` reads `$null`. Such a name is read through the `Variable:` drive, with
+/// `Get-Item` qualified by its module because an exported function may have that name.
+/// `param(${local:x})` is different: it declares `x`, which only `${local:x}` reads.
 fn read_param(name: &str) -> String {
-    if name.contains(':') {
-        format!(
-            "(Get-Item -LiteralPath ('Variable:' + '{}')).Value",
-            name.replace('\'', "''")
-        )
-    } else {
-        let escaped = name
-            .replace('`', "``")
-            .replace('{', "`{")
-            .replace('}', "`}");
-        format!("${{{escaped}}}")
+    let scoped = |scope: &str| {
+        ["local", "script", "global", "private"]
+            .iter()
+            .any(|s| scope.eq_ignore_ascii_case(s))
+    };
+    if name
+        .split_once(':')
+        .is_some_and(|(scope, _)| !scoped(scope))
+    {
+        // PowerShell ends a single-quoted string at a typographic quote too.
+        let mut literal = String::new();
+        for c in name.chars() {
+            if matches!(c, '\'' | '‘' | '’' | '‚' | '‛') {
+                literal.push(c);
+            }
+            literal.push(c);
+        }
+        return format!(
+            "(Microsoft.PowerShell.Management\\Get-Item -LiteralPath 'Variable:{literal}').Value"
+        );
     }
+    let escaped = name
+        .replace('`', "``")
+        .replace('{', "`{")
+        .replace('}', "`}");
+    format!("${{{escaped}}}")
 }
 
 pub fn wrapper(m: &Manifest) -> String {
@@ -729,38 +737,37 @@ mod tests {
     }
 
     #[test]
-    fn a_curly_named_parameter_with_a_colon_or_a_brace_is_read_back_correctly() {
-        let m = manifest(
-            "weird-names",
-            vec![ExportedFn {
-                name: "lookup".into(),
-                prototype: Some(
-                    "param([string]${Section:Key}, [string]${my`{brace`}name})".into(),
-                ),
-                params: vec![param("Section:Key"), param("my{brace}name")],
-                ..Default::default()
-            }],
+    fn a_parameter_name_with_a_colon_is_read_back_from_the_variable_it_declares() {
+        let exports = crate::lang::powershell::exports(
+            "weird.ps1",
+            "function Get-It {\n    param([string]${Section:Key}, [string]${a:b’c}, \
+             [string]${local:x}, [string]${Script:y}, [string]$plain)\n    return 'x'\n}\n",
         );
+        let ps = wrapper(&manifest("weird-names", exports));
+        for line in [
+            r"[0] = (Microsoft.PowerShell.Management\Get-Item -LiteralPath 'Variable:Section:Key').Value",
+            r"[1] = (Microsoft.PowerShell.Management\Get-Item -LiteralPath 'Variable:a:b’’c').Value",
+            "[2] = ${local:x}",
+            "[3] = ${Script:y}",
+            "[4] = ${plain}",
+        ] {
+            assert!(
+                ps.contains(&format!("    $rustAnythingArgs{line}\n")),
+                "{line}\n{ps}"
+            );
+        }
+    }
 
-        let ps = wrapper(&m);
-
-        // A name with a colon can't be read through `${...}` at all (a colon there is always a
-        // scope/drive qualifier, with no escape that suppresses it), so it is read through the
-        // `Variable:` drive instead.
-        assert!(
-            ps.contains(
-                "    $rustAnythingArgs[0] = (Get-Item -LiteralPath ('Variable:' + 'Section:Key')).Value"
-            ),
-            "{ps}"
-        );
-
-        // A name with braces keeps the `${...}` form, but both braces must be backtick-escaped:
-        // a bare open brace is a parse error ("Use `{ instead of { in variable names"), not just
-        // a wrong read.
-        assert!(
-            ps.contains("    $rustAnythingArgs[1] = ${my`{brace`}name}"),
-            "{ps}"
-        );
+    #[test]
+    fn every_typographic_single_quote_is_doubled_and_braces_are_escaped() {
+        for quote in ['\'', '‘', '’', '‚', '‛'] {
+            let read = read_param(&format!("a:b{quote}c"));
+            assert!(
+                read.contains(&format!("'Variable:a:b{quote}{quote}c'")),
+                "{read}"
+            );
+        }
+        assert_eq!(read_param("my{brace}name"), "${my`{brace`}name}");
     }
 
     #[test]
