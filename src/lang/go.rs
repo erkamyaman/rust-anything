@@ -62,9 +62,9 @@ fn top_level<'a>(lines: &'a [&'a str]) -> impl Iterator<Item = &'a str> + 'a {
     })
 }
 
-/// Whether `line` opens a block other than `module (`. Such an opener never holds a quote.
+/// Whether `line` opens a non-module block. Such an opener never holds a quote.
 fn other_block(line: &str) -> bool {
-    line.ends_with('(') && !line.contains(['"', '`']) && module_block(line).is_none()
+    line.ends_with('(') && !line.contains(['"', '`']) && module_directive_rest(line).is_none()
 }
 
 /// The characters the go.mod lexer skips between tokens on a line.
@@ -74,6 +74,13 @@ fn go_space(c: char) -> bool {
 
 /// Characters that end a go.mod word.
 const PUNCTUATION: &str = "()[]{},";
+
+/// The remainder of a line whose first go.mod word is `module`.
+fn module_directive_rest(line: &str) -> Option<&str> {
+    line.strip_prefix("module").filter(|rest| {
+        rest.is_empty() || rest.starts_with(|c: char| go_space(c) || PUNCTUATION.contains(c))
+    })
+}
 
 /// For a `module (` or `module ()` line, whether the block already closes on that line.
 fn module_block(line: &str) -> Option<bool> {
@@ -120,10 +127,7 @@ fn grouped_module_path(lines: &[&str]) -> Option<String> {
                 grouped = path;
                 blocks += 1;
             }
-        } else if let Some(rest) = line.strip_prefix("module").filter(|rest| {
-            // The go.mod lexer ends the `module` word at a space or any punctuation.
-            rest.is_empty() || rest.starts_with(|c: char| go_space(c) || PUNCTUATION.contains(c))
-        }) {
+        } else if let Some(rest) = module_directive_rest(line) {
             let mut words = rest.split(go_space).filter(|word| !word.is_empty());
             match (words.next(), words.next()) {
                 (None, _) => bare = true,
@@ -139,8 +143,10 @@ fn grouped_module_path(lines: &[&str]) -> Option<String> {
         }
     }
     match (single, grouped, bare) {
-        (Some(path), None, false) => module_name(path),
-        (None, Some(path), false) if blocks == 1 => module_name(path),
+        (Some(path), None, false) => module_name(path).filter(|name| !name.is_empty()),
+        (None, Some(path), false) if blocks == 1 => {
+            module_name(path).filter(|name| !name.is_empty())
+        }
         _ => None,
     }
 }
@@ -4024,6 +4030,28 @@ require "test.invalid/\u0061" v1.0.0"#;
         assert_eq!(module_path(input).as_deref(), Some("example.test/quoted"));
         assert_eq!(requirements(input), ["test.invalid/a"]);
         assert_eq!(module_path(r#"module "bad\xZZ""#), None);
+    }
+
+    #[test]
+    fn grouped_module_rejects_empty_entry() {
+        assert_eq!(module_path("module(\n\"\"\n)\n"), None);
+    }
+
+    #[test]
+    fn grouped_module_rejects_empty_single_line_path() {
+        assert_eq!(module_path("module ()\nmodule \"\"\n"), None);
+    }
+
+    #[test]
+    fn grouped_module_rejects_malformed_module_before_block() {
+        assert_eq!(
+            module_path("module example.com/wrong (\nmodule (\nexample.com/demo\n)\n"),
+            None
+        );
+        assert_eq!(
+            module_path("module example.com/wrong (\nmodule (\nexample.com/demo\n)\n)\n"),
+            None
+        );
     }
 
     #[test]
