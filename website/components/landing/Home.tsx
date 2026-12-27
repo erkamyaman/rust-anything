@@ -69,6 +69,7 @@ const SPONSORS: { login: string; name: string; href?: string }[] = [
   { login: 'bugrcvi', name: 'bugrcvi' },
   { login: 'trycortexai', name: 'starwish.ing', href: 'https://starwish.ing' },
   { login: 'omerrgoren', name: 'omerrgoren' },
+  { login: 'AzazelDeathWorks', name: 'Azazel' },
 ]
 
 const BENCH = [

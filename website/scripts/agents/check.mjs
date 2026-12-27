@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { probe as fetch } from "./probe.mjs";
 import { createHash } from "node:crypto";
 import { runInNewContext } from "node:vm";
 

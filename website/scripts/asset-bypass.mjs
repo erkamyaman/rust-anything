@@ -1,5 +1,5 @@
-import { readFileSync, writeFileSync } from 'node:fs'
-import { dirname, join, resolve } from 'node:path'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
@@ -36,3 +36,13 @@ for (const ns of config.kv_namespaces ?? []) {
 }
 writeFileSync(wranglerPath, `${JSON.stringify(config, null, 2)}\n`)
 console.log(`asset-bypass: ${STATIC.length} static paths skip the Worker`)
+
+// Workers Builds runs the build in website/ but starts wrangler preview at
+// the repository root. Point it at the same generated config and assets.
+if (process.env.WORKERS_CI_BRANCH && process.env.WORKERS_CI_BRANCH !== 'main') {
+  const deployDir = resolve(root, '../.wrangler/deploy')
+  mkdirSync(deployDir, { recursive: true })
+  writeFileSync(join(deployDir, 'config.json'), JSON.stringify({
+    configPath: relative(deployDir, wranglerPath),
+  }))
+}

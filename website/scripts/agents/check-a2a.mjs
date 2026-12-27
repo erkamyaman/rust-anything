@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { probe as fetch } from "./probe.mjs";
 
 const base = process.argv[2];
 const local = new URL(base).hostname === "127.0.0.1";

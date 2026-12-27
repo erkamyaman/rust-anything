@@ -14,8 +14,9 @@ const COMPANIES = [
 
 const DOMAIN = { name: 'Atak Domain', logo: join(OUT, 'atak-domain.svg'), dark: { '#352e76': '#ffffff', '#404040': '#e6e6e6' } }
 
-const KNOWN_ORDER = ['santoshyadavdev', 'hakansoyturk', 'aliyilmazco', 'ashley-hunter', 'fatihuzuntas', 'bugrcvi', 'trycortexai', 'omerrgoren']
+const KNOWN_ORDER = ['santoshyadavdev', 'hakansoyturk', 'aliyilmazco', 'ashley-hunter', 'fatihuzuntas', 'bugrcvi', 'trycortexai', 'omerrgoren', 'AzazelDeathWorks']
 const DISPLAY = { trycortexai: 'starwish.ing', omerrgoren: 'omerrgoren' }
+const ALSO = [{ login: 'AzazelDeathWorks', name: 'Azazel' }]
 const rank = (login) => {
   const i = KNOWN_ORDER.indexOf(login)
   return i === -1 ? KNOWN_ORDER.length : i
@@ -26,9 +27,10 @@ function individuals() {
     const query = `{ user(login: "${MAINTAINER}") { sponsors(first: 100) { nodes { ... on User { login name } ... on Organization { login name } } } } }`
     const out = execFileSync('gh', ['api', 'graphql', '-f', `query=${query}`], { encoding: 'utf8' })
     const companies = new Set(COMPANIES.map((c) => c.login))
-    return JSON.parse(out)
+    const listed = JSON.parse(out)
       .data.user.sponsors.nodes.filter((n) => n.login && !companies.has(n.login))
       .map((n) => ({ login: n.login, name: DISPLAY[n.login] || n.name || n.login }))
+    return [...listed, ...ALSO.filter((p) => !listed.some((n) => n.login === p.login))]
       .sort((a, b) => rank(a.login) - rank(b.login))
   } catch (e) {
     console.error(`gh api failed (${e.message.split('\n')[0]}), keeping the list in this script`)
@@ -41,6 +43,7 @@ function individuals() {
       { login: 'bugrcvi', name: 'bugrcvi' },
       { login: 'trycortexai', name: 'starwish.ing' },
       { login: 'omerrgoren', name: 'omerrgoren' },
+      ...ALSO,
     ]
   }
 }

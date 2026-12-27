@@ -7,7 +7,7 @@
   "type": "module",
   "scripts": {
     "dev": "vp dev",
-    "test": "node --test scripts/downloads.test.mjs scripts/release-downloads.test.mjs && playwright test",
+    "test": "node --test scripts/agents/probe.test.mjs scripts/downloads.test.mjs scripts/release-downloads.test.mjs && playwright test",
     "build": "vp build",
     "postbuild": "node scripts/asset-bypass.mjs && node scripts/agents/docs.mjs && node scripts/indexnow.mjs --after-build",
     "indexnow": "node scripts/indexnow.mjs",
