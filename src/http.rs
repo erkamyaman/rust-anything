@@ -2015,6 +2015,17 @@ fn parse_curl(line: &str, repo: &Path, doc_dir: &Path) -> Option<Req> {
             .find(|canon| canon.starts_with(&repo_canon) && canon.is_file())
             .and_then(|canon| std::fs::read(canon).ok())
     };
+    let data_bytes = |flag: &str, value: String| -> Option<Vec<u8>> {
+        let Some(path) = value.strip_prefix('@').filter(|_| flag != "--data-raw") else {
+            return Some(value.into_bytes());
+        };
+        let mut raw = read_file_bytes(path)?;
+        if flag != "--data-binary" {
+            raw.retain(|b| !matches!(b, b'\r' | b'\n' | b'\0'));
+        }
+
+        Some(raw)
+    };
     while i < args.len() {
         let arg = &args[i];
         let mut next = || -> Option<String> {
@@ -2029,19 +2040,7 @@ fn parse_curl(line: &str, repo: &Path, doc_dir: &Path) -> Option<Req> {
                 headers.insert(k.trim().to_string(), v.trim().to_string());
             }
             "-d" | "--data" | "--data-raw" | "--data-binary" | "--data-ascii" => {
-                let d = next()?;
-                let bytes = if let Some(path) = d.strip_prefix('@')
-                    && arg != "--data-raw"
-                {
-                    let mut raw = read_file_bytes(path)?;
-                    if arg != "--data-binary" {
-                        raw.retain(|b| !matches!(b, b'\r' | b'\n' | b'\0'));
-                    }
-                    raw
-                } else {
-                    d.into_bytes()
-                };
-                data.push(bytes);
+                data.push(data_bytes(arg, next()?)?);
             }
             "--json" => {
                 let d = next()?;
@@ -2088,6 +2087,9 @@ fn parse_curl(line: &str, repo: &Path, doc_dir: &Path) -> Option<Req> {
             other if other.starts_with("-H") && other.len() > 2 => {
                 let (k, v) = other[2..].split_once(':')?;
                 headers.insert(k.trim().to_string(), v.trim().to_string());
+            }
+            other if other.starts_with("-d") && other.len() > 2 => {
+                data.push(data_bytes("-d", other[2..].to_string())?);
             }
             other if other.starts_with("-F") && other.len() > 2 => {
                 form_parts.push(parse_form_part(&other[2..], false, &read_file_bytes)?);
@@ -4220,6 +4222,25 @@ binary = true
         std::fs::remove_dir_all(root).unwrap();
         assert_eq!(data, "onetwothree");
         assert_eq!(binary, "one\r\ntwo\0\nthree");
+    }
+
+    #[test]
+    fn curl_data_may_be_attached_to_its_flag() {
+        let root = app::temp_dir("curl-attached-data").unwrap();
+        std::fs::write(root.join("body.txt"), b"one\r\ntwo\n").unwrap();
+        let request = |args: &str| {
+            parse_curl(&format!("curl {args} http://localhost/x"), &root, &root).unwrap()
+        };
+        let inline = request(r#"-d'{"x":1}'"#);
+        let file = request("-d@body.txt");
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(inline.method, "POST");
+        assert_eq!(inline.body.as_deref(), Some(r#"{"x":1}"#));
+        assert_eq!(
+            inline.headers["Content-Type"],
+            "application/x-www-form-urlencoded"
+        );
+        assert_eq!(file.body.as_deref(), Some("onetwo"));
     }
 
     #[test]
