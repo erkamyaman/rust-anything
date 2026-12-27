@@ -2153,8 +2153,8 @@ fn parse_curl(line: &str, repo: &Path, doc_dir: &Path) -> Option<Req> {
         Req::from_body_bytes(raw)
     } else if !data.is_empty() {
         let mut joined = Vec::new();
-        for (idx, chunk) in data.into_iter().enumerate() {
-            if idx > 0 {
+        for chunk in data {
+            if !joined.is_empty() {
                 joined.push(b'&');
             }
             joined.extend_from_slice(&chunk);
@@ -4233,6 +4233,11 @@ binary = true
         };
         let inline = request(r#"-d'{"x":1}'"#);
         let file = request("-d@body.txt");
+        assert_eq!(request("-d '' -dfoo").body.as_deref(), Some("foo"));
+        assert_eq!(
+            request("-dfoo -d '' -dbar").body.as_deref(),
+            Some("foo&&bar")
+        );
         std::fs::remove_dir_all(&root).unwrap();
         assert_eq!(inline.method, "POST");
         assert_eq!(inline.body.as_deref(), Some(r#"{"x":1}"#));
