@@ -1156,6 +1156,7 @@ pub fn resolve(spec: &str, ws: &Workspace, folders: &FolderIndex) -> super::Reso
         return super::Resolution::Stdlib;
     }
     let external = crate::crates::longest_prefix("csharp", spec)
+        .filter(|prefix| spec == *prefix || spec[prefix.len()..].starts_with('.'))
         .map(str::to_string)
         .unwrap_or_else(|| spec.split('.').take(2).collect::<Vec<_>>().join("."));
     super::Resolution::External(external)
@@ -2348,6 +2349,11 @@ mod tests {
             ("Microsoft.Data.SqlClient", "Microsoft.Data.SqlClient"),
             ("Microsoft.Data.Sqlite", "Microsoft.Data.Sqlite"),
             ("Microsoft.Identity.Client", "Microsoft.Identity"),
+            ("Microsoft.Extensions.LoggingExtra", "Microsoft.Extensions"),
+            (
+                "Microsoft.Extensions.Logging.Abstractions",
+                "Microsoft.Extensions.Logging",
+            ),
             (
                 "Microsoft.EntityFrameworkCore.Metadata",
                 "Microsoft.EntityFrameworkCore",
