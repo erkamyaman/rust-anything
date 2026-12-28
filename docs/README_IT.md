@@ -300,7 +300,7 @@ Stai portando una codebase in Rust? Offro consulenza per le migrazioni a Rust: [
 <p align="center">
   Fatto in Türkiye 🇹🇷 da <a href="https://github.com/erkamyaman">erKam Yaman</a><br>
   X: <a href="https://x.com/RustAnything">@RustAnything</a> · <a href="https://x.com/erkamyaman_ng">@erkamyaman_ng</a><br>
-  Un altro mio progetto: <a href="https://github.com/erkamyaman/blood-native">Blood Native</a>, app iOS e Android nel linguaggio Blood<br>
+  Altri miei progetti: <a href="https://github.com/erkamyaman/unslop-anything">Unslop</a> (sistema le interfacce che sembrano fatte dall'IA), <a href="https://github.com/erkamyaman/sleepytoken">sleepytoken</a> (usa i token IA che ti avanzano mentre dormi), <a href="https://github.com/erkamyaman/safe-anything">safe-anything</a> (trova le falle di sicurezza) e <a href="https://github.com/erkamyaman/blood-native">Blood Native</a> (app iOS e Android nel linguaggio Blood)<br>
   Rust Anything è gratuito e open source. Se ti aiuta nel lavoro, la tua sponsorizzazione lo fa andare avanti.
 </p>
 
@@ -335,6 +335,14 @@ Stai portando una codebase in Rust? Offro consulenza per le migrazioni a Rust: [
   </a>
 </p>
 
+<div align="center">
+
+![Exa logo](https://exa.imgix.net/site/brand/exa-mark-email.png)
+
+Sponsored by **Exa**, the search engine for AI. [Try Exa Search →](<https://exa.ai/?utm_source=github&utm_medium=readme&utm_campaign=oss_builder_grant&utm_content=oss_6d73649a4b7e721f497273e1d0dbd75c>)
+
+</div>
+
 <p align="center">
   <a href="https://contextmode.ai">
     <picture>
@@ -357,7 +365,7 @@ Stai portando una codebase in Rust? Offro consulenza per le migrazioni a Rust: [
   <a href="https://github.com/sponsors/erkamyaman">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="assets/sponsors/sponsors-dark.svg">
-      <img src="assets/sponsors/sponsors-light.svg" width="800" alt="Sponsor: Santosh Yadav, Hakan Soytürk, Ali Yilmaz, Ashley Hunter, Fatih Uzuntaş, bugrcvi, starwish.ing, omerrgoren">
+      <img src="assets/sponsors/sponsors-light.svg" width="800" alt="Sponsor: Santosh Yadav, Hakan Soytürk, Ali Yilmaz, Ashley Hunter, Fatih Uzuntaş, bugrcvi, starwish.ing, omerrgoren, Azazel">
     </picture>
   </a>
 </p>

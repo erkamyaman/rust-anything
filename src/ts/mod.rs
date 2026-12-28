@@ -40,7 +40,10 @@ pub fn script_of(path: &str, text: &str) -> String {
     while let Some(open) = rest.find("<script") {
         out.extend(rest[..open].chars().filter(|&c| c == '\n'));
         let after_open = &rest[open..];
-        let Some(tag_end) = after_open.find('>') else {
+        // `generics="T extends Record<string, unknown>"` holds a `>` of its own.
+        let head = after_open.find("</script>").unwrap_or(after_open.len());
+        let tag_end = crate::lang::csharp::open_tag_end(&after_open[..head]);
+        let Some(tag_end) = tag_end.or_else(|| after_open.find('>')) else {
             break;
         };
         out.extend(after_open[..=tag_end].chars().filter(|&c| c == '\n'));
@@ -76,6 +79,18 @@ mod tests {
         let script = script_of("App.svelte", sfc);
         assert_eq!(script.lines().nth(1), Some("export const a = 1"));
         assert_eq!(script.lines().nth(4), Some("let b = 2"), "{script:?}");
+    }
+
+    #[test]
+    fn a_generic_component_keeps_only_its_code() {
+        for tag in [
+            r#"<script lang="ts" generics="T extends Record<string, unknown>">"#,
+            r#"<script setup lang="ts" generic="T extends Array<'a' | 'b'>">"#,
+        ] {
+            let script = script_of("List.svelte", &format!("{tag}\nlet a = 1\n</script>\n<p/>"));
+            assert_eq!(script.trim(), "let a = 1", "{tag}");
+            assert_eq!(script.lines().nth(1), Some("let a = 1"), "{tag}");
+        }
     }
 
     #[test]

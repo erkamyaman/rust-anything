@@ -1,5 +1,5 @@
 import { REPO_URL } from '../../lib/site'
-import { messages, withLocale, fill } from '../../lib/i18n'
+import { hasTranslation, messages, withLocale, fill } from '../../lib/i18n'
 import Rich from '../Rich'
 import Hl from '../Hl'
 import CONTRIBUTORS from '../../content/contributors.json'
@@ -27,7 +27,7 @@ export function Head({ id, title, desc, locale, dark }: { id: string; title: str
         {title}
         {lead && (
           <>
-            {/[.。!?]$/.test(title) ? ' ' : /[\u3040-\u30ff\u4e00-\u9fff]/.test(title) ? '。' : '. '}
+            {/[.。!?！？]$/.test(title) ? ' ' : /[\u3040-\u30ff\u4e00-\u9fff]/.test(title) ? '。' : '. '}
             <span className="soft">{lead}</span>
           </>
         )}
@@ -56,6 +56,7 @@ const LANGS = [
 const CODERABBIT = 'https://coderabbit.link/er-kam'
 const HYDRALABS = 'https://www.hydralabs.ai/pricing'
 const NEON = 'https://neon.com'
+const EXA = 'https://exa.ai'
 const ATAK_DOMAIN = 'https://www.atakdomain.com/'
 const CONTEXT_MODE = 'https://contextmode.ai'
 
@@ -68,6 +69,7 @@ const SPONSORS: { login: string; name: string; href?: string }[] = [
   { login: 'bugrcvi', name: 'bugrcvi' },
   { login: 'trycortexai', name: 'starwish.ing', href: 'https://starwish.ing' },
   { login: 'omerrgoren', name: 'omerrgoren' },
+  { login: 'AzazelDeathWorks', name: 'Azazel' },
 ]
 
 const BENCH = [
@@ -78,7 +80,10 @@ const BENCH = [
 
 export default function Home({ hero, install, locale = 'en' }: { hero: React.ReactNode; install: React.ReactNode; locale?: string }) {
   const m = messages(locale).home
+  const nav = messages(locale).nav.items
   const L = (p: string) => withLocale(p, locale)
+  const own = hasTranslation('/pro', locale)
+  const foreign = own ? undefined : 'en'
   return (
     <div className="home">
       {hero}
@@ -110,8 +115,8 @@ export default function Home({ hero, install, locale = 'en' }: { hero: React.Rea
       <section className="section" aria-labelledby="prettier-title">
         <div className="wrap">
           <Head id="prettier-title" title={m.prettierTitle} desc={m.prettierDesc} locale={locale} />
-          <p className="mb-4 text-sm text-muted" lang="en">
-            The timing covers a 59-file sample. Across 17,224 recorded CLI cases, 7.9% used the original Prettier.
+          <p className="mb-4 text-sm text-muted" lang={foreign}>
+            {m.prettierNote}
           </p>
           <div className="race">
             <div className="race-card">
@@ -130,9 +135,9 @@ export default function Home({ hero, install, locale = 'en' }: { hero: React.Rea
               <div className="race-lane rust">
                 <div className="race-top">
                   <b>
-                    <span className="rust-word">Rust</span> port
+                    <span className="rust-word">Rust</span> {m.racePort}
                   </b>
-                  <span className="race-chip">one binary</span>
+                  <span className="race-chip">{m.raceBinary}</span>
                 </div>
                 <code className="race-cmd">$ prettier-rs &lt;file&gt;</code>
                 <div className="race-time">0.20 s</div>
@@ -145,7 +150,7 @@ export default function Home({ hero, install, locale = 'en' }: { hero: React.Rea
             <div className="race-result">
               <span className="what">{m.raceSame}</span>
               <code>59 / 59</code>
-              <span className="state ok">match</span>
+              <span className="state ok">{m.raceMatch}</span>
               <span className="race-x">
                 <b>18x</b> {m.raceFaster}
               </span>
@@ -249,7 +254,7 @@ export default function Home({ hero, install, locale = 'en' }: { hero: React.Rea
                     <ul className="how-docs">
                       {HOW_DOCS[i].map(([t, href]) => (
                         <li key={href}>
-                          <a href={L(href)}>{t}</a>
+                          <a href={L(href)}>{locale === 'en' ? t : (nav[href] ?? t)}</a>
                         </li>
                       ))}
                     </ul>
@@ -289,14 +294,9 @@ export default function Home({ hero, install, locale = 'en' }: { hero: React.Rea
           <p className="vs-more">
             <a href={L('/verify')}>{m.vsLink}</a>
           </p>
-          {locale === 'en' && (
+          {own && (
             <p className="vs-more">
-              Coming from <a href="/docs/compare/pyo3">PyO3</a>, <a href="/docs/compare/napi-rs">napi-rs</a>,{' '}
-              <a href="/docs/compare/trycmd-snapbox">trycmd</a>, <a href="/docs/compare/hurl">Hurl</a> or{' '}
-              <a href="/docs/compare/goreplay">GoReplay</a>? See <a href="/docs/compare/overview">how they compare</a>, or
-              start a migration from <a href="/docs/migrate/python-to-rust">Python</a>,{' '}
-              <a href="/docs/migrate/typescript-to-rust">TypeScript</a> or <a href="/docs/migrate/go-to-rust">Go</a>,{' '}
-              <a href="/docs/migrate/incremental-rewrite">one piece at a time</a>.
+              <Rich text={m.vsMore} locale={locale} />
             </p>
           )}
         </div>
@@ -370,10 +370,9 @@ export default function Home({ hero, install, locale = 'en' }: { hero: React.Rea
           <p className="ports-legend">
             <span className="slow-dot" aria-hidden /> {m.slowLegend}
           </p>
-          {locale === 'en' && (
+          {own && (
             <p className="ports-next">
-              Could one function double your app’s speed? <a href="/pro#speed-budget">Check your target for free</a> or{' '}
-              <a href="/docs/concepts/worth-it">profile your project locally</a>.
+              <Rich text={m.portsMore} locale={locale} />
             </p>
           )}
 
@@ -484,6 +483,14 @@ export default function Home({ hero, install, locale = 'en' }: { hero: React.Rea
               </span>
               <span className="sponsor-role">{m.companySponsor}</span>
             </a>
+            <a href={EXA} rel="sponsored" className="sponsor-tier">
+              <span className="sponsor-co">
+                <img className="only-light" src="/brands/exa.svg" width={36} height={34} alt="" loading="lazy" />
+                <img className="only-dark" src="/brands/exa-dark.svg" width={36} height={34} alt="" loading="lazy" />
+                Exa
+              </span>
+              <span className="sponsor-role">{m.companySponsor}</span>
+            </a>
             <a href={CONTEXT_MODE} className="sponsor-tier">
               <span className="sponsor-co">
                 <img src="/brands/contextmode.svg" width={36} height={36} alt="" loading="lazy" />
@@ -536,8 +543,8 @@ export default function Home({ hero, install, locale = 'en' }: { hero: React.Rea
             <a className="btn btn-light" href={L('/docs/introduction/quick-start')}>
               {messages(locale).hero.cta}
             </a>
-            <a className="btn btn-ghost pro-plans" href="/pro#pricing">
-              {locale === 'en' ? 'Compare Pro plans' : 'Pro'}
+            <a className="btn btn-ghost pro-plans" href={L('/pro#pricing')}>
+              {own ? m.ctaPro : 'Pro'}
             </a>
             <a className="cta-docs" href={L('/docs/introduction/what-is-rust-anything')}>
               {m.ctaDocs}

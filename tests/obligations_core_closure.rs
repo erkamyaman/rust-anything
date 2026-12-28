@@ -412,11 +412,15 @@ fn a_relative_import_of_a_file_the_scan_skips_or_cannot_find_is_a_site() {
             ("package.json", r#"{"name":"t","version":"1.0.0"}"#),
             (
                 "src/index.ts",
-                "import { gen } from '../build/gen'\nimport { routes } from './routes.generated'\nimport data from './data.json'\nimport type { T } from './types-only'\nimport { I } from './declared'\nexport const x: T | undefined = [gen, routes, data, I] as any\n",
+                "import { gen } from '../build/gen'\nimport { routes } from './routes.generated'\nimport data from './data.json'\nimport type { T } from './types-only'\nimport { I } from './declared'\nimport { run } from './native'\nexport const x: T | I | undefined = [gen, routes, data, run] as any\n",
             ),
             ("build/gen.ts", "export const gen = process.env.HIDDEN\n"),
             ("src/data.json", "{}\n"),
             ("src/declared.d.ts", "export interface I {}\n"),
+            (
+                "src/native.d.ts",
+                "export interface Options {}\nexport declare function run(options?: Options): void\n",
+            ),
         ],
     );
     let ledger = repo.ledger();
@@ -425,6 +429,7 @@ fn a_relative_import_of_a_file_the_scan_skips_or_cannot_find_is_a_site() {
         reasons(&ledger),
         [
             "import \"../build/gen\" is not followed: it loads build/gen.ts, which the scan does not read",
+            "import \"./native\" is not followed: only a type declaration backs the runtime import",
             "import \"./routes.generated\" is not followed: no file of the repository backs it (a generated file?)",
         ],
         "{:#?}",

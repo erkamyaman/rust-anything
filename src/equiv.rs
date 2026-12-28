@@ -495,8 +495,9 @@ pub(crate) fn recorded_inputs(copy: &Path, crate_dir: &Path) -> Result<Vec<Value
     if !path.try_exists()? {
         return Ok(Vec::new());
     }
-    fs::read_to_string(&path)
-        .with_context(|| format!("reading the copy of {}", shown.display()))?
+    let text = fs::read_to_string(&path)
+        .with_context(|| format!("reading the copy of {}", shown.display()))?;
+    crate::lang::without_bom(&text)
         .lines()
         .enumerate()
         .filter(|(_, line)| !line.trim().is_empty())
@@ -837,6 +838,21 @@ pub fn text(r: &Report) -> String {
 #[cfg(test)]
 mod tests {
     use serde_json::json;
+
+    #[test]
+    fn recorded_inputs_ignore_a_byte_order_mark() {
+        let root = crate::app::temp_dir("equiv-bom").unwrap();
+        let copy = root.join("copy");
+        std::fs::create_dir_all(&copy).unwrap();
+        std::fs::write(
+            copy.join(crate::harness::CASES),
+            "\u{feff}{\"fn\":\"add\",\"args\":[1,2]}\n",
+        )
+        .unwrap();
+        let recorded = super::recorded_inputs(&copy, &root).unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(recorded, [json!({ "fn": "add", "args": [1, 2] })]);
+    }
 
     #[test]
     fn a_named_python_call_is_a_boundary_base() {

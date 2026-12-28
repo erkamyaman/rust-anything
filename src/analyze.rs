@@ -1300,8 +1300,15 @@ fn build(
         if scan::platform_of(spec).is_some() {
             return Target::Platform;
         }
-        // tsconfig `paths` (`~/utils`, `@/lib`), from the tsconfig nearest the importing file.
         let dir = from.rsplit_once('/').map_or("", |(d, _)| d);
+        if spec.starts_with('#')
+            && let Some(file) = discover::subpath_imports(root, dir, spec)
+                .iter()
+                .find_map(|base| resolve_base(base, &file_index))
+        {
+            return Target::File(file);
+        }
+        // tsconfig `paths` (`~/utils`, `@/lib`), from the tsconfig nearest the importing file.
         let aliases = alias_cache
             .borrow_mut()
             .entry(dir.to_string())
@@ -1314,6 +1321,16 @@ fn build(
         {
             return Target::File(file);
         }
+        // `baseUrl: "src"` lets `utils/date` name `src/utils/date.ts`.
+        let importer = file_index
+            .get(from)
+            .map(|&i| &ws.packages[ws.files[i].package]);
+        if let (Some(base), Some(own)) = (&aliases.base_url, importer)
+            && !own.deps.iter().chain(&own.dev_deps).any(|dep| dep == spec)
+            && let Some(file) = resolve_base(&discover::join(base, spec), &file_index)
+        {
+            return Target::File(file);
+        }
         if spec.starts_with('#')
             || spec.starts_with('~')
             || spec.starts_with("@/")
@@ -1321,9 +1338,21 @@ fn build(
         {
             return Target::Unresolved;
         }
+        // `@root/package.json` names a file of the repository that is not planned code.
+        let on_disk = |base: &String| {
+            ["", ".ts", ".js", ".mjs"]
+                .iter()
+                .any(|ext| root.join(format!("{base}{ext}")).is_file())
+        };
+        let installed = |base: &String| base.split('/').any(|part| part == "node_modules");
         let name = deps::package_name(spec);
         if workspace_names.contains(name) {
             Target::Workspace(name.to_string())
+        } else if candidates
+            .iter()
+            .any(|base| !installed(base) && on_disk(base))
+        {
+            Target::Unresolved
         } else {
             Target::External(name.to_string())
         }
@@ -2671,6 +2700,32 @@ mod tests {
     }
 
     #[test]
+    fn an_aliased_file_that_is_not_code_is_not_a_package() {
+        let root = std::env::temp_dir().join(format!("ra-alias-asset-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::create_dir_all(root.join("node_modules")).unwrap();
+        for (path, text) in [
+            ("package.json", r#"{"name":"demo"}"#),
+            (
+                "tsconfig.json",
+                r#"{"compilerOptions":{"paths":{"@root/*":["./*"],"lodash":["./node_modules/lodash.js"]}}}"#,
+            ),
+            ("node_modules/lodash.js", "export default {};\n"),
+            ("seo.config.ts", "export default {};\n"),
+            (
+                "src/index.ts",
+                "import pkg from '@root/package.json';\nimport seo from '@root/seo.config';\nimport gone from '@root/gone';\nimport _ from 'lodash';\nexport const name = () => [pkg, seo, gone, _];\n",
+            ),
+        ] {
+            std::fs::write(root.join(path), text).unwrap();
+        }
+        let report = analyze_lang(&root, Lang::Ts).unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(report.units[0].external_deps, ["@root/gone", "lodash"]);
+    }
+
+    #[test]
     fn status_labels_match_analyze() {
         assert_eq!(Status::Ready.label(), "ready");
         assert_eq!(Status::Caution.label(), "caution");
@@ -2932,6 +2987,90 @@ mod tests {
     }
 
     #[test]
+    fn an_import_below_the_base_url_is_not_a_package() {
+        let root = std::env::temp_dir().join(format!("ra-base-url-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("src/utils")).unwrap();
+        for (path, text) in [
+            (
+                "package.json",
+                r#"{"name":"utils","dependencies":{"zod":"3"}}"#,
+            ),
+            (
+                "tsconfig.json",
+                r#"{"compilerOptions":{"baseUrl":"./src"}}"#,
+            ),
+            (
+                "src/index.ts",
+                "import { day } from 'utils/date';\nimport { z } from 'zod';\nexport const today = () => day(z);\n",
+            ),
+            (
+                "src/utils/date.ts",
+                "export const day = (a: number) => a;\n",
+            ),
+            ("src/utils/index.ts", "export * from './date';\n"),
+            ("src/zod.js", "module.exports = require('zod');\n"),
+        ] {
+            std::fs::write(root.join(path), text).unwrap();
+        }
+        let report = analyze_lang(&root, Lang::Ts).unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+        let unit = report
+            .units
+            .iter()
+            .find(|u| u.files.iter().any(|f| f == "src/index.ts"))
+            .unwrap();
+        assert_eq!(unit.external_deps, ["zod"]);
+        assert_eq!(unit.internal_deps.len(), 1);
+    }
+
+    #[test]
+    fn a_workspace_package_aliased_to_its_build_stays_linked() {
+        let root = std::env::temp_dir().join(format!("ra-alias-dist-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for dir in ["packages/ui/src", "packages/ui/dist", "packages/web/src"] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        for (path, text) in [
+            (
+                "package.json",
+                r#"{"name":"acme","private":true,"workspaces":["packages/*"]}"#,
+            ),
+            (
+                "tsconfig.json",
+                r#"{"compilerOptions":{"baseUrl":".","paths":{"@acme/*":["packages/*/dist/index.d.ts"]}}}"#,
+            ),
+            ("packages/ui/package.json", r#"{"name":"@acme/ui"}"#),
+            (
+                "packages/ui/src/index.ts",
+                "export const wide = (a: number) => a > 9;\n",
+            ),
+            (
+                "packages/ui/dist/index.d.ts",
+                "export declare const wide: (a: number) => boolean;\n",
+            ),
+            (
+                "packages/web/package.json",
+                r#"{"name":"@acme/web","dependencies":{"@acme/ui":"*"}}"#,
+            ),
+            (
+                "packages/web/src/index.ts",
+                "import { wide } from '@acme/ui';\nexport const both = (a: number) => wide(a);\n",
+            ),
+        ] {
+            std::fs::write(root.join(path), text).unwrap();
+        }
+        let report = analyze_lang(&root, Lang::Ts).unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+        let web = report
+            .units
+            .iter()
+            .find(|u| u.files.iter().any(|f| f == "packages/web/src/index.ts"))
+            .unwrap();
+        assert_eq!(web.internal_deps.len(), 1, "{web:?}");
+    }
+
+    #[test]
     fn python_exports_are_counted_per_unit_in_file_order() {
         // The exports are read on several threads: each unit still counts its own files', and the
         // note names the first kept export in file order.
@@ -3119,6 +3258,29 @@ mod tests {
             .find(|u| u.files.iter().any(|f| f.ends_with("Shapes.cs")))
             .unwrap();
         assert_eq!((geo.exports, geo.bridgeable), (1, 1), "{geo:?}");
+    }
+
+    #[test]
+    fn a_utf16_csharp_record_parameter_counts_as_bridgeable_as_bridge_sees_it() {
+        let root = crate::app::temp_dir("analyze-csharp-utf16").unwrap();
+        std::fs::create_dir_all(root.join("Geo")).unwrap();
+        std::fs::write(
+            root.join("Geo/Geo.csproj"),
+            "<Project Sdk=\"Microsoft.NET.Sdk\">\n  <PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup>\n</Project>\n",
+        )
+        .unwrap();
+        let source = "namespace Geo;\n\npublic record Point(double X, double Y);\n\npublic static class Shapes\n{\n    public static double Norm(Point p) => System.Math.Sqrt(p.X * p.X + p.Y * p.Y);\n}\n";
+        let mut bytes: Vec<u8> = vec![0xff, 0xfe];
+        bytes.extend(source.encode_utf16().flat_map(u16::to_le_bytes));
+        std::fs::write(root.join("Geo/Shapes.cs"), bytes).unwrap();
+        let report = analyze(&root).unwrap();
+        let geo = report
+            .units
+            .iter()
+            .find(|u| u.files.iter().any(|f| f.ends_with("Shapes.cs")))
+            .unwrap();
+        assert_eq!((geo.exports, geo.bridgeable), (1, 1), "{geo:?}");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

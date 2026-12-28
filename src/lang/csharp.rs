@@ -218,18 +218,88 @@ fn element(text: &str, tag: &str) -> Option<String> {
         .filter(|v| !v.is_empty())
 }
 
+/// Whether the project names the SDK `MSTest.Sdk`, with or without a version: it brings the test
+/// framework itself, so the project has no `PackageReference` for one.
+fn uses_mstest_sdk(text: &str) -> bool {
+    [("<Project", "Sdk"), ("<Sdk", "Name")]
+        .iter()
+        .any(|(tag, name)| {
+            text.split(tag)
+                .skip(1)
+                .filter(|rest| rest.starts_with(char::is_whitespace))
+                .filter_map(|rest| attribute(&rest[..open_tag_end(rest)?], name))
+                .any(|sdks| {
+                    sdks.split(';').any(|sdk| {
+                        let id = sdk.split('/').next().unwrap_or(sdk);
+                        id.trim().eq_ignore_ascii_case("MSTest.Sdk")
+                    })
+                })
+        })
+}
+
 /// A project of tests: it references a test framework or says `IsTestProject`.
 pub fn is_test_project(text: &str) -> bool {
     let text = super::syntax::without_xml_comments(text);
-    all_package_references(&text).iter().any(|(d, _)| {
-        TEST_PACKAGES.iter().any(|t| d.eq_ignore_ascii_case(t))
-            || ["xunit.", "NUnit."].iter().any(|family| {
-                d.get(..family.len())
-                    .is_some_and(|head| head.eq_ignore_ascii_case(family))
-            })
-    }) || elements(&text, "IsTestProject")
-        .last()
-        .is_some_and(|value| value.eq_ignore_ascii_case("true"))
+    uses_mstest_sdk(&text)
+        || all_package_references(&text).iter().any(|(d, _)| {
+            TEST_PACKAGES.iter().any(|t| d.eq_ignore_ascii_case(t))
+                || ["xunit.", "NUnit."].iter().any(|family| {
+                    d.get(..family.len())
+                        .is_some_and(|head| head.eq_ignore_ascii_case(family))
+                })
+        })
+        || elements(&text, "IsTestProject")
+            .last()
+            .is_some_and(|value| value.eq_ignore_ascii_case("true"))
+}
+
+/// The `Directory.Build.props` a project imports: the nearest one at or above its folder, inside
+/// `root`. What depends on a condition is left out, since it need not hold for this project.
+fn build_props(root: &Path, dir: &str) -> String {
+    let mut current = Some(dir);
+    while let Some(folder) = current {
+        if let Ok(raw) = std::fs::read_to_string(root.join(folder).join("Directory.Build.props")) {
+            return unconditional(super::without_bom(&raw));
+        }
+        current = (!folder.is_empty()).then(|| folder.rsplit_once('/').map_or("", |(up, _)| up));
+    }
+    String::new()
+}
+
+/// The text without its comments and without the groups and packages that carry a `Condition`.
+fn unconditional(text: &str) -> String {
+    static CONDITIONAL: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        let open = |tag: &str| {
+            format!(
+                r#"<{tag}\s(?:[^>"']|"[^"]*"|'[^']*')*?\bCondition\s*=(?:[^>"']|"[^"]*"|'[^']*')*"#
+            )
+        };
+        let groups = ["ItemGroup", "PropertyGroup", "Choose"].map(|tag| {
+            let (start, inside) = match tag {
+                "Choose" => (r"<Choose\s*".to_string(), ".*"),
+                _ => (open(tag), ".*?"),
+            };
+            // An empty group closes itself: `<ItemGroup Condition="..." />`.
+            format!(r"{start}/>|{start}>{inside}</{tag}\s*>")
+        });
+        let single = ["PackageReference", "IsTestProject"].map(|tag| open(tag) + ">");
+        regex::Regex::new(&format!("(?s){}|{}", groups.join("|"), single.join("|"))).unwrap()
+    });
+    let text = super::syntax::without_xml_comments(text);
+    CONDITIONAL.replace_all(&text, "").into_owned()
+}
+
+/// `props` without the packages that the project takes out again with `Remove`.
+fn without_removed(props: String, project: &str) -> String {
+    unconditional(project)
+        .split("<PackageReference")
+        .skip(1)
+        .filter_map(|rest| attribute(&rest[..open_tag_end(rest)?], "Remove"))
+        .fold(props, |props, name| {
+            let include = format!(r#"Include\s*=\s*["']{}["']"#, regex::escape(&name));
+            let include = regex::Regex::new(&include).expect("valid regex");
+            include.replace_all(&props, "").into_owned()
+        })
 }
 
 pub fn discover(root: &Path) -> Result<Workspace> {
@@ -259,8 +329,11 @@ pub fn discover(root: &Path) -> Result<Workspace> {
         if let Some(stem) = name.strip_suffix(".csproj") {
             let raw = std::fs::read_to_string(entry.path()).unwrap_or_default();
             let text = super::without_bom(&raw);
-            let deps = package_references(text);
-            let is_test = is_test_project(text);
+            // The project comes last, so what it sets itself wins.
+            let props = without_removed(build_props(root, &dir), text);
+            let all = format!("{props}{text}");
+            let deps = package_references(&all);
+            let is_test = is_test_project(&all);
             if is_test {
                 tests.push(dir.clone());
             }
@@ -275,7 +348,12 @@ pub fn discover(root: &Path) -> Result<Workspace> {
                 dir,
                 deps,
                 dev_deps,
-                namespaces: Vec::new(),
+                // `$(Company).Shop` is only known to MSBuild.
+                namespaces: elements(text, "RootNamespace")
+                    .pop()
+                    .filter(|namespace| !namespace.is_empty() && !namespace.contains('$'))
+                    .into_iter()
+                    .collect(),
             });
         } else if name.ends_with(".cs") {
             files.push(rel);
@@ -302,6 +380,7 @@ pub fn discover(root: &Path) -> Result<Workspace> {
     packages.dedup_by(|a, b| {
         let same = a.dir == b.dir;
         if same {
+            b.namespaces.append(&mut a.namespaces);
             for dep in a.deps.drain(..) {
                 if !b.deps.contains(&dep) {
                     b.deps.push(dep);
@@ -543,7 +622,9 @@ pub fn scan(source: &str) -> FileFacts {
                 return;
             };
             let spec = text(name, source).to_string();
-            let is_static = text(node, source).contains("using static");
+            let is_static = node
+                .children(&mut node.walk())
+                .any(|child| child.kind() == "static");
             match spec.as_str() {
                 s if s.starts_with("System.Reflection") => add(&mut facts, Risk::Reflection, node),
                 s if s.starts_with("System.Threading") => add(&mut facts, Risk::Concurrency, node),
@@ -552,9 +633,14 @@ pub fn scan(source: &str) -> FileFacts {
                 }
                 _ => {}
             }
-            if !is_static || spec.contains('.') {
+            // `using static A.B.Math;` names a class, and folders follow the namespace `A.B`.
+            let namespace = match is_static {
+                true => spec.rsplit_once('.').map(|(namespace, _)| namespace),
+                false => Some(spec.as_str()),
+            };
+            if let Some(namespace) = namespace {
                 facts.imports.push(Import {
-                    specifier: spec,
+                    specifier: namespace.to_string(),
                     type_only: false,
                     dynamic: false,
                 });
@@ -822,7 +908,7 @@ pub(crate) fn project_global_aliases(root: &Path, workspace: &Workspace) -> Proj
         .iter()
         .filter(|file| file.kind == FileKind::Source)
     {
-        let Ok(source) = std::fs::read_to_string(root.join(&file.path)) else {
+        let Some((source, _)) = crate::analyze::read_source(&root.join(&file.path)) else {
             continue;
         };
         // Only a `global using` counts here, and it is spelled with the word `global`.
@@ -926,7 +1012,7 @@ pub(crate) fn unit_alias_collisions(
     let mut collisions = UnitAliasCollisions::default();
     let mut sources = Vec::new();
     for file in files {
-        let Ok(source) = std::fs::read_to_string(root.join(file)) else {
+        let Some((source, _)) = crate::analyze::read_source(&root.join(file)) else {
             continue;
         };
         // One parse serves the aliases, the directives and the exports of this file.
@@ -1134,17 +1220,33 @@ impl<'a> FolderIndex<'a> {
 }
 
 pub fn resolve(spec: &str, ws: &Workspace, folders: &FolderIndex) -> super::Resolution {
-    let first = spec.split('.').next().unwrap_or("");
-    if first == "System"
-        || (first == "Microsoft"
-            && !spec.starts_with("Microsoft.Extensions")
-            && !spec.starts_with("Microsoft.AspNetCore")
-            && !spec.starts_with("Microsoft.EntityFrameworkCore"))
-    {
+    let mut parts = spec.split('.');
+    let first = parts.next().unwrap_or("");
+    // Of `Microsoft`, .NET itself holds these; the rest (`Microsoft.Data.SqlClient`,
+    // `Microsoft.Identity.Client`) comes from NuGet.
+    let in_runtime = matches!(parts.next(), Some("CSharp" | "VisualBasic" | "Win32"));
+    if first == "System" || (first == "Microsoft" && in_runtime) {
         return super::Resolution::Stdlib;
     }
-    for p in &ws.packages {
-        for dir in [namespace_dir(spec, &p.name), spec.replace('.', "/")] {
+    let holds_spec = |root: &&String| {
+        spec.strip_prefix(root.as_str())
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+    };
+    let mut packages: Vec<_> = ws
+        .packages
+        .iter()
+        .map(|p| {
+            let names = std::iter::once(&p.name).chain(&p.namespaces);
+            let mut roots: Vec<_> = names.filter(holds_spec).collect();
+            roots.sort_by_key(|root| std::cmp::Reverse(root.len()));
+            (p, roots)
+        })
+        .collect();
+    // `Acme.Shop` says more than `Acme`
+    packages.sort_by_key(|(_, roots)| std::cmp::Reverse(roots.first().map_or(0, |r| r.len())));
+    for (p, roots) in packages {
+        let dirs = roots.iter().map(|root| namespace_dir(spec, root));
+        for dir in dirs.chain([spec.replace('.', "/")]) {
             if dir.is_empty() {
                 continue;
             }
@@ -1153,10 +1255,19 @@ pub fn resolve(spec: &str, ws: &Workspace, folders: &FolderIndex) -> super::Reso
             }
         }
     }
-    if ws.packages.iter().any(|p| spec == p.name) {
+    let known = crate::crates::longest_prefix("csharp", spec)
+        .filter(|prefix| spec == *prefix || spec[prefix.len()..].starts_with('.'));
+    let is_library =
+        known.is_some() || ws.packages.iter().any(|p| p.deps.iter().any(|d| d == spec));
+    let is_root =
+        |p: &Package| spec == p.name || (!is_library && p.namespaces.iter().any(|n| n == spec));
+    if ws.packages.iter().any(is_root) {
         return super::Resolution::Stdlib;
     }
-    super::Resolution::External(spec.split('.').take(2).collect::<Vec<_>>().join("."))
+    let external = known
+        .map(str::to_string)
+        .unwrap_or_else(|| spec.split('.').take(2).collect::<Vec<_>>().join("."));
+    super::Resolution::External(external)
 }
 
 /// Rust counterparts of common NuGet packages, by package id or namespace.
@@ -1326,7 +1437,7 @@ pub fn use_shapes(root: &Path) {
     let mut type_names = std::collections::HashSet::new();
     if let Ok(ws) = discover(root) {
         for file in ws.files.iter().filter(|f| f.kind == FileKind::Source) {
-            let Ok(source) = std::fs::read_to_string(root.join(&file.path)) else {
+            let Some((source, _)) = crate::analyze::read_source(&root.join(&file.path)) else {
                 continue;
             };
             if let Some(tree) = syntax::parse(&language(), &source) {
@@ -2322,6 +2433,47 @@ fn exports_in(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_microsoft_package_is_not_the_runtime() {
+        let ws = Workspace {
+            packages: Vec::new(),
+            files: Vec::new(),
+        };
+        let folders = FolderIndex::new(&HashMap::new());
+        for spec in [
+            "System.Text.Json",
+            "Microsoft.Win32",
+            "Microsoft.CSharp.RuntimeBinder",
+        ] {
+            assert!(
+                matches!(
+                    resolve(spec, &ws, &folders),
+                    crate::lang::Resolution::Stdlib
+                ),
+                "{spec}"
+            );
+        }
+        for (spec, package) in [
+            ("Microsoft.Data.SqlClient", "Microsoft.Data.SqlClient"),
+            ("Microsoft.Data.Sqlite", "Microsoft.Data.Sqlite"),
+            ("Microsoft.Identity.Client", "Microsoft.Identity"),
+            ("Microsoft.Extensions.LoggingExtra", "Microsoft.Extensions"),
+            (
+                "Microsoft.Extensions.Logging.Abstractions",
+                "Microsoft.Extensions.Logging",
+            ),
+            (
+                "Microsoft.EntityFrameworkCore.Metadata",
+                "Microsoft.EntityFrameworkCore",
+            ),
+        ] {
+            assert!(
+                matches!(resolve(spec, &ws, &folders), crate::lang::Resolution::External(name) if name == package),
+                "{spec}"
+            );
+        }
+    }
+
     #[test]
     fn raw_regex_is_static() {
         let f = scan(
@@ -3614,6 +3766,66 @@ mod tests {
     }
 
     #[test]
+    fn packages_of_directory_build_props_reach_the_projects_below() {
+        let root = std::env::temp_dir().join(format!("ra-cs-props-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for (path, text) in [
+            (
+                "Directory.Build.props",
+                r#"<Project><ItemGroup><PackageReference Include="Serilog" /></ItemGroup>
+<ItemGroup Condition="'$(IsTestProject)' == 'true'"><PackageReference Include="xunit" /></ItemGroup>
+<PropertyGroup><IsTestProject Condition="$(MSBuildProjectName.EndsWith('Tests'))">true</IsTestProject></PropertyGroup>
+<Choose><When Condition="$(A)"><Choose><When Condition="$(B)" /></Choose>
+<ItemGroup><PackageReference Include="NUnit" /></ItemGroup></When></Choose></Project>"#,
+            ),
+            ("src/Shop/Shop.csproj", "<Project></Project>"),
+            ("src/Shop/Cart.cs", "class Cart {}"),
+            (
+                "tests/Directory.Build.props",
+                r#"<Project><ItemGroup><PackageReference Include="xunit" /></ItemGroup></Project>"#,
+            ),
+            ("tests/Checks/Checks.csproj", "<Project></Project>"),
+            ("tests/Checks/Fakes.cs", "class Fakes {}"),
+        ] {
+            let file = root.join(path);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, text).unwrap();
+        }
+        let ws = discover(&root).unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+
+        let deps: Vec<_> = ws.packages.iter().map(|p| (&p.name[..], &p.deps)).collect();
+        assert_eq!(deps[0], ("Shop", &vec!["Serilog".to_string()]));
+        assert_eq!(deps[1], ("Checks", &Vec::new()));
+        let kinds: Vec<_> = ws.files.iter().map(|f| f.kind).collect();
+        assert_eq!(kinds, [FileKind::Source, FileKind::Test]);
+    }
+
+    #[test]
+    fn a_project_can_take_back_what_the_shared_props_set() {
+        let props = r#"<ItemGroup Condition="false" /><ItemGroup><PackageReference Include="Serilog" /></ItemGroup><Choose ><When><PackageReference Include="xunit" /></When></Choose >"#;
+        assert_eq!(package_references(&unconditional(props)), ["Serilog"]);
+
+        let project = r#"<PackageReference Remove="xunit" />"#;
+        for shared in [
+            r#"<PackageReference Include="xunit" />"#,
+            "<PackageReference Include = 'xunit' />",
+        ] {
+            let left = |project: &str| without_removed(shared.into(), project);
+            assert!(package_references(&left(project)).is_empty());
+            for unused in [
+                format!("<!-- {project} -->"),
+                format!(r#"<ItemGroup Condition="false">{project}</ItemGroup>"#),
+            ] {
+                assert_eq!(package_references(&left(&unused)), ["xunit"]);
+            }
+        }
+
+        let flag = |value: &str| format!("<IsTestProject>{value}</IsTestProject>");
+        assert!(!is_test_project(&(flag("true") + &flag("false"))));
+    }
+
+    #[test]
     fn every_overload_of_a_name_is_blocked() {
         let src = "namespace Acme;\npublic static class Nums\n{\n\
                    public static int Add(int a, int b) { return a + b; }\n\
@@ -3813,6 +4025,24 @@ mod tests {
             Some(&vec![3, 4, 6, 7, 9, 10]),
             "{:?}",
             facts.risks
+        );
+    }
+
+    #[test]
+    fn a_static_using_imports_the_namespace_of_its_class() {
+        let facts = scan(
+            "using static Acme.Shop.Prices;\nusing static System.Math;\nusing static Helpers;\nusing Acme.Text;\nusing staticlib.Tools;\nusing /* static */ Acme.Data;\n",
+        );
+        let specs: Vec<_> = facts.imports.iter().map(|i| &i.specifier[..]).collect();
+        assert_eq!(
+            specs,
+            [
+                "Acme.Shop",
+                "System",
+                "Acme.Text",
+                "staticlib.Tools",
+                "Acme.Data"
+            ]
         );
     }
 
@@ -4063,6 +4293,24 @@ mod tests {
     }
 
     #[test]
+    fn a_project_on_the_mstest_sdk_is_a_test_project() {
+        for project in [
+            r#"<Project Sdk="MSTest.Sdk/3.6.1"></Project>"#,
+            r#"<Project Sdk="MSTest.Sdk"></Project>"#,
+            r#"<Project Sdk="Microsoft.NET.Sdk"><Sdk Name="MSTest.Sdk" Version="3.6.1" /></Project>"#,
+        ] {
+            assert!(is_test_project(project), "{project}");
+        }
+        for project in [
+            r#"<Project Sdk="Microsoft.NET.Sdk"></Project>"#,
+            r#"<Project Sdk="Microsoft.NET.Sdk"><!-- <Sdk Name="MSTest.Sdk" /> --></Project>"#,
+            r#"<Project Sdk="Microsoft.NET.Sdk"><SdkNote Name="MSTest.Sdk" /></Project>"#,
+        ] {
+            assert!(!is_test_project(project), "{project}");
+        }
+    }
+
+    #[test]
     fn mstest_and_tunit_packages_mark_test_projects() {
         for pkg in ["MSTest", "MSTest.TestAdapter", "TUnit", "TUnit.Core"] {
             let csproj = format!(
@@ -4099,6 +4347,85 @@ mod tests {
             </ItemGroup></Project>"#;
         assert!(is_test_project(test_proj));
         assert!(package_references(test_proj).is_empty());
+    }
+
+    #[test]
+    fn a_using_resolves_through_the_root_namespace() {
+        let root = std::env::temp_dir().join(format!("ra-cs-root-ns-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("src/Core/Text")).unwrap();
+        std::fs::write(
+            root.join("src/Core/Core.csproj"),
+            "<Project><PropertyGroup><RootNamespace>Old</RootNamespace><RootNamespace>Acme.Shop</RootNamespace></PropertyGroup></Project>",
+        )
+        .unwrap();
+        std::fs::write(root.join("src/Core/Text/Slug.cs"), "class Slug {}").unwrap();
+        let ws = discover(&root).unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+
+        let index = HashMap::from([("src/Core/Text/Slug.cs", 0)]);
+        let folders = FolderIndex::new(&index);
+        let resolved = |spec| resolve(spec, &ws, &folders);
+        assert!(matches!(
+            resolved("Acme.Shop.Text"),
+            crate::lang::Resolution::File(0)
+        ));
+        assert!(matches!(
+            resolved("Acme.Shop"),
+            crate::lang::Resolution::Stdlib
+        ));
+        assert!(matches!(
+            resolved("Acme.Shopping.Text"),
+            crate::lang::Resolution::External(_)
+        ));
+    }
+
+    #[test]
+    fn the_project_with_the_longest_matching_root_wins() {
+        let project = |name: &str, dir: &str, root: &str| Package {
+            name: name.into(),
+            dir: dir.into(),
+            src_root: dir.into(),
+            deps: Vec::new(),
+            dev_deps: Vec::new(),
+            namespaces: vec![root.into()],
+        };
+        let ws = Workspace {
+            packages: vec![
+                project("Core", "src/Core", "Acme"),
+                project("Web", "src/Web", "Acme.Shop"),
+            ],
+            files: Vec::new(),
+        };
+        let index = HashMap::from([
+            ("src/Core/Shop/Text/Other.cs", 0),
+            ("src/Web/Text/Slug.cs", 1),
+        ]);
+        let folders = FolderIndex::new(&index);
+        assert!(matches!(
+            resolve("Acme.Shop.Text", &ws, &folders),
+            crate::lang::Resolution::File(1)
+        ));
+    }
+
+    #[test]
+    fn a_root_namespace_named_like_a_library_keeps_the_library() {
+        let ws = Workspace {
+            packages: vec![Package {
+                name: "Humanizer.Extra".into(),
+                dir: "src".into(),
+                src_root: "src".into(),
+                deps: vec!["Humanizer.Core".into()],
+                dev_deps: Vec::new(),
+                namespaces: vec!["Humanizer".into()],
+            }],
+            files: Vec::new(),
+        };
+        let index = HashMap::new();
+        assert!(matches!(
+            resolve("Humanizer", &ws, &FolderIndex::new(&index)),
+            crate::lang::Resolution::External(name) if name == "Humanizer"
+        ));
     }
 
     #[test]

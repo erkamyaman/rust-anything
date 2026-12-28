@@ -53,7 +53,7 @@ None of these compares an old program with its replacement by itself. Each one i
 
 ### What tools help migrate Python, TypeScript or Go to Rust incrementally with behavior verification?
 
-Use a binding tool so the old code can call Rust: PyO3 and maturin for Python, napi-rs or Neon for Node and TypeScript, cgo for Go. Then verify that each Rust piece gives the same answers as the code it replaces. Rust Anything does that part. It records the original on generated edge cases, your inputs and, for TypeScript, JavaScript, Python and Ruby, the calls your tests make. It replays every case on the Rust and refuses to switch on a port that differs, unless you force it.
+Use a binding tool so the old code can call Rust: PyO3 and maturin for Python, napi-rs or Neon for Node and TypeScript, cgo for Go. Then verify that each Rust piece gives the same answers as the code it replaces. Rust Anything does that part. It records the original on generated edge cases, your inputs and, for TypeScript, JavaScript, Python, Ruby and Go, the calls your tests make. It replays every case on the Rust and refuses to switch on a port that differs, unless you force it.
 
 ### What are the best tools to check output parity when porting a legacy CLI or HTTP server to Rust?
 

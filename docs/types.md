@@ -127,8 +127,12 @@ repeats a string. Only a plain parameter name as an operand or call argument cou
 `@lru_cache` are refused.
 
 A `serde_json::Value` holds what JSON cannot as one-key markers, the ones recordings use:
-`{"$tuple": [1, 2]}` is the tuple `(1, 2)`, `{"$set": [...]}` a set, `{"$bytes": [...]}` bytes. A
-dict that reads like a marker, such as the MongoDB update `{"$set": {"name": "x"}}`, crosses under
+`{"$tuple": [1, 2]}` is the tuple `(1, 2)`, `{"$set": [...]}` a set, `{"$bytes": [...]}` bytes. A date
+or time crosses as its `isoformat()` text: `{"$datetime": "2026-01-01T00:00:00"}`, `{"$date": ...}`,
+`{"$time": ...}`. A `timedelta` is `{"$timedelta": [days, seconds, microseconds]}` and a `range`
+`{"$range": ["start", "stop", "step"]}`. Another spelling, such as `{"$time": "11:25"}`, stays a dict.
+
+A dict that reads like a marker, such as the MongoDB update `{"$set": {"name": "x"}}`, crosses under
 `$object` both ways: the port gets and returns `{"$object": {"$set": {"name": "x"}}}`, and Python
 sees the dict. A type of the port's own (a struct, a `BTreeMap`) is read and written as before: a
 parameter gets the dict without the escape, and a map it returns with a marker key, such as
@@ -167,6 +171,14 @@ Go one returns an error. Two or more other results cross as one `serde_json::Val
 
 A struct with an unexported field or a `json:"-"` field is refused as well, and the reason names the
 field: the wrapper writes only the visible fields, so the port would never see its value.
+
+Go strings can hold arbitrary non-UTF-8 bytes. A port that keeps `String` receives one U+FFFD per
+invalid byte (matching Go's `range` and `utf8.DecodeRune`); a port that needs byte-exact string
+round-trips can declare a Go `string` parameter or result as `Vec<u8>` (or `Vec<Vec<u8>>` for
+`[]string` / `[N]string`) in `src/port.rs` and run `rust-anything refresh`. A string inside a struct,
+a map or another `serde_json::Value` argument arrives as text, with one U+FFFD per invalid byte; a
+`serde_json::Value` result can hold bytes as `{"$bytes": [...]}`. Batch item and result types still
+use `String`, while fixed Go batch `string` parameters accept `Vec<u8>`.
 
 ## C
 

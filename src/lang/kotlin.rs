@@ -52,11 +52,22 @@ fn detect_src_root(root: &Path, dir: &str) -> String {
     dir.to_string()
 }
 
-fn is_test_source_dir(rel: &str) -> bool {
-    let parts: Vec<&str> = rel.split('/').collect();
+pub(super) fn is_test_source_dir(rel: &str) -> bool {
+    // The file itself is not a source set: `src/testUtils.kt` is code.
+    let folder = rel.rsplit_once('/').map_or("", |(folder, _)| folder);
+    let parts: Vec<&str> = folder.split('/').collect();
     parts
         .windows(2)
-        .any(|w| w[0] == "src" && matches!(w[1], "test" | "androidTest" | "commonTest" | "jvmTest"))
+        .any(|w| w[0] == "src" && is_test_source_set(w[1]))
+}
+
+/// `test`, `testFixtures` and Android's `testDebug`, or `commonTest`, `iosTest` and
+/// `androidUnitTest`: Gradle puts `test` first or `Test` last.
+fn is_test_source_set(name: &str) -> bool {
+    name.ends_with("Test")
+        || name
+            .strip_prefix("test")
+            .is_some_and(|rest| !rest.starts_with(|c: char| c.is_lowercase()))
 }
 
 pub fn discover(root: &Path) -> Result<Workspace> {
@@ -95,7 +106,8 @@ pub fn discover(root: &Path) -> Result<Workspace> {
             .map_or(String::new(), |(d, _)| d.to_string());
         if matches!(name, "pom.xml" | "build.gradle" | "build.gradle.kts") {
             let raw = std::fs::read_to_string(entry.path()).unwrap_or_default();
-            let (deps, dev) = super::java::dependencies(super::without_bom(&raw));
+            let raw = super::without_bom(&raw);
+            let (deps, dev) = super::java::gradle_dependencies(root, &dir, raw);
             packages.push(Package {
                 name: if dir.is_empty() {
                     root.file_name()
@@ -197,6 +209,15 @@ const HASH_IMPORTS: [&str; 4] = [
 /// Calls that build a collection iterated in hash order.
 const HASH_BUILDERS: [&str; 4] = ["HashMap", "HashSet", "hashMapOf", "hashSetOf"];
 
+fn import_spec<'a>(node: Node<'_>, source: &'a str) -> &'a str {
+    let raw = text(node, source);
+    raw.strip_prefix("import")
+        .unwrap_or(raw)
+        .trim()
+        .trim_end_matches(';')
+        .trim_end()
+}
+
 pub fn scan(source: &str) -> FileFacts {
     let mut facts = FileFacts {
         loc: syntax::loc(source, crate::lang::Lang::Kotlin),
@@ -216,10 +237,7 @@ pub fn scan(source: &str) -> FileFacts {
     };
     syntax::walk(root, |node| match node.kind() {
         "import" if node.is_named() => {
-            let spec = text(node, source)
-                .trim_start_matches("import")
-                .trim()
-                .to_string();
+            let spec = import_spec(node, source).to_string();
             match spec.as_str() {
                 s if s.starts_with("kotlinx.coroutines") => {
                     add(&mut facts, Risk::Concurrency, node)
@@ -228,13 +246,7 @@ pub fn scan(source: &str) -> FileFacts {
                 s if s.starts_with("java.util.regex") || s.starts_with("kotlin.text.Regex") => {
                     add(&mut facts, Risk::RegexSyntax, node)
                 }
-                s if HASH_IMPORTS.contains(
-                    &s.split_whitespace()
-                        .next()
-                        .unwrap_or("")
-                        .trim_end_matches(';'),
-                ) =>
-                {
+                s if HASH_IMPORTS.contains(&s.split_whitespace().next().unwrap_or("")) => {
                     add(&mut facts, Risk::UnorderedIteration, node)
                 }
                 _ => {}
@@ -332,11 +344,10 @@ pub fn resolve(
     dirs: &super::java::DirIndex,
 ) -> super::Resolution {
     // `import a.b.C as Alias` keeps the dotted path, not the local alias.
+    let spec = spec.trim().trim_end_matches(';').trim_end();
     let spec = spec.split(" as ").next().unwrap_or(spec).trim();
     let wildcard = spec.ends_with(".*");
-    let first = spec.split('.').next().unwrap_or("");
-    if matches!(first, "kotlin" | "java" | "javax" | "jdk" | "sun") || spec.starts_with("com.sun.")
-    {
+    if spec.split('.').next() == Some("kotlin") || super::java::is_jdk(spec) {
         return super::Resolution::Stdlib;
     }
     let path = spec.trim_end_matches(".*").replace('.', "/");
@@ -357,16 +368,31 @@ pub fn resolve(
     if let Some(i) = find(&path, &ws.packages) {
         return super::Resolution::File(i);
     }
-    // A class import can also resolve to a file in its parent package.
-    if !wildcard
-        && let Some((parent, _)) = path.rsplit_once('/')
-        && let Some(i) = find(parent, &ws.packages)
-    {
-        return super::Resolution::File(i);
+    // A class import can also resolve to a file in its parent package, and `a.b.Sizes.Large` to
+    // the file or the package of `Sizes`.
+    let mut path = path.as_str();
+    let mut member = !wildcard;
+    while let Some((parent, _)) = path.rsplit_once('/') {
+        let class = parent.rsplit('/').next().unwrap_or(parent);
+        let in_class = class.starts_with(char::is_uppercase);
+        if (member
+            || path
+                .rsplit('/')
+                .next()
+                .is_some_and(|c| c.starts_with(char::is_uppercase)))
+            && let Some(i) = find(parent, &ws.packages)
+        {
+            return super::Resolution::File(i);
+        }
+        if !in_class {
+            break;
+        }
+        path = parent;
+        member = true;
     }
     let external = crate::crates::longest_prefix("kotlin", spec)
         .map(str::to_string)
-        .unwrap_or_else(|| spec.split('.').take(2).collect::<Vec<_>>().join("."));
+        .unwrap_or_else(|| super::java::library_name(spec));
     super::Resolution::External(external)
 }
 
@@ -688,22 +714,14 @@ fn modifiers(node: Node<'_>, source: &str) -> String {
     named_children(node)
         .into_iter()
         .filter(|c| MODIFIER_KINDS.contains(&c.kind()))
-        .map(|m| text(m, source))
+        .map(|m| without_trivia(m, source, true))
         .collect::<Vec<_>>()
         .join(" ")
 }
 
 fn modifier_words(mods: &str) -> impl Iterator<Item = &str> {
-    let mut depth = 0usize;
-    mods.split(move |c: char| {
-        match c {
-            '(' => depth += 1,
-            ')' => depth = depth.saturating_sub(1),
-            _ => {}
-        }
-        c.is_whitespace() || c == '(' || c == ')' || depth > 0
-    })
-    .filter(|w| !w.is_empty())
+    mods.split(|c: char| c.is_whitespace() || matches!(c, '[' | ']'))
+        .filter(|w| !w.is_empty())
 }
 
 /// The text of `node` with each comment node inside it replaced by a space, so
@@ -711,9 +729,17 @@ fn modifier_words(mods: &str) -> impl Iterator<Item = &str> {
 /// line break, so the break stays and the comment cannot swallow the next line; string
 /// contents are never comments in the tree, so they are kept as written.
 fn without_comments(node: Node<'_>, source: &str) -> String {
+    without_trivia(node, source, false)
+}
+
+// For modifiers, drop complete argument lists using parser spans. Quoted
+// parentheses and annotation arguments cannot introduce modifier tokens.
+fn without_trivia(node: Node<'_>, source: &str, skip_arguments: bool) -> String {
     let mut comments = Vec::new();
     syntax::walk(node, |c| {
-        if matches!(c.kind(), "line_comment" | "block_comment") {
+        if matches!(c.kind(), "line_comment" | "block_comment")
+            || (skip_arguments && c.kind() == "value_arguments")
+        {
             comments.push(c.byte_range());
         }
     });
@@ -986,7 +1012,7 @@ impl MutableState {
         let mut vars = Vec::new();
         for child in named_children(root) {
             match child.kind() {
-                "property_declaration" if is_var(child, source) => {
+                "property_declaration" if is_var(child) => {
                     if let Some(name) = declared_name(child, source) {
                         vars.push(MutVar {
                             qualified: name.clone(),
@@ -1180,7 +1206,7 @@ fn object_state(container: Node<'_>, source: &str, package: Option<&str>, vars: 
         }
         for item in named_children(member) {
             match item.kind() {
-                "property_declaration" if is_var(item, source) => {
+                "property_declaration" if is_var(item) => {
                     let (Some(object), Some(field)) = (&object, declared_name(item, source)) else {
                         continue;
                     };
@@ -1236,15 +1262,12 @@ fn owner_of(container: Node<'_>, source: &str) -> Option<String> {
     }
 }
 
-/// Whether a `property_declaration` declares a `var`: the keyword comes after any modifiers and
-/// annotations, so the whole line is checked, and a lone `val` is what says it cannot change.
-fn is_var(property: Node<'_>, source: &str) -> bool {
-    let line = text(property, source).lines().next().unwrap_or_default();
-    let words: Vec<&str> = line
-        .split(|c: char| !(c.is_alphanumeric() || c == '_'))
-        .filter(|w| !w.is_empty())
-        .collect();
-    words.contains(&"var") && !words.contains(&"val")
+/// Whether a `property_declaration` declares a `var` rather than a `val`.
+fn is_var(property: Node<'_>) -> bool {
+    let mut cursor = property.walk();
+    property
+        .children(&mut cursor)
+        .any(|c| !c.is_named() && c.kind() == "var")
 }
 
 /// The name a `property_declaration`, `variable_declaration` or `parameter` declares: its `name`
@@ -1279,13 +1302,14 @@ fn declared_name(node: Node<'_>, source: &str) -> Option<String> {
     found
 }
 
-struct JvmOverloadsResolver {
+struct JvmAnnotation {
+    short: &'static str,
     aliases: Vec<String>,
     allow_unqualified: bool,
 }
 
-impl JvmOverloadsResolver {
-    fn from_root(root: Node<'_>, source: &str) -> Self {
+impl JvmAnnotation {
+    fn from_root(root: Node<'_>, source: &str, short: &'static str) -> Self {
         let mut aliases = Vec::new();
         let mut allow_unqualified = true;
         let mut explicit_kotlin_jvm = false;
@@ -1293,12 +1317,12 @@ impl JvmOverloadsResolver {
             if node.kind() != "import" || !node.is_named() {
                 return;
             }
-            let spec = text(node, source).trim_start_matches("import").trim();
+            let spec = import_spec(node, source);
             let (path, alias) = match spec.split_once(" as ") {
                 Some((p, a)) => (p.trim(), Some(a.trim())),
                 None => (spec, None),
             };
-            if path == "kotlin.jvm.JvmOverloads" {
+            if path.strip_prefix("kotlin.jvm.") == Some(short) {
                 if let Some(alias) = alias {
                     if !alias.is_empty() {
                         aliases.push(alias.to_string());
@@ -1307,32 +1331,25 @@ impl JvmOverloadsResolver {
                     explicit_kotlin_jvm = true;
                     allow_unqualified = true;
                 }
-            } else if alias.is_none() && path.ends_with(".JvmOverloads") && !explicit_kotlin_jvm {
+            } else if alias.unwrap_or_else(|| path.rsplit('.').next().unwrap_or(path)) == short
+                && !explicit_kotlin_jvm
+            {
                 allow_unqualified = false;
             }
         });
         Self {
+            short,
             aliases,
             allow_unqualified,
         }
     }
 
     fn matches(&self, mods: &str) -> bool {
-        let mut depth = 0usize;
-        mods.split(move |c: char| {
-            match c {
-                '(' => depth += 1,
-                ')' => depth = depth.saturating_sub(1),
-                _ => {}
-            }
-            c.is_whitespace() || matches!(c, '(' | ')' | '[' | ']') || depth > 0
-        })
-        .filter(|w| !w.is_empty())
-        .any(|token| {
+        modifier_words(mods).any(|token| {
             let name = token.trim_start_matches('@');
             let name = name.split_once(':').map_or(name, |(_, n)| n);
-            name == "kotlin.jvm.JvmOverloads"
-                || (name == "JvmOverloads" && self.allow_unqualified)
+            name.strip_prefix("kotlin.jvm.") == Some(self.short)
+                || (name == self.short && self.allow_unqualified)
                 || self.aliases.iter().any(|a| a == name)
         })
     }
@@ -1396,10 +1413,7 @@ impl PlatformImports {
         let mut helpers = super::effects::JdkHelpers::default();
         for node in named_children(root) {
             if node.kind() == "import" {
-                let spec = text(node, source)
-                    .trim_start_matches("import")
-                    .trim()
-                    .trim_end_matches(';');
+                let spec = import_spec(node, source);
                 if !spec.contains(" as ") {
                     helpers.import(&spec.split_whitespace().collect::<String>());
                 }
@@ -1443,7 +1457,9 @@ pub(super) fn expand_platform_imports(source: &str, code: &str) -> String {
 struct CollectCtx<'a> {
     imports: &'a PlatformImports,
     state: &'a MutableState,
-    jvm_overloads: &'a JvmOverloadsResolver,
+    jvm_overloads: JvmAnnotation,
+    jvm_static: JvmAnnotation,
+    jvm_name: JvmAnnotation,
     aliases: &'a [super::TypeAlias],
     classifiers: &'a [(String, Option<usize>)],
     package: Option<&'a str>,
@@ -1797,7 +1813,7 @@ fn collect(
         if has("private") || has("protected") || has("internal") {
             continue;
         }
-        if !default_static && !has("@JvmStatic") {
+        if !default_static && !ctx.jvm_static.matches(&mods) {
             continue;
         }
         let Some(name_node) = function.child_by_field_name("name") else {
@@ -1814,13 +1830,13 @@ fn collect(
         {
             blocker.get_or_insert_with(|| "extension functions need a receiver".into());
         }
-        if mods.split_whitespace().any(|w| w == "suspend") {
+        if has("suspend") {
             blocker = Some("suspend functions keep their continuation in Kotlin".into());
         }
-        if mods.split_whitespace().any(|w| w == "inline") {
+        if has("inline") {
             blocker.get_or_insert_with(|| "inline functions are not callable over JNI".into());
         }
-        if mods.contains("JvmName") {
+        if ctx.jvm_name.matches(&mods) {
             blocker.get_or_insert_with(|| "renames the JVM method with `@JvmName`".into());
         }
         if ctx.jvm_overloads.matches(&mods) {
@@ -2131,10 +2147,7 @@ pub fn exports(path: &str, source: &str) -> Vec<ExportedFn> {
     let mut classifiers = Vec::new();
     syntax::walk(root, |node| {
         if node.kind() == "import" && node.is_named() {
-            let spec = text(node, source)
-                .trim_start_matches("import")
-                .trim()
-                .trim_end_matches(';');
+            let spec = import_spec(node, source);
             let (path, alias) = spec.split_once(" as ").unwrap_or((spec, ""));
             let name = if alias.is_empty() {
                 path.rsplit('.').next().unwrap_or(path)
@@ -2210,12 +2223,13 @@ pub fn exports(path: &str, source: &str) -> Vec<ExportedFn> {
     let mut out = Vec::new();
     let package = package_name_in(root, source);
     let state = MutableState::of(root, source, package.as_deref());
-    let jvm_overloads = JvmOverloadsResolver::from_root(root, source);
     let imports = PlatformImports::new(root, source);
     let ctx = CollectCtx {
         imports: &imports,
         state: &state,
-        jvm_overloads: &jvm_overloads,
+        jvm_overloads: JvmAnnotation::from_root(root, source, "JvmOverloads"),
+        jvm_static: JvmAnnotation::from_root(root, source, "JvmStatic"),
+        jvm_name: JvmAnnotation::from_root(root, source, "JvmName"),
         aliases: &aliases,
         classifiers: &classifiers,
         package: package.as_deref(),
@@ -2336,6 +2350,32 @@ mod tests {
         }
         let src = "import java.util.Collections as Arrays\nfun run(xs: MutableList<Int>) { Arrays.reverse(xs) }";
         assert_eq!(exports("M.kt", src)[0].mutates, ["xs"]);
+    }
+
+    #[test]
+    fn test_source_sets_are_known_by_the_words_gradle_uses() {
+        for set in [
+            "test",
+            "testDebug",
+            "testFixtures",
+            "androidTest",
+            "androidUnitTest",
+            "commonTest",
+            "iosArm64Test",
+            "integrationTest",
+        ] {
+            assert!(
+                is_test_source_dir(&format!("app/src/{set}/kotlin/A.kt")),
+                "{set}"
+            );
+        }
+        assert!(!is_test_source_dir("src/testUtils.kt"));
+        for set in ["main", "commonMain", "latest", "testing", "contest"] {
+            assert!(
+                !is_test_source_dir(&format!("app/src/{set}/kotlin/A.kt")),
+                "{set}"
+            );
+        }
     }
 
     #[test]
@@ -4107,5 +4147,278 @@ fun global(key: String): String = Env.getenv(key)
             "{:?}",
             read.blocker
         );
+    }
+
+    #[test]
+    fn an_import_of_a_nested_member_is_the_projects_own() {
+        let ws = Workspace {
+            packages: vec![Package {
+                name: "shop".into(),
+                dir: String::new(),
+                src_root: "src/main/kotlin".into(),
+                deps: Vec::new(),
+                dev_deps: Vec::new(),
+                namespaces: Vec::new(),
+            }],
+            files: Vec::new(),
+        };
+        let index = HashMap::from([
+            ("src/main/kotlin/com/acme/ui/Layout.kt", 0),
+            ("src/main/kotlin/com/acme/Shop.kt", 1),
+        ]);
+        let dirs = crate::lang::java::DirIndex::new(&index);
+        for (spec, file) in [
+            ("com.acme.ui.Dimensions.padding", 0),
+            ("com.acme.ui.Size.Large", 0),
+            ("com.acme.ui.Size.*", 0),
+            ("com.acme.Shop.Companion.URI", 1),
+        ] {
+            assert!(
+                matches!(resolve(spec, &index, &ws, &dirs), crate::lang::Resolution::File(i) if i == file),
+                "{spec}"
+            );
+        }
+        for spec in ["com.other.ui.Size.Large", "com.acme.json.*"] {
+            assert!(
+                matches!(
+                    resolve(spec, &index, &ws, &dirs),
+                    crate::lang::Resolution::External(_)
+                ),
+                "{spec}"
+            );
+        }
+    }
+
+    #[test]
+    fn semicolon_terminated_imports_scan_and_resolve() {
+        let src = "\
+import Root;
+import a.b.Z ;
+import a.b.*;
+import a.b.Z as Alias;
+import okhttp3.OkHttpClient;
+";
+        let facts = scan(src);
+        let specs: Vec<&str> = facts.imports.iter().map(|i| i.specifier.as_str()).collect();
+        assert_eq!(
+            specs,
+            vec![
+                "Root",
+                "a.b.Z",
+                "a.b.*",
+                "a.b.Z as Alias",
+                "okhttp3.OkHttpClient",
+            ]
+        );
+
+        let ws = Workspace {
+            packages: vec![Package {
+                name: "app".into(),
+                dir: String::new(),
+                src_root: "src/main/kotlin".into(),
+                deps: Vec::new(),
+                dev_deps: Vec::new(),
+                namespaces: Vec::new(),
+            }],
+            files: Vec::new(),
+        };
+        let index = HashMap::from([
+            ("src/main/kotlin/a/b/Z.kt", 0usize),
+            ("src/main/kotlin/a/b/M.kt", 1usize),
+            ("src/main/kotlin/Root.kt", 2usize),
+        ]);
+        let dirs = crate::lang::java::DirIndex::new(&index);
+
+        let file = |spec: &str| match resolve(spec, &index, &ws, &dirs) {
+            crate::lang::Resolution::File(i) => Some(i),
+            _ => None,
+        };
+        assert_eq!(file("Root;"), Some(2));
+        assert_eq!(file("a.b.Z ;"), Some(0));
+        assert_eq!(file("a.b.*;"), Some(1));
+        assert_eq!(file("a.b.Z as Alias;"), Some(0));
+        assert!(matches!(
+            resolve("okhttp3.OkHttpClient;", &index, &ws, &dirs),
+            crate::lang::Resolution::External(ref pkg) if !pkg.ends_with(';')
+        ));
+    }
+
+    #[test]
+    fn javax_imports_respect_jdk_packages_and_aliases() {
+        let ws = Workspace {
+            packages: Vec::new(),
+            files: Vec::new(),
+        };
+        let index = HashMap::new();
+        let dirs = crate::lang::java::DirIndex::new(&index);
+        assert!(matches!(
+            resolve("javax.jnlp.BasicService as Service;", &index, &ws, &dirs),
+            crate::lang::Resolution::Stdlib
+        ));
+        assert!(matches!(
+            resolve("javax.inject.Inject as InjectDep;", &index, &ws, &dirs),
+            crate::lang::Resolution::External(ref pkg) if pkg == "javax.inject"
+        ));
+    }
+
+    #[test]
+    fn jvm_overloads_respects_semicolon_terminated_imports() {
+        let aliased_src = "\
+package com.example;
+
+import kotlin.jvm.JvmOverloads as JO;
+
+@JO fun aliased(s: String, width: Int = 10): String = s
+";
+        let aliased = exports("src/main/kotlin/com/example/Aliased.kt", aliased_src);
+        assert_eq!(aliased.len(), 1);
+        assert!(
+            aliased[0]
+                .blocker
+                .as_deref()
+                .unwrap_or("")
+                .contains("JvmOverloads"),
+            "{aliased:?}"
+        );
+
+        let shadowed_src = "\
+package com.example;
+
+import com.acme.JvmOverloads;
+
+@JvmOverloads fun shadowed(s: String): String = s
+";
+        let shadowed = exports("src/main/kotlin/com/example/Shadowed.kt", shadowed_src);
+        assert_eq!(shadowed.len(), 1);
+        assert_eq!(shadowed[0].blocker, None);
+
+        let reenabled_src = "\
+package com.example;
+
+import com.acme.JvmOverloads;
+import kotlin.jvm.JvmOverloads;
+
+@JvmOverloads fun reenabled(s: String, width: Int = 10): String = s
+";
+        let reenabled = exports("src/main/kotlin/com/example/Reenabled.kt", reenabled_src);
+        assert_eq!(reenabled.len(), 1);
+        assert!(
+            reenabled[0]
+                .blocker
+                .as_deref()
+                .unwrap_or("")
+                .contains("JvmOverloads"),
+            "{reenabled:?}"
+        );
+    }
+
+    #[test]
+    fn modifier_keywords_and_jvm_annotations_use_modifier_tokens() {
+        let src = "\
+package com.example
+
+@Deprecated(\"do not inline this\") fun notInline(): Int = 1
+@Deprecated(\"may suspend later\") fun notSuspend(): Int = 2
+@Suppress(\"JvmName\") fun notJvmName(): Int = 3
+@MyJvmName fun customAnn(): Int = 4
+@kotlin.jvm.JvmName(\"renamed\") fun renamed(): Int = 5
+
+object Box {
+    @kotlin.jvm.JvmStatic fun fqStatic(): Int = 1
+    @[JvmStatic] fun bracketStatic(): Int = 2
+    @com.acme.JvmStatic fun foreignStatic(): Int = 3
+}
+";
+        let fns = exports("src/main/kotlin/com/example/Mods.kt", src);
+        let blocker = |name: &str| {
+            fns.iter()
+                .find(|f| f.name == name)
+                .map(|f| f.blocker.as_deref())
+        };
+        assert_eq!(blocker("notInline"), Some(None));
+        assert_eq!(blocker("notSuspend"), Some(None));
+        assert_eq!(blocker("notJvmName"), Some(None));
+        assert_eq!(blocker("customAnn"), Some(None));
+        assert!(
+            blocker("renamed")
+                .flatten()
+                .unwrap_or("")
+                .contains("JvmName")
+        );
+        assert_eq!(blocker("fqStatic"), Some(None));
+        assert_eq!(blocker("bracketStatic"), Some(None));
+        assert_eq!(blocker("foreignStatic"), None);
+    }
+
+    #[test]
+    fn annotation_arguments_cannot_hide_or_introduce_modifiers() {
+        let src = r#"package demo
+import foreign.JvmStatic
+import foreign.Other as JvmName
+import kotlin.jvm.JvmStatic as JS
+import kotlin.jvm.JvmName as Rename
+
+@Deprecated("(") suspend fun slow(): Int = 1
+@Deprecated(") inline ") fun ordinary(): Int = 2
+@Deprecated("(") @Rename("other") fun renamed(): Int = 3
+@JvmName("other") fun foreignName(): Int = 4
+object Box {
+    @[JvmStatic] fun foreignStatic(): Int = 1
+    @JS fun aliased(): Int = 2
+    @Deprecated(") JvmStatic ") fun hidden(): Int = 3
+}
+"#;
+        let fns = exports("src/main/kotlin/demo/M.kt", src);
+        let find = |name: &str| {
+            fns.iter()
+                .find(|f| f.name == name)
+                .map(|f| f.blocker.as_deref())
+        };
+        assert!(find("slow").flatten().unwrap().contains("suspend"));
+        assert!(find("renamed").flatten().unwrap().contains("JvmName"));
+        assert_eq!(find("ordinary"), Some(None));
+        assert_eq!(find("foreignName"), Some(None));
+        assert_eq!(find("aliased"), Some(None));
+        assert_eq!(find("foreignStatic"), None);
+        assert_eq!(find("hidden"), None);
+    }
+
+    #[test]
+    fn is_var_uses_ast_keyword_across_multiline_annotations_and_literals() {
+        let src = r#"
+@JvmField
+var counter = 0
+
+var mode = "val"
+
+@Suppress("var")
+val constant = 1
+
+val `var` = 1
+
+object Config {
+    @Volatile
+    var retries = 3
+
+    @JvmStatic
+    fun readRetries(): Int = retries
+}
+
+fun readCounter(): Int = counter
+fun readMode(): String = mode
+fun readConstant(): Int = constant
+fun readEscaped(): Int = `var`
+"#;
+        let fns = exports("State.kt", src);
+        let blocker = |name: &str| {
+            fns.iter()
+                .find(|f| f.name == name)
+                .map(|f| f.blocker.as_deref())
+        };
+        assert!(blocker("readCounter").flatten().is_some());
+        assert!(blocker("readRetries").flatten().is_some());
+        assert!(blocker("readMode").flatten().is_some());
+        assert_eq!(blocker("readConstant"), Some(None));
+        assert_eq!(blocker("readEscaped"), Some(None));
     }
 }

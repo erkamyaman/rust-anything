@@ -63,7 +63,7 @@ If the Rust code panics anyway, the bridge catches it at the boundary and return
 ("Rust panic: ..."), and a panic never counts as the original's error. A Swift crate is the
 exception: there a panic is a trap, and it matches a recorded trap (and only a trap), as
 DECISIONS M14 says. `gate` fails a port that uses `unwrap`, `expect` or `panic!` where the
-original throws, and needs a recorded failing case for every error path.
+original throws, and needs a recorded failing case for every function that fails on purpose.
 
 **Will my app's API change?** No. Callers import the same functions (or the shadow module, which
 runs both and returns the original's result while you build confidence).
@@ -181,8 +181,9 @@ installs each one:
 A missing optional runtime skips its tests instead of failing them; `RUST_ANYTHING_REQUIRE` makes
 them fail. See [Install](install.md#install).
 
-**A command was stopped for running too long. Which limit is it?** Two environment variables set
-the main limits, in seconds (a number above zero; anything else is ignored and the default applies):
+**A command was stopped for running too long. Which limit is it?** Three environment variables
+set the main limits (a number above zero; anything else is ignored and the default applies). The
+first two are in seconds:
 
 - `RUST_ANYTHING_COMMAND_TIMEOUT` limits each command rust-anything runs for you: your test
   runner, your build and the quick helper commands. The defaults are 30 minutes for tests and
@@ -198,7 +199,7 @@ the main limits, in seconds (a number above zero; anything else is ignored and t
   unless `--allow-dropped` accepts it. The driver ends after such an input, and `record` goes on
   with a new one that runs again only the recorded inputs, as after a timeout.
 
-A third one, `RUST_ANYTHING_SEARCH_TIME`, limits how long `record` looks for inputs that reach the
+A fourth one, `RUST_ANYTHING_SEARCH_TIME`, limits how long `record` looks for inputs that reach the
 original's rare conditions (TS/JS and Python): 20 seconds by default, 0 turns it off. See
 [Inputs and values](inputs.md#inputs-for-conditions-no-input-reached).
 

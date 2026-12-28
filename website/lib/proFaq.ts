@@ -32,7 +32,15 @@ export const PRO_FAQ: { q: string; a: string }[] = [
     a: 'Your client sends the license key for authentication and tool arguments such as package names and search terms. The gap detector and report generator run locally. Keep recordings, database snapshots and license keys out of prompts and search terms. Your agent provider has its own data policies. Downloaded skills carry a short license reference in SKILL.md, never your name or email. The free CLI needs no account and sends nothing. See the [privacy page](/privacy).',
   },
   {
+    q: 'How can I pay?',
+    a: 'Every Pro plan takes Visa, Mastercard, American Express and Discover. Apple Pay, Google Pay and Link show up on Polar when your device and browser support them. The 90 days plan also takes WeChat Pay and Alipay when your billing address is in mainland China, Hong Kong or Macao. Those two work for single payments only, so Polar does not offer them for the monthly and yearly plans.',
+  },
+  {
+    q: 'What happens after the 90 days?',
+    a: 'Nothing more is charged and your key stops working. To go on, buy another 90 days and use the key Polar shows after checkout, or choose a plan that renews.',
+  },
+  {
     q: 'Who handles payment, tax and cancellation?',
-    a: 'Polar handles recurring payments and invoices. Review the plan, included tax and total on Polar before paying. Cancel from the billing link in your receipt or the [customer portal](https://polar.sh/rust-anything/portal). Access continues through the paid period. For refund questions, email us with your order reference. See the [terms](/terms).',
+    a: 'Polar takes the payment and sends the invoice. Review the plan, included tax and total on Polar before paying. Monthly and yearly plans renew until you cancel from the billing link in your receipt or the [customer portal](https://polar.sh/rust-anything/portal). Access continues through the paid period. For refund questions, email us with your order reference. See the [terms](/terms).',
   },
 ]

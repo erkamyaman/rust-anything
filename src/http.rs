@@ -549,11 +549,14 @@ fn chunk_line_end(
 
 fn add_response_header(headers: &mut BTreeMap<String, String>, line: &str) {
     if let Some((name, value)) = line.split_once(':') {
+        let name = name.trim().to_ascii_lowercase();
         let value = value.trim().to_string();
         headers
-            .entry(name.trim().to_ascii_lowercase())
+            .entry(name.clone())
             .and_modify(|existing| {
-                existing.push_str(", ");
+                // RFC 6265 forbids folding Set-Cookie fields: commas are meaningful inside
+                // Expires attributes and cannot safely delimit separate cookies.
+                existing.push_str(if name == "set-cookie" { "\n" } else { ", " });
                 existing.push_str(&value);
             })
             .or_insert(value);
@@ -1760,6 +1763,7 @@ fn infer_mime(path: &str) -> &'static str {
         Some("jpg" | "jpeg") => "image/jpeg",
         Some("gif") => "image/gif",
         Some("webp") => "image/webp",
+        Some("svg") => "image/svg+xml",
         Some("pdf") => "application/pdf",
         Some("json") => "application/json",
         Some("xml") => "application/xml",
@@ -1980,6 +1984,38 @@ fn build_multipart(parts: &[FormPart]) -> (String, Vec<u8>) {
     (boundary, out)
 }
 
+/// `-H 'Name: value'` sends a header, `-H 'Name:'` removes the one curl would send by itself, and
+/// `-H 'Name;'` sends it without a value.
+fn add_curl_header(
+    header: &str,
+    headers: &mut BTreeMap<String, String>,
+    removed: &mut Vec<String>,
+) -> Option<()> {
+    if let Some((name, value)) = header.split_once(':') {
+        let (name, value) = (name.trim().to_string(), value.trim().to_string());
+        if value.is_empty() {
+            removed.push(name);
+        } else {
+            headers.insert(name, value);
+        }
+        return Some(());
+    }
+
+    let name = header.trim().strip_suffix(';')?;
+    headers.insert(name.to_string(), String::new());
+    Some(())
+}
+
+/// `-sX POST` is `-s -X POST`: the part of a group of short flags that takes a value, behind flags
+/// that do not change the request.
+fn curl_flag_with_value(arg: &str) -> Option<String> {
+    let group = arg.strip_prefix('-')?;
+    let rest = group.trim_start_matches(|c| "sSivLfk".contains(c));
+    let takes_value = rest.starts_with(|c| "XHdFAbeowm".contains(c));
+
+    (rest.len() < group.len() && takes_value).then(|| format!("-{rest}"))
+}
+
 fn parse_curl(line: &str, repo: &Path, doc_dir: &Path) -> Option<Req> {
     let toks = app::shell_tokens(line)?;
     if toks.iter().any(|t| t.op) {
@@ -1990,12 +2026,16 @@ fn parse_curl(line: &str, repo: &Path, doc_dir: &Path) -> Option<Req> {
     if first != "curl" {
         return None;
     }
+    let mut args = args.to_vec();
     let mut method: Option<String> = None;
     let mut headers = BTreeMap::new();
+    let mut removed: Vec<String> = Vec::new();
     let mut data: Vec<Vec<u8>> = Vec::new();
     let mut form_parts: Vec<FormPart> = Vec::new();
     let mut json = false;
+    let mut as_query = false;
     let mut url: Option<String> = None;
+    let mut cookies: Vec<String> = Vec::new();
     let mut i = 0;
     let repo_canon = repo.canonicalize().unwrap_or_else(|_| repo.to_path_buf());
     let read_file_bytes = |name: &str| -> Option<Vec<u8>> {
@@ -2012,7 +2052,21 @@ fn parse_curl(line: &str, repo: &Path, doc_dir: &Path) -> Option<Req> {
             .find(|canon| canon.starts_with(&repo_canon) && canon.is_file())
             .and_then(|canon| std::fs::read(canon).ok())
     };
+    let data_bytes = |flag: &str, value: String| -> Option<Vec<u8>> {
+        let Some(path) = value.strip_prefix('@').filter(|_| flag != "--data-raw") else {
+            return Some(value.into_bytes());
+        };
+        let mut raw = read_file_bytes(path)?;
+        if flag != "--data-binary" {
+            raw.retain(|b| !matches!(b, b'\r' | b'\n' | b'\0'));
+        }
+
+        Some(raw)
+    };
     while i < args.len() {
+        if let Some(flag) = curl_flag_with_value(&args[i]) {
+            args[i] = flag;
+        }
         let arg = &args[i];
         let mut next = || -> Option<String> {
             i += 1;
@@ -2021,24 +2075,27 @@ fn parse_curl(line: &str, repo: &Path, doc_dir: &Path) -> Option<Req> {
         match arg.as_str() {
             "-X" | "--request" => method = Some(next()?),
             "-H" | "--header" => {
-                let h = next()?;
-                let (k, v) = h.split_once(':')?;
-                headers.insert(k.trim().to_string(), v.trim().to_string());
+                add_curl_header(&next()?, &mut headers, &mut removed)?;
             }
             "-d" | "--data" | "--data-raw" | "--data-binary" | "--data-ascii" => {
-                let d = next()?;
-                let bytes = if let Some(path) = d.strip_prefix('@')
-                    && arg != "--data-raw"
-                {
-                    let mut raw = read_file_bytes(path)?;
-                    if arg != "--data-binary" {
-                        raw.retain(|b| !matches!(b, b'\r' | b'\n' | b'\0'));
-                    }
-                    raw
-                } else {
-                    d.into_bytes()
+                data.push(data_bytes(arg, next()?)?);
+            }
+            "--data-urlencode" => {
+                let value = next()?;
+                // `name=text`, `name@file`, or either without a name.
+                let at = value.find(['=', '@']);
+                let (name, text) =
+                    at.map_or(("", &value[..]), |at| (&value[..at], &value[at + 1..]));
+                let text = match at.is_some_and(|at| value[at..].starts_with('@')) {
+                    true => String::from_utf8(read_file_bytes(text)?).ok()?,
+                    false => text.to_string(),
                 };
-                data.push(bytes);
+                let encoded = percent_encode(&text).replace("%20", "+");
+                let piece = match name {
+                    "" => encoded,
+                    _ => format!("{name}={encoded}"),
+                };
+                data.push(piece.into_bytes());
             }
             "--json" => {
                 let d = next()?;
@@ -2047,7 +2104,11 @@ fn parse_curl(line: &str, repo: &Path, doc_dir: &Path) -> Option<Req> {
                 } else {
                     d.into_bytes()
                 };
-                data.push(bytes);
+                // curl puts `&` before a `--data` piece, never before a `--json` one.
+                match data.last_mut() {
+                    Some(last) => last.extend(bytes),
+                    None => data.push(bytes),
+                }
                 json = true;
             }
             "-F" | "--form" => {
@@ -2058,11 +2119,19 @@ fn parse_curl(line: &str, repo: &Path, doc_dir: &Path) -> Option<Req> {
                 let spec = next()?;
                 form_parts.push(parse_form_part(&spec, true, &read_file_bytes)?);
             }
+            "-G" | "--get" => as_query = true,
             "-A" | "--user-agent" => {
                 headers.insert("User-Agent".to_string(), next()?);
             }
             "-b" | "--cookie" => {
-                headers.insert("Cookie".to_string(), next()?);
+                // Without a `=` the value names a cookie file, which is not a header to record.
+                // An empty one only turns cookies on.
+                let cookie = next()?;
+                if !cookie.is_empty() && !cookie.contains('=') {
+                    return None;
+                }
+
+                cookies.push(cookie);
             }
             "-e" | "--referer" => {
                 headers.insert("Referer".to_string(), next()?);
@@ -2083,8 +2152,10 @@ fn parse_curl(line: &str, repo: &Path, doc_dir: &Path) -> Option<Req> {
                 method = Some(other[2..].to_string());
             }
             other if other.starts_with("-H") && other.len() > 2 => {
-                let (k, v) = other[2..].split_once(':')?;
-                headers.insert(k.trim().to_string(), v.trim().to_string());
+                add_curl_header(&other[2..], &mut headers, &mut removed)?;
+            }
+            other if other.starts_with("-d") && other.len() > 2 => {
+                data.push(data_bytes("-d", other[2..].to_string())?);
             }
             other if other.starts_with("-F") && other.len() > 2 => {
                 form_parts.push(parse_form_part(&other[2..], false, &read_file_bytes)?);
@@ -2104,7 +2175,11 @@ fn parse_curl(line: &str, repo: &Path, doc_dir: &Path) -> Option<Req> {
     }
     if json {
         for name in ["Content-Type", "Accept"] {
-            if !headers.keys().any(|k| k.eq_ignore_ascii_case(name)) {
+            if !headers
+                .keys()
+                .chain(&removed)
+                .any(|k| k.eq_ignore_ascii_case(name))
+            {
                 headers.insert(name.to_string(), "application/json".to_string());
             }
         }
@@ -2115,7 +2190,32 @@ fn parse_curl(line: &str, repo: &Path, doc_dir: &Path) -> Option<Req> {
         return None;
     }
     let rest = rest.split('#').next()?;
-    let (host, path) = split_authority(rest);
+    let join = |chunks: &[Vec<u8>]| {
+        let mut joined = Vec::new();
+        for chunk in chunks {
+            if !joined.is_empty() {
+                joined.push(b'&');
+            }
+            joined.extend_from_slice(chunk);
+        }
+        joined
+    };
+    let (host, mut path) = split_authority(rest);
+    // `-G` sends the data as the query of a GET.
+    if as_query && !data.is_empty() {
+        let query = String::from_utf8(join(&data)).ok()?;
+        // curl refuses a URL with a space or a line break in it
+        if query.contains(|c: char| c.is_ascii_whitespace() || c.is_ascii_control()) {
+            return None;
+        }
+        let separator = match path.split_once('?') {
+            None => "?",
+            Some((_, "")) => "",
+            Some(_) => "&",
+        };
+        path = format!("{path}{separator}{query}");
+        data.clear();
+    }
     if host.contains('@') {
         return None;
     }
@@ -2130,6 +2230,16 @@ fn parse_curl(line: &str, repo: &Path, doc_dir: &Path) -> Option<Req> {
     {
         return None;
     }
+    cookies.retain(|cookie| !cookie.is_empty());
+    // curl drops the `-b` values when the example has its own Cookie header.
+    let own_cookie = headers
+        .keys()
+        .chain(&removed)
+        .any(|k| k.eq_ignore_ascii_case("cookie"));
+    if !cookies.is_empty() && !own_cookie {
+        headers.insert("Cookie".to_string(), cookies.join(";"));
+    }
+
     let (body, body_base64) = if !form_parts.is_empty() {
         let (boundary, raw) = build_multipart(&form_parts);
         if let Some(existing_key) = headers
@@ -2147,15 +2257,10 @@ fn parse_curl(line: &str, repo: &Path, doc_dir: &Path) -> Option<Req> {
         }
         Req::from_body_bytes(raw)
     } else if !data.is_empty() {
-        let mut joined = Vec::new();
-        for (idx, chunk) in data.into_iter().enumerate() {
-            if idx > 0 {
-                joined.push(b'&');
-            }
-            joined.extend_from_slice(&chunk);
-        }
+        let joined = join(&data);
         if !headers
             .keys()
+            .chain(&removed)
             .any(|k| k.eq_ignore_ascii_case("content-type"))
         {
             headers.insert(
@@ -2403,7 +2508,17 @@ fn settle_headers(
 fn table(entries: &BTreeMap<String, String>) -> Table {
     let mut t = Table::new();
     for (k, v) in entries {
-        t[k.as_str()] = value(v.as_str());
+        if k.eq_ignore_ascii_case("set-cookie") && v.contains('\n') {
+            // Keep repeated Set-Cookie fields as a TOML array so the cookie boundaries survive
+            // recording and replay. A scalar remains valid for older/single-cookie cases.
+            let mut values = toml_edit::Array::new();
+            for cookie in v.split('\n') {
+                values.push(cookie);
+            }
+            t[k.as_str()] = value(values);
+        } else {
+            t[k.as_str()] = value(v.as_str());
+        }
     }
     t
 }
@@ -2842,7 +2957,22 @@ fn strings(item: Option<&Item>) -> BTreeMap<String, String> {
     item.and_then(Item::as_table_like)
         .map(|t| {
             t.iter()
-                .map(|(k, v)| (k.to_string(), v.as_str().unwrap_or_default().to_string()))
+                .map(|(k, v)| {
+                    let value = if k.eq_ignore_ascii_case("set-cookie") {
+                        v.as_array()
+                            .map(|values| {
+                                values
+                                    .iter()
+                                    .filter_map(toml_edit::Value::as_str)
+                                    .collect::<Vec<_>>()
+                                    .join("\n")
+                            })
+                            .unwrap_or_else(|| v.as_str().unwrap_or_default().to_string())
+                    } else {
+                        v.as_str().unwrap_or_default().to_string()
+                    };
+                    (k.to_string(), value)
+                })
                 .collect()
         })
         .unwrap_or_default()
@@ -3358,6 +3488,9 @@ pub(crate) fn replay(
                         ),
                         Some(actual) => {
                             let expected = app::redact_repo(expected, &repo_forms);
+                            let joined = (key == "set-cookie" && !expected.contains('\n'))
+                                .then(|| actual.replace('\n', ", "));
+                            let actual = joined.as_deref().unwrap_or(actual);
                             let (e, a) = (norm.apply(&expected), norm.apply(actual));
                             let wild = e.contains("[..]")
                                 && !spec.literals.contains(&format!("header {key}"));
@@ -4101,6 +4234,45 @@ binary = true
     }
 
     #[test]
+    fn curl_json_pieces_are_joined_without_a_separator() {
+        let here = Path::new(".");
+        let body = |args: &str| {
+            parse_curl(&format!("curl {args} http://localhost/x"), here, here)
+                .unwrap()
+                .body
+                .unwrap()
+        };
+        assert_eq!(body(r#"--json '{"a":' --json '1}'"#), r#"{"a":1}"#);
+        assert_eq!(body("-d a=1 --json b"), "a=1b");
+        assert_eq!(body("--json a -d b=1"), "a&b=1");
+        assert_eq!(body("-d a=1 -d b=2"), "a=1&b=2");
+    }
+
+    #[test]
+    fn curl_short_flags_can_be_written_together() {
+        let here = Path::new(".");
+        let request = |args: &str| {
+            let req = parse_curl(&format!("curl {args} http://localhost/x"), here, here).unwrap();
+            (req.method, req.body, req.headers.get("X-A").cloned())
+        };
+        assert_eq!(request("-sX DELETE"), ("DELETE".into(), None, None));
+        assert_eq!(request("-sSXPUT"), ("PUT".into(), None, None));
+        assert_eq!(
+            request("-sd a=1"),
+            ("POST".into(), Some("a=1".into()), None)
+        );
+        assert_eq!(
+            request("-iLH 'X-A: -sX'"),
+            ("GET".into(), None, Some("-sX".into()))
+        );
+        assert_eq!(
+            request("-so out.txt -d -sX"),
+            ("POST".into(), Some("-sX".into()), None)
+        );
+        assert!(parse_curl("curl -sT file http://localhost/x", here, here).is_none());
+    }
+
+    #[test]
     fn curl_url_schemes_are_case_insensitive() {
         let here = Path::new(".");
         let request = parse_curl("curl HTTP://localhost:8080/health", here, here).unwrap();
@@ -4108,10 +4280,51 @@ binary = true
     }
 
     #[test]
+    fn curl_data_urlencode_escapes_the_value_only() {
+        let root = app::temp_dir("curl-urlencode").unwrap();
+        std::fs::write(root.join("text.txt"), "a b\nc\n").unwrap();
+        let body = |args: &str| {
+            parse_curl(&format!("curl {args} http://localhost/x"), &root, &root)
+                .and_then(|req| req.body)
+        };
+        // Each expected body is what curl 8 sent to a local server.
+        for (args, sent) in [
+            ("--data-urlencode 'q=a b&c'", "q=a+b%26c"),
+            ("--data-urlencode '=a=b'", "a%3Db"),
+            ("--data-urlencode 'a b'", "a+b"),
+            ("--data-urlencode q@text.txt", "q=a+b%0Ac%0A"),
+            ("-d a=1 --data-urlencode 'q=x y'", "a=1&q=x+y"),
+        ] {
+            assert_eq!(body(args).as_deref(), Some(sent), "{args}");
+        }
+        assert_eq!(body("--data-urlencode q@gone.txt"), None);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
     fn curl_local_hosts_are_case_insensitive() {
         let here = Path::new(".");
         let request = parse_curl("curl http://LOCALHOST:8080/health?full=1", here, here).unwrap();
         assert_eq!(request.path, "/health?full=1");
+    }
+
+    #[test]
+    fn curl_get_moves_the_data_into_the_query() {
+        let here = Path::new(".");
+        for (args, method, path) in [
+            ("-G -d a=1 -d b=2 http://localhost/x", "GET", "/x?a=1&b=2"),
+            ("--get http://localhost/x?z=0 -d a=1", "GET", "/x?z=0&a=1"),
+            ("-G -d a=1 'http://localhost/x?'", "GET", "/x?a=1"),
+            ("-G -d a=1 'http://localhost/x#top'", "GET", "/x?a=1"),
+            ("-X POST -G -d a=1 http://localhost/x", "POST", "/x?a=1"),
+            ("-G http://localhost/x", "GET", "/x"),
+            ("-G -d '' -d a=1 http://localhost/x", "GET", "/x?a=1"),
+        ] {
+            let req = parse_curl(&format!("curl {args}"), here, here).unwrap();
+            assert_eq!((&req.method[..], &req.path[..]), (method, path), "{args}");
+            assert!(req.body.is_none() && req.headers.is_empty(), "{args}");
+        }
+        assert!(parse_curl("curl -G -d 'a=b c' http://localhost/x", here, here).is_none());
     }
 
     #[test]
@@ -4171,6 +4384,28 @@ binary = true
     }
 
     #[test]
+    fn curl_cookies_are_joined_and_a_cookie_file_is_skipped() {
+        let here = Path::new(".");
+        let request =
+            |args: &str| parse_curl(&format!("curl {args} http://localhost/x"), here, here);
+        assert_eq!(
+            request("-b sid=1 --cookie 'theme=dark; lang=en'")
+                .unwrap()
+                .headers["Cookie"],
+            "sid=1;theme=dark; lang=en"
+        );
+        assert_eq!(request("-b sid=1").unwrap().headers["Cookie"], "sid=1");
+        assert!(request("-b cookies.txt").is_none());
+        assert!(request("-b ''").unwrap().headers.is_empty());
+        assert!(request("-H 'Cookie:' -b a=1").unwrap().headers.is_empty());
+        for args in ["-H 'cookie: a=1' -b b=2", "-b b=2 -H 'cookie: a=1'"] {
+            let sent = request(args).unwrap().headers;
+            assert_eq!(sent["cookie"], "a=1");
+            assert!(!sent.contains_key("Cookie"), "{args}");
+        }
+    }
+
+    #[test]
     fn curl_data_and_binary_file_inputs_match_curl_file_semantics() {
         let root = app::temp_dir("curl-data").unwrap();
         std::fs::write(root.join("body.txt"), b"one\r\ntwo\0\nthree").unwrap();
@@ -4189,6 +4424,30 @@ binary = true
         std::fs::remove_dir_all(root).unwrap();
         assert_eq!(data, "onetwothree");
         assert_eq!(binary, "one\r\ntwo\0\nthree");
+    }
+
+    #[test]
+    fn curl_data_may_be_attached_to_its_flag() {
+        let root = app::temp_dir("curl-attached-data").unwrap();
+        std::fs::write(root.join("body.txt"), b"one\r\ntwo\n").unwrap();
+        let request = |args: &str| {
+            parse_curl(&format!("curl {args} http://localhost/x"), &root, &root).unwrap()
+        };
+        let inline = request(r#"-d'{"x":1}'"#);
+        let file = request("-d@body.txt");
+        assert_eq!(request("-d '' -dfoo").body.as_deref(), Some("foo"));
+        assert_eq!(
+            request("-dfoo -d '' -dbar").body.as_deref(),
+            Some("foo&&bar")
+        );
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(inline.method, "POST");
+        assert_eq!(inline.body.as_deref(), Some(r#"{"x":1}"#));
+        assert_eq!(
+            inline.headers["Content-Type"],
+            "application/x-www-form-urlencoded"
+        );
+        assert_eq!(file.body.as_deref(), Some("onetwo"));
     }
 
     #[test]
@@ -4220,6 +4479,23 @@ binary = true
             response.headers["x-trace"],
             "initial, trailer-one, trailer-two"
         );
+    }
+
+    #[test]
+    fn repeated_set_cookie_headers_keep_cookie_boundaries() {
+        let raw = b"HTTP/1.1 200 OK\r\nSet-Cookie: sid=abc; Expires=Wed, 21 Oct 2026 07:28:00 GMT; Path=/\r\nSet-Cookie: theme=dark; Path=/\r\nContent-Length: 0\r\n\r\n";
+        let response = read_response(&mut &raw[..], false, None).unwrap();
+        let expected = "sid=abc; Expires=Wed, 21 Oct 2026 07:28:00 GMT; Path=/\ntheme=dark; Path=/";
+        assert_eq!(response.headers["set-cookie"], expected);
+
+        let encoded = Item::Table(table(&response.headers));
+        assert_eq!(strings(Some(&encoded))["set-cookie"], expected);
+        let cookies = encoded
+            .as_table_like()
+            .and_then(|headers| headers.get("set-cookie"))
+            .and_then(Item::as_array)
+            .unwrap();
+        assert_eq!(cookies.len(), 2);
     }
 
     #[test]
@@ -5393,6 +5669,7 @@ binary = true
         assert_eq!(infer_mime("a.JPG"), "image/jpeg");
         assert_eq!(infer_mime("dir/photo.Png"), "image/png");
         assert_eq!(infer_mime("notes.csv"), "text/plain");
+        assert_eq!(infer_mime("logo.svg"), "image/svg+xml");
         assert_eq!(infer_mime("README"), "application/octet-stream");
         assert_eq!(infer_mime("archive.xyz"), "application/octet-stream");
     }
@@ -5434,6 +5711,29 @@ binary = true
         for kept in [r#""abc"#, r#""a"b"#, r#""a\"#] {
             assert_eq!(unquote_form_value(kept), kept);
         }
+    }
+
+    #[test]
+    fn curl_headers_without_a_value_are_removed_not_sent_empty() {
+        let here = Path::new(".");
+        let headers = |args: &str| {
+            parse_curl(&format!("curl {args} http://localhost/x"), here, here)
+                .unwrap()
+                .headers
+                .into_iter()
+                .collect::<Vec<_>>()
+        };
+        let pair = |k: &str, v: &str| (k.to_string(), v.to_string());
+        assert_eq!(headers("-H 'Expect:' -H'Accept:'"), []);
+        assert_eq!(headers("-H 'content-type:' -d a=1"), []);
+        assert_eq!(
+            headers("-H 'Accept:' --json '{}'"),
+            [pair("Content-Type", "application/json")]
+        );
+        assert_eq!(
+            headers("-H 'X-Empty;' -H 'X-A: 1'"),
+            [pair("X-A", "1"), pair("X-Empty", "")]
+        );
     }
 
     #[test]

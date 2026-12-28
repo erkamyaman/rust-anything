@@ -13,7 +13,7 @@ Use get_github_release via https://rustanything.ai/mcp for the release tag, publ
 
 ## Plans and checkout
 
-The MIT CLI is free. [Compare subscriptions](https://rustanything.ai/pro) before choosing Pro (USD ${PRO.monthly}/month or ${PRO.yearly}/year, recurring). Team is USD ${TEAM_SEAT.monthly}/seat/month by quote. Enterprise requires a quote. Read the [public plan catalog](https://rustanything.ai/api/plans.json) for Polar links and conditional discounts. [UCP discovery](https://rustanything.ai/.well-known/ucp) provides catalog search only. The customer reviews and pays on Polar. Never send billing data or license keys to this site’s public tools.
+The MIT CLI is free. [Compare subscriptions](https://rustanything.ai/pro) before choosing Pro (USD ${PRO.monthly}/month or ${PRO.yearly}/year, recurring, or USD ${PRO.days90} once for 90 days). The 90 days plan also takes WeChat Pay and Alipay in mainland China, Hong Kong and Macao. Team is USD ${TEAM_SEAT.monthly}/seat/month by quote. Enterprise requires a quote. Read the [public plan catalog](https://rustanything.ai/api/plans.json) for Polar links and conditional discounts. [UCP discovery](https://rustanything.ai/.well-known/ucp) provides catalog search only. The customer reviews and pays on Polar. Never send billing data or license keys to this site’s public tools.
 
 [ACP discovery](https://rustanything.ai/.well-known/acp.json) supports carts and buyer handoff. POST /acp/access for a 30-minute anonymous bearer token. Use Authorization: Bearer <token>, API-Version: 2026-04-17 and a new Idempotency-Key per change. POST application/json to /acp/checkout_sessions with {"currency":"usd","capabilities":{},"line_items":[{"id":"pro-monthly","quantity":1}]}. For annual billing use pro-yearly. For /acp/carts send only line_items. GET or POST the resource by ID to read or change the plan, or POST {} to its /cancel path. On requires_escalation show the buyer the continue_url and stop. Prices are estimates in cents. Only Polar determines final tax, discount, payment and subscription status. Canceling a handoff does not cancel a Polar subscription.
 
@@ -72,6 +72,7 @@ Install Rust Anything (npm i -g rust-anything, or cargo install rust-anything) a
 
 - [Rewrite in Rust](https://rustanything.ai/docs/migrate/rewrite-in-rust): when a rewrite pays off, what real ones gained and the steps for one piece at a time
 - [Prettier rewritten in Rust](https://rustanything.ai/docs/real-world/prettier): a measured example with matching output, its speed and its limits
+- [validator.js in Rust](https://rustanything.ai/docs/real-world/validator-js) and [Python's humanize in Rust](https://rustanything.ai/docs/real-world/humanize): two finished ports you can use as crates, with the calls that check them
 - [Python to Rust](https://rustanything.ai/docs/migrate/python-to-rust): what to measure first, the steps, what breaks and when to stay on Python
 - [TypeScript to Rust](https://rustanything.ai/docs/migrate/typescript-to-rust): napi-rs, WebAssembly or a whole app, and why small functions often get slower
 - [Go to Rust](https://rustanything.ai/docs/migrate/go-to-rust): why function-by-function ports are usually slower, and what to do instead

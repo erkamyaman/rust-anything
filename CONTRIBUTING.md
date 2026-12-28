@@ -210,6 +210,7 @@ container. While you work, and when a port you are making needs a fix in rust-an
   - `tests/go_names.rs`: Go functions whose names are not ASCII build and reach the port.
   - `tests/go_zero_arg_wire_clippy.rs`: a zero-argument Go export generates a crate that passes clippy, also when no
     export of the unit takes an argument.
+  - `tests/go_invalid_utf8.rs`: Go strings with invalid UTF-8 decode as one U+FFFD per invalid byte in `String` ports and round-trip untouched when a port opts into `Vec<u8>` or `{"$bytes": [...]}`.
   - `tests/java_package_declaration.rs` and `tests/java_replay.rs`: Java recording with comments in
     the package declaration, and replay that tells `null` from a rejected argument.
   - `tests/java_lone_surrogate.rs`: Java strings holding a lone UTF-16 surrogate, recorded and
@@ -345,7 +346,7 @@ Translations are welcome and community-maintained. Say which language you are ta
 
 `.github/upstreams.json` lists the projects whose ideas rust-anything rebuilt, each with the commit
 that was read. Every Monday the `upstream` workflow compares each one with its latest commit and,
-when it has moved, opens or updates an issue "Upstream changed: <repo>": features, fixes and other
+when it has moved, opens or updates an issue `Upstream changed: <repo>`: features, fixes and other
 changes first (60 at most), then a count of the refactor, test, docs and chore commits (`sh
 scripts/upstream.sh` prints the same without opening anything). Today it watches everystate and
 REA. Bring over what applies, then

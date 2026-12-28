@@ -8,6 +8,8 @@ use serde_json::Value;
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PathAliases {
     pub entries: Vec<(String, Vec<String>)>,
+    /// `baseUrl` as a root-relative folder: `utils/date` may name a file below it.
+    pub base_url: Option<String>,
 }
 
 impl PathAliases {
@@ -87,10 +89,14 @@ impl Config {
     }
 
     fn into_aliases(self, root: &Path) -> PathAliases {
+        let base_url = self.base_url;
         let Some(Paths { dir, mut entries }) = self.paths else {
-            return PathAliases::default();
+            return PathAliases {
+                entries: Vec::new(),
+                base_url,
+            };
         };
-        let base = self.base_url.unwrap_or(dir);
+        let base = base_url.clone().unwrap_or(dir);
         for (_, targets) in &mut entries {
             targets.retain_mut(|target| {
                 let Some(path) = project_target(root, &base, target) else {
@@ -100,7 +106,7 @@ impl Config {
                 true
             });
         }
-        PathAliases { entries }
+        PathAliases { entries, base_url }
     }
 }
 
@@ -186,18 +192,20 @@ fn load_inner(
 
 /// Resolve a relative config path, including TypeScript's `.json`/`.jsonc` extensions.
 fn resolve_config_file(root: &Path, dir: &str, path: &str) -> Option<String> {
+    find_config_file(root, dir, path)
+        .or_else(|| resolve_config_directory(root, &join_checked(dir, path)?))
+}
+
+fn find_config_file(root: &Path, dir: &str, path: &str) -> Option<String> {
     let candidate = join_checked(dir, path)?;
     let mut candidates = vec![candidate.clone()];
     if !path.ends_with(".json") && !path.ends_with(".jsonc") {
         candidates.push(format!("{candidate}.json"));
         candidates.push(format!("{candidate}.jsonc"));
     }
-    for candidate in candidates {
-        if is_project_file(root, &candidate) {
-            return Some(candidate);
-        }
-    }
-    resolve_config_directory(root, &candidate)
+    candidates
+        .into_iter()
+        .find(|candidate| is_project_file(root, candidate))
 }
 
 /// Resolve a package-style `extends` value using `node_modules` lookup from the
@@ -249,13 +257,15 @@ fn package_tsconfig(root: &Path, package_dir: &str) -> Option<String> {
     let package_json_rel = format!("{package_dir}/package.json");
     if is_project_file(root, &package_json_rel)
         && let Ok(text) = std::fs::read_to_string(root.join(&package_json_rel))
-        && let Ok(json) = serde_json::from_str::<Value>(&text)
+        && let Ok(json) = serde_json::from_str::<Value>(crate::lang::without_bom(&text))
         && let Some(config) = json["tsconfig"].as_str()
-        && let Some(path) = resolve_config_file(root, package_dir, config)
+        && let Some(path) = find_config_file(root, package_dir, config).or_else(|| {
+            find_config_file(root, &join_checked(package_dir, config)?, "tsconfig.json")
+        })
     {
         return Some(path);
     }
-    resolve_config_file(root, package_dir, "tsconfig.json")
+    find_config_file(root, package_dir, "tsconfig.json")
 }
 
 /// If a config path names a directory, resolve its package entry point or tsconfig file.
@@ -332,6 +342,30 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
         assert_eq!(aliases.candidates("@/helper"), ["src/helper"]);
         assert_eq!(aliases.candidates("local"), ["web/test"]);
+    }
+
+    #[test]
+    fn a_package_manifest_saved_with_a_byte_order_mark_still_names_its_tsconfig() {
+        let root = crate::app::temp_dir("package-tsconfig-bom").unwrap();
+        std::fs::create_dir_all(root.join("node_modules/shared-config/config")).unwrap();
+        std::fs::write(root.join("tsconfig.json"), r#"{"extends":"shared-config"}"#).unwrap();
+        std::fs::write(
+            root.join("node_modules/shared-config/package.json"),
+            "\u{feff}{\"name\":\"shared-config\",\"tsconfig\":\"config/base.json\"}",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("node_modules/shared-config/config/base.json"),
+            r#"{"compilerOptions":{"paths":{"@shared/*":["src/*"]}}}"#,
+        )
+        .unwrap();
+
+        let aliases = PathAliases::nearest(&root, "");
+        std::fs::remove_dir_all(root).unwrap();
+        assert_eq!(
+            aliases.candidates("@shared/date"),
+            ["node_modules/shared-config/config/src/date"]
+        );
     }
 
     #[test]
@@ -527,6 +561,93 @@ mod tests {
     }
 
     #[test]
+    fn a_package_manifest_whose_tsconfig_names_its_own_directory_falls_back() {
+        let root = crate::app::temp_dir("package-tsconfig-self").unwrap();
+        std::fs::create_dir_all(root.join("node_modules/shared-config")).unwrap();
+        std::fs::write(root.join("tsconfig.json"), r#"{"extends":"shared-config"}"#).unwrap();
+        std::fs::write(
+            root.join("node_modules/shared-config/package.json"),
+            "\u{feff}{\"name\":\"shared-config\",\"tsconfig\":\".\"}",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("node_modules/shared-config/tsconfig.json"),
+            r#"{"compilerOptions":{"paths":{"@fallback/*":["src/*"]}}}"#,
+        )
+        .unwrap();
+
+        let aliases = PathAliases::nearest(&root, "");
+        std::fs::remove_dir_all(root).unwrap();
+        assert_eq!(
+            aliases.candidates("@fallback/date"),
+            ["node_modules/shared-config/src/date"]
+        );
+    }
+
+    #[test]
+    fn package_json_tsconfig_field_is_followed_once() {
+        for (own_config, expected) in [(false, vec![]), (true, vec!["b/src/date"])] {
+            let root = crate::app::temp_dir("package-tsconfig-once").unwrap();
+            for (dir, field) in [("a", "../b"), ("b", "../c"), ("c", ".")] {
+                std::fs::create_dir_all(root.join(dir)).unwrap();
+                std::fs::write(
+                    root.join(dir).join("package.json"),
+                    format!(r#"{{"tsconfig":"{field}"}}"#),
+                )
+                .unwrap();
+            }
+            let config = r#"{"compilerOptions":{"paths":{"@shared/*":["src/*"]}}}"#;
+            std::fs::write(root.join("tsconfig.json"), r#"{"extends":"./a"}"#).unwrap();
+            std::fs::write(root.join("c/tsconfig.json"), config).unwrap();
+            if own_config {
+                std::fs::write(root.join("b/tsconfig.json"), config).unwrap();
+            }
+            let aliases = PathAliases::nearest(&root, "");
+            std::fs::remove_dir_all(root).unwrap();
+            assert_eq!(aliases.candidates("@shared/date"), expected);
+        }
+    }
+
+    #[test]
+    fn package_json_tsconfig_field_cannot_loop() {
+        for (first, second) in [(".", "."), ("../second", "../first")] {
+            let root = crate::app::temp_dir("package-tsconfig-loop").unwrap();
+            for (dir, field) in [("first", first), ("second", second)] {
+                std::fs::create_dir_all(root.join(dir)).unwrap();
+                std::fs::write(
+                    root.join(dir).join("package.json"),
+                    format!(r#"{{"tsconfig":"{field}"}}"#),
+                )
+                .unwrap();
+            }
+            std::fs::write(root.join("tsconfig.json"), r#"{"extends":"./first"}"#).unwrap();
+            let aliases = PathAliases::nearest(&root, "");
+            std::fs::remove_dir_all(root).unwrap();
+            assert!(aliases.entries.is_empty(), "{first} and {second}");
+        }
+    }
+
+    #[test]
+    fn package_json_tsconfig_field_can_name_a_directory() {
+        let root = crate::app::temp_dir("package-tsconfig-directory").unwrap();
+        std::fs::create_dir_all(root.join("shared/config")).unwrap();
+        std::fs::write(root.join("tsconfig.json"), r#"{"extends":"./shared"}"#).unwrap();
+        std::fs::write(root.join("shared/package.json"), r#"{"tsconfig":"config"}"#).unwrap();
+        std::fs::write(
+            root.join("shared/config/tsconfig.json"),
+            r#"{"compilerOptions":{"paths":{"@shared/*":["src/*"]}}}"#,
+        )
+        .unwrap();
+
+        let aliases = PathAliases::nearest(&root, "");
+        std::fs::remove_dir_all(root).unwrap();
+        assert_eq!(
+            aliases.candidates("@shared/date"),
+            ["shared/config/src/date"]
+        );
+    }
+
+    #[test]
     fn matches_like_typescript() {
         let aliases = PathAliases {
             entries: vec![
@@ -537,6 +658,7 @@ mod tests {
                 ),
                 ("@lib/special".into(), vec!["src/special.ts".into()]),
             ],
+            base_url: None,
         };
         assert_eq!(aliases.candidates("~/util/strings"), ["src/util/strings"]);
         assert_eq!(

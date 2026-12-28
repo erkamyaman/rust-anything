@@ -302,7 +302,7 @@ rust-anything روی دستگاه شما اجرا می‌شود. CLI، سرور 
 <p align="center">
   ساخت Türkiye 🇹🇷، توسط <a href="https://github.com/erkamyaman">erKam Yaman</a><br>
   X: <a href="https://x.com/RustAnything">@RustAnything</a> · <a href="https://x.com/erkamyaman_ng">@erkamyaman_ng</a><br>
-  پروژهٔ دیگر من: <a href="https://github.com/erkamyaman/blood-native">Blood Native</a>، اپ‌های iOS و Android با زبان Blood<br>
+  پروژه‌های دیگر من: <a href="https://github.com/erkamyaman/unslop-anything">Unslop</a> (رابط‌هایی را که انگار هوش مصنوعی ساخته درست می‌کند)، <a href="https://github.com/erkamyaman/sleepytoken">sleepytoken</a> (توکن‌های باقی‌ماندهٔ هوش مصنوعی را وقتی خوابید مصرف می‌کند)، <a href="https://github.com/erkamyaman/safe-anything">safe-anything</a> (حفره‌های امنیتی را پیدا می‌کند) و <a href="https://github.com/erkamyaman/blood-native">Blood Native</a> (اپ‌های iOS و Android با زبان Blood)<br>
   Rust Anything رایگان و متن‌باز است. اگر به کارتان می‌آید، حمایت مالی شما آن را پیش می‌برد.
 </p>
 
@@ -337,6 +337,14 @@ rust-anything روی دستگاه شما اجرا می‌شود. CLI، سرور 
   </a>
 </p>
 
+<div align="center" dir="ltr">
+
+![Exa logo](https://exa.imgix.net/site/brand/exa-mark-email.png)
+
+Sponsored by **Exa**, the search engine for AI. [Try Exa Search →](<https://exa.ai/?utm_source=github&utm_medium=readme&utm_campaign=oss_builder_grant&utm_content=oss_6d73649a4b7e721f497273e1d0dbd75c>)
+
+</div>
+
 <p align="center">
   <a href="https://contextmode.ai">
     <picture>
@@ -359,7 +367,7 @@ rust-anything روی دستگاه شما اجرا می‌شود. CLI، سرور 
   <a href="https://github.com/sponsors/erkamyaman">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="assets/sponsors/sponsors-dark.svg">
-      <img src="assets/sponsors/sponsors-light.svg" width="800" alt="حامیان: Santosh Yadav, Hakan Soytürk, Ali Yilmaz, Ashley Hunter, Fatih Uzuntaş, bugrcvi, starwish.ing, omerrgoren">
+      <img src="assets/sponsors/sponsors-light.svg" width="800" alt="حامیان: Santosh Yadav, Hakan Soytürk, Ali Yilmaz, Ashley Hunter, Fatih Uzuntaş, bugrcvi, starwish.ing, omerrgoren, Azazel">
     </picture>
   </a>
 </p>

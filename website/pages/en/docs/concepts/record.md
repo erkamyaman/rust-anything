@@ -7,18 +7,18 @@ description: record runs the original on generated edge cases, semantic traps, i
 
 ```sh
 rust-anything record <crate>
-rust-anything record <crate> --from-tests -- npx jest      # or: -- pytest, -- bundle exec rspec
+rust-anything record <crate> --from-tests -- npx jest      # or: -- pytest, -- bundle exec rspec, -- go test .
 rust-anything record <crate> --inputs extra.jsonl
 ```
 
-`record` runs the original functions and saves what each one returns or throws in `cases.jsonl`, next to the crate: the behavior the port must match. A mismatch later is a behavior difference: fix the port, never the recording.
+`record` runs the original functions and saves what each one returns or throws in `cases.jsonl` in the crate folder: the behavior the port must match. A mismatch later is a behavior difference: fix the port, never the recording.
 
 ## Where the cases come from
 
 - **Generated edge cases**: non-ASCII, emoji, `-0`, `NaN`, ints where floats are expected, and more (`--count` sets how many per function).
 - **Semantic traps** in every parameter: string length and case, signed division, overflow edges, float printing, map and sort order.
 - **Regex traps** for every function in a file that uses regexes: the Turkish dotless `ı`, the Kelvin sign, long s, Arabic-Indic digits, line separators, final sigma, zero-width joiners.
-- **The original's own tests**: `--from-tests -- <test command>` records every call the test suite makes to the unit's exported functions (TS/JS with any runner, Python with pytest or unittest, Ruby with RSpec, Minitest or any runner). The source is restored afterwards. On vercel/ms it captured 340 calls from 167 Jest tests.
+- **The original's own tests**: `--from-tests -- <test command>` records every call the test suite makes to the unit's exported functions (TS/JS with any runner, Python with pytest or unittest, Ruby with RSpec, Minitest or any runner, Go with `go test`). The source is restored afterwards. On vercel/ms it captured 340 calls from 167 Jest tests.
 - **Your inputs**: `--inputs cases.jsonl` with one `{"fn": name, "args": [...]}` per line. Add real inputs (production samples, bug reports); the user input that breaks prod is rarely one a generator thinks of.
 - **Inputs searched for rare conditions** (TS/JS and Python): `record` notes what each condition of the original did, and changes the closest inputs to reach the outcomes nobody reached. The ones it finds are recorded and marked `"from": {"source": "search"}`. `RUST_ANYTHING_SEARCH_TIME` sets the time limit, and `0` turns the search off.
 
@@ -95,4 +95,4 @@ A recorded error is matched on its class: a port that throws the same class with
 rust-anything record <crate> --messages
 ```
 
-It is saved with the crate, and `diff` and `gate` then compare the message too: the text after `TypeName: ` in the port's `Err("TypeName: message")`, which is the message the caller sees. `--no-messages` goes back to the class alone. Without the flag, a recording that holds errors makes `diff` and `gate` say `error messages not compared: N recorded errors checked by class only`. Go, C and Swift compare an error's text always.
+It is saved with the crate, and `diff` and `gate` then compare the message too: the text after `TypeName: ` in the port's `Err("TypeName: message")`, which is the message the caller sees. `--no-messages` goes back to the class alone. Without the flag, a recording that holds errors makes `diff` and `gate` say `error messages not compared: N recorded errors checked by class only`. Go, C and Swift compare an error's text by default.

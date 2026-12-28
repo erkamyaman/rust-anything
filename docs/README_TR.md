@@ -297,7 +297,7 @@ Bir kod tabanını Rust'a mı taşıyorsunuz? Rust geçişleri için danışmanl
 <p align="center">
   Türkiye'de 🇹🇷 <a href="https://github.com/erkamyaman">erKam Yaman</a> tarafından yapıldı<br>
   X: <a href="https://x.com/RustAnything">@RustAnything</a> · <a href="https://x.com/erkamyaman_ng">@erkamyaman_ng</a><br>
-  Bir diğer projem: <a href="https://github.com/erkamyaman/blood-native">Blood Native</a>, Blood diliyle iOS ve Android uygulamaları<br>
+  Diğer projelerim: <a href="https://github.com/erkamyaman/unslop-anything">Unslop</a> (yapay zekâ yapmış gibi duran arayüzleri düzeltir), <a href="https://github.com/erkamyaman/sleepytoken">sleepytoken</a> (artan yapay zekâ token'larını sen uyurken harcar), <a href="https://github.com/erkamyaman/safe-anything">safe-anything</a> (güvenlik açıklarını bulur) ve <a href="https://github.com/erkamyaman/blood-native">Blood Native</a> (Blood diliyle iOS ve Android uygulamaları)<br>
   Rust Anything ücretsiz ve açık kaynaktır. İşinize yarıyorsa, sponsor olmanız geliştirmeyi sürdürür.
 </p>
 
@@ -332,6 +332,14 @@ Bir kod tabanını Rust'a mı taşıyorsunuz? Rust geçişleri için danışmanl
   </a>
 </p>
 
+<div align="center">
+
+![Exa logo](https://exa.imgix.net/site/brand/exa-mark-email.png)
+
+Sponsored by **Exa**, the search engine for AI. [Try Exa Search →](<https://exa.ai/?utm_source=github&utm_medium=readme&utm_campaign=oss_builder_grant&utm_content=oss_6d73649a4b7e721f497273e1d0dbd75c>)
+
+</div>
+
 <p align="center">
   <a href="https://contextmode.ai">
     <picture>
@@ -354,7 +362,7 @@ Bir kod tabanını Rust'a mı taşıyorsunuz? Rust geçişleri için danışmanl
   <a href="https://github.com/sponsors/erkamyaman">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="assets/sponsors/sponsors-dark.svg">
-      <img src="assets/sponsors/sponsors-light.svg" width="800" alt="Sponsorlar: Santosh Yadav, Hakan Soytürk, Ali Yilmaz, Ashley Hunter, Fatih Uzuntaş, bugrcvi, starwish.ing, omerrgoren">
+      <img src="assets/sponsors/sponsors-light.svg" width="800" alt="Sponsorlar: Santosh Yadav, Hakan Soytürk, Ali Yilmaz, Ashley Hunter, Fatih Uzuntaş, bugrcvi, starwish.ing, omerrgoren, Azazel">
     </picture>
   </a>
 </p>

@@ -1,6 +1,6 @@
 import { withLocale } from '../lib/locales'
 
-const TOKEN = /`([^`]+)`|\[([^\]]+)\]\(([^)\s]+)\)/g
+const TOKEN = /`([^`]+)`|\[([^\]]+)\]\(([^)\s]+)\)|\*\*([^*]+)\*\*/g
 
 export default function Rich({ text, locale }: { text: string; locale?: string }) {
   const out: React.ReactNode[] = []
@@ -10,6 +10,7 @@ export default function Rich({ text, locale }: { text: string; locale?: string }
     const at = m.index ?? 0
     if (at > last) out.push(text.slice(last, at))
     if (m[1] !== undefined) out.push(<code key={k++}>{m[1]}</code>)
+    else if (m[4] !== undefined) out.push(<strong key={k++}>{m[4]}</strong>)
     else {
       const href = locale ? withLocale(m[3], locale) : m[3]
       out.push(

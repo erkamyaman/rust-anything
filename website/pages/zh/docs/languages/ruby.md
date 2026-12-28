@@ -1,6 +1,6 @@
 ---
-title: Ruby
-description: 通过挂载在原模块下的 magnus 扩展，把 Ruby 模块函数迁移到 Rust。
+title: 把 Ruby 移植到 Rust
+description: 通过挂载在原模块下的 magnus 扩展，把 Ruby 模块函数移植到 Rust。
 ---
 
 # Ruby
@@ -13,7 +13,7 @@ description: 通过挂载在原模块下的 magnus 扩展，把 Ruby 模块函�
 | 依赖 | Ruby 3+ |
 | 状态 | 已在 Ruby 3.3 的 `shellwords.rb` 上验证：1,617/1,617（446 条抛出异常），门禁通过 |
 
-类型来自 YARD 标签；未标注类型但按数值使用的参数会被推断为数值。批处理通过 `Mod::FnBatch.new(items)` 创建，批处理的数据项可以是任意值。
+类型来自 YARD 标签；未标注类型但按数值使用的参数会被推断为数值。`record --from-tests -- bundle exec rspec` 会录制原实现自身测试套件发出的每一次调用（已测试）。批处理通过 `Mod::FnBatch.new(items)` 创建，批处理的数据项可以是任意值。
 
 ## 移植版必须做对的地方
 

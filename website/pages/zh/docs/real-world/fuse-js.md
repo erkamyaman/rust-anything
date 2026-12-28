@@ -1,13 +1,15 @@
 ---
-title: Fuse.js
+title: 用 Rust 实现的 Fuse.js 搜索
 description: 用 Rust 实现的 Fuse.js 字符串列表搜索。3,414/3,414 条录制用例一致，结果字节级一致，在 50,000 个字符串上快 32 倍。
 ---
 
 # Fuse.js
 
+已有一个可以直接使用的完整移植版：[fuse-rs](https://github.com/erkamyaman/fuse-rs) 在 Node 中保留 Fuse.js 的 API，也能搜索对象列表。8,832/8,832 条录制用例一致，在 10 核上搜索快 18 到 32 倍。本页介绍的是最初的移植，只覆盖字符串列表。
+
 [Fuse.js](https://github.com/krisk/Fuse)（20k stars，每周约 2000 万次 npm 下载，
 commit `edf2fb6`）是无数搜索框背后的模糊搜索库。使用
-rust-anything 1.6（尚未发布）迁移；crate 位于 [`demo/real-world/fuse-rs`](https://github.com/erkamyaman/rust-anything/tree/main/demo/real-world/fuse-rs)。
+rust-anything 1.6 迁移；crate 位于 [`demo/real-world/fuse-rs`](https://github.com/erkamyaman/rust-anything/tree/main/demo/real-world/fuse-rs)。
 
 `analyze` 把 `src/` 的每个文件夹都放进了同一个导入循环，所以 Fuse 无法逐个文件迁移。
 这次迁移改为针对搜索耗时所在的路径：一个 54 行的适配器

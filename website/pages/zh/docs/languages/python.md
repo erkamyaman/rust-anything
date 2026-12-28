@@ -1,6 +1,6 @@
 ---
-title: Python
-description: 通过 PyO3 把 Python 包或模块迁移到 Rust，支持类型化异常，并保持原有 API。
+title: 把 Python 移植到 Rust
+description: 通过 PyO3 把 Python 包或模块移植到 Rust，支持类型化异常，并保持原有 API。
 ---
 
 # Python
@@ -8,7 +8,7 @@ description: 通过 PyO3 把 Python 包或模块迁移到 Rust，支持类型化
 | | |
 | --- | --- |
 | 单元 | 包或模块 |
-| 桥接层 | PyO3（abi3），直接类型转换，类型化异常 |
+| 桥接层 | [PyO3](https://pyo3.rs/)（abi3），直接类型转换，类型化异常 |
 | 录制与回放方式 | Python，导入原实现 |
 | 依赖 | Python 3.9+ |
 | 状态 | 已在 CPython 3.13 的 `colorsys.py` 上验证：2,400/2,400，门禁通过 |
@@ -22,10 +22,12 @@ description: 通过 PyO3 把 Python 包或模块迁移到 Rust，支持类型化
 - `-0.0 % 1.0` 是 `0.0`。
 - 以 `Err("TypeName: message")` 返回的错误会变成对应的异常。
 
-已经由 numba、Cython 或 JAX 编译为机器码的代码：`profile` 和 `analyze` 会把它标出来，因为迁移它几乎换不来速度提升。
+已经由 numba、Cython 或 JAX 编译的代码是以机器码运行的：`profile` 和 `analyze` 会把它标出来，因为移植它几乎换不来速度提升。
 
 ## 速度
 
-调用 Rust 的开销约为 100-300 ns，而 Rust 代码比解释器快得多，所以即使是小函数也能获益。在 `colorsys` 上，`bench` 测得移植版逐次调用比 CPython **快 1.35 倍**（大多数调用为 1.5-1.9x）。改成批处理后，`slugify` 处理 20,000 个字符串，从 98 ms 变为在 4 核上**快 17 倍**。
+调用 Rust 的开销约为 100-300 ns，而 Rust 代码比解释器快得多，所以即使是小函数也能获益。在 `colorsys` 上，`bench` 测得移植版逐次调用比 CPython **快 1.35 倍**（大多数调用为 1.5-1.9x）。改成批处理后，`slugify` 处理 20,000 个字符串原来需要 98 ms，在 4 核上**快 17 倍**。
 
 详情：[六种语言](/docs/real-world/six-languages)。
+
+分步计划见[把 Python 迁移到 Rust](/docs/migrate/python-to-rust)，与 PyO3 的关系见 [PyO3](/docs/compare/pyo3)。

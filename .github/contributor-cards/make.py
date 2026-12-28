@@ -48,6 +48,22 @@ def load(fresh=False):
     return data
 
 
+def contributor_tier(login, merged):
+    if login.lower() == OWNER:
+        return "Maintainer"
+    # Named credits take precedence over automatic PR milestones.
+    headings = {"Core Contributors": "Core contributor", "Top Contributors": "Top contributor",
+                "Security Contributor": "Security contributor"}
+    tier = None
+    with open(os.path.join(HERE, "../../CONTRIBUTORS.md"), encoding="utf-8") as credits:
+        for line in credits:
+            if line.startswith("## "):
+                tier = headings.get(line[3:].strip())
+            elif tier and line.startswith("- [") and f"](https://github.com/{login.lower()})" in line.lower():
+                return tier
+    return next(t for n, t in TIERS if merged >= n)
+
+
 def stats(login, data):
     people = data["people"]
     me = next(c for c in people if c["login"].lower() == login.lower())
@@ -55,7 +71,7 @@ def stats(login, data):
     m = data["merged"].get(login.lower(), {"n": 0, "first": None})
     added = data["added"].get(login.lower())
     stars = data["stars"]
-    tier = "Maintainer" if login.lower() == OWNER else next(t for n, t in TIERS if m["n"] >= n)
+    tier = contributor_tier(login, m["n"])
     return {
         "login": me["login"], "name": user.get("name") or me["login"], "avatar_url": user["avatar_url"],
         "prs": m["n"], "commits": me["contributions"], "rank": people.index(me) + 1, "total": len(people),
@@ -73,7 +89,7 @@ def labels(s, lang):
         claim = (t["claim_pr"] if s["prs"] else t["claim_commit"]).format(n=n)
         if s["tier"] == "Maintainer":
             claim = t["maint"]
-        return {"lang": t["html"], "tier": t["tiers"][s["tier"]], "since": d.strftime(t["date"]) if d else "-",
+        return {"lang": t["html"], "tier": t["tiers"].get(s["tier"], s["tier"]), "since": d.strftime(t["date"]) if d else "-",
                 "l_claim": claim, "l_rank": t["rank"].format(total=s["total"]), "l_added": t["added"],
                 "l_since": t["since"], "l_stars": t["stars"]}
     n, noun = (s["prs"], "pull requests merged") if s["prs"] else (s["commits"], "commits")

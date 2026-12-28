@@ -133,7 +133,7 @@ fn usings(m: &Manifest) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let mut aliases = std::collections::HashSet::new();
     for file in files {
-        let text = std::fs::read_to_string(m.root.join(file)).unwrap_or_default();
+        let (text, _) = crate::analyze::read_source(&m.root.join(file)).unwrap_or_default();
         for line in crate::lang::csharp::using_directives(&text) {
             let parsed = crate::lang::csharp::parse_using_directive(&line);
             if parsed.as_ref().is_some_and(|directive| directive.global) {

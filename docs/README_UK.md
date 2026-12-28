@@ -297,7 +297,7 @@ rust-anything працює на вашій машині. CLI, його лока�
 <p align="center">
   Зроблено в Türkiye 🇹🇷, автор <a href="https://github.com/erkamyaman">erKam Yaman</a><br>
   X: <a href="https://x.com/RustAnything">@RustAnything</a> · <a href="https://x.com/erkamyaman_ng">@erkamyaman_ng</a><br>
-  Ще один мій проєкт: <a href="https://github.com/erkamyaman/blood-native">Blood Native</a>, застосунки для iOS та Android мовою Blood<br>
+  Інші мої проєкти: <a href="https://github.com/erkamyaman/unslop-anything">Unslop</a> (виправляє інтерфейси, які виглядають як зроблені ШІ), <a href="https://github.com/erkamyaman/sleepytoken">sleepytoken</a> (витрачає залишки токенів ШІ, поки ви спите), <a href="https://github.com/erkamyaman/safe-anything">safe-anything</a> (знаходить вразливості) і <a href="https://github.com/erkamyaman/blood-native">Blood Native</a> (застосунки для iOS та Android мовою Blood)<br>
   Rust Anything безкоштовний і з відкритим кодом. Якщо він допомагає у вашій роботі, спонсорство допомагає йому розвиватися.
 </p>
 
@@ -332,6 +332,14 @@ rust-anything працює на вашій машині. CLI, його лока�
   </a>
 </p>
 
+<div align="center">
+
+![Exa logo](https://exa.imgix.net/site/brand/exa-mark-email.png)
+
+Sponsored by **Exa**, the search engine for AI. [Try Exa Search →](<https://exa.ai/?utm_source=github&utm_medium=readme&utm_campaign=oss_builder_grant&utm_content=oss_6d73649a4b7e721f497273e1d0dbd75c>)
+
+</div>
+
 <p align="center">
   <a href="https://contextmode.ai">
     <picture>
@@ -354,7 +362,7 @@ rust-anything працює на вашій машині. CLI, його лока�
   <a href="https://github.com/sponsors/erkamyaman">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="assets/sponsors/sponsors-dark.svg">
-      <img src="assets/sponsors/sponsors-light.svg" width="800" alt="Спонсори: Santosh Yadav, Hakan Soytürk, Ali Yilmaz, Ashley Hunter, Fatih Uzuntaş, bugrcvi, starwish.ing, omerrgoren">
+      <img src="assets/sponsors/sponsors-light.svg" width="800" alt="Спонсори: Santosh Yadav, Hakan Soytürk, Ali Yilmaz, Ashley Hunter, Fatih Uzuntaş, bugrcvi, starwish.ing, omerrgoren, Azazel">
     </picture>
   </a>
 </p>

@@ -42,7 +42,7 @@ Each run starts the server fresh and sends the requests in order, so a read afte
 rust-anything app shadow . --build ./server-rs --path-prefix /catalog --sample-every 20 --requests 1000
 ```
 
-`app shadow` sends each request to the original and returns its answer to the client. It also forwards selected requests to the build and compares the answers. A sampling flag limits the build to GET, HEAD and OPTIONS. `--keep` saves each live mismatch as a new case. Requests are handled one at a time, so use it on a test server, not for full production traffic. [Servers](/docs/whole-apps/servers) has every flag.
+`app shadow` sends each request to the original and returns its answer to the client. It also forwards selected requests to the build and compares the answers. A sampling flag limits the build to GET, HEAD and OPTIONS. `--keep` saves the request behind each live mismatch, and `app record --inputs` turns it into a case. Requests are handled one at a time, so use it on a test server, not for full production traffic. [Servers](/docs/whole-apps/servers) has every flag.
 
 ## Other tools for the job
 

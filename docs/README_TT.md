@@ -297,7 +297,7 @@ rust-anything сезнең машинада эшли. CLI, аның җирле M
 <p align="center">
   Türkiye 🇹🇷 илендә <a href="https://github.com/erkamyaman">erKam Yaman</a> ясаган<br>
   X: <a href="https://x.com/RustAnything">@RustAnything</a> · <a href="https://x.com/erkamyaman_ng">@erkamyaman_ng</a><br>
-  Тагын бер проектым: <a href="https://github.com/erkamyaman/blood-native">Blood Native</a>, Blood телендә iOS һәм Android кушымталары<br>
+  Башка проектларым: <a href="https://github.com/erkamyaman/unslop-anything">Unslop</a> (AI ясаган кебек күренгән интерфейсларны төзәтә), <a href="https://github.com/erkamyaman/sleepytoken">sleepytoken</a> (калган AI токеннарыгызны сез йоклаганда тота), <a href="https://github.com/erkamyaman/safe-anything">safe-anything</a> (куркынычсызлык тишекләрен таба) һәм <a href="https://github.com/erkamyaman/blood-native">Blood Native</a> (Blood телендә iOS һәм Android кушымталары)<br>
   Rust Anything бушлай һәм ачык чыганаклы. Эшегезгә ярдәм итсә, спонсорлыгыгыз аны алга этәрә.
 </p>
 
@@ -332,6 +332,14 @@ rust-anything сезнең машинада эшли. CLI, аның җирле M
   </a>
 </p>
 
+<div align="center">
+
+![Exa logo](https://exa.imgix.net/site/brand/exa-mark-email.png)
+
+Sponsored by **Exa**, the search engine for AI. [Try Exa Search →](<https://exa.ai/?utm_source=github&utm_medium=readme&utm_campaign=oss_builder_grant&utm_content=oss_6d73649a4b7e721f497273e1d0dbd75c>)
+
+</div>
+
 <p align="center">
   <a href="https://contextmode.ai">
     <picture>
@@ -354,7 +362,7 @@ rust-anything сезнең машинада эшли. CLI, аның җирле M
   <a href="https://github.com/sponsors/erkamyaman">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="assets/sponsors/sponsors-dark.svg">
-      <img src="assets/sponsors/sponsors-light.svg" width="800" alt="Спонсорлар: Santosh Yadav, Hakan Soytürk, Ali Yilmaz, Ashley Hunter, Fatih Uzuntaş, bugrcvi, starwish.ing, omerrgoren">
+      <img src="assets/sponsors/sponsors-light.svg" width="800" alt="Спонсорлар: Santosh Yadav, Hakan Soytürk, Ali Yilmaz, Ashley Hunter, Fatih Uzuntaş, bugrcvi, starwish.ing, omerrgoren, Azazel">
     </picture>
   </a>
 </p>

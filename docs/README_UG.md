@@ -299,7 +299,7 @@ rust-anything سىزنىڭ كومپيۇتېرىڭىزدا ئىجرا بولىد�
 <p align="center">
   Türkiye 🇹🇷 دە <a href="https://github.com/erkamyaman">erKam Yaman</a> ياسىغان<br>
   X: <a href="https://x.com/RustAnything">@RustAnything</a> · <a href="https://x.com/erkamyaman_ng">@erkamyaman_ng</a><br>
-  يەنە بىر تۈرۈم: <a href="https://github.com/erkamyaman/blood-native">Blood Native</a>، Blood تىلىدىكى iOS ۋە Android ئەپلىرى<br>
+  باشقا تۈرلىرىم: <a href="https://github.com/erkamyaman/unslop-anything">Unslop</a> (AI ياسىغاندەك كۆرۈنىدىغان كۆرۈنمە يۈزلەرنى تۈزىتىدۇ)، <a href="https://github.com/erkamyaman/sleepytoken">sleepytoken</a> (ئېشىپ قالغان AI token لىرىڭىزنى سىز ئۇخلاۋاتقاندا ئىشلىتىدۇ)، <a href="https://github.com/erkamyaman/safe-anything">safe-anything</a> (بىخەتەرلىك يوچۇقلىرىنى تاپىدۇ) ۋە <a href="https://github.com/erkamyaman/blood-native">Blood Native</a> (Blood تىلىدىكى iOS ۋە Android ئەپلىرى)<br>
   Rust Anything ھەقسىز ۋە ئوچۇق كودلۇق. خىزمىتىڭىزگە پايدىسى تەگسە، ياردىمىڭىز ئۇنى داۋاملاشتۇرىدۇ.
 </p>
 
@@ -334,6 +334,14 @@ rust-anything سىزنىڭ كومپيۇتېرىڭىزدا ئىجرا بولىد�
   </a>
 </p>
 
+<div align="center" dir="ltr">
+
+![Exa logo](https://exa.imgix.net/site/brand/exa-mark-email.png)
+
+Sponsored by **Exa**, the search engine for AI. [Try Exa Search →](<https://exa.ai/?utm_source=github&utm_medium=readme&utm_campaign=oss_builder_grant&utm_content=oss_6d73649a4b7e721f497273e1d0dbd75c>)
+
+</div>
+
 <p align="center">
   <a href="https://contextmode.ai">
     <picture>
@@ -356,7 +364,7 @@ rust-anything سىزنىڭ كومپيۇتېرىڭىزدا ئىجرا بولىد�
   <a href="https://github.com/sponsors/erkamyaman">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="assets/sponsors/sponsors-dark.svg">
-      <img src="assets/sponsors/sponsors-light.svg" width="800" alt="ھامىيلار: Santosh Yadav، Hakan Soytürk، Ali Yilmaz، Ashley Hunter، Fatih Uzuntaş، bugrcvi، starwish.ing، omerrgoren">
+      <img src="assets/sponsors/sponsors-light.svg" width="800" alt="ھامىيلار: Santosh Yadav، Hakan Soytürk، Ali Yilmaz، Ashley Hunter، Fatih Uzuntaş، bugrcvi، starwish.ing، omerrgoren, Azazel">
     </picture>
   </a>
 </p>

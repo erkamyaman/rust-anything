@@ -260,9 +260,27 @@ pub fn scan(source: &str) -> FileFacts {
 pub fn resolve(from: &str, spec: &str, index: &HashMap<&str, usize>) -> super::Resolution {
     if spec.starts_with('<') {
         // The C standard library is part of every platform; other system headers are libraries.
-        return match lookup(spec) {
-            Some(m) if m.crates == "std" => super::Resolution::Stdlib,
-            _ if STANDARD_HEADERS.contains(&spec) => super::Resolution::Stdlib,
+        let known = lookup(spec);
+        if known.as_ref().is_some_and(|m| m.crates == "std") || STANDARD_HEADERS.contains(&spec) {
+            return super::Resolution::Stdlib;
+        }
+        // `<shop/cart.h>` is the project's own when an include folder holds it. The including
+        // file's folder does not count: the compiler does not look there.
+        let header = spec.trim_start_matches('<').trim_end_matches('>');
+        let own = ["", "include", "src"]
+            .iter()
+            .filter_map(|dir| normalize(&join(dir, header)))
+            .find_map(|path| {
+                let implementation = path
+                    .strip_suffix(".h")
+                    .filter(|_| header.contains('/'))
+                    .map(|stem| format!("{stem}.c"));
+                implementation
+                    .and_then(|c| index.get(c.as_str()))
+                    .or_else(|| index.get(path.as_str()))
+            });
+        return match own {
+            Some(&i) if known.is_none() => super::Resolution::File(i),
             _ => super::Resolution::External(spec.to_string()),
         };
     }
@@ -1012,7 +1030,7 @@ fn pragma_pack_ranges(source: &str) -> Vec<(usize, usize)> {
         .split_inclusive('\n')
         .zip(ends.into_iter().chain([source.len()]))
     {
-        let Some(directive) = line.trim_start().strip_prefix('#') else {
+        let Some(directive) = super::without_bom(line).trim_start().strip_prefix('#') else {
             offset = end;
             continue;
         };
@@ -2698,6 +2716,32 @@ mod tests {
     }
 
     #[test]
+    fn later_standard_headers_are_not_libraries() {
+        let index = HashMap::new();
+        for header in [
+            "<stdatomic.h>",
+            "<threads.h>",
+            "<stdalign.h>",
+            "<stdnoreturn.h>",
+            "<stdbit.h>",
+            "<stdckdint.h>",
+        ] {
+            assert!(
+                matches!(
+                    resolve("src/a.c", header, &index),
+                    crate::lang::Resolution::Stdlib
+                ),
+                "{header}"
+            );
+        }
+        assert_eq!(lookup("<complex.h>").unwrap().crates, "num-complex");
+        assert!(matches!(
+            resolve("src/a.c", "<uv.h>", &index),
+            crate::lang::Resolution::External(_)
+        ));
+    }
+
+    #[test]
     fn an_array_pointer_and_a_string_with_a_length_stay_in_c() {
         // One-cell outs for an array read out of bounds, and a random length over a literal reads
         // past it: both recorded as garbage and `SIGSEGV`, so the functions are kept.
@@ -3286,6 +3330,47 @@ int same(struct T p) { struct T { int x; }; return p.x; }
     }
 
     #[test]
+    fn a_project_header_in_angle_brackets_is_followed() {
+        let index = HashMap::from([
+            ("include/shop/cart.h", 0),
+            ("src/price.h", 1),
+            ("src/deep/near.h", 2),
+            ("include/zlib.h", 3),
+            ("file.c", 4),
+            ("src/strings.c", 5),
+            ("src/shop/order.c", 6),
+        ]);
+        let resolved = |spec| resolve("src/deep/main.c", spec, &index);
+        assert!(matches!(
+            resolved("<shop/cart.h>"),
+            crate::lang::Resolution::File(0)
+        ));
+        assert!(matches!(
+            resolved("<price.h>"),
+            crate::lang::Resolution::File(1)
+        ));
+        assert!(matches!(
+            resolved("<shop/order.h>"),
+            crate::lang::Resolution::File(6)
+        ));
+        for library in [
+            "<near.h>",
+            "<zlib.h>",
+            "<uv.h>",
+            "<sys/file.h>",
+            "<strings.h>",
+        ] {
+            assert!(
+                matches!(resolved(library), crate::lang::Resolution::External(name) if name == library)
+            );
+        }
+        assert!(matches!(
+            resolved("<stdio.h>"),
+            crate::lang::Resolution::Stdlib
+        ));
+    }
+
+    #[test]
     fn library_with_an_ifdef_self_test_main_keeps_its_exports() {
         let src = "int add(int a, int b) { return a + b; }\n\
                    #ifdef TEST_MAIN\n\
@@ -3350,5 +3435,21 @@ __attribute__((noinline)) int quoted(int x) { return x + ("visibility(\"hidden\"
             .map(|f| f.name)
             .collect();
         assert_eq!(kept, ["one", "two", "three", "four", "five", "six"]);
+    }
+
+    #[test]
+    fn pragma_pack_ranges_handles_utf8_bom_on_first_line() {
+        let source = "\u{feff}#pragma pack(push, 1)\nstruct S { char a; int b; };\n#pragma pack(pop)\nstruct T { int x; };\n";
+        let ranges = pragma_pack_ranges(source);
+        let s_pos = source.find("struct S").unwrap();
+        let t_pos = source.find("struct T").unwrap();
+        assert!(
+            ranges.iter().any(|&(a, b)| a <= s_pos && s_pos < b),
+            "expected struct S at {s_pos} to be inside packed range, got {ranges:?}"
+        );
+        assert!(
+            !ranges.iter().any(|&(a, b)| a <= t_pos && t_pos < b),
+            "expected struct T at {t_pos} to be outside packed range, got {ranges:?}"
+        );
     }
 }

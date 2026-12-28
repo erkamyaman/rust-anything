@@ -300,7 +300,7 @@ rust-anything ทำงานบนเครื่องของคุณ ต�
 <p align="center">
   สร้างใน Türkiye 🇹🇷 โดย <a href="https://github.com/erkamyaman">erKam Yaman</a><br>
   X: <a href="https://x.com/RustAnything">@RustAnything</a> · <a href="https://x.com/erkamyaman_ng">@erkamyaman_ng</a><br>
-  อีกโปรเจกต์จากผู้พัฒนาเดียวกัน: <a href="https://github.com/erkamyaman/blood-native">Blood Native</a> แอป iOS และ Android ที่เขียนด้วยภาษา Blood<br>
+  โปรเจกต์อื่นจากผู้พัฒนาเดียวกัน: <a href="https://github.com/erkamyaman/unslop-anything">Unslop</a> (แก้ UI ที่ดูเหมือน AI ทำ), <a href="https://github.com/erkamyaman/sleepytoken">sleepytoken</a> (ใช้โทเคน AI ที่เหลืออยู่ระหว่างที่คุณหลับ), <a href="https://github.com/erkamyaman/safe-anything">safe-anything</a> (หาช่องโหว่ด้านความปลอดภัย) และ <a href="https://github.com/erkamyaman/blood-native">Blood Native</a> (แอป iOS และ Android ที่เขียนด้วยภาษา Blood)<br>
   Rust Anything ฟรีและเป็นโอเพนซอร์ส ถ้ามันช่วยงานของคุณ การสนับสนุนของคุณช่วยให้โครงการเดินหน้าต่อ
 </p>
 
@@ -335,6 +335,14 @@ rust-anything ทำงานบนเครื่องของคุณ ต�
   </a>
 </p>
 
+<div align="center">
+
+![Exa logo](https://exa.imgix.net/site/brand/exa-mark-email.png)
+
+Sponsored by **Exa**, the search engine for AI. [Try Exa Search →](<https://exa.ai/?utm_source=github&utm_medium=readme&utm_campaign=oss_builder_grant&utm_content=oss_6d73649a4b7e721f497273e1d0dbd75c>)
+
+</div>
+
 <p align="center">
   <a href="https://contextmode.ai">
     <picture>
@@ -357,7 +365,7 @@ rust-anything ทำงานบนเครื่องของคุณ ต�
   <a href="https://github.com/sponsors/erkamyaman">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="assets/sponsors/sponsors-dark.svg">
-      <img src="assets/sponsors/sponsors-light.svg" width="800" alt="Sponsors: Santosh Yadav, Hakan Soytürk, Ali Yilmaz, Ashley Hunter, Fatih Uzuntaş, bugrcvi, starwish.ing, omerrgoren">
+      <img src="assets/sponsors/sponsors-light.svg" width="800" alt="Sponsors: Santosh Yadav, Hakan Soytürk, Ali Yilmaz, Ashley Hunter, Fatih Uzuntaş, bugrcvi, starwish.ing, omerrgoren, Azazel">
     </picture>
   </a>
 </p>

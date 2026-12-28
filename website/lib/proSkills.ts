@@ -16,7 +16,7 @@ export const skillGroups: { id: string; title: string; skills: ProSkill[] }[] = 
       {
         id: 'worth-it',
         title: 'Is Rust worth it?',
-        description: 'Measure one real run and get a verdict, a realistic speedup range and the token cost of each plan, from recorded ports. Only refs and numbers leave your machine.',
+        description: 'Measure one real run and get a verdict, a realistic speedup range and the token cost of each plan, from recorded ports. Only refs, numbers and public package names leave your machine.',
       },
       {
         id: 'migration-review',

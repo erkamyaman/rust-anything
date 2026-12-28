@@ -160,8 +160,8 @@ pub struct Entry {
     pub command: Option<String>,
     pub args: Vec<String>,
     pub url: bool,
-    /// OpenCode keeps a configured server out of the way with `"disabled": true` or the older
-    /// `"enabled": false`; never set elsewhere.
+    /// OpenCode and AtomCode keep a configured server out of the way with `"disabled": true`,
+    /// older OpenCode files with `"enabled": false`; never set elsewhere.
     pub disabled: bool,
 }
 
@@ -1678,6 +1678,7 @@ fn slug(agent: Agent) -> &'static str {
         Agent::Cursor => "cursor",
         Agent::Gemini => "gemini",
         Agent::OpenCode => "opencode",
+        Agent::AtomCode => "atomcode",
     }
 }
 
@@ -1703,7 +1704,7 @@ fn agents(exe: &Path) -> Vec<Check> {
             name: "agents".into(),
             status: Status::Missing,
             required: false,
-            detail: "no coding agent found (Claude Code, Codex, Cursor, Gemini CLI, OpenCode); the CLI works without one".into(),
+            detail: "no coding agent found (Claude Code, Codex, Cursor, Gemini CLI, OpenCode, AtomCode); the CLI works without one".into(),
             fix: Some(format!("{} setup --agent claude", quoted(exe))),
         }];
     }
@@ -1724,10 +1725,22 @@ fn agents(exe: &Path) -> Vec<Check> {
                         ),
                     ),
                     // `setup` refuses to add the server to it, so it has to become one first.
-                    Unreadable::ServersNotObject => (
-                        format!("`mcpServers` in {} is not an object", config.display()),
+                    Unreadable::ServersNotObject(key) => (
+                        format!("`{key}` in {} is not an object", config.display()),
                         format!(
-                            "make `mcpServers` in {} an object (`{{}}`), then run `{}`",
+                            "make `{key}` in {} an object (`{{}}`), then run `{}`",
+                            config.display(),
+                            setup_fix(agent)
+                        ),
+                    ),
+                    Unreadable::BothKeys => (
+                        format!(
+                            "{} has both `mcpServers` and `servers`, and AtomCode rejects a file \
+                             with both",
+                            config.display()
+                        ),
+                        format!(
+                            "move every server in {} into one of them, then run `{}`",
                             config.display(),
                             setup_fix(agent)
                         ),
@@ -1828,8 +1841,9 @@ fn skill_check(agent: Agent, home: &Path, setup_fix: &dyn Fn(Agent) -> String) -
 enum Unreadable {
     /// The file cannot be read or does not parse; the message names it.
     Syntax(String),
-    /// `mcpServers` is there but is not an object, which `setup` cannot add the server to.
-    ServersNotObject,
+    /// This key is there but is not an object, which `setup` cannot add the server to.
+    ServersNotObject(&'static str),
+    BothKeys,
 }
 
 /// The agent's `rust-anything` entry; `Err` when the settings file cannot be read as settings.
@@ -1908,9 +1922,12 @@ fn read_entry(agent: Agent, path: &Path) -> Result<Option<Entry>, Unreadable> {
     }
     let doc = setup::parse_jsonc(text)
         .map_err(|e| Unreadable::Syntax(format!("can't read {}: {e}", path.display())))?;
-    let servers = match doc.get("mcpServers") {
+    let Some(key) = setup::servers_key(agent, &doc) else {
+        return Err(Unreadable::BothKeys);
+    };
+    let servers = match doc.get(key) {
         None => return Ok(None),
-        Some(servers) if !servers.is_object() => return Err(Unreadable::ServersNotObject),
+        Some(servers) if !servers.is_object() => return Err(Unreadable::ServersNotObject(key)),
         Some(servers) => servers,
     };
     let Some(server) = servers.get(NAME) else {
@@ -1927,7 +1944,7 @@ fn read_entry(agent: Agent, path: &Path) -> Result<Option<Entry>, Unreadable> {
             })
             .unwrap_or_default(),
         url: server.get("url").is_some(),
-        disabled: false,
+        disabled: agent == Agent::AtomCode && server["disabled"].as_bool() == Some(true),
     }))
 }
 
@@ -2762,6 +2779,38 @@ mod tests {
     }
 
     #[test]
+    fn atomcode_entries_come_from_either_key() {
+        let home = std::env::temp_dir().join(format!(
+            "rust-anything-doctor-atomcode-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        let config = home.join("mcp.json");
+        let exe = Path::new("/opt/bin/rust-anything");
+        for key in ["mcpServers", "servers"] {
+            for (disabled, state) in [(false, Install::Current), (true, Install::Outdated)] {
+                let entry = json!({"command": exe, "args": ["mcp"], "disabled": disabled});
+                std::fs::write(&config, json!({key: {NAME: entry}}).to_string()).unwrap();
+                let entry = read_entry(Agent::AtomCode, &config).unwrap();
+                assert_eq!(entry_state(entry.as_ref(), exe), state, "{key} {disabled}");
+            }
+            std::fs::write(&config, json!({key: []}).to_string()).unwrap();
+            assert!(matches!(
+                read_entry(Agent::AtomCode, &config),
+                Err(Unreadable::ServersNotObject(named)) if named == key
+            ));
+        }
+        std::fs::write(&config, r#"{"mcpServers": {}, "servers": {}}"#).unwrap();
+        assert!(matches!(
+            read_entry(Agent::AtomCode, &config),
+            Err(Unreadable::BothKeys)
+        ));
+        assert!(matches!(read_entry(Agent::Cursor, &config), Ok(None)));
+        std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
     fn mcp_servers_that_is_not_an_object_is_unreadable() {
         let home = std::env::temp_dir().join(format!(
             "rust-anything-doctor-mcpservers-unit-{}",
@@ -2776,7 +2825,7 @@ mod tests {
                 assert!(
                     matches!(
                         read_entry(agent, &config),
-                        Err(Unreadable::ServersNotObject)
+                        Err(Unreadable::ServersNotObject("mcpServers"))
                     ),
                     "{servers}"
                 );

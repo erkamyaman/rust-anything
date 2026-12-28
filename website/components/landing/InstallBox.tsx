@@ -46,8 +46,8 @@ export default function InstallBox({ ui, agent }: { ui: Messages['ui']; agent: [
         </button>
       </div>
       {failed && (
-        <p className="px-4 pt-3 text-sm" role="status" lang="en">
-          Select the commands and copy them manually.
+        <p className="px-4 pt-3 text-sm" role="status" lang={ui.copyFailed ? undefined : 'en'}>
+          {ui.copyFailed || 'Select the commands and copy them manually.'}
         </p>
       )}
       <div className="py-2">

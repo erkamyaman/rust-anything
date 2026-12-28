@@ -279,6 +279,20 @@ mod tests {
     }
 
     #[test]
+    fn okhttp_is_known_by_its_import_and_its_coordinates() {
+        for lang in ["java", "kotlin"] {
+            assert_eq!(
+                longest_prefix(lang, "okhttp3.OkHttpClient"),
+                Some("okhttp3"),
+                "{lang}"
+            );
+            let row = |name| find(lang, name).map(|m| m.row);
+            assert!(row("okhttp3").is_some(), "{lang}");
+            assert_eq!(row("okhttp3"), row("com.squareup.okhttp3"), "{lang}");
+        }
+    }
+
+    #[test]
     fn the_first_match_wins() {
         assert_eq!(find("ts", "json5").map(|m| m.crates), Some("json5"));
         assert_eq!(
@@ -530,6 +544,7 @@ mod tests {
             ),
             ("androidx.compose.runtime.Composable", "-", Fit::None),
             ("android.telephony.TelephonyManager", "-", Fit::None),
+            ("android", "-", Fit::None),
         ] {
             let m = find("kotlin", name).unwrap_or_else(|| panic!("kotlin: {name}"));
             assert_eq!((m.crates, m.fit), (crates, fit), "kotlin: {name}");
@@ -611,6 +626,24 @@ mod tests {
         );
         assert_eq!(find("python", "pillow").map(|m| m.crates), Some("image"));
         assert!(find("python", "left-pad").is_none());
+    }
+
+    #[test]
+    fn a_python_library_is_known_by_its_package_and_its_import() {
+        for (package, import) in [
+            ("python-dotenv", "dotenv"),
+            ("opencv-python", "cv2"),
+            ("attrs", "attr"),
+            ("pycryptodome", "crypto"),
+            ("pyserial", "serial"),
+            ("gitpython", "git"),
+            ("pyzmq", "zmq"),
+            ("dnspython", "dns"),
+        ] {
+            let row = |name| find("python", name).map(|m| m.row);
+            assert!(row(import).is_some(), "{import}");
+            assert_eq!(row(package), row(import), "{package}");
+        }
     }
 
     #[test]

@@ -1321,7 +1321,7 @@ fn tool_schemas() -> Value {
                 "test_command": { "type": "array", "items": { "type": "string" }, "description": "TS/JS, Python, Ruby or Go: also record every call the original's own test suite makes to the unit's functions, e.g. [\"npx\", \"jest\"], [\"pytest\"], [\"bundle\", \"exec\", \"rspec\"] or [\"go\", \"test\", \"./...\"]. Runs in the original's folder." },
                 "profile": { "type": "string", "enum": ["host", "android"], "description": "Record on this machine (default) or on a connected Android device (JVM crates)." },
                 "device": { "type": "string", "description": "Android device serial; picked automatically when only one is connected." },
-                "pin_clock": { "type": "boolean", "description": "TS/JS (napi) and Python: true pins the clock and random numbers while recording and diffing (`Date.now()`, `new Date()`, `Math.random`; `time.time`, `datetime.now`, `random`) to the values in pinned.json, and writes src/port/pinned.rs for the port to read them (`mod pinned;` in port.rs). Kept for later runs; false stops pinning." },
+                "pin_clock": { "type": "boolean", "description": "TS/JS (napi) and Python: true pins the clock and random numbers while recording and diffing (`Date.now()`, `new Date()`, `Math.random`; `time.time`, `datetime.now`, `random`, `uuid.uuid4`) to the values in pinned.json, and writes src/port/pinned.rs for the port to read them (`mod pinned;` in port.rs). Kept for later runs; false stops pinning." },
                 "sandbox": { "type": "boolean", "description": "Run the original with no network, its repository read-only and a CPU limit and, on Linux only, a memory limit: bubblewrap on Linux, sandbox-exec on macOS. Fails when the tool is missing rather than recording unsandboxed. Not with test_command or profile android." },
                 "allow_dropped": { "type": "integer", "description": "Let record leave out up to this many generated inputs it could not record (the original's result could not be encoded, or it ended the run). Default 0: record fails and keeps the old recording. gate then needs accept_dropped for the ones left out." },
                 "explore_states": { "type": "integer", "description": "TS/JS and Python classes: explore up to this many distinct states of each class (default 100; 0 explores nothing). Every method is called in every state reached, and each transition is recorded followed by the calls that tell the state it reaches from every other state, so a port that answers right but lands in the wrong state fails diff. The result's `explored` lists states, transitions and scenarios per class." },
@@ -1359,6 +1359,7 @@ fn tool_schemas() -> Value {
             "description": "Replay cases.jsonl against the built Rust module and list mismatches. `comparison` says what was loosened (float tolerance, key order, known differences) and `recording` whether the recording can be trusted (changed original, edited cases, no fingerprint, dropped cases); a failed verdict sets isError and `verdict: \"fail\"`. With `profile: \"android\"`, replay on the device against the .so built for its ABI.",
             "inputSchema": { "type": "object", "properties": {
                 "crate": crate_dir,
+                "sandbox": { "type": "boolean", "description": "Limit network access and writes for the host replay driver. Builds and batch checks run outside the sandbox." },
                 "profile": { "type": "string", "enum": ["host", "android"], "description": "Diff on this machine (default) or on a connected Android device (JVM crates)." },
                 "device": { "type": "string", "description": "Android device serial; picked automatically when only one is connected." },
                 "jni_libs": { "type": "string", "description": "Android libraries folder to diff; defaults to `<crate>/jniLibs`." },
@@ -2312,6 +2313,10 @@ fn call(name: &str, args: &Value) -> Result<Value> {
             };
             let redact = opt_bool(args, "redact")?.unwrap_or(false);
             let profile = profile_arg(args)?;
+            let sandbox = opt_bool(args, "sandbox")?.unwrap_or(false);
+            if sandbox && profile != Profile::Host {
+                anyhow::bail!("`sandbox` needs profile `host`");
+            }
             // The profile's arguments before the folder is read: a value of the wrong type is an
             // argument error whatever the folder holds.
             let device = opt_string(args, "device")?;
@@ -2338,7 +2343,7 @@ fn call(name: &str, args: &Value) -> Result<Value> {
                     "`write_known_failures` and `prune_known_failures` need profile `host`"
                 );
             }
-            crate::bridge::Manifest::load(&crate_dir)?;
+            let manifest = crate::bridge::Manifest::load(&crate_dir)?;
             let functions = strings("fn")?;
             let group = opt_string(args, "group")?;
             let show = opt_usize(args, "show")?;
@@ -2347,8 +2352,12 @@ fn call(name: &str, args: &Value) -> Result<Value> {
             }
             let (mut d, mut known, updated) = match profile {
                 Profile::Host => {
-                    let (d, p, said) =
-                        crate::known_failures::diff_updating(&opts, update, &functions)?;
+                    let replay = || crate::known_failures::diff_updating(&opts, update, &functions);
+                    let (d, p, said) = if sandbox {
+                        harness::with_diff_sandbox(&manifest, replay)?
+                    } else {
+                        replay()?
+                    };
                     (d, Some(p), said)
                 }
                 Profile::Android => {
@@ -2401,6 +2410,7 @@ fn call(name: &str, args: &Value) -> Result<Value> {
                 comparison.float_tolerance = (t > 0.0).then_some(t);
             }
             comparison.ignore_key_order |= opts.ignore_key_order;
+            comparison.sandboxed = sandbox;
             let verdict_line = d.verdict();
             let wording_only = crate::mismatch::wording_cases(&d.groups);
             let wording_hint = bridge::Manifest::load(&crate_dir)
@@ -5828,6 +5838,13 @@ mod tests {
     }
 
     #[test]
+    fn diff_rejects_android_sandbox_before_reading_the_crate() {
+        let args = json!({ "crate": "nonexistent", "profile": "android", "sandbox": true });
+        let err = call("diff", &args).unwrap_err();
+        assert!(format!("{err:#}").contains("`sandbox` needs profile `host`"));
+    }
+
+    #[test]
     fn a_list_argument_that_is_not_an_array_of_strings_is_refused_not_dropped() {
         let dir = std::env::temp_dir().join(format!("ra-mcp-lists-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -6103,6 +6120,7 @@ mod tests {
                 json!({ "crate": ".", "messages": "true", "test_command": ["nonexistent"] }),
             ),
             ("diff", json!({ "crate": ".", "ignore_key_order": "false" })),
+            ("diff", json!({ "crate": ".", "sandbox": "true" })),
             ("drift", json!({ "crate": "nonexistent", "all": "true" })),
             ("package", json!({ "crate": ".", "dry_run": "true" })),
             ("enable", json!({ "crate": ".", "partial": "true" })),

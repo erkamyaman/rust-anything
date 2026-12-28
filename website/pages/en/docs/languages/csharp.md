@@ -10,7 +10,7 @@ description: Bridge public static C# methods to Rust, or record and replay a CLI
 | Unit | a folder of `public static` methods |
 | Bridge | a JSON dispatcher over P/Invoke |
 | Today | Unit bridges and whole apps. Use `app record`, `app replay` and the front door for CLIs and ASP.NET servers (`dotnet <app>.dll`). |
-| Status | Verified on Google.Protobuf 3.29.0's `CodedOutputStream.ComputeSize.cs`: 2,941/2,941 with 2 lone-surrogate cases in `known-diffs.jsonl`, gate passes; no `shadow`, no `--batch` |
+| Status | Verified on Google.Protobuf 3.29.0's `CodedOutputStream.ComputeSize.cs`: 2,941/2,941 with 2 lone-surrogate cases in `known-diffs.jsonl`, gate passes; no `shadow`, no `profile`, no `--batch` |
 
 ## What analyze reads
 

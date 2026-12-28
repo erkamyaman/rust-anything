@@ -326,7 +326,8 @@ pub fn load_settings(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
         Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
     };
-    let settings: BTreeMap<String, ClassSettings> = serde_json::from_str(&text).with_context(|| {
+    let text = crate::lang::without_bom(&text);
+    let settings: BTreeMap<String, ClassSettings> = serde_json::from_str(text).with_context(|| {
         format!(
             "{}: expected {{\"<Class>\": {{\"ctor\": [[..]], \"calls\": {{\"<method>\": [[..]]}}, \
              \"ignore\": [\"<field>\"], \"states\": N, \"depth\": N}}}}",
@@ -1993,8 +1994,7 @@ fn create_new_file(path: &Path, text: &str) -> Result<()> {
 }
 
 pub fn recorded(crate_dir: &Path) -> Option<Vec<Summary>> {
-    let text = std::fs::read_to_string(crate_dir.join(crate::recording::RECORDED_FROM)).ok()?;
-    let value: Value = serde_json::from_str(&text).ok()?;
+    let value = crate::recording::saved_from(crate_dir)?;
     serde_json::from_value(value.get("explored")?.clone()).ok()
 }
 
@@ -3055,6 +3055,33 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[test]
+    fn settings_with_a_utf8_bom_are_read() {
+        let dir = std::env::temp_dir().join(format!(
+            "rust-anything-explore-settings-bom-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let classes = vec![ExportedClass {
+            name: "Lru".into(),
+            file: "s.ts".into(),
+            line: 1,
+            constructor: Vec::new(),
+            methods: Vec::new(),
+            blocker: None,
+        }];
+        std::fs::write(
+            dir.join(SETTINGS),
+            "\u{feff}{\"Lru\": {\"states\": 5, \"depth\": 3}}",
+        )
+        .unwrap();
+        let s = load_settings(&dir, &classes).unwrap();
+        assert_eq!(s["Lru"].states, Some(5));
+        assert_eq!(s["Lru"].depth, Some(3));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_class_file_that_cannot_be_read_is_not_a_class_with_no_types() {
@@ -3314,5 +3341,18 @@ mod tests {
         let text = class_source(&dir, "s.ts").unwrap();
         assert!(text.contains("export type Mode"), "{text:?}");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn reads_exploration_results_after_a_utf8_bom() {
+        let dir = crate::app::temp_dir("explore-receipt-bom").unwrap();
+        std::fs::write(
+            dir.join(crate::recording::RECORDED_FROM),
+            "\u{feff}{\"explored\":[]}",
+        )
+        .unwrap();
+        let results = recorded(&dir);
+        std::fs::remove_dir_all(dir).unwrap();
+        assert!(results.unwrap().is_empty());
     }
 }

@@ -3236,8 +3236,11 @@ fn bridge_selected(
                 continue;
             };
             text.clone()
-        } else if lang == crate::lang::Lang::Powershell {
-            // PowerShell reads UTF-16 sources saved by the Windows ISE; Node and Python do not.
+        } else if matches!(
+            lang,
+            crate::lang::Lang::Powershell | crate::lang::Lang::Csharp
+        ) {
+            // PowerShell and C# read UTF-16 sources saved on Windows; Node and Python do not.
             let bytes =
                 std::fs::read(root.join(file)).with_context(|| format!("reading {file}"))?;
             crate::recording::strip_enable_blocks(
@@ -5036,6 +5039,49 @@ mod tests {
         let lib = std::fs::read_to_string(out.join("src/lib.rs")).unwrap();
         assert!(lib.contains("pub fn default"), "{lib}");
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn bridge_reads_a_utf16_csharp_unit() {
+        let dir = crate::app::temp_dir("bridge-utf16-csharp").unwrap();
+        std::fs::write(
+            dir.join("Demo.csproj"),
+            "<Project Sdk=\"Microsoft.NET.Sdk\">\n  <PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup>\n</Project>\n",
+        )
+        .unwrap();
+        let source = "using System.Collections.Generic;\r\n\r\nnamespace Demo;\r\n\r\npublic static class Calc\r\n{\r\n    public static int Twice(int x) => x * 2; // café\r\n}\r\n";
+        let mut le = vec![0xff, 0xfe];
+        le.extend(source.encode_utf16().flat_map(u16::to_le_bytes));
+        let mut be = vec![0xfe, 0xff];
+        be.extend(source.encode_utf16().flat_map(u16::to_be_bytes));
+        let out = dir.join("rust/calc");
+        let mut wrappers = Vec::new();
+        for original in [source.as_bytes().to_vec(), le, be] {
+            std::fs::write(dir.join("Calc.cs"), &original).unwrap();
+            let outcome = bridge(&Options {
+                root: &dir,
+                unit: "Calc.cs",
+                kind: None,
+                out: Some(out.clone()),
+                name: Some("calc-rs".into()),
+                force: false,
+                lang: None,
+                keep: vec![],
+                batch: vec![],
+                allocator: Allocator::default(),
+                as_json: vec![],
+            })
+            .unwrap();
+            assert_eq!(outcome.exports, ["Twice"]);
+            let manifest = Manifest::load(&out).unwrap();
+            let wrapper = out.join(crate::codegen_csharp::wrapper_path(&manifest));
+            wrappers.push(std::fs::read_to_string(wrapper).unwrap());
+            std::fs::remove_dir_all(&out).unwrap();
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(wrappers[0].contains("using System.Collections.Generic;"));
+        assert_eq!(wrappers[1], wrappers[0]);
+        assert_eq!(wrappers[2], wrappers[0]);
     }
 
     #[test]

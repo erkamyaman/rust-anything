@@ -429,7 +429,9 @@ impl<'a> Visit<'a> for Collector {
     fn visit_ts_type_reference(&mut self, it: &TSTypeReference<'a>) {
         if let TSTypeName::IdentifierReference(id) = &it.type_name
             && let Some(package) = self.imports.package_for(id.name.as_str())
-            && (ENV_LIBRARIES.contains(&package) || OTHER_SERVERS.contains(&package))
+            && (ENV_LIBRARIES.contains(&package)
+                || OTHER_SERVERS.contains(&package)
+                || OTHER_SERVER_PREFIXES.iter().any(|p| package.starts_with(p)))
         {
             self.note_use(id.name.as_str(), id.span);
         }

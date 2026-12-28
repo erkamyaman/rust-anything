@@ -297,9 +297,10 @@ enum Cmd {
         /// Python): sets `TZ=UTC` for the original and the port (so naive `datetime.now()`/
         /// `today()` and `date.today()` record in UTC), and pins `Date.now()`, `new Date()` and
         /// `Math.random` in JS, and `time.time()`, `time.time_ns()`, `datetime.now()`/`today()`,
-        /// `datetime.utcnow()`, `date.today()` and `random` (`pinned::random()` for
+        /// `datetime.utcnow()`, `date.today()`, `random` (`pinned::random()` for
         /// `random.random()`, `pinned::randbelow()` / `getrandbits()` for `randint`, `randrange`,
-        /// `choice` and `shuffle`) in Python, saved in `pinned.json` and read by the port from
+        /// `choice` and `shuffle`) and `uuid.uuid4()` (`pinned::uuid4(real)`, where `real` makes
+        /// the UUID in production) in Python, saved in `pinned.json` and read by the port from
         /// `src/port/pinned.rs`. Kept for later runs until `--no-pin-clock`.
         #[arg(long, conflicts_with = "no_pin_clock")]
         pin_clock: bool,
@@ -385,6 +386,10 @@ enum Cmd {
     },
     /// 3c. Replay recorded cases against the Rust module.
     Diff {
+        /// Run the port's case driver with the network and write limits of `record --sandbox`.
+        /// Only host replay is supported. Builds and batch checks run outside the sandbox.
+        #[arg(long)]
+        sandbox: bool,
         /// Crate folder made by `bridge`.
         #[arg(default_value = ".", value_parser = absolute)]
         crate_dir: PathBuf,
@@ -918,8 +923,8 @@ enum Cmd {
         allow_loosening: bool,
     },
     /// Register rust-anything with your coding agents (Claude Code, Codex, Cursor, Gemini CLI,
-    /// OpenCode): the MCP server and, where the agent reads skills, the workflow skill. Keeps your
-    /// other settings; run it again any time.
+    /// OpenCode, AtomCode): the MCP server and, where the agent reads skills, the workflow skill.
+    /// Keeps your other settings; run it again any time.
     Setup {
         /// Agents to set up (repeatable); every agent found by default.
         #[arg(long = "agent", value_enum)]
@@ -2762,6 +2767,7 @@ fn run() -> Result<ExitCode> {
             }
         },
         Cmd::Diff {
+            sandbox,
             crate_dir,
             profile,
             device,
@@ -2786,7 +2792,10 @@ fn run() -> Result<ExitCode> {
                 rust_anything::tolerance::check_bounded(t, allow_large_tolerance)?;
             }
             // Before the harness, which would otherwise say "run record first" for a crate that is not there.
-            rust_anything::bridge::Manifest::load(&crate_dir)?;
+            let manifest = rust_anything::bridge::Manifest::load(&crate_dir)?;
+            if sandbox && !matches!(profile, Profile::Host) {
+                anyhow::bail!("diff --sandbox needs `--profile host`");
+            }
             let opts = harness::DiffOptions {
                 crate_dir: &crate_dir,
                 module: module.as_deref(),
@@ -2806,8 +2815,13 @@ fn run() -> Result<ExitCode> {
                     if device.is_some() || jni_libs.is_some() {
                         anyhow::bail!("`--device` and `--jni-libs` need `--profile android`");
                     }
-                    let (d, p, said) =
-                        rust_anything::known_failures::diff_updating(&opts, update, &functions)?;
+                    let replay =
+                        || rust_anything::known_failures::diff_updating(&opts, update, &functions);
+                    let (d, p, said) = if sandbox {
+                        harness::with_diff_sandbox(&manifest, replay)?
+                    } else {
+                        replay()?
+                    };
                     (d, Some(p), said)
                 }
                 Profile::Android => {
@@ -2869,6 +2883,7 @@ fn run() -> Result<ExitCode> {
                 loosening.float_tolerance = (t > 0.0).then_some(t);
             }
             loosening.ignore_key_order |= ignore_key_order;
+            loosening.sandboxed = sandbox;
             if json {
                 let mut report = serde_json::to_value(&d)?;
                 if let Some((g, _)) = &picked {

@@ -51,11 +51,11 @@ fn looks_like_patterns(name: &str) -> bool {
 }
 
 const VERBS: &[&str] = &[
-    "get", "post", "put", "patch", "delete", "head", "options", "trace",
+    "get", "post", "put", "patch", "delete", "head", "options", "trace", "query",
 ];
 /// What aiohttp's `add_route("METHOD", "/path", handler)` accepts as a first argument.
 const METHOD_NAMES: &[&str] = &[
-    "GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "TRACE", "*",
+    "GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "TRACE", "CONNECT", "QUERY", "*",
 ];
 const NOT_LITERAL_PATH: &str = "route path is not a string literal";
 const NOT_LITERAL_METHODS: &str = "route methods are not string literals";
@@ -182,7 +182,7 @@ impl<'t> Ctx<'t> {
                 let receiver = node.child_by_field_name("object")?;
                 let library = match self.route_origin(receiver) {
                     Origin::Framework(library) => Some(library),
-                    Origin::Unknown if self.route_framework_imported() => None,
+                    Origin::Unknown if method != "query" && self.route_framework_imported() => None,
                     _ => return None,
                 };
                 let place = self.receiver_place(receiver);
@@ -992,7 +992,7 @@ impl<'t> Ctx<'t> {
             "add_route" => self.add_route(call, web),
             "add_view" if aiohttp || known => self.emit_registered(call, method, "aiohttp", 1),
             "add_get" | "add_post" | "add_put" | "add_patch" | "add_delete" | "add_head"
-            | "add_options"
+            | "add_options" | "add_query"
                 if aiohttp || known =>
             {
                 let verb = method.trim_start_matches("add_");

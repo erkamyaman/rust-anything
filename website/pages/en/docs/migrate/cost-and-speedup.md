@@ -41,7 +41,7 @@ We recorded 32 ports by coding agents on 18 December 2026. Each one moved a sing
 
 | | Result |
 | --- | --- |
-| Tokens per function | 0.3M to 3.9M, middle 1.1M |
+| Tokens per function | 0.3M to 3.9M (10th to 90th percentile), middle 1.1M |
 | Matched the original and ran faster | 21 of 32 |
 | Matched but ran slower | 5 of 32 |
 | Did not finish with a matching port | 6 of 32 |

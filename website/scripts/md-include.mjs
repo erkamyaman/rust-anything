@@ -202,7 +202,11 @@ export function markCodeFilenames(markdown) {
 // deep link when the translation has no corresponding anchor.
 export function localizeDocs(markdown, locale) {
   if (!locale || locale === 'en') return markdown
-  return markdown.replace(/(\]\(|href=")\/docs\/([^)"\s]*)/g, (match, prefix, rest) => {
+  const own = (page) => existsSync(join(WEBSITE_ROOT, 'pages', locale, `${page.replace('/', '-')}.island.tsx`))
+  const linked = markdown.replace(/(\]\(|href=")\/(pro(?:\/setup)?)(?=[#)"\s])/g, (match, prefix, page) =>
+    own(page) ? `${prefix}/${locale}/${page}` : match,
+  )
+  return linked.replace(/(\]\(|href=")\/docs\/([^)"\s]*)/g, (match, prefix, rest) => {
     const [page, hash] = rest.split('#')
     const file = join(WEBSITE_ROOT, 'pages', locale, 'docs', `${page}.md`)
     if (!existsSync(file)) return match

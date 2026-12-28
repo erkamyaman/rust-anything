@@ -5,7 +5,7 @@ description: app record 在应用文档中的示例、你的输入和语义陷�
 
 # 录制与回放
 
-`record` 和 `diff` 验证一个单元；`app record` 和 `app replay` 验证整个应用，适用于任何语言的 CLI 和服务端：应用被当作黑盒，由它自己的命令运行。
+`record` 和 `diff` 检查一个单元；`app record` 和 `app replay` 检查整个应用，适用于任何语言的 CLI 和服务端：应用被当作黑盒，由它自己的命令运行。
 
 ```sh
 rust-anything app record . -- python3 cli.py          # 运行原实现的命令
@@ -21,7 +21,13 @@ rust-anything app replay . --build "target/release/mytool"
 - 一个 `--inputs` JSONL 文件，每行一个 `{"name", "args", "stdin", "env", "files", "remove"}`，其中 `"remove"` 会在用例运行前从 `--fresh` 副本中删除路径；
 - 从这些用例衍生出的语义陷阱：非 ASCII 和 emoji 字符串、负数除法与取模、溢出、极大和极小的浮点数、Map 顺序、缺失的文件。
 
-每条用例运行两次；两次运行之间不同的部分会变成 `[..]` 通配符。`--normalize timestamps|uuids|key-order` 或 `--normalize name=regex` 可以添加归一化规则，并与用例一起保存。`app record` 会按类别报告不同之处：值（现在是通配符）、顺序（行按任意顺序比较）和行数（一个可以匹配任何内容的 `...`）。请逐一查看。
+所有用例先完整运行一遍，结束一秒多之后，再完整运行第二遍。两次运行之间不同的部分会变成 `[..]` 通配符。只显示到分钟或日期的时钟，两次仍可能读到相同的值：请用 `--normalize` 指明它。`--normalize timestamps|uuids|key-order` 或 `--normalize name=regex` 可以添加归一化规则，并与用例一起保存。`app record` 会按类别报告不同之处：值（现在是通配符）、顺序（行按任意顺序比较）和行数（一个可以匹配任何内容的 `...`）。请逐一查看。
+
+对照这些用例开始移植之前，有三种警告需要先看：
+
+- **缺少文件。** 没有 `--fresh` 时，用例可能只是因为应用找不到自己的文件而失败。这时 `app record` 会打印需要添加的 `--fresh` 值（`--json` 中为 `fresh_missing`）。
+- **失败的示例。** 文档中运行失败的示例会被列出来（`failed_examples`）。
+- **个人数据。** 当输入中含有看起来像邮箱地址、银行卡号、私钥或访问密钥的内容时，`app record` 会发出警告。它只查找这四种，所以没有警告并不代表没有个人数据。
 
 ## 用例是普通文件
 
@@ -41,7 +47,7 @@ rust-anything app replay . --build "target/release/mytool"
 
 ## 回放
 
-- `app replay` 让任意构建产物跑一遍这些用例，打印 `passed/total`，写出 `rust/app-cases/replay-report.md`（每条失败用例附一份 diff），并在出现任何不一致时以非零状态码退出。
+- `app replay` 让任意构建产物跑一遍这些用例，打印 `passed/total`，写出 `rust/app-cases/replay-report.md`（每条失败用例附一份 diff），并在出现任何不一致时以非零退出码结束。
 - 如果构建产物会向 `RUST_ANYTHING_FALLBACK_LOG` 指定的文件追加内容（每次回退到原实现记一行），就像[前门](/docs/whole-apps/front-door)那样，那么它的回退率也会被报告。
 - `app replay --case <name>` 按报告中给出的名称重跑单条用例：这是在全部重跑之前修复某个不一致的快速、可重复的循环。
 
@@ -54,8 +60,10 @@ rust-anything app replay .
 git diff --exit-code rust/app-cases/replay-report.md
 ```
 
-这样，一个迁移了一半的应用，只要通过情况有任何变化（无论变好还是变差），CI 就会失败，直到报告随之更新。
+这样，一个移植了一半的应用，只要通过情况有任何变化（无论变好还是变差），CI 就会失败，直到报告随之更新。
 
 ## 数值输出
 
 `app record --float-tolerance 1e-9` 让数字在较大值的该比例之内即可视为一致。见[浮点容差](/docs/concepts/float-tolerance)。
+
+要检查 CLI？见[检查 CLI 重写后的行为是否一致](/docs/migrate/cli-parity)。已经在用 [trycmd 或 snapbox](/docs/compare/trycmd-snapbox)？

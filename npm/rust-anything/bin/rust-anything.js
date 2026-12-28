@@ -4,8 +4,10 @@ const fs = require('node:fs')
 const path = require('node:path')
 const { spawnSync } = require('node:child_process')
 
+const libc = process.env.RUST_ANYTHING_LIBC
 const musl =
-  process.platform === 'linux' && !(process.report?.getReport()?.header?.glibcVersionRuntime)
+  process.platform === 'linux' &&
+  (libc === 'musl' || (libc !== 'glibc' && !process.report?.getReport()?.header?.glibcVersionRuntime))
 const key = `${process.platform}-${process.arch}${musl ? '-musl' : ''}`
 const exe = process.platform === 'win32' ? 'rust-anything.exe' : 'rust-anything'
 

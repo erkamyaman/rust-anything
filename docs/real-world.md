@@ -39,7 +39,7 @@ with rust-anything 1.5.1; the crate is in
 | `gate` | passes (fmt, clippy, tests, error paths, size, behavior) |
 | `bench`, per call | 1.8x slower over the recorded cases (2.6x slower at first): `parse` on a normal string takes 79 ns, level with JS, but edge cases and thrown errors still cost more through the bridge |
 | batch, `parse` x100,000 | JS 11.8 ms on one thread, Rust 0.65 ms on all cores: **18x**; 3.4x counting the one-time handover of the strings (2.1x before strings crossed joined) |
-| batch, `format` x100,000 | JS 2.1 ms on one thread, Rust 2.5 ms on all cores with the handover: **about 1.2x slower** (5x slower at first); `format(x, { long: true })` 1.2x |
+| batch, `format` x100,000 | JS 2.1 ms on one thread, Rust 2.5 ms on all cores with the handover: **about 1.2x slower** (5x slower at first); `format(x, { long: true })` is about 1.2x faster |
 
 What the port had to get right, all caught by recorded cases or traps:
 
@@ -81,7 +81,7 @@ only when a program parses many durations in one go.
 
 [Fuse.js](https://github.com/krisk/Fuse) (20k stars, about 20 million npm downloads a week,
 commit `edf2fb6`) is the fuzzy-search library behind countless search boxes. Ported with
-rust-anything 1.6 (unreleased); the crate is in [`demo/real-world/fuse-rs`](../demo/real-world/fuse-rs).
+rust-anything 1.6; the crate is in [`demo/real-world/fuse-rs`](../demo/real-world/fuse-rs).
 
 `analyze` put every folder of `src/` in one import cycle, so Fuse cannot be ported file by file.
 The port takes the path a search spends its time on instead: a 54-line adapter

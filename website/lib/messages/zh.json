@@ -1,7 +1,7 @@
 {
   "meta": {
-    "title": "逐块将你的整个应用重写为 Rust",
-    "description": "逐块将你的应用重写为 Rust，每一步都与原实现比对校验。支持 TypeScript/JavaScript、Python、C、Go、Ruby、Java、Kotlin、PHP、PowerShell 和 C# 编写的 CLI、服务端与程序库。"
+    "title": "用 Rust 逐块重写你的整个应用",
+    "description": "把 Python、TypeScript、Go 等语言的项目逐块迁移到 Rust。Rust Anything 录制原实现的行为，并验证 CLI、服务端和程序库的重写结果。"
   },
   "ui": {
     "docs": "文档",
@@ -35,24 +35,48 @@
     "copyInstall": "复制安装命令",
     "installWith": "安装方式",
     "skip": "跳到正文",
-    "legal": "采用 MIT 许可证。你仓库中的移植代码与生成代码均归你所有。本项目为独立项目，与 Rust Project 或 Rust Foundation 无任何关联，也未获其背书。“Rust” 是 Rust Foundation 的商标。",
+    "legal": "采用 MIT 许可证。你仓库中的移植代码与生成代码均归你所有。本项目为独立项目，与 Rust Project 或 Rust Foundation 无任何关联，也未获其背书。“Rust”是 Rust Foundation 的商标。",
     "quickStart": "快速开始",
     "cliReference": "CLI 参考",
     "issues": "Issues",
     "status": "项目状态",
     "sponsor": "赞助",
     "footerBrand": "品牌",
-    "madeBy": "作者"
+    "madeBy": "作者",
+    "closeSearch": "关闭搜索",
+    "searchLoading": "正在加载文档…",
+    "searchError": "搜索暂时不可用。请直接打开文档，或稍后再试。",
+    "copyFailed": "请选中命令，然后手动复制。",
+    "footerTagline": "用 Rust 重写你的应用，每一步都与原实现比对。",
+    "footerProduct": "产品",
+    "footerProject": "项目",
+    "footerCommunity": "社区",
+    "footerLanguages": "支持的语言",
+    "footerPorts": "真实项目迁移",
+    "footerChangelog": "更新日志",
+    "footerDecisions": "设计决策",
+    "footerLicense": "MIT 许可证",
+    "footerEmail": "发邮件联系我们",
+    "footerVerification": "如何验证",
+    "footerProSetup": "设置 Pro",
+    "footerContact": "联系我们",
+    "footerPrivacy": "隐私与 Cookie",
+    "footerTerms": "服务条款",
+    "rustify": "Rustify 桌面应用"
   },
   "nav": {
     "groups": {
       "introduction": "入门",
       "concepts": "核心概念",
-      "languages": "支持语言",
+      "languages": "支持的语言",
       "wholeApps": "整个应用",
       "reference": "参考",
       "realWorld": "真实项目迁移",
-      "project": "项目"
+      "project": "项目",
+      "desktop": "桌面应用",
+      "migrate": "迁移到 Rust",
+      "guides": "指南",
+      "compare": "工具对比"
     },
     "items": {
       "/docs/introduction/what-is-rust-anything": "什么是 Rust Anything",
@@ -99,19 +123,62 @@
       "/docs/real-world/fixtures": "测试夹具与静态运行",
       "/docs/project/status": "项目状态",
       "/docs/project/faq": "常见问题",
-      "/docs/project/contributing": "参与贡献"
+      "/docs/project/contributing": "参与贡献",
+      "/docs/guides/rustify": "Rustify Mac 版",
+      "/docs/migrate/rewrite-in-rust": "用 Rust 重写",
+      "/docs/migrate/python-to-rust": "从 Python 迁移",
+      "/docs/migrate/typescript-to-rust": "从 TypeScript 迁移",
+      "/docs/migrate/go-to-rust": "从 Go 迁移",
+      "/docs/migrate/incremental-rewrite": "渐进式重写",
+      "/docs/migrate/cli-parity": "检查 CLI 一致性",
+      "/docs/migrate/http-server-parity": "检查 HTTP 一致性",
+      "/docs/guides/neon-test-database": "Neon 测试数据库",
+      "/docs/migrate/cost-and-speedup": "成本与加速比",
+      "/docs/concepts/worth-it": "值得用 Rust 吗？",
+      "/docs/concepts/go": "只处理慢的部分",
+      "/docs/concepts/switch": "启用与停用",
+      "/docs/languages/kotlin": "Kotlin",
+      "/docs/languages/powershell": "PowerShell",
+      "/docs/languages/swift": "Swift",
+      "/docs/guides/porting": "移植指南",
+      "/docs/guides/rollout": "逐步上线",
+      "/docs/compare/overview": "我该用哪个工具？",
+      "/docs/compare/pyo3": "PyO3",
+      "/docs/compare/napi-rs": "napi-rs",
+      "/docs/compare/trycmd-snapbox": "trycmd 和 snapbox",
+      "/docs/compare/hurl": "Hurl",
+      "/docs/compare/goreplay": "GoReplay",
+      "/docs/real-world/prettier": "Prettier",
+      "/docs/project/batch-2026-12": "2026 年 12 月桥接层审计"
     }
   },
   "hero": {
-    "title1": "用 Rust 重写你的应用。",
-    "title2": "并证明它的行为完全一致。",
-    "sub": "Rust Anything 录制你的代码的行为，然后在 Rust 移植版上回放每一条录制用例。Rust 代码由你的智能体编写。输出全部一致之前，什么都不会上线。",
-    "cta": "阅读快速开始",
+    "title1": "把一个函数移\u2060植到 Rust。",
+    "title2": "看看哪里变了。",
+    "sub": "录制真实的输入和输出，在 Rust 移植版上回放，逐条查看差异。免费 CLI 在本地运行，用不用智能体都可以。",
+    "cta": "从免费 CLI 开始",
     "source": "GitHub 上的源码",
     "sourceLanguage": "源语言",
     "bridge": "桥接层",
     "verified": "已验证的 {lang} 移植版，{what}：{count} 条录制用例全部一致",
-    "wholeApp": "{lang} 应用现已支持从前门开始，对照原实现进行录制与回放。"
+    "wholeApp": "{lang} 应用现已支持从前门开始，对照原实现进行录制与回放。",
+    "announce": "移植之前，先看一个加速估算示例",
+    "offer": {
+      "title": "Pro 90 天 {price}",
+      "text": "支持微信支付和支付宝"
+    },
+    "discord": "加入 Discord",
+    "rustify": "Mac 桌面应用",
+    "rustifyText": "把 CLI 或 HTTP 服务端移植到 Rust。",
+    "replay": "看一次失败的 HTTP 回放，以及如何修复",
+    "match": "一致",
+    "fixture": "测试夹具",
+    "tested": "{lang} 移植版已对照原实现的录制结果做过端到端测试。",
+    "agentLabel": "或者把这段话粘贴给你的编程智能体",
+    "agentPrompt": "用 npm i -g rust-anything 安装 Rust Anything，然后运行 rust-anything setup。再运行 rust-anything go -- <这个应用中运行较慢的命令>，完成移植，直到 rust-anything gate 通过。",
+    "copy": "复制",
+    "copied": "已复制",
+    "copyFailed": "请选中这段提示词，然后手动复制。"
   },
   "home": {
     "stats": [
@@ -123,7 +190,7 @@
       {
         "v": "3.5",
         "unit": "MB",
-        "k": "json-server 收口后的空闲内存，Node 版为 74 MB"
+        "k": "json-server 收口后空闲时的内存占用，Node 版为 74 MB"
       },
       {
         "v": "514/514",
@@ -131,22 +198,22 @@
         "k": "json-server 的 HTTP 用例在纯 Rust 二进制上全部一致"
       },
       {
-        "v": "10",
+        "v": "11",
         "unit": "",
-        "k": "languages: eight with verified ports, Kotlin and PowerShell tested end to end"
+        "k": "种语言：其中八种有已验证的移植版，Kotlin、PowerShell 和 Swift 做过端到端测试"
       }
     ],
     "installTitle": "安装",
     "installDesc": "安装 CLI，然后将 MCP 服务器和工作流技能注册到 Claude Code、Codex、Cursor、Gemini CLI 和 OpenCode。",
-    "installNote": "每个 [GitHub release]({releases}) 都附带 macOS、Linux 和 Windows 的预编译二进制文件。",
+    "installNote": "macOS、Linux 和 Windows 的下载文件见[下载与校验和（英文）](/docs/introduction/install#release-evidence)，也可以浏览[所有版本]({releases})。",
     "agentPrompt": "安装 Rust Anything：先运行 `cargo install rust-anything`，再运行 `rust-anything setup`。",
-    "agentRestart": "完成后告诉我什么时候需要重启你。",
-    "loopTitle": "一次迁移是如何完成的",
-    "loopDesc": "原实现始终是唯一的事实来源。Rust Anything 不翻译代码：它提供智能体无法靠猜测得到的东西，以及一个判断迁移何时完成的门禁。",
+    "agentRestart": "需要重启你的时候告诉我。",
+    "loopTitle": "一次移植是如何完成的",
+    "loopDesc": "始终以原实现为准。Rust Anything 不翻译代码：它提供智能体猜不到的信息，以及一个判断移植何时完成的门禁。",
     "steps": [
       {
         "title": "录制",
-        "text": "`record` 在生成的边界用例、语义陷阱和你自己的输入上运行原实现，并保存它的返回值或抛出的异常。"
+        "text": "`record` 用生成的边界用例、语义陷阱和你自己的输入运行原实现，并保存它的返回值或抛出的异常。"
       },
       {
         "title": "移植",
@@ -154,11 +221,11 @@
       },
       {
         "title": "校验",
-        "text": "`diff` 用每个已记录的用例重放 Rust 版本，并显示哪里不同。`gate` 再加上代码检查，并对支持的迁移加上新的输入。"
+        "text": "`diff` 在 Rust 移植版上回放每一条录制用例，并指出哪里不同。`gate` 还会检查代码，并对受支持的移植加入新的输入。如果移植版在某条录制用例上不一致，或者上一次门禁因为结果不一致而没有通过，`enable` 会拒绝启用它，除非你强制启用。你已接受的差异不算在内；用 `--only` 或 `--partial` 仍然可以启用那些一致的函数。"
       },
       {
         "title": "收口",
-        "text": "当回放在零回退的情况下通过、且每个单元都通过门禁时，`app lift` 将其变为纯 Rust 应用。原实现始终不会被改动。"
+        "text": "当回放通过、没有任何回退，并且每个单元都通过门禁时，`app lift` 会把应用变成纯 Rust。原实现始终不会被改动。"
       }
     ],
     "vizSameApi": "API 不变",
@@ -170,8 +237,8 @@
       "读取已接入",
       "全部路由"
     ],
-    "demoTitle": "录制能抓住什么",
-    "demoDesc": "x18n 的 `fuzzyScore` 的第一版移植按 Rust `char` 做索引。它通过了简单测试，却没能通过 `diff`。",
+    "demoTitle": "第一版移植错在哪里",
+    "demoDesc": "x18n 的 `fuzzyScore` 第一版移植按 Rust 的 `char` 做索引。简单测试都通过了，`diff` 却没有通过。",
     "demoComments": {
       "profile": "# 时间花在哪里，以及谁在调用它",
       "write": "# 编写 src/port.rs（或交给智能体），然后：",
@@ -181,7 +248,7 @@
       "fixed": "# 使用生成的 utf16 辅助函数后：\n# 2000/2000 条用例一致，门禁通过"
     },
     "portsTitle": "在真实项目上实测",
-    "portsDesc": "每个数字都有对应的基准测试，并且会先校验结果完全一致。慢的情况也一并列出：每个小函数调用一次 Rust，通常比 JIT 更慢。",
+    "portsDesc": "每个数字都有对应的基准测试，测速前会先确认结果完全一致。慢的情况也一并列出：如果每个小函数都单独调用一次 Rust，通常比 JIT 还慢。",
     "ports": [
       {
         "href": "/docs/real-world/json-server",
@@ -190,7 +257,7 @@
         "text": "`app lift` 之后，HTTP 用例在纯 Rust 二进制（5.3 MB）上全部一致，回退率为 0%。六个单元通过 `gate`。",
         "rows": [
           {
-            "k": "空闲内存，测试夹具数据库",
+            "k": "空闲时的内存占用，测试夹具数据库",
             "v": "74 MB → 3.5 MB"
           },
           {
@@ -208,7 +275,7 @@
         "href": "/docs/real-world/fuse-js",
         "kind": "Fuse.js · 字符串列表搜索",
         "big": "32x",
-        "text": "在 50,000 个字符串上单次查询更快（91.2 ms → 2.8 ms，Apple M4，10 核）。3,414/3,414 条录制用例一致；在 360 次搜索中结果与 Fuse 字节级一致。",
+        "text": "50,000 个字符串上的单次查询提速（91.2 ms → 2.8 ms，Apple M4，10 核）。3,414/3,414 条录制用例一致；360 次搜索的结果与 Fuse 逐字节相同。",
         "rows": [
           {
             "k": "10,000 个字符串，所有核心",
@@ -229,7 +296,7 @@
         "href": "/docs/real-world/vercel-ms",
         "kind": "vercel/ms · 一个很小的库",
         "big": "975/975",
-        "text": "条用例一致，其中 340 条取自它自己的 Jest 测试。移植质量很好，但不是好的提速目标，`bench` 也如实这样说。",
+        "text": "条用例一致，其中 340 条取自它自己的 Jest 测试。移植得很好，但它不是合适的提速目标，`bench` 也如实指出了这一点。",
         "rows": [
           {
             "k": "单次调用，基于录制用例",
@@ -257,9 +324,9 @@
       "Rust，50 连接"
     ],
     "benchPostRow": "POST /comments，10 个连接",
-    "benchNote": "差距较小的地方：单个连接读取完整的 10,000 条帖子列表（1.2x），以及大数据库上的写入（1.1 到 1.2x），因为两者每次写入都会重写整个文件。[完整表格](/docs/real-world/json-server)",
-    "langsTitle": "支持语言",
-    "langsDesc": "语言会根据仓库自动检测。除 C、PHP、C# 和 PowerShell 以外的每种语言都支持批处理：数据只跨边界一次并留在 Rust 侧，在全部 CPU 核心上运行。",
+    "benchNote": "差距较小的地方：单个连接读取完整的 10,000 条帖子列表（1.2x），以及大数据库上的写入（1.1 到 1.2x），因为两个版本每次写入都会重写整个文件。[完整表格](/docs/real-world/json-server)",
+    "langsTitle": "支持的语言",
+    "langsDesc": "会自动识别仓库使用的语言。除 C、PHP、C#、PowerShell 和 Swift 以外，每种语言还支持批处理：数据只跨过桥接层一次，之后留在 Rust 中，由全部 CPU 核心处理。",
     "verified": "已验证",
     "wholeApps": "整个应用",
     "langMeta": {
@@ -268,15 +335,173 @@
       "c": "extern \"C\"。glibc 门面：1,859/1,859",
       "go": "cgo 与二进制传输协议。Go path：2,642/2,642",
       "ruby": "magnus。shellwords：1,617/1,617",
-      "java": "JNI 与二进制传输协议。JDK 门面：4,492/4,492"
+      "java": "JNI 与二进制传输协议。JDK 门面：4,492/4,492",
+      "php": "ext-ffi。PEAR XML_Util：1,838/1,838",
+      "csharp": "P/Invoke。Google.Protobuf：2,941/2,941",
+      "kotlin": "通过 Java 桥接层使用 JNI。已在 Gradle 测试夹具上测试",
+      "powershell": "P/Invoke，pwsh 7.4+。已在 .psm1 测试夹具上测试",
+      "swift": "基于 C ABI 的 JSON 分发器。已在 SwiftPM 测试夹具上测试"
     },
     "sponsorsTitle": "赞助商",
-    "sponsorsDesc": "Rust Anything 免费且开源。如果它对你的工作有帮助，欢迎考虑赞助。你的支持让开发得以持续。",
+    "sponsorsDesc": "Rust Anything 免费且开源。如果它对你的工作有帮助，欢迎考虑赞助。你的支持能让开发持续下去。",
     "companySponsor": "企业赞助商",
     "partner": "合作伙伴",
     "domainSponsor": "域名赞助商",
     "peopleSponsors": "个人赞助者",
     "buyCoffee": "请我喝杯咖啡",
-    "becomeSponsor": "成为赞助商"
+    "becomeSponsor": "成为赞助者",
+    "vsTitle": "测试通过还不够吗？",
+    "vsDesc": "测试通过，只说明移植版符合测试所检查的内容。Rust Anything 检查的是原实现究竟做了什么：它用测试中的调用、生成的输入和真实输入运行原实现，录制返回的每个值和抛出的每个异常，再逐条在 Rust 上回放。",
+    "vsHead": [
+      "检查内容",
+      "移植到测试通过为止",
+      "Rust Anything"
+    ],
+    "vsRows": [
+      [
+        "比较什么",
+        "人工编写的断言",
+        "对每条录制的输入，比较原实现返回的每个值，以及抛出的每个异常的类型"
+      ],
+      [
+        "输入",
+        "测试套件",
+        "测试套件中的调用、生成的边界用例、陷阱（UTF-16、-0、NaN、32 位溢出）和你的真实输入"
+      ],
+      [
+        "没人写进测试的输入",
+        "不检查",
+        "受支持的移植还可以用全新的输入再做比较"
+      ],
+      [
+        "把预期答案写死的移植版",
+        "可能通过",
+        "`gate` 会查找疑似照抄的录制值"
+      ],
+      [
+        "调用原实现的移植版",
+        "可能通过",
+        "`gate` 会扫描对原实现的调用和启动进程的代码"
+      ],
+      [
+        "怎样才算完成",
+        "测试套件全部通过",
+        "配置好的 `gate` 检查全部通过，并且由你审查每个例外"
+      ]
+    ],
+    "vsLink": "本站的每个移植版是如何检查的",
+    "vsMore": "用过 [PyO3](/docs/compare/pyo3)、[napi-rs](/docs/compare/napi-rs)、[trycmd](/docs/compare/trycmd-snapbox)、[Hurl](/docs/compare/hurl) 或 [GoReplay](/docs/compare/goreplay)？看看[它们有什么不同](/docs/compare/overview)，或者把 [Python](/docs/migrate/python-to-rust)、[TypeScript](/docs/migrate/typescript-to-rust) 或 [Go](/docs/migrate/go-to-rust) 项目[一块一块地](/docs/migrate/incremental-rewrite)迁移到 Rust。",
+    "slowLegend": "橙色的行是 Rust 提升很小、甚至更慢的情况。这些结果也如实列出。",
+    "portsMore": "只移植一个函数，就能让你的应用快一倍吗？[免费检查你的目标](/pro#speed-budget)，或者[在本地分析你的项目](/docs/concepts/worth-it)。",
+    "tested": "已测试",
+    "sponsoredBy": "赞助商",
+    "prettierTitle": "Prettier 的 Rust 移植版",
+    "prettierDesc": "Prettier 和它的 Rust 移植版格式化同样的 59 个真实文件，每个文件启动一个进程：Prettier 用时 3.63 秒，Rust 移植版用时 0.20 秒，输出逐字节相同。",
+    "prettierNote": "计时使用的是 59 个文件的样本。在录制的 17,224 条 CLI 用例中，有 7.9% 由原版 Prettier 处理。",
+    "prettierAlt": "Prettier 和它的 Rust 移植版格式化同样的 59 个文件；在这个样本上，Rust 移植版的速度约为原来的 18 倍，输出完全相同。",
+    "sponsorWallAlt": "在 GitHub 上赞助 Rust Anything 的人",
+    "contributorsTitle": "由 {n} 位贡献者共同打造",
+    "contributorsDesc": "移植、解析器修复、翻译和错误报告，都来自使用它的人。想参与的话，可以从标有 good first issue 的 issue 入手。",
+    "contributorsAll": "查看全部 {n} 位贡献者",
+    "bandText": "免费开源，采用 MIT 许可证。工作中也在用？",
+    "bandLink": "赞助这个项目",
+    "racePort": "移植版",
+    "raceBinary": "单个二进制文件",
+    "raceMatch": "一致",
+    "raceFiles": "个文件已格式化",
+    "raceSame": "输出相同，逐字节一致",
+    "raceFaster": "提速（仅限这组文件）",
+    "raceHow": "测量方法",
+    "sponsorEmail": "想以公司名义赞助？请发邮件到",
+    "howTabs": [
+      "录制",
+      "移植",
+      "校验",
+      "收口"
+    ],
+    "howYourCode": "你的代码",
+    "howYourCodeSub": "Node、Python、Go、Ruby、Java、C 等",
+    "howPort": "Rust 移植版",
+    "howPortSub": "API 不变，逐条用例检查",
+    "howDocs": "延伸阅读",
+    "howBullets": [
+      [
+        "用生成的边界用例运行原实现",
+        "加入真实运行中出现的调用",
+        "保存每个返回值、异常和副作用"
+      ],
+      [
+        "生成 crate 和一层包装",
+        "调用方继续使用原有 API",
+        "由你的智能体编写 src/port.rs"
+      ],
+      [
+        "回放每一条录制用例",
+        "指出输出在哪里不同",
+        "门禁会拦下照抄的答案"
+      ],
+      [
+        "在包装层后面逐个启用移植版",
+        "一条命令就能从 TS/JS、Python 或 PowerShell 移植版切回原实现",
+        "整个应用变成一个 Rust 二进制文件"
+      ]
+    ],
+    "howExample": [
+      "{\"fn\":\"wordCount\",\"args\":[\"a\\u00a0b\"],\"ok\":1}",
+      "rust-anything bridge . src/words.ts",
+      "3,414 / 3,414 条用例一致，门禁通过",
+      "json-server 中剩余的 JavaScript：99.8% → 22.6% → 0%"
+    ],
+    "installSteps": [
+      {
+        "title": "安装 CLI",
+        "text": "一个二进制文件，用 cargo 或 npm 安装。"
+      },
+      {
+        "title": "注册到你的智能体",
+        "text": "`rust-anything setup` 会把 MCP 服务器和技能添加到 Claude Code、Codex、Cursor、Gemini CLI 和 OpenCode。"
+      },
+      {
+        "title": "让它处理慢的部分",
+        "text": "对智能体说“把热点循环移到 Rust”。它会做性能分析、录制和移植，直到每条用例都一致才停下。"
+      }
+    ],
+    "commands": [
+      {
+        "cmd": "rust-anything go",
+        "tag": "移植",
+        "text": "对一次真实运行做性能分析，再把慢的部分完整移植过去"
+      },
+      {
+        "cmd": "rust-anything record",
+        "tag": "录制",
+        "text": "保存原实现返回什么、抛出什么、做了什么"
+      },
+      {
+        "cmd": "rust-anything diff",
+        "tag": "检查",
+        "text": "在移植版上回放每一条用例"
+      },
+      {
+        "cmd": "rust-anything gate",
+        "tag": "拦截",
+        "text": "拦下与原实现不同、照抄答案、含有未说明理由的 unsafe 代码或丢失测试的移植版"
+      },
+      {
+        "cmd": "rust-anything app lift",
+        "tag": "上线",
+        "text": "把整个服务端变成一个 Rust 二进制文件"
+      }
+    ],
+    "ctaTitle1": "拿你自己的慢代码",
+    "ctaTitle2": "试一试。",
+    "ctaSub": "用免费的开源 CLI 在本地测量一个函数。Pro 会估算你的应用能快多少，以及移植大约需要多少 token。",
+    "ctaDocs": "阅读文档",
+    "ctaPro": "比较 Pro 方案",
+    "plans": {
+      "title": "先免费使用，需要时再加 Pro。",
+      "text": "开源 CLI 采用 MIT 许可证，免费使用。Pro 增加迁移技能和本地安全检查：每月 {monthly}，每年 {yearly}，或者一次性支付 {days90} 使用 90 天（只有 90 天方案支持微信支付和支付宝）。团队版每个席位每月 {seat}，请先询价。",
+      "link": "比较各个方案，查看 Polar 上的当前优惠 →"
+    }
   }
 }

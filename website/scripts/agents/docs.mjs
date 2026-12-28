@@ -51,6 +51,7 @@ for (const p of [
   "/about",
   "/contact",
   "/pro",
+  "/zh/pro",
   "/brand",
   "/verify",
   "/privacy",

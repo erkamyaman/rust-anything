@@ -9,10 +9,6 @@ Every port, from one hot function to a whole app, goes through the same steps on
 
 <!-- include: docs/how-it-works.md#how-it-works -->
 
-## Every step
-
-<!-- include: docs/how-it-works.md#the-loop -->
-
 ## Next
 
 Each step has its own page: [Profile and analyze](/docs/concepts/analyze), [Bridge](/docs/concepts/bridge), [Record](/docs/concepts/record), [Port](/docs/concepts/port), [Diff](/docs/concepts/diff), [Bench](/docs/concepts/bench), [Shadow](/docs/concepts/shadow) and [Gate](/docs/concepts/gate).

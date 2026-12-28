@@ -73,9 +73,10 @@ A recorded case shows each of these as a mismatch, with the input.
 | Port | Result |
 | --- | --- |
 | `colorsys` from CPython 3.13 | 2,400 of 2,400 cases match, 1.35x faster per call |
+| [humanize](/docs/real-world/humanize), 10 common functions called from Rust | 8 faster (`naturaltime` 4.4x), 1 even, 1 slower |
 | `slugify` over 20,000 strings, in one batch | 98 ms in Python, 17x faster on 4 cores |
 
-Both are small. They show that the method works, not how fast your program will be. Other teams have moved whole services: Anthropic [reports](https://www.anthropic.com/research/migrating-api-to-rust) about 70% less CPU per request after moving its Messages API from Python to Rust. Anthropic did not use Rust Anything for it.
+All three are small. They show that the method works, not how fast your program will be. Other teams have moved whole services: Anthropic [reports](https://www.anthropic.com/research/migrating-api-to-rust) about 70% less CPU per request after moving its Messages API from Python to Rust. Anthropic did not use Rust Anything for it.
 
 ## When to stay on Python
 
@@ -97,9 +98,9 @@ A coding agent can write most of the Rust. The hard part is knowing that the res
 
 No. The bridge lets Python call one Rust function while everything else stays. Many projects should stop after one or two functions.
 
-### How long does one function take?
+### What does one function cost?
 
-In our 32 recorded agent ports, one function used 0.3M to 3.9M tokens, with a middle of 1.1M. 21 of the 32 matched the original and ran faster. See [cost and speedup](/docs/migrate/cost-and-speedup).
+In our 32 recorded agent ports, most functions used 0.3M to 3.9M tokens, with a middle of 1.1M. 21 of the 32 matched the original and ran faster. See [cost and speedup](/docs/migrate/cost-and-speedup).
 
 ### Which Python versions work?
 

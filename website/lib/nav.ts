@@ -131,6 +131,8 @@ export const docsNav: NavGroup[] = [
       { title: 'Prettier', path: '/docs/real-world/prettier' },
       { title: 'json-server', path: '/docs/real-world/json-server' },
       { title: 'Fuse.js', path: '/docs/real-world/fuse-js' },
+      { title: 'validator.js', path: '/docs/real-world/validator-js' },
+      { title: 'humanize', path: '/docs/real-world/humanize' },
       { title: 'vercel/ms', path: '/docs/real-world/vercel-ms' },
       { title: 'x18n', path: '/docs/real-world/x18n' },
       { title: 'Six languages', path: '/docs/real-world/six-languages' },

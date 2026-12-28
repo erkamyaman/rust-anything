@@ -140,7 +140,7 @@ List each threshold, the smallest supported increment and the expected
 result just below, exactly at and just above the threshold. Identify
 which examples are missing. Mark any unclear business rule for review.
 ```
- For a larger project, see [the full migration workflow](/docs/concepts/the-loop).
+For a larger project, see [the full migration workflow](/docs/concepts/the-loop).
 
 ::: tip When something is missing
 If a step fails because a runtime, the agent setup or the MCP server is missing or out of date, run [`rust-anything doctor`](/docs/introduction/doctor).

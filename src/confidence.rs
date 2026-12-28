@@ -293,12 +293,12 @@ fn saved<T>(
     verifier: Option<&str>,
     decode: impl FnOnce(serde_json::Value) -> Option<T>,
 ) -> Saved<T> {
-    let bytes = match std::fs::read(dir.join(file)) {
-        Ok(b) => b,
+    let text = match std::fs::read_to_string(dir.join(file)) {
+        Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Saved::empty(Status::Absent),
         Err(_) => return Saved::empty(Status::Invalid),
     };
-    let Ok(v) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(crate::lang::without_bom(&text)) else {
         return Saved::empty(Status::Invalid);
     };
     if file == state::LAST_DIFF && v["uses_default_receipt"] == true {
@@ -1417,6 +1417,30 @@ mod tests {
         let saved: mutation::Report = state::load(dir, state::LAST_MUTATION).unwrap();
         assert_eq!(saved.inputs, current.inputs);
         assert!(saved.saved);
+    }
+
+    #[test]
+    fn a_saved_receipt_with_a_utf8_bom_is_read() {
+        let scratch = bridge_dir();
+        let dir = scratch.path();
+        let receipt = serde_json::json!({
+            "schema": state::schema("gate"), "port": "p", "replay_id": "r",
+            "verifier_id": "mine", "passed": true
+        });
+        let path = dir.join(state::LAST_GATE);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, format!("\u{feff}{receipt}")).unwrap();
+        let found = saved(
+            dir,
+            state::LAST_GATE,
+            "gate",
+            "p",
+            Some("r"),
+            Some("mine"),
+            |v| Some(v["passed"] == true),
+        );
+        assert_eq!(found.status, Status::Current);
+        assert_eq!(found.data, Some(true));
     }
 
     #[test]

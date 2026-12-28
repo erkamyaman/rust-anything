@@ -63,6 +63,7 @@ The generated crate includes helpers for number printing, rounding, sorting and 
 | --- | --- |
 | [json-server](/docs/real-world/json-server), a whole server | 514 of 514 HTTP cases match, idle memory 74 MB to 3.5 MB |
 | [Fuse.js](/docs/real-world/fuse-js), search over 50,000 strings | 32x faster on 10 cores, 5.3x on one |
+| [validator.js](/docs/real-world/validator-js), 21 common checks called from Rust | 17 faster (`isEmail` 5.5x), 4 slower (`isISO8601` 3.9x) |
 | [vercel/ms](/docs/real-world/vercel-ms), one call at a time | 1.8x slower |
 | [vercel/ms](/docs/real-world/vercel-ms), `parse` over 100,000 strings | 18x faster, or 3.4x counting the handover of the strings |
 

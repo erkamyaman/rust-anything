@@ -65,7 +65,7 @@ pub(crate) fn decode_source(bytes: &[u8]) -> Result<std::borrow::Cow<'_, str>> {
     let (encoding, skip) = encoding_rs::Encoding::for_bom(bytes).unwrap_or((encoding_rs::UTF_8, 0));
     encoding
         .decode_without_bom_handling_and_without_replacement(&bytes[skip..])
-        .ok_or_else(|| anyhow::anyhow!("invalid {} PowerShell source", encoding.name()))
+        .ok_or_else(|| anyhow::anyhow!("invalid {} source", encoding.name()))
 }
 
 /// Preserve the original BOM and byte order, including UTF-8 with or without a BOM.
@@ -392,27 +392,92 @@ fn command_name(node: Node, source: &str) -> Option<String> {
     (name.kind() == "command_name").then(|| text(name, source).to_ascii_lowercase())
 }
 
-/// The arguments of a command that are not `-Parameter` names, in order.
+fn takes_param_value(param: &str) -> bool {
+    const VALUE_PARAMS: &str = "-alias -argumentlist -assembly -cimnamespace -cimresourceuri \
+        -cimsession -cmdlet -custompipename -edition -function \
+        -maximumversion -minimumversion -moduleinfo -prefix -pssession -requiredversion \
+        -scope -variable -erroraction -ea -errorvariable -ev -informationaction -infa \
+        -informationvariable -iv -outbuffer -ob -outvariable -ov -pipelinevariable -pv \
+        -progressaction -proga -warningaction -wa -warningvariable -wv";
+    let name = param.to_ascii_lowercase();
+    // Only infer an abbreviated value parameter when it cannot be a switch.
+    const SWITCHES: &str = "-force -global -asCustomObject -disableNameChecking -passThru -noClobber -useWindowsPowerShell -skipEditionCheck -verbose -debug";
+    let takes = VALUE_PARAMS.split_ascii_whitespace();
+    takes.clone().any(|p| p == name)
+        || (name.len() > 2
+            && takes.clone().any(|p| p.starts_with(&name))
+            && !SWITCHES
+                .split_ascii_whitespace()
+                .any(|p| p.to_ascii_lowercase().starts_with(&name)))
+}
+
+/// The arguments of a command that are not `-Parameter` names (or their values), in order.
 fn command_words<'s>(node: Node, source: &'s str) -> Vec<&'s str> {
     let Some(elements) = node.child_by_field_name("command_elements") else {
         return Vec::new();
     };
     let mut words = Vec::new();
     let mut named = false;
+    let mut skip_value = false;
+    let mut prev_skipped_end = None;
     for child in named_children(elements) {
         match child.kind() {
-            "command_parameter" => named = text(child, source).eq_ignore_ascii_case("-Name"),
-            "command_argument_sep" | "redirection" => {}
-            "generic_token" | "string_literal" | "array_literal_expression" => {
-                if named {
-                    words.clear();
-                }
-                words.push(text(child, source).trim().trim_matches(['\'', '"']));
-                if named {
-                    break;
+            "command_parameter" => {
+                prev_skipped_end = None;
+                let raw = text(child, source);
+                let (pname, colon_val) = match raw.split_once(':') {
+                    Some((name, val)) => (name, Some(val)),
+                    None => (raw, None),
+                };
+                if pname.eq_ignore_ascii_case("-Name")
+                    || pname.eq_ignore_ascii_case("-FullyQualifiedName")
+                {
+                    if let Some(val) = colon_val.filter(|v| !v.is_empty()) {
+                        words.clear();
+                        words.push(val.trim().trim_matches(['\'', '"']));
+                        break;
+                    }
+                    named = true;
+                    skip_value = false;
+                } else {
+                    named = false;
+                    skip_value = colon_val.is_some_and(str::is_empty)
+                        || (colon_val.is_none() && takes_param_value(pname));
                 }
             }
-            _ => {}
+            "command_argument_sep" => {
+                if text(child, source).trim() == ":" && !named {
+                    skip_value = true;
+                }
+            }
+            "redirection" => {}
+            kind => {
+                let raw = text(child, source).trim();
+                let comma_cont = prev_skipped_end.is_some_and(|prev_end| {
+                    source
+                        .get(prev_end..child.start_byte())
+                        .is_some_and(|gap| gap.contains(','))
+                        || raw.starts_with(',')
+                });
+                if skip_value || comma_cont {
+                    skip_value = raw.ends_with(',');
+                    prev_skipped_end = Some(child.end_byte());
+                    continue;
+                }
+                prev_skipped_end = None;
+                if matches!(
+                    kind,
+                    "generic_token" | "string_literal" | "array_literal_expression"
+                ) {
+                    if named {
+                        words.clear();
+                    }
+                    words.push(raw.trim_matches(['\'', '"']));
+                    if named {
+                        break;
+                    }
+                }
+            }
         }
     }
     words
@@ -648,7 +713,7 @@ pub fn scan(source: &str) -> FileFacts {
         }
         "cast_expression" => add(&mut facts, Risk::LooseConversion, node),
         "multiplicative_expression" | "multiplicative_argument_expression"
-            if named_children(node).len() > 1 && text(node, source).contains('/') =>
+            if has_division_operator(node) =>
         {
             add(&mut facts, Risk::LooseConversion, node)
         }
@@ -682,6 +747,12 @@ pub fn scan(source: &str) -> FileFacts {
         _ => {}
     });
     facts
+}
+
+fn has_division_operator(node: Node) -> bool {
+    let mut cursor = node.walk();
+    node.children(&mut cursor)
+        .any(|child| !child.is_named() && child.kind() == "/")
 }
 
 /// Modules that ship with PowerShell: no crate needed to replace an import of them.
@@ -1133,11 +1204,32 @@ fn parameter_blocker(name: &str, t: &str) -> String {
     }
 }
 
+/// The command name a function declaration defines. PowerShell's scope qualifiers choose where
+/// the function lives; they are not part of its name, which manifests and `Get-Command` use. An
+/// unknown prefix is part of the function's name (`function foo:bar` defines `foo:bar`).
+fn function_command_name(declared: &str) -> &str {
+    let Some((scope, name)) = declared.split_once(':') else {
+        return declared;
+    };
+    if !name.is_empty()
+        && ["global", "local", "script", "private"]
+            .iter()
+            .any(|known| scope.eq_ignore_ascii_case(known))
+    {
+        name
+    } else {
+        declared
+    }
+}
+
 fn function_fn(path: &str, node: Node, source: &str) -> Option<ExportedFn> {
-    let name = named_children(node)
-        .into_iter()
-        .find(|c| c.kind() == "function_name")
-        .map(|n| text(n, source).trim().to_string())?;
+    let name = function_command_name(
+        named_children(node)
+            .into_iter()
+            .find(|c| c.kind() == "function_name")
+            .map(|n| text(n, source).trim())?,
+    )
+    .to_string();
     let keyword = text(node, source)
         .split_whitespace()
         .next()
@@ -2259,5 +2351,98 @@ A "quote" and # inside.
                 && wildcard("Get-[a--b]", "Get-b")
                 && wildcard("Get-[a-c]", "Get-b")
         );
+    }
+    #[test]
+    fn scope_qualifiers_are_not_part_of_the_exported_command_name() {
+        let source = "function ScRiPt:Get-Script { 1 }\n\
+                      function global:Get-Global { 2 }\n\
+                      function local:Get-Local { 3 }\n\
+                      function private:Get-Private { 4 }\n\
+                      function tool:Get-Thing { 5 }\n";
+        let names: Vec<String> = exports("Scoped.psm1", source)
+            .into_iter()
+            .map(|f| f.name)
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "Get-Script",
+                "Get-Global",
+                "Get-Local",
+                "Get-Private",
+                "tool:Get-Thing"
+            ]
+        );
+
+        let root = crate::app::temp_dir("ps-scoped-function-name").unwrap();
+        std::fs::write(root.join("Scoped.psm1"), source).unwrap();
+        std::fs::write(
+            root.join("Scoped.psd1"),
+            "@{\n    ModuleVersion = '1.0.0'\n    RootModule = 'Scoped.psm1'\n    \
+             FunctionsToExport = @('Get-Script', 'Get-Global', 'Get-Local', 'Get-Private')\n}\n",
+        )
+        .unwrap();
+        let report = crate::analyze::analyze_lang(&root, crate::lang::Lang::Powershell).unwrap();
+        let unit = report
+            .units
+            .iter()
+            .find(|unit| unit.files.iter().any(|file| file == "Scoped.psm1"))
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!((unit.exports, unit.bridgeable), (4, 4), "{unit:?}");
+    }
+
+    #[test]
+    fn import_module_skips_value_taking_parameter_arguments() {
+        for (src, expected) in [
+            (
+                "Import-Module -FullyQualifiedName 'Microsoft.PowerShell.Utility'",
+                "Microsoft.PowerShell.Utility",
+            ),
+            ("Import-Module -Func Foo Pester", "Pester"),
+            ("Import-Module -RequiredVersion 5.0.0 Pester", "Pester"),
+            (
+                "Import-Module -ErrorAction Stop ./Helpers.psm1",
+                "./Helpers.psm1",
+            ),
+            (
+                "Import-Module -Scope Local -MinimumVersion 2.0 MyModule",
+                "MyModule",
+            ),
+            ("Import-Module -Function Foo, Bar MyModule", "MyModule"),
+            ("Import-Module -Function Foo,Bar MyModule", "MyModule"),
+            ("Import-Module -Function 'Foo', 'Bar' MyModule", "MyModule"),
+            ("Import-Module -Name:Pester", "Pester"),
+            ("Import-Module -Force:$false Pester", "Pester"),
+            (
+                "Import-Module -Force -Global -DisableNameChecking MyModule",
+                "MyModule",
+            ),
+            (
+                "Import-Module -RequiredVersion:5.0.0 -ErrorAction:Stop Pester",
+                "Pester",
+            ),
+        ] {
+            let imports = scan(src).imports;
+            assert_eq!(imports.len(), 1, "expected 1 import for `{src}`");
+            assert_eq!(imports[0].specifier, expected, "for `{src}`");
+        }
+    }
+
+    #[test]
+    fn division_risk_checks_direct_operator_token() {
+        for src in [r#"$rep = "a/b" * 3"#, r#"$scaled = 2 * $counts["a/b"]"#] {
+            let facts = scan(src);
+            assert!(!facts.risks.contains_key(&Risk::LooseConversion), "{src}");
+        }
+
+        for src in ["$ratio = $a / $b * $c", "$q = $a / $b"] {
+            let facts = scan(src);
+            assert_eq!(
+                facts.risks.get(&Risk::LooseConversion).map(Vec::as_slice),
+                Some(&[1][..]),
+                "{src}"
+            );
+        }
     }
 }

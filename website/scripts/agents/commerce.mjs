@@ -56,14 +56,14 @@ export function catalog(plans) {
       throw Error("Invalid price range");
     const pro = plans.pro;
     const terms = query.trim().toLowerCase().split(/\s+/);
-    const variants = ["monthly", "yearly"]
+    const variants = ["monthly", "days90", "yearly"]
       .filter((period) => {
         const amount = pro[period].price * 100;
         const keywords = [
           pro.name,
           period,
           "subscription developer software migration skills local security checks",
-          period === "yearly" ? "annual" : "",
+          { yearly: "annual", days90: "90 days one-time" }[period] ?? "",
         ]
           .join(" ")
           .toLowerCase();
@@ -74,12 +74,14 @@ export function catalog(plans) {
         );
       })
       .map((period) => ({
-        id: "pro-" + period,
-        title: pro.name + " " + period,
+        id: "pro-" + (period === "days90" ? "90-days" : period),
+        title: pro.name + " " + (period === "days90" ? "90 days" : period),
         description: {
           plain:
-            "USD per " +
-            (period === "monthly" ? "month" : "year") +
+            "USD " +
+            { monthly: "per month", days90: "once for 90 days", yearly: "per year" }[
+              period
+            ] +
             ". " +
             pro.terms,
         },
@@ -96,7 +98,7 @@ export function catalog(plans) {
               url: plans.url,
               description: {
                 plain:
-                  "Migration skills and local security checks. Standard recurring prices. Eligible monthly subscriptions may receive a launch discount on Polar.",
+                  "Migration skills and local security checks. Standard prices. Eligible monthly subscriptions may receive a launch discount on Polar.",
               },
               price_range: {
                 min: variants[0].price,

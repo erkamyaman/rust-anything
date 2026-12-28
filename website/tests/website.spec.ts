@@ -29,7 +29,10 @@ test('HydraLabs links to pricing in both sponsor placements', async ({ page }) =
   const neon = page.locator('.sponsor-tier').filter({ has: page.getByAltText('Neon', { exact: true }) })
   await expect(neon).toHaveAttribute('href', 'https://neon.com')
   await expect(neon).toHaveAttribute('rel', 'sponsored')
-  for (const [width, columns] of [[390, 1], [640, 2], [1080, 5]]) {
+  const exa = page.locator('.sponsor-tier').filter({ hasText: 'Exa' })
+  await expect(exa).toHaveAttribute('href', 'https://exa.ai')
+  await expect(exa).toHaveAttribute('rel', 'sponsored')
+  for (const [width, columns] of [[390, 1], [640, 2], [1080, 3]]) {
     await page.setViewportSize({ width, height: 800 })
     await card.scrollIntoViewIfNeeded()
     const grid = page.locator('.sponsor-tiers')
@@ -67,7 +70,7 @@ for (const width of [320, 1360]) {
 }
 
 for (const width of [320, 390, 768, 1024, 1360]) {
-  test(`compare free, monthly and yearly plans at ${width}px`, async ({ page }) => {
+  test(`compare free, monthly, 90-day and yearly plans at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 850 })
     await page.goto('/pro')
     const pricing = page.getByRole('region', { name: 'Rust Anything Pro pricing' })
@@ -97,6 +100,14 @@ for (const width of [320, 390, 768, 1024, 1360]) {
     await expect(checkout).toHaveAccessibleDescription(/automatically for the first 100/)
     const monthly = page.getByRole('radio', { name: 'Monthly' })
     await monthly.press('ArrowRight')
+    const days90 = page.getByRole('radio', { name: '90 days' })
+    await expect(days90).toBeChecked()
+    await expect(coupon).toBeHidden()
+    await expect(pricing.getByText(`$${PRO.days90}`, { exact: true })).toBeVisible()
+    await expect(page.getByText(`$${PRO.monthly}`, { exact: true })).toBeHidden()
+    await expect(checkout).toHaveAttribute('href', CHECKOUT_URL.days90)
+    await expect(checkout).toHaveAccessibleDescription(/there is nothing to cancel/)
+    await days90.press('ArrowRight')
     await expect(page.getByRole('radio', { name: 'Yearly' })).toBeChecked()
     await expect(coupon).toBeHidden()
     await expect(team.getByRole('link')).toHaveAttribute('href', /^mailto:hello@rustanything.ai/)
@@ -129,7 +140,58 @@ test('Enterprise requests go to sales and checkout periods have distinct destina
   const enterprise = page.getByRole('region', { name: 'Enterprise' })
   await expect(enterprise).toContainText('26+ seats')
   await expect(enterprise.locator('a + ul')).toBeVisible()
-  expect(CHECKOUT_URL.monthly).not.toEqual(CHECKOUT_URL.yearly)
+  expect(new Set(Object.values(CHECKOUT_URL)).size).toBe(3)
+})
+
+for (const [timezoneId, picked, url] of [
+  ['Asia/Shanghai', '90 days', CHECKOUT_URL.days90],
+  ['Asia/Hong_Kong', '90 days', CHECKOUT_URL.days90],
+  ['Asia/Taipei', 'Monthly', CHECKOUT_URL.monthly],
+  ['America/New_York', 'Monthly', CHECKOUT_URL.monthly],
+] as const) {
+  test(`a visitor in ${timezoneId} starts with ${picked}`, async ({ browser, baseURL }) => {
+    const page = await browser.newPage({ baseURL, timezoneId })
+    try {
+      await page.goto('/pro')
+      await expect(page.getByRole('radio', { name: picked })).toBeChecked()
+      await expect(page.getByRole('link', { name: /Continue to Polar/ })).toHaveAttribute('href', url)
+      await expect(page.locator('#pricing')).toContainText('Alipay')
+    } finally {
+      await page.close()
+    }
+  })
+}
+
+for (const width of [320, 1360]) {
+  test(`the Chinese Pro page sells 90 days first at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 850 })
+    await page.goto('/zh')
+    await page.locator('header a[href="/zh/pro"]:visible').click()
+    await expect(page).toHaveURL(/\/zh\/pro$/)
+    await expect(page.locator('html')).toHaveAttribute('lang', 'zh-Hans')
+    await expect(page.getByRole('radio', { name: '90 天' })).toBeChecked()
+    const pricing = page.locator('#pricing')
+    await expect(pricing.getByText(`$${PRO.days90}`, { exact: true })).toBeVisible()
+    await expect(pricing).toContainText('支付宝')
+    await expect(pricing).toContainText('微信支付')
+    await expect(pricing.locator(`a[href="${CHECKOUT_URL.days90}"]`)).toBeVisible()
+    await page.getByRole('radio', { name: '90 天' }).press('ArrowLeft')
+    await expect(pricing.locator(`a[href="${CHECKOUT_URL.monthly}"]`)).toBeVisible()
+    await page.locator('main a[href="/zh/pro/setup"]').first().click()
+    await expect(page).toHaveURL(/\/zh\/pro\/setup$/)
+    await expect(page.locator('main summary').filter({ hasText: 'Claude Code' })).toBeVisible()
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width)
+  })
+}
+
+test('Chinese words find the Chinese Pro page and its skills', async ({ page }) => {
+  await page.goto('/zh')
+  for (const [query, href] of [['支付宝', '/zh/pro'], ['价格', '/zh/pro'], ['verify-json-ids', '/zh/pro#verify-json-ids']]) {
+    await page.getByRole('button', { name: '搜索文档' }).first().click()
+    await page.getByRole('combobox').fill(query)
+    await expect(page.getByRole('option').first()).toHaveAttribute('href', href)
+    await page.keyboard.press('Escape')
+  }
 })
 
 test('setup never asks for a key or copies one into a prompt', async ({ page }) => {
@@ -253,6 +315,8 @@ test('plans, setup and replay evidence are usable without client JavaScript', as
     await expect(page.getByRole('table', { name: 'HTTP status decisions' })).toBeVisible()
     const checkout = page.getByRole('link', { name: /Continue to Polar/ })
     await expect(checkout).toHaveAttribute('href', CHECKOUT_URL.monthly)
+    await page.getByText('90 days', { exact: true }).click()
+    await expect(checkout).toHaveAttribute('href', CHECKOUT_URL.days90)
     await page.getByText('Yearly', { exact: true }).click()
     await expect(checkout).toHaveAttribute('href', CHECKOUT_URL.yearly)
     await expect(page.getByText(LAUNCH.code, { exact: true })).toBeHidden()
@@ -275,10 +339,11 @@ test('plans, setup and replay evidence are usable without client JavaScript', as
 for (const theme of ['light', 'dark']) {
   test(`accessible buyer pages in ${theme} mode`, async ({ page }) => {
     await page.addInitScript((value) => localStorage.setItem('theme', value), theme)
-    for (const path of ['/', '/pro', '/pro/setup', '/verify', '/docs/introduction/quick-start']) {
+    for (const path of ['/', '/pro', '/pro/setup', '/verify', '/docs/introduction/quick-start', '/zh', '/zh/pro', '/zh/pro/setup']) {
       await page.goto(path)
       await expect(page.locator('html')).toHaveAttribute('data-theme', theme)
-      await expect(page.getByRole('button', { name: 'Search the docs' })).toBeEnabled()
+      const search = path.startsWith('/zh') ? '搜索文档' : 'Search the docs'
+      await expect(page.getByRole('button', { name: search })).toBeEnabled()
       await page.evaluate(() => document.fonts.ready)
       await page.addScriptTag({ path: require.resolve('axe-core/axe.min.js') })
       const violations = await page.evaluate(async () => {

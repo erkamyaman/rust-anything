@@ -297,7 +297,7 @@ Kod bazangizni Rust'ga ko'chiryapsizmi? Rust'ga migratsiya bo'yicha konsalting x
 <p align="center">
   Türkiye 🇹🇷 da <a href="https://github.com/erkamyaman">erKam Yaman</a> tomonidan yaratilgan<br>
   X: <a href="https://x.com/RustAnything">@RustAnything</a> · <a href="https://x.com/erkamyaman_ng">@erkamyaman_ng</a><br>
-  Yana bir loyiham: <a href="https://github.com/erkamyaman/blood-native">Blood Native</a>, Blood tilidagi iOS va Android ilovalari<br>
+  Boshqa loyihalarim: <a href="https://github.com/erkamyaman/unslop-anything">Unslop</a> (AI yasagandek ko'rinadigan interfeyslarni tuzatadi), <a href="https://github.com/erkamyaman/sleepytoken">sleepytoken</a> (qolgan AI tokenlaringizni siz uxlayotganda sarflaydi), <a href="https://github.com/erkamyaman/safe-anything">safe-anything</a> (xavfsizlik zaifliklarini topadi) va <a href="https://github.com/erkamyaman/blood-native">Blood Native</a> (Blood tilidagi iOS va Android ilovalari)<br>
   Rust Anything bepul va ochiq manbali. Agar ishingizga yordam bersa, homiyligingiz uni davom ettiradi.
 </p>
 
@@ -332,6 +332,14 @@ Kod bazangizni Rust'ga ko'chiryapsizmi? Rust'ga migratsiya bo'yicha konsalting x
   </a>
 </p>
 
+<div align="center">
+
+![Exa logo](https://exa.imgix.net/site/brand/exa-mark-email.png)
+
+Sponsored by **Exa**, the search engine for AI. [Try Exa Search →](<https://exa.ai/?utm_source=github&utm_medium=readme&utm_campaign=oss_builder_grant&utm_content=oss_6d73649a4b7e721f497273e1d0dbd75c>)
+
+</div>
+
 <p align="center">
   <a href="https://contextmode.ai">
     <picture>
@@ -354,7 +362,7 @@ Kod bazangizni Rust'ga ko'chiryapsizmi? Rust'ga migratsiya bo'yicha konsalting x
   <a href="https://github.com/sponsors/erkamyaman">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="assets/sponsors/sponsors-dark.svg">
-      <img src="assets/sponsors/sponsors-light.svg" width="800" alt="Homiylar: Santosh Yadav, Hakan Soytürk, Ali Yilmaz, Ashley Hunter, Fatih Uzuntaş, bugrcvi, starwish.ing, omerrgoren">
+      <img src="assets/sponsors/sponsors-light.svg" width="800" alt="Homiylar: Santosh Yadav, Hakan Soytürk, Ali Yilmaz, Ashley Hunter, Fatih Uzuntaş, bugrcvi, starwish.ing, omerrgoren, Azazel">
     </picture>
   </a>
 </p>

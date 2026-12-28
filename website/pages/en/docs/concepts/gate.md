@@ -14,7 +14,7 @@ Done means `gate` passes. It checks:
 - `cargo fmt`, clippy with `-D warnings`, and cargo tests;
 - `unsafe` only with `// SAFETY:` comments, and nothing `unimplemented!`;
 - `anneal`: for a crate that keeps `unsafe`, what [Anneal](#anneal) proved about it, a warning unless `gate-settings.json` sets `"anneal": "require"`;
-- a recorded failing case for every place the original fails on purpose (`throw`, `raise`, an `error` result). Add one with `record --inputs` when gate names it;
+- a recorded failing case for every function that fails on purpose (`throw`, `raise`, an `error` result). Add one with `record --inputs` when gate names it;
 - `error cases`: a warning for each error path of the original that no recorded call reached, with its file and line and an input to start from (TS/JS and Python);
 - `side effects`: a warning that names the original's direct calls that change a file, use the network or start a program (TS/JS and Python). A port that skips one still passes, so check it by hand;
 - `function results`: only the name of a returned function is recorded. Inside a returned object that is a warning; when the whole result is a function, the gate fails;

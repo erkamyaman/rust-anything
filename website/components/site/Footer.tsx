@@ -1,6 +1,6 @@
 import Logo from '../Logo'
 import { REPO_URL } from '../../lib/site'
-import { messages, withLocale } from '../../lib/i18n'
+import { hasTranslation, messages, withLocale } from '../../lib/i18n'
 
 const AUTHOR_LINKS = [
   {
@@ -28,11 +28,12 @@ const AUTHOR_LINKS = [
 export default function Footer({ locale = 'en' }: { locale?: string }) {
   const ui = messages(locale).ui
   const L = (p: string) => withLocale(p, locale)
+  const foreign = hasTranslation('/pro', locale) ? undefined : 'en'
   const cols = [
     {
       title: ui.footerProduct,
       links: [
-        ['Rust Anything Pro', '/pro'],
+        ['Rust Anything Pro', L('/pro')],
         [ui.quickStart, L('/docs/introduction/quick-start')],
         [ui.cliReference, L('/docs/reference/cli')],
         [ui.footerLanguages, L('/docs/languages/overview')],
@@ -42,7 +43,7 @@ export default function Footer({ locale = 'en' }: { locale?: string }) {
     {
       title: ui.footerProject,
       links: [
-        ['Verification', '/verify'],
+        [ui.footerVerification, '/verify'],
         [ui.status, L('/docs/project/status')],
         [ui.footerChangelog, `${REPO_URL}/blob/main/CHANGELOG.md`],
         [ui.footerDecisions, `${REPO_URL}/blob/main/DECISIONS.md`],
@@ -95,15 +96,17 @@ export default function Footer({ locale = 'en' }: { locale?: string }) {
             <a href="/brand" className="hover:text-fg">
               {ui.footerBrand}
             </a>
-            <a href="/pro/setup" lang="en" className="hover:text-fg">
-              Pro setup
+            <a href={L('/pro/setup')} lang={foreign} className="hover:text-fg">
+              {ui.footerProSetup}
             </a>
-            <a href="/contact" lang="en" className="hover:text-fg">Contact</a>
-            <a href="/privacy" lang="en" className="hover:text-fg">
-              Privacy and cookies
+            <a href="/contact" lang={foreign} className="hover:text-fg">
+              {ui.footerContact}
             </a>
-            <a href="/terms" lang="en" className="hover:text-fg">
-              Terms
+            <a href="/privacy" lang={foreign} className="hover:text-fg">
+              {ui.footerPrivacy}
+            </a>
+            <a href="/terms" lang={foreign} className="hover:text-fg">
+              {ui.footerTerms}
             </a>
             <a href="/kvkk" lang="tr" className="hover:text-fg">
               KVKK

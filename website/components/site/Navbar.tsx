@@ -9,12 +9,12 @@ import type { Messages } from '../../lib/messages/en'
 import { LOCALES, hasTranslation, stripLocale, withLocale } from '../../lib/locales'
 import { REPO_URL } from '../../lib/site'
 
-function RustifyLink({ current }: { current: boolean }) {
+function RustifyLink({ current, href, title }: { current: boolean; href: string; title: string }) {
   return (
     <a
-      href="/docs/guides/rustify"
+      href={href}
       className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-md px-2 text-sm font-medium text-fg/80 hover:bg-bg-soft hover:text-fg aria-[current=page]:text-rust"
-      title="Rustify desktop app"
+      title={title}
       aria-current={current ? 'page' : undefined}
     >
       <img src="/brand/rustify.svg" width={20} height={20} alt="" />
@@ -182,9 +182,9 @@ export default function Navbar({
               {l.title}
             </a>
           ))}
-          <RustifyLink current={path === '/docs/guides/rustify'} />
+          <RustifyLink current={path === '/docs/guides/rustify'} href={L('/docs/guides/rustify')} title={ui.rustify} />
           <a
-            href="/pro"
+            href={L('/pro')}
             className="ms-1 inline-flex h-8 items-center rounded-md border border-rust/35 bg-rust/10 hover:bg-rust/15 px-3 text-sm font-semibold text-[#94370d] dark:text-rust hover:underline"
             aria-current={path === '/pro' ? 'page' : undefined}
           >
@@ -192,7 +192,7 @@ export default function Navbar({
           </a>
         </nav>
         <a
-          href="/pro"
+          href={L('/pro')}
           className="me-1 inline-flex h-8 items-center rounded-md border border-rust/35 bg-rust/10 hover:bg-rust/15 px-2 text-sm font-semibold text-[#94370d] dark:text-rust lg:hidden"
           aria-current={currentPath.endsWith('/pro') ? 'page' : undefined}
         >
@@ -263,12 +263,12 @@ export default function Navbar({
               <nav className="thin-scrollbar flex-1 overflow-y-auto px-3 py-4" aria-label={ui.docs}>
                 <div className="mb-4 flex flex-col">
                   <a
-                    href="/pro"
+                    href={L('/pro')}
                     className="mb-1 self-start rounded-md border-2 border-rust px-2 py-0.5 text-sm font-semibold text-rust"
                   >
                     Pro
                   </a>
-                  <RustifyLink current={path === '/docs/guides/rustify'} />
+                  <RustifyLink current={path === '/docs/guides/rustify'} href={L('/docs/guides/rustify')} title={ui.rustify} />
                   {LINKS.map((l) => (
                     <a key={l.href} href={l.href} className="rounded-md px-2 py-1.5 text-sm font-semibold">
                       {l.title}

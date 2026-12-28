@@ -1,8 +1,10 @@
 import useCopy from '../useCopy'
 import { useRef, useState } from 'react'
 import { AgentCopyIcon, GitHubIcon } from '../site/icons'
+import { LAUNCH, PRO } from '../../lib/pro'
 import { REPO_URL } from '../../lib/site'
-import { fill, withLocale } from '../../lib/locales'
+import { fill, hasTranslation, withLocale } from '../../lib/locales'
+import { Tree } from '../xmas/Xmas'
 import type { Messages } from '../../lib/messages/en'
 
 type Lang = {
@@ -103,26 +105,57 @@ export default function Hero({ t, locale = 'en' }: { t: Messages['hero']; locale
     tabs.current[row]?.focus()
   }
 
+  const L = (p: string) => withLocale(p, locale)
+  const own = hasTranslation('/pro', locale)
+  const foreign = own ? undefined : 'en'
+
+  const christmas = (
+    <a className="xmas" href={L('/pro#pricing')} lang={foreign}>
+      <span className="xmas-tag">
+        {t.offer.title ? (
+          <>
+            <strong>{fill(t.offer.title, { price: `$${PRO.days90}` })}</strong>
+            {t.offer.text}
+          </>
+        ) : (
+          <>
+            <strong>
+              Pro for <s>${PRO.monthly}</s>{' '}
+              <span>
+                <b>${LAUNCH.monthly}</b> a month
+              </span>
+            </strong>
+            Christmas price, <span>code {LAUNCH.code}</span>
+          </>
+        )}
+      </span>
+      <Tree />
+    </a>
+  )
+
   return (
     <section className="hero" aria-labelledby="hero-title">
       <div className="wrap hero-grid">
         <div className="hero-copy">
-          <a className="announce" href={locale === 'en' ? '/pro#sample-answer' : '/pro'}>
-            <span className="announce-tag">Pro</span>
-            <span className="announce-text">{t.announce}</span>
-            <span className="announce-go" aria-hidden="true">
-              <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
-                <path d="M6 3.5 10.5 8 6 12.5" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-              </svg>
-            </span>
-          </a>
+          <div className="tree-stand">
+            {christmas}
+            <a className="announce" href={own ? L('/pro#sample-answer') : '/pro'}>
+              <span className="announce-tag">Pro</span>
+              <span className="announce-text">{t.announce}</span>
+              <span className="announce-go" aria-hidden="true">
+                <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
+                  <path d="M6 3.5 10.5 8 6 12.5" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+                </svg>
+              </span>
+            </a>
+          </div>
           <h1 id="hero-title">
             {t.title1}{' '}
             <span className="line2">{t.title2}</span>
           </h1>
           <p className="sub">{t.sub}</p>
           <div className="actions">
-            <a className="btn btn-primary" href={withLocale('/docs/introduction/quick-start', locale)}>
+            <a className="btn btn-primary" href={L('/docs/introduction/quick-start')}>
               {t.cta}
             </a>
             <a className="btn btn-quiet" href={REPO_URL}>
@@ -130,12 +163,12 @@ export default function Hero({ t, locale = 'en' }: { t: Messages['hero']; locale
               {t.source}
             </a>
           </div>
-          {locale === 'en' && (
-            <a className="rustify-link" href="/docs/guides/rustify">
+          {own && (
+            <a className="rustify-link" href={L('/docs/guides/rustify')}>
               <img src="/brand/rustify.svg" width={44} height={44} alt="" />
               <span>
-                <strong>Rustify</strong> <span className="text-muted">Desktop app for Mac</span>
-                <span className="block text-sm">Port a CLI or HTTP server to Rust.</span>
+                <strong>Rustify</strong> <span className="text-muted">{t.rustify}</span>
+                <span className="block text-sm">{t.rustifyText}</span>
               </span>
               <span aria-hidden="true" className="text-rust">→</span>
             </a>
@@ -161,11 +194,12 @@ export default function Hero({ t, locale = 'en' }: { t: Messages['hero']; locale
               </button>
             </div>
             <p>{t.agentPrompt}</p>
-            {failed && <p role="status" lang="en">Select the prompt and copy it manually.</p>}
+            {failed && <p role="status" lang={foreign}>{t.copyFailed}</p>}
           </div>
         </div>
 
         <div className="flow">
+          {christmas}
           <div className="flow-card">
             <div className="flow-grid">
               <div className="flow-col">
@@ -243,11 +277,11 @@ export default function Hero({ t, locale = 'en' }: { t: Messages['hero']; locale
                 : fill(t.tested, { lang: lang.name })}
             </span>
             <span className={`state${lang.proof ? ' ok' : ''}`}>
-              {lang.proof ? 'match' : 'fixture'}
+              {lang.proof ? t.match : t.fixture}
             </span>
           </div>
-          <a className="flow-foot underline underline-offset-4" href="/verify#replay" lang="en">
-            See a failed HTTP replay and the fix
+          <a className="flow-foot underline underline-offset-4" href="/verify#replay" lang={foreign}>
+            {t.replay}
           </a>
         </div>
       </div>

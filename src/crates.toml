@@ -391,7 +391,7 @@ fit = "good"
 note = '''The crate reads TOML 1.1: `a = {b = 1,}` parses, and is an error in Python 3.12's `tomllib`. An integer above i64 (`a = 9223372036854775808`) is an error in the crate and parses in Python.'''
 
 [[python]]
-names = ["pydantic", "attrs", "marshmallow"]
+names = ["pydantic", "attrs", "attr", "marshmallow"]
 crates = "serde, garde"
 fit = "partial"
 note = "Validation errors will differ."
@@ -428,8 +428,39 @@ crates = "indicatif"
 fit = "good"
 
 [[python]]
-names = ["cryptography", "pycryptodome"]
+names = ["cryptography", "pycryptodome", "crypto", "pycryptodomex", "cryptodome"]
 crates = "ring, RustCrypto crates"
+fit = "partial"
+
+[[python]]
+names = ["python-dotenv", "dotenv"]
+crates = "dotenvy"
+fit = "good"
+
+[[python]]
+names = ["opencv-python", "opencv-python-headless", "opencv-contrib-python", "cv2"]
+crates = "opencv"
+fit = "partial"
+note = "Bindings to the same C++ library, which has to be installed."
+
+[[python]]
+names = ["pyserial", "serial"]
+crates = "serialport"
+fit = "good"
+
+[[python]]
+names = ["gitpython", "git"]
+crates = "git2, gix"
+fit = "partial"
+
+[[python]]
+names = ["pyzmq", "zmq"]
+crates = "zeromq, zmq"
+fit = "good"
+
+[[python]]
+names = ["dnspython", "dns"]
+crates = "hickory-resolver"
 fit = "partial"
 
 [[python]]
@@ -654,6 +685,18 @@ names = ["<iconv.h>"]
 crates = "encoding_rs"
 fit = "good"
 note = '''The labels follow the web: `ISO-8859-1` is read as windows-1252, so the byte 0x80 gives `€` and not U+0080. `CP437` and `CP850` do not exist in the crate.'''
+
+[[c]]
+names = ["<stdatomic.h>", "<threads.h>", "<stdalign.h>", "<stdnoreturn.h>", "<stdbit.h>", "<stdckdint.h>"]
+crates = "std"
+fit = "good"
+note = "`std::sync::atomic`, `std::thread`, `#[repr(align)]`, `!`, the methods of the integer types, and `checked_add` and friends."
+
+[[c]]
+names = ["<complex.h>"]
+crates = "num-complex"
+fit = "partial"
+note = "`Complex<f64>` has the arithmetic and the common functions. C fixes neither the last digit nor every branch cut: compare them on recorded cases."
 
 [[c]]
 names = ["<math.h>", "<string.h>", "<stdlib.h>", "<stdio.h>", "<ctype.h>", "<stdint.h>", "<stdbool.h>", "<stddef.h>", "<limits.h>", "<errno.h>", "<assert.h>"]
@@ -972,7 +1015,7 @@ fit = "good"
 note = "Lombok's generated code becomes derives"
 
 [[java]]
-prefixes = ["com.squareup.okhttp3", "org.apache.httpcomponents"]
+prefixes = ["okhttp3", "com.squareup.okhttp3", "org.apache.httpcomponents"]
 crates = "reqwest"
 fit = "good"
 
@@ -1325,7 +1368,7 @@ crates = "tracing"
 fit = "good"
 
 [[kotlin]]
-prefixes = ["io.ktor", "com.squareup.okhttp3"]
+prefixes = ["io.ktor", "okhttp3", "com.squareup.okhttp3"]
 crates = "axum, reqwest"
 fit = "partial"
 
@@ -1371,6 +1414,7 @@ fit = "none"
 note = "UI and lifecycle: an application rewrite, not a port."
 
 [[kotlin]]
+names = ["android"]
 prefixes = ["androidx.", "android."]
 crates = "-"
 fit = "none"

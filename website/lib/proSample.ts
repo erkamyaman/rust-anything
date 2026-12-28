@@ -1,4 +1,12 @@
-export const SAMPLE_VERDICT = {
+export type Sample = {
+  date: string
+  input: string
+  note: string
+  rows: [string, string, string][]
+  limit: string
+}
+
+export const SAMPLE_VERDICT: Sample = {
   date: '20 December 2026',
   input:
     'A Python job that takes 8.4 seconds. One function is 62% of the run and a second one is 18%. The goal is a run 1.3x as fast.',
@@ -13,4 +21,4 @@ export const SAMPLE_VERDICT = {
   ],
   limit:
     'Pro gave no token cost for the second function, because its file is smaller than any recorded one. In TypeScript the same numbers gave "not enough evidence yet".',
-} as const
+}

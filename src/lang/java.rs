@@ -128,7 +128,7 @@ pub(crate) fn dependencies(text: &str) -> (Vec<String>, Vec<String>) {
     let mut seen_deps: HashSet<String> = deps.iter().cloned().collect();
     let mut seen_dev: HashSet<String> = dev.iter().cloned().collect();
     static GRADLE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r#"\b(implementation|api|compile|compileOnly|compileOnlyApi|runtimeOnly|testImplementation|testCompile|testCompileOnly|testRuntimeOnly|androidTestImplementation)\s*(?:\(?\s*['"]([^:'"\s]+:[^:'"\s]+)|\(([^()]*)\))"#).expect("valid Gradle dependency pattern")
+        regex::Regex::new(r#"\b(implementation|api|compile|compileOnly|compileOnlyApi|runtimeOnly|testImplementation|testCompile|testCompileOnly|testRuntimeOnly|androidTestImplementation)(?:\s*\(?\s*['"]([^:'"\s]+:[^:'"\s]+)|\s*\(([^()]*)\)|[ \t]+([^\r\n;{}()]+))"#).expect("valid Gradle dependency pattern")
     });
     let clean = syntax::without_slash_comments(text);
     let code = super::effects::blank(super::Lang::Java, &clean);
@@ -159,6 +159,9 @@ pub(crate) fn dependencies(text: &str) -> (Vec<String>, Vec<String>) {
     static ARG: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(r#"^\s*(group|name)\s*[:=]\s*(?:"([^"$\s]+)"|'([^'$\s]+)')\s*$"#).unwrap()
     });
+    static NEXT: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r#"^[^'"\s]*['"]\s*,\s*['"]([^:'"\s]+:[^:'"\s]+)"#).unwrap()
+    });
     for c in GRADLE.captures_iter(&clean) {
         let at = c.get(0).expect("full match").start();
         if code.as_bytes()[at] == b' '
@@ -169,11 +172,18 @@ pub(crate) fn dependencies(text: &str) -> (Vec<String>, Vec<String>) {
             continue;
         }
         let kind = &c[1];
-        let name = if let Some(coordinates) = c.get(2) {
-            coordinates.as_str().to_owned()
-        } else {
+        let names = if let Some(coordinates) = c.get(2) {
+            let mut names = vec![coordinates.as_str().to_owned()];
+            // Groovy takes a list: `implementation 'a:b:1', 'c:d:2'`.
+            let mut rest = &clean[coordinates.end()..];
+            while let Some(next) = NEXT.captures(rest).and_then(|n| n.get(1)) {
+                names.push(next.as_str().to_owned());
+                rest = &rest[next.end()..];
+            }
+            names
+        } else if let Some(args) = c.get(3).or_else(|| c.get(4)) {
             let (mut group, mut artifact) = (None, None);
-            for part in c[3].split(',') {
+            for part in args.as_str().split(',') {
                 let Some(arg) = ARG.captures(part) else {
                     continue;
                 };
@@ -187,18 +197,112 @@ pub(crate) fn dependencies(text: &str) -> (Vec<String>, Vec<String>) {
             let (Some(g), Some(a)) = (group, artifact) else {
                 continue;
             };
-            format!("{g}:{a}")
+            vec![format!("{g}:{a}")]
+        } else {
+            continue;
         };
         let (target, seen) = if kind.starts_with("test") || kind.starts_with("androidTest") {
             (&mut dev, &mut seen_dev)
         } else {
             (&mut deps, &mut seen_deps)
         };
-        if seen.insert(name.clone()) {
-            target.push(name);
+        for name in names {
+            if seen.insert(name.clone()) {
+                target.push(name);
+            }
         }
     }
     (deps, dev)
+}
+
+/// What a build file in `dir` declares, with coordinates written in place or taken from the
+/// version catalog.
+pub(crate) fn gradle_dependencies(
+    root: &Path,
+    dir: &str,
+    text: &str,
+) -> (Vec<String>, Vec<String>) {
+    static ALIAS: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"\b(implementation|api|compileOnly|compileOnlyApi|runtimeOnly|testImplementation|testCompileOnly|testRuntimeOnly|androidTestImplementation)\s*\(?\s*libs\.([\w.]+)").unwrap()
+    });
+    let (mut deps, mut dev) = dependencies(text);
+    let clean = syntax::without_slash_comments(text);
+    if !ALIAS.is_match(&clean) {
+        return (deps, dev);
+    }
+    let code = super::effects::blank(super::Lang::Java, &clean);
+    let catalog = version_catalog(root, dir);
+    for c in ALIAS.captures_iter(&clean) {
+        let found = c.get(0).expect("full match");
+        if code.as_bytes()[found.start()] == b' ' {
+            continue;
+        }
+        let target = match c[1].starts_with("test") || c[1].starts_with("androidTest") {
+            true => &mut dev,
+            false => &mut deps,
+        };
+        // `libs.okio.get()` is a call, `libs.client.get` may be an alias.
+        let alias = match clean[found.end()..].starts_with('(') {
+            true => c[2].strip_suffix(".get").unwrap_or(&c[2]),
+            false => &c[2],
+        };
+        for name in catalog.get(alias).into_iter().flatten() {
+            if !target.contains(name) {
+                target.push(name.clone());
+            }
+        }
+    }
+    (deps, dev)
+}
+
+/// The aliases of the nearest `gradle/libs.versions.toml` at or above `dir`, as build files write
+/// them (`okio-core` is `libs.okio.core`), with the coordinates each one stands for.
+fn version_catalog(root: &Path, dir: &str) -> HashMap<String, Vec<String>> {
+    let text = root
+        .join(dir)
+        .ancestors()
+        .take_while(|folder| folder.starts_with(root))
+        .find_map(|folder| std::fs::read_to_string(folder.join("gradle/libs.versions.toml")).ok());
+    let doc = text.and_then(|t| {
+        super::without_bom(&t)
+            .parse::<toml_edit::DocumentMut>()
+            .ok()
+    });
+    let Some(doc) = doc else {
+        return HashMap::new();
+    };
+    let accessor = |alias: &str| alias.replace(['-', '_'], ".");
+    let entries = |table: &str| {
+        doc.get(table)
+            .and_then(|t| t.as_table_like())
+            .into_iter()
+            .flat_map(|t| t.iter())
+    };
+    let mut out = HashMap::new();
+    for (alias, library) in entries("libraries") {
+        let field = |name: &str| library.get(name).and_then(|v| v.as_str());
+        let coordinates = match (field("group"), field("name")) {
+            (Some(group), Some(name)) => Some(format!("{group}:{name}")),
+            _ => field("module")
+                .or_else(|| library.as_str())
+                .map(|module| module.splitn(3, ':').take(2).collect::<Vec<_>>().join(":")),
+        };
+        if let Some(coordinates) = coordinates {
+            out.insert(accessor(alias), vec![coordinates]);
+        }
+    }
+    for (bundle, aliases) in entries("bundles") {
+        let names = aliases
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|alias| out.get(&accessor(alias.as_str()?)))
+            .flatten()
+            .cloned()
+            .collect();
+        out.insert(format!("bundles.{}", accessor(bundle)), names);
+    }
+    out
 }
 
 pub fn discover(root: &Path) -> Result<Workspace> {
@@ -229,7 +333,7 @@ pub fn discover(root: &Path) -> Result<Workspace> {
             let (artifact, deps, dev) = if name == "pom.xml" {
                 parse_pom(&text)
             } else {
-                let (deps, dev) = dependencies(&text);
+                let (deps, dev) = gradle_dependencies(root, &dir, &text);
                 (None, deps, dev)
             };
             packages.push(Package {
@@ -251,8 +355,11 @@ pub fn discover(root: &Path) -> Result<Workspace> {
                 dev_deps: dev,
                 namespaces: Vec::new(),
             });
+        } else if matches!(name, "package-info.java" | "module-info.java") {
+            // They describe a package or a module and hold no code.
+            continue;
         } else if name.ends_with(".java") {
-            let is_test = rel.contains("src/test/")
+            let is_test = super::kotlin::is_test_source_dir(&rel)
                 || name.ends_with("Test.java")
                 || name.ends_with("Tests.java")
                 || name.ends_with("IT.java");
@@ -400,10 +507,7 @@ pub fn scan(source: &str) -> FileFacts {
             add(&mut facts, Risk::UnorderedIteration, node)
         }
         "synchronized_statement" => add(&mut facts, Risk::Concurrency, node),
-        "modifiers"
-            if text(node, source).contains("synchronized")
-                || text(node, source).contains("volatile") =>
-        {
+        "modifiers" if modifiers_have(node, "synchronized") || modifiers_have(node, "volatile") => {
             add(&mut facts, Risk::Concurrency, node)
         }
         "null_literal" => add(&mut facts, Risk::NullReferences, node),
@@ -480,9 +584,7 @@ pub fn scan(source: &str) -> FileFacts {
                 add(&mut facts, Risk::AppState, node);
             }
         }
-        "field_declaration" if is_static_mutable(node, source) => {
-            add(&mut facts, Risk::AppState, node)
-        }
+        "field_declaration" if is_static_mutable(node) => add(&mut facts, Risk::AppState, node),
         "for_statement" | "enhanced_for_statement" | "while_statement" | "do_statement" => {
             facts.loops += 1
         }
@@ -527,14 +629,62 @@ impl<'a> DirIndex<'a> {
     }
 }
 
+/// The `javax` packages a JDK ships, or shipped up to Java 10. The rest of `javax`
+/// (`javax.servlet`, `javax.inject`, `javax.persistence`) comes from a library.
+const JDK_JAVAX: &[&str] = &[
+    "accessibility",
+    "activation",
+    "activity",
+    "annotation",
+    "crypto",
+    "imageio",
+    "jnlp",
+    "jws",
+    "lang",
+    "management",
+    "naming",
+    "net",
+    "print",
+    "rmi",
+    "script",
+    "security",
+    "smartcardio",
+    "sound",
+    "sql",
+    "swing",
+    "tools",
+    "transaction",
+    "xml",
+];
+
+/// Whether an import names a package of the JDK.
+pub(crate) fn is_jdk(spec: &str) -> bool {
+    let mut parts = spec.split('.');
+    match parts.next().unwrap_or("") {
+        "java" | "jdk" | "sun" => true,
+        "javax" => parts.next().is_some_and(|p| JDK_JAVAX.contains(&p)),
+        _ => spec.starts_with("com.sun."),
+    }
+}
+
+/// The name of a library the crate table does not know: the first two segments of its package.
+/// A class is not part of it, or `dagger.Module` and `dagger.Provides` would be two libraries.
+pub(super) fn library_name(spec: &str) -> String {
+    let is_package = |s: &&str| *s != "*" && !s.starts_with(char::is_uppercase);
+    let package: Vec<&str> = spec.split('.').take(2).take_while(is_package).collect();
+    match package.is_empty() {
+        true => spec.to_string(),
+        false => package.join("."),
+    }
+}
+
 pub fn resolve(
     spec: &str,
     index: &HashMap<&str, usize>,
     ws: &Workspace,
     dirs: &DirIndex,
 ) -> super::Resolution {
-    let first = spec.split('.').next().unwrap_or("");
-    if matches!(first, "java" | "javax" | "jdk" | "sun") || spec.starts_with("com.sun.") {
+    if is_jdk(spec) {
         return super::Resolution::Stdlib;
     }
     let path = spec.strip_suffix(".*").unwrap_or(spec).replace('.', "/");
@@ -564,7 +714,7 @@ pub fn resolve(
     // `lang/kotlin.rs` already resolves this way.
     let external = crate::crates::longest_prefix("java", spec)
         .map(str::to_string)
-        .unwrap_or_else(|| spec.split('.').take(2).collect::<Vec<_>>().join("."));
+        .unwrap_or_else(|| library_name(spec));
     super::Resolution::External(external)
 }
 
@@ -1289,16 +1439,24 @@ pub(crate) fn qualify_clashing_methods(methods: &mut [ExportedFn]) {
     }
 }
 
-/// Whether a type declaration is public. A type inside an interface is public even when the
-/// keyword is missing, because the language makes it so.
-fn type_is_public(node: Node<'_>, source: &str, implicit_public: bool) -> bool {
-    if implicit_public {
-        return true;
-    }
+fn modifiers_have(modifiers: Node<'_>, keyword: &str) -> bool {
+    let mut cursor = modifiers.walk();
+    modifiers
+        .children(&mut cursor)
+        .any(|t| !t.is_named() && t.kind() == keyword)
+}
+
+fn has_modifier(node: Node<'_>, keyword: &str) -> bool {
     named_children(node)
         .into_iter()
         .find(|c| c.kind() == "modifiers")
-        .is_some_and(|m| text(m, source).split_whitespace().any(|w| w == "public"))
+        .is_some_and(|m| modifiers_have(m, keyword))
+}
+
+/// Whether a type declaration is public. A type inside an interface is public even when the
+/// keyword is missing, because the language makes it so.
+fn type_is_public(node: Node<'_>, implicit_public: bool) -> bool {
+    implicit_public || has_modifier(node, "public")
 }
 
 /// Each enclosing type contributes both its name and its field bindings.
@@ -1337,7 +1495,7 @@ fn visit_type(
     ) {
         return;
     }
-    if !type_is_public(node, source, implicit_public) {
+    if !type_is_public(node, implicit_public) {
         return;
     }
     let Some(class_name) = node
@@ -1357,12 +1515,6 @@ fn visit_type(
         return;
     };
     let is_interface = node.kind() == "interface_declaration";
-    let modifiers = |n: Node| {
-        named_children(n)
-            .into_iter()
-            .find(|c| c.kind() == "modifiers")
-            .map_or(String::new(), |m| text(m, source).to_string())
-    };
     // An enum keeps its methods and nested types in one `enum_body_declarations` child, after
     // the constants and the `;` that ends them.
     let mut members = Vec::new();
@@ -1419,11 +1571,10 @@ fn visit_type(
         if method.kind() != "method_declaration" {
             continue;
         }
-        let mods = modifiers(method);
-        let words: Vec<&str> = mods.split_whitespace().collect();
         // Interface methods are public unless marked private; class methods must say public.
-        let visible = words.contains(&"public") || (is_interface && !words.contains(&"private"));
-        if !(visible && words.contains(&"static")) {
+        let visible =
+            has_modifier(method, "public") || (is_interface && !has_modifier(method, "private"));
+        if !(visible && has_modifier(method, "static")) {
             continue;
         }
         let Some(name) = method
@@ -1594,13 +1745,7 @@ fn mark_effectful_static_fields<'a>(
             continue;
         }
         // Interface constants are implicitly static and final.
-        let is_static = field.kind() == "constant_declaration"
-            || named_children(field)
-                .into_iter()
-                .find(|c| c.kind() == "modifiers")
-                .map_or("", |m| text(m, source))
-                .split_whitespace()
-                .any(|w| w == "static");
+        let is_static = field.kind() == "constant_declaration" || has_modifier(field, "static");
         if !is_static {
             continue;
         }
@@ -1662,20 +1807,15 @@ fn mark_effectful_static_fields<'a>(
 }
 
 /// Whether a field declaration is `static` and not `final`.
-fn is_static_mutable(field: Node, source: &str) -> bool {
-    let modifiers = named_children(field)
-        .into_iter()
-        .find(|c| c.kind() == "modifiers")
-        .map_or("", |m| text(m, source));
-    let words: Vec<&str> = modifiers.split_whitespace().collect();
-    words.contains(&"static") && !words.contains(&"final")
+fn is_static_mutable(field: Node) -> bool {
+    has_modifier(field, "static") && !has_modifier(field, "final")
 }
 
 /// The names of a class body's fields that are [`is_static_mutable`].
 fn static_mutable_fields(members: &[Node], source: &str) -> Vec<String> {
     let mut out = Vec::new();
     for &field in members {
-        if field.kind() != "field_declaration" || !is_static_mutable(field, source) {
+        if field.kind() != "field_declaration" || !is_static_mutable(field) {
             continue;
         }
         for declarator in named_children(field) {
@@ -1933,6 +2073,37 @@ fn ordered_map_supplier(node: Node, source: &str, name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn a_javax_library_is_not_the_jdk() {
+        let ws = Workspace {
+            packages: Vec::new(),
+            files: Vec::new(),
+        };
+        let resolved = |spec| resolve(spec, &HashMap::new(), &ws, &DirIndex::new(&HashMap::new()));
+        for spec in [
+            "javax.jnlp.BasicService",
+            "javax.crypto.Cipher",
+            "javax.net.ssl.SSLContext",
+            "javax.xml.parsers.*",
+            "java.util.List",
+        ] {
+            assert!(
+                matches!(resolved(spec), crate::lang::Resolution::Stdlib),
+                "{spec}"
+            );
+        }
+        for (spec, library) in [
+            ("javax.servlet.http.HttpServletRequest", "javax.servlet"),
+            ("javax.inject.Inject", "javax.inject"),
+            ("javax.persistence.*", "javax.persistence"),
+        ] {
+            assert!(
+                matches!(resolved(spec), crate::lang::Resolution::External(name) if name == library),
+                "{spec}"
+            );
+        }
+    }
+
+    #[test]
     fn gradle_constraints_do_not_add_modules() {
         let (d, t) = dependencies(
             r#"dependencies { constraints { implementation("a:b:1") { because("}") } } api("a:c:1")
@@ -1991,6 +2162,81 @@ testImplementation(name="d",group="a",version="1") }"#,
         assert_eq!(d, ["com.google.guava:guava"]);
         assert_eq!(t, ["org.junit.jupiter:junit-jupiter"]);
     }
+    #[test]
+    fn gradle_dependency_lists_are_read_whole() {
+        let (d, t) = dependencies(
+            r#"dependencies {
+                implementation 'com.google.guava:guava:33.0', 'org.slf4j:slf4j-api:2.0.9',
+                    "commons-io:commons-io:$ioVersion"
+                implementation 'a.b:first:1' // 'a.b:commented:1'
+                runtimeOnly('d.e:one:1', 'd.e:two:1')
+                testImplementation 'junit:junit:4.13', 'org.mockito:mockito-core:5.0'
+            }"#,
+        );
+        assert_eq!(
+            d,
+            [
+                "com.google.guava:guava",
+                "org.slf4j:slf4j-api",
+                "commons-io:commons-io",
+                "a.b:first",
+                "d.e:one",
+                "d.e:two",
+            ]
+        );
+        assert_eq!(t, ["junit:junit", "org.mockito:mockito-core"]);
+    }
+
+    #[test]
+    fn a_version_catalog_names_the_dependencies() {
+        let root = std::env::temp_dir().join(format!("ra-catalog-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for (path, text) in [
+            (
+                "gradle/libs.versions.toml",
+                r#"[versions]
+okio = "3.9.0"
+
+[libraries]
+okio-core = { module = "com.squareup.okio:okio", version.ref = "okio" }
+gson = "com.google.code.gson:gson:2.10"
+client-get = "com.acme:client:1"
+jackson_core = { group = "com.fasterxml.jackson.core", name = "jackson-core", version = "2.17" }
+junit = { module = "junit:junit", version = "4.13" }
+
+[bundles]
+json = ["gson", "jackson_core"]
+"#,
+            ),
+            (
+                "app/build.gradle.kts",
+                "dependencies {\n    implementation(libs.okio.core)\n    api(libs.bundles.json)\n    // implementation(libs.old)\n    implementation(libs.missing)\n    println(\"implementation(libs.junit)\")\n    implementation(libs.client.get)\n    testImplementation(libs.junit)\n    runtimeOnly(\"org.slf4j:slf4j-simple:2.0\")\n}\n",
+            ),
+            ("app/src/main/java/A.java", "class A {}"),
+        ] {
+            let file = root.join(path);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, text).unwrap();
+        }
+        let java = discover(&root).unwrap();
+        let kotlin = super::super::kotlin::discover(&root).unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+        for ws in [java, kotlin] {
+            let app = ws.packages.iter().find(|p| p.dir == "app").unwrap();
+            assert_eq!(
+                app.deps,
+                [
+                    "org.slf4j:slf4j-simple",
+                    "com.squareup.okio:okio",
+                    "com.google.code.gson:gson",
+                    "com.fasterxml.jackson.core:jackson-core",
+                    "com.acme:client",
+                ]
+            );
+            assert_eq!(app.dev_deps, ["junit:junit"]);
+        }
+    }
+
     #[test]
     fn only_regex_compile_calls_are_dynamic() {
         for (prefix, call, expected) in [
@@ -3028,6 +3274,25 @@ import com.acme.BigDecimal;
     }
 
     #[test]
+    fn files_that_describe_a_package_or_a_module_are_not_code() {
+        let root = std::env::temp_dir().join(format!("ra-java-info-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir = root.join("src/main/java/com/acme");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            root.join("src/main/java/module-info.java"),
+            "module acme {}",
+        )
+        .unwrap();
+        std::fs::write(dir.join("package-info.java"), "package com.acme;").unwrap();
+        std::fs::write(dir.join("Info.java"), "package com.acme; class Info {}").unwrap();
+        let ws = discover(&root).unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+        let paths: Vec<_> = ws.files.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(paths, ["src/main/java/com/acme/Info.java"]);
+    }
+
+    #[test]
     fn java_sources_outside_modules_keep_root_ownership() {
         let root =
             std::env::temp_dir().join(format!("ra-java-unowned-module-{}", std::process::id()));
@@ -3044,6 +3309,27 @@ import com.acme.BigDecimal;
         std::fs::remove_dir_all(&root).unwrap();
         assert_eq!(ws.packages[ws.files[0].package].dir, "");
         assert_eq!(ws.packages[ws.files[1].package].dir, "module");
+    }
+
+    #[test]
+    fn helpers_in_android_and_integration_tests_are_tests() {
+        let root = std::env::temp_dir().join(format!("ra-java-test-sets-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for set in ["androidTest", "integrationTest", "main", "test"] {
+            let dir = root.join("src").join(set).join("java");
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("Helper.java"), "class Helper {}").unwrap();
+        }
+        let ws = discover(&root).unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+        let sources: Vec<&str> = ws
+            .files
+            .iter()
+            .filter(|f| f.kind == FileKind::Source)
+            .map(|f| f.path.as_str())
+            .collect();
+        assert_eq!(ws.files.len(), 4);
+        assert_eq!(sources, ["src/main/java/Helper.java"]);
     }
 
     #[test]
@@ -3451,6 +3737,19 @@ public class T {
     }
 
     #[test]
+    fn classes_of_one_library_share_its_name() {
+        for (spec, name) in [
+            ("dagger.Module", "dagger"),
+            ("dagger.*", "dagger"),
+            ("dagger.assisted.Assisted", "dagger.assisted"),
+            ("com.acme.Client", "com.acme"),
+            ("Standalone", "Standalone"),
+        ] {
+            assert_eq!(library_name(spec), name, "{spec}");
+        }
+    }
+
+    #[test]
     fn enhanced_for_resolves_the_iterable_before_binding_the_variable() {
         let source = r#"public class Outer {
             private static int[] items;
@@ -3664,5 +3963,48 @@ class Reader { static String home() { return getenv("HOME"); } }"#;
             gradle_dev,
             vec!["org.junit.jupiter:junit-jupiter", "junit:junit"]
         );
+    }
+
+    #[test]
+    fn gradle_unparenthesized_groovy_map_notation_is_parsed() {
+        let gradle = "dependencies {\n\
+            implementation group: 'com.google.guava', name: 'guava', version: '33.0.0-jre'\n\
+            api group: \"org.slf4j\", name: \"slf4j-api\", version: \"2.0.12\" {\n\
+                transitive = false\n\
+            }\n\
+            testImplementation group: 'org.junit.jupiter', name: 'junit-jupiter', version: '5.10.2'\n\
+        }\n";
+        let (deps, dev) = dependencies(gradle);
+        assert_eq!(deps, vec!["com.google.guava:guava", "org.slf4j:slf4j-api"]);
+        assert_eq!(dev, vec!["org.junit.jupiter:junit-jupiter"]);
+    }
+
+    #[test]
+    fn modifier_checks_ignore_annotation_argument_text() {
+        let hidden = r#"@Deprecated(since = "not public anymore") class Hidden { public static int f() { return 1; } }"#;
+        assert!(exports("Hidden.java", hidden).is_empty());
+
+        let helper = r#"public class Box { @Deprecated(since = "not public static") int helper() { return 1; } }"#;
+        assert!(exports("Box.java", helper).is_empty());
+
+        let iface = exports(
+            "Api.java",
+            r#"public interface Api { @Deprecated(since = "made private") static int f() { return 1; } }"#,
+        );
+        assert_eq!(iface.len(), 1);
+
+        let state = r#"public class State {
+            @Deprecated(since = "not final yet") static int count = 0;
+            @Deprecated(since = "not static") int now = (int) System.currentTimeMillis();
+            public static int read() { return now; }
+        }"#;
+        assert!(scan(state).risks.contains_key(&Risk::AppState));
+        let instance_only =
+            r#"class InstanceOnly { @Deprecated(since = "not static yet") int value; }"#;
+        assert!(!scan(instance_only).risks.contains_key(&Risk::AppState));
+        assert_eq!(exports("State.java", state)[0].blocker, None);
+
+        let sync = r#"public class Sync { @SuppressWarnings("synchronized") public static int f() { return 1; } }"#;
+        assert!(!scan(sync).risks.contains_key(&Risk::Concurrency));
     }
 }

@@ -611,10 +611,24 @@ def well_formed_text(v):
     return v.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
 
 
+PINNED_DATETIME = None
+
+
+def standard_datetime():
+    """The standard library's `datetime`, also when a module of the project has that name."""
+    if PINNED_DATETIME is not None:
+        return PINNED_DATETIME
+    try:
+        import _datetime as datetime  # CPython's own module with the same classes
+    except ImportError:
+        import datetime
+    return datetime
+
+
 def standard_value(v, stack):
     """Values of the standard library and NumPy that have no `__dict__`, recorded by value: two
     different `Decimal`s, dates or arrays must not record as the same thing."""
-    import datetime
+    datetime = standard_datetime()
     import decimal
     import fractions
     import uuid
@@ -716,6 +730,22 @@ def dec(v, hashable=False, initialized=False, instances=None, snapshot_field=Fal
             return float(inner)
         if key == "$int":
             return int(inner)
+        # The PyO3 binding converts these too, and writes them as standard_value
+        # does. Any other text stays a dict: a hint of the project's own `Date`
+        # generates JavaScript dates.
+        if key in ("$date", "$datetime", "$time", "$timedelta", "$range"):
+            datetime = standard_datetime()
+            try:
+                if key == "$timedelta":
+                    value = datetime.timedelta(*inner)
+                elif key == "$range":
+                    value = range(*map(int, inner))
+                else:
+                    value = getattr(datetime, key[1:]).fromisoformat(inner)
+                if repr(standard_value(value, ())) == repr(v):
+                    return value
+            except (TypeError, ValueError, OverflowError):
+                pass
         # These are output markers written by enc, not additional input
         # syntax. Only recover them inside an initialized instance. A live
         # PyO3 call must see the same value, even when conversion fails.
@@ -723,11 +753,6 @@ def dec(v, hashable=False, initialized=False, instances=None, snapshot_field=Fal
             if key == "$decimal":
                 import decimal
                 return decimal.Decimal(inner)
-            if key in ("$date", "$datetime", "$time", "$timedelta"):
-                import datetime
-                if key == "$timedelta":
-                    return datetime.timedelta(*inner)
-                return getattr(datetime, key[1:]).fromisoformat(inner)
             if key == "$fraction":
                 import fractions
                 return fractions.Fraction(*map(int, inner))
@@ -736,8 +761,6 @@ def dec(v, hashable=False, initialized=False, instances=None, snapshot_field=Fal
                 return uuid.UUID(inner)
             if key == "$complex":
                 return complex(*map(child, inner))
-            if key == "$range":
-                return range(*map(int, inner))
         if key == "$tuple":
             return tuple(child(x, hashable) for x in inner)
         if key in ("$set", "$dict"):
@@ -812,14 +835,23 @@ def dec(v, hashable=False, initialized=False, instances=None, snapshot_field=Fal
             # The original package may be absent. Pass a plain instance so
             # PyO3 reads the same class name and fields it sees in a live
             # call. A dict here would be escaped as a literal marker.
-            carrier = type(name, (), {"__module__": module})
+            fields = v["attrs"]
+            member = initialized and enum_member(fields)
+            if member:
+                carrier = enum.EnumMeta(name, (enum.Enum,), enum.EnumMeta.__prepare__(name, (enum.Enum,)))
+                carrier.__module__ = module
+                fields = {**fields, "__objclass__": None}
+            else:
+                carrier = type(name, (), {"__module__": module})
             instance = object.__new__(carrier)
             if initialized:
                 # enc escaped a marker-shaped attribute dictionary as a
                 # whole. Decode that layer exactly once, including literals.
-                attrs = dec(v["attrs"], initialized=True, snapshot_field=True)
+                attrs = dec(fields, initialized=True, snapshot_field=True)
             else:
-                attrs = {k: child(x) for k, x in v["attrs"].items()}
+                attrs = {k: child(x) for k, x in fields.items()}
+            if member:
+                attrs["__objclass__"] = carrier
             vars(instance).update(attrs)
             return instance
         # An unresolved marker stays a dictionary. Snapshotting it as such
@@ -829,6 +861,13 @@ def dec(v, hashable=False, initialized=False, instances=None, snapshot_field=Fal
             instances[id(v)] = unresolved
         return unresolved
     return {k: child(x) for k, x in v.items()}
+
+
+def enum_member(attrs):
+    cls = attrs.get("__objclass__")
+    return (isinstance(cls, dict) and set(cls) == {"$object", "attrs"}
+            and cls["$object"] in [{"$module": "enum", "name": name} for name in ("EnumType", "EnumMeta")]
+            and cls["attrs"] == {"$repr": "mappingproxy"})
 
 
 def dataclass_named(name, module_name=None):
@@ -851,14 +890,19 @@ PIN_CASE = None
 
 
 def pin_clock():
-    """With RUST_ANYTHING_NOW_MS set: a fixed clock and mulberry32 behind `random`, restarted
-    from RUST_ANYTHING_SEED by PIN_CASE before each case (see rust-anything's `pinned.rs`)."""
-    global PIN_CASE
+    """With RUST_ANYTHING_NOW_MS set: a fixed clock and mulberry32 behind `random` and, as a
+    stream of its own, `uuid.uuid4`. PIN_CASE(index) restarts both before each case. UUIDs made
+    while a module is imported come from a third stream that no case restarts, and
+    PIN_CASE(None) goes back to it before a module is loaded (see rust-anything's `pinned.rs`). Threads that draw at the same time get values in the order they happen to run,
+    so a recording of them may not repeat."""
+    global PIN_CASE, PINNED_DATETIME
     now = os.environ.get("RUST_ANYTHING_NOW_MS")
     if now is None:
         return
     import datetime as dt
     import random as rnd
+    import threading
+    import uuid
     now_ms = int(now)
     seconds = now_ms / 1000
     seed = int(os.environ.get("RUST_ANYTHING_SEED", "0")) & 0xFFFFFFFF
@@ -884,9 +928,14 @@ def pin_clock():
         "today": lambda cls: base_datetime.fromtimestamp(seconds),
     })
     dt.date = pinned_type(base_date, {"today": lambda cls: base_date.fromtimestamp(seconds)})
+    PINNED_DATETIME = dt
     state = [seed]
+    # The starts are 2**30 draws or more apart in the generator's one cycle of 2**32.
+    import_ids = [(seed + (1 << 30)) & 0xFFFFFFFF]
+    ids = import_ids
+    ids_lock = threading.RLock()
 
-    def next_u32():
+    def next_u32(state=state):
         s = (state[0] + 0x6D2B79F5) & 0xFFFFFFFF
         state[0] = s
         t = ((s ^ (s >> 15)) * (s | 1)) & 0xFFFFFFFF
@@ -918,7 +967,27 @@ def pin_clock():
         if not isinstance(getattr(rnd, name, None), type) and callable(getattr(inst, name, None)):
             setattr(rnd, name, getattr(inst, name))
 
+    # The real one reads os.urandom, which no seed reaches.
+    def uuid4():
+        stream, frame = ids, sys._getframe()
+        while frame:
+            # A call can import a module too, and later cases keep what that module made.
+            if frame.f_code.co_filename.startswith("<frozen importlib._bootstrap"):
+                stream = import_ids
+                break
+            frame = frame.f_back
+        with ids_lock:
+            return uuid.UUID(int=sum(next_u32(stream) << (32 * i) for i in range(4)), version=4)
+
+    uuid.uuid4 = uuid4
+
     def pin_case(index):
+        nonlocal ids
+        if index is None:
+            # For the threads a module starts while it loads: no import is on their stack.
+            ids = import_ids
+            return
+        ids = [(seed + (1 << 31)) & 0xFFFFFFFF]
         state[0] = seed
         inst.gauss_next = None
         os.environ["RUST_ANYTHING_CASE"] = str(index)
@@ -1326,6 +1395,8 @@ def record(inputs_path, out_path):
                 with open(progress, "a", encoding="utf-8") as p:
                     p.write("%d\n" % index)
             if c["module"] not in modules:
+                if PIN_CASE:
+                    PIN_CASE(None)
                 modules[c["module"]] = load(c["module"])
             if PIN_CASE:
                 PIN_CASE(index)
@@ -1760,6 +1831,20 @@ for value in [a for a, _ in pairs.values()] + [datetime.time(11, 25), datetime.t
     replayed = m.dec(marker, initialized=True).reading["pair"]
     assert type(replayed[0]) is type(value) and replayed == [value, m.enc(value)], replayed
 assert m.dec({"$decimal": "9"}, initialized=True) == {"$decimal": "9"}
+aware = datetime.datetime(2020, 1, 1, tzinfo=datetime.timezone(datetime.timedelta(hours=-5)))
+for value in [aware, datetime.date(2020, 1, 1), datetime.time(11, 25), datetime.timedelta(-1, 2, 3), range(1, 9, 2)]:
+    # An argument is the value itself, and the dict that reads like it stays a dict.
+    replayed = m.dec(m.enc([value, m.enc(value)]))
+    assert type(replayed[0]) is type(value) and replayed == [value, m.enc(value)], replayed
+for other in [{"$date": "2024-02-29T12:00:00.000Z"}, {"$date": "Invalid"}, {"$datetime": 5}, {"$datetime": "2026-01-01"}, {"$time": "11:25"},
+              {"$timedelta": ["1", 2, 3]}, {"$timedelta": [0, 86400, 0]}, {"$range": 3}, {"$range": "123"}, {"$range": [0, 3, 1]}, {"$range": ["0", "3", "0"]}]:
+    assert m.dec(other) == other
+# A module of the project can be named datetime.
+sys.modules["datetime"] = types.ModuleType("datetime")
+sys.modules["datetime"].timedelta = datetime.timedelta
+for value in [aware, datetime.date(2020, 1, 1), range(1, 9, 2)]:
+    assert m.dec(m.enc([value, m.enc(value)])) == [value, m.enc(value)]
+sys.modules["datetime"] = datetime
 @dataclass
 class WithDict(Meter):
     label: str
@@ -2189,6 +2274,72 @@ print(json.dumps(out))
         let checks: serde_json::Map<String, Value> =
             serde_json::from_slice(&output.stdout).unwrap();
         assert!(checks.len() >= 10, "{checks:?}");
+        for (name, ok) in &checks {
+            assert_eq!(ok, &Value::Bool(true), "{name}: {checks:?}");
+        }
+    }
+
+    #[test]
+    fn the_driver_replays_a_snapshot_with_an_enum_member() {
+        let dir = std::env::temp_dir().join(format!(
+            "rust-anything-driver-py-enum-member-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let driver = dir.join("driver.py");
+        std::fs::write(&driver, DRIVER_PY).unwrap();
+        let script = r#"
+import sys, importlib.util, json, enum
+spec = importlib.util.spec_from_file_location("driver", sys.argv[1])
+m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+class Mode(enum.Enum):
+    FAST = "fast"
+    def label(self):
+        return self.value
+class Planet(enum.Enum):
+    EARTH = (5.9, 6.3)
+    def __init__(self, mass, radius):
+        self.mass = mass
+class Perm(enum.Flag):
+    R = 1
+    W = 2
+class Meta(enum.EnumMeta):
+    pass
+class Own(enum.Enum, metaclass=Meta):
+    A = 1
+class Settings:
+    threshold = 7
+def replayed(value):
+    return m.dec(m.enc(value, qualify=True), initialized=True)
+def refused(value):
+    try:
+        m.dec(value, initialized=True)
+    except m.SnapshotError as e:
+        return "lossy" in str(e)
+    return False
+fast, earth, both = replayed(Mode.FAST), replayed(Planet.EARTH), replayed(Perm.R | Perm.W)
+box = lambda value: {"$object": {"$module": "__main__", "name": "Box"}, "attrs": {"value": value}}
+print(json.dumps({
+    "member": isinstance(fast, enum.Enum) and (fast.name, fast.value) == ("FAST", "fast"),
+    "its_class": fast.__objclass__ is type(fast) and (type(fast).__module__, type(fast).__name__) == ("__main__", "Mode"),
+    "same_fields": [m.enc(v) for v in (fast, earth, both)] == [m.enc(v) for v in (Mode.FAST, Planet.EARTH, Perm.R | Perm.W)],
+    "class_refused": refused(m.enc(Settings, qualify=True)) and refused(box(m.enc(Mode, qualify=True))),
+    "own_metaclass_refused": refused(m.enc(Own.A, qualify=True)),
+    "mappingproxy_refused": refused(box({"$repr": "mappingproxy"})) and refused(box({"__objclass__": m.enc(Mode, qualify=True)})),
+}))
+"#;
+        let output = Command::new(python().unwrap())
+            .arg("-c")
+            .arg(script)
+            .arg(&driver)
+            .output()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(output.status.success(), "{output:?}");
+        let checks: serde_json::Map<String, Value> =
+            serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(checks.len(), 6, "{checks:?}");
         for (name, ok) in &checks {
             assert_eq!(ok, &Value::Bool(true), "{name}: {checks:?}");
         }

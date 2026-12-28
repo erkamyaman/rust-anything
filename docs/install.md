@@ -19,21 +19,23 @@ Run `rust-anything setup` to apply them, then run `rust-anything doctor` again.
 
 ## Release evidence
 
-[v6.4.0](https://github.com/erkamyaman/rust-anything/releases/tag/v6.4.0) was published on 2026-12-23. All 7 downloads below matched both the GitHub asset digests and [SHA256SUMS](https://github.com/erkamyaman/rust-anything/releases/download/v6.4.0/SHA256SUMS). This checks the files published for that tag. Runtime compatibility requires separate testing.
+[v6.4.1](https://github.com/erkamyaman/rust-anything/releases/tag/v6.4.1) was published on 2026-12-27. All 9 downloads below matched both the GitHub asset digests and [SHA256SUMS](https://github.com/erkamyaman/rust-anything/releases/download/v6.4.1/SHA256SUMS). This checks the files published for that tag. Runtime compatibility requires separate testing.
 
 | Platform | Download | SHA-256 prefix |
 | --- | --- | --- |
-| macOS (Apple silicon) | [tar.gz](https://github.com/erkamyaman/rust-anything/releases/download/v6.4.0/rust-anything-v6.4.0-aarch64-apple-darwin.tar.gz) | `ab6b63e8f0d7` |
-| macOS (Intel) | [tar.gz](https://github.com/erkamyaman/rust-anything/releases/download/v6.4.0/rust-anything-v6.4.0-x86_64-apple-darwin.tar.gz) | `27bfe3c11372` |
-| Linux (glibc, arm64) | [tar.gz](https://github.com/erkamyaman/rust-anything/releases/download/v6.4.0/rust-anything-v6.4.0-aarch64-unknown-linux-gnu.tar.gz) | `de5f932cfda2` |
-| Linux (glibc, x64) | [tar.gz](https://github.com/erkamyaman/rust-anything/releases/download/v6.4.0/rust-anything-v6.4.0-x86_64-unknown-linux-gnu.tar.gz) | `bbf569b887b6` |
-| Windows (x64) | [zip](https://github.com/erkamyaman/rust-anything/releases/download/v6.4.0/rust-anything-v6.4.0-x86_64-pc-windows-msvc.zip) | `4857b17940bc` |
-| Debian / Ubuntu (amd64) | [deb](https://github.com/erkamyaman/rust-anything/releases/download/v6.4.0/rust-anything_6.4.0-1_amd64.deb) | `a9ac1b3a43f4` |
-| Debian / Ubuntu (arm64) | [deb](https://github.com/erkamyaman/rust-anything/releases/download/v6.4.0/rust-anything_6.4.0-1_arm64.deb) | `339ab0b0a2b6` |
+| macOS (Apple silicon) | [tar.gz](https://github.com/erkamyaman/rust-anything/releases/download/v6.4.1/rust-anything-v6.4.1-aarch64-apple-darwin.tar.gz) | `054bbfd83ea6` |
+| macOS (Intel) | [tar.gz](https://github.com/erkamyaman/rust-anything/releases/download/v6.4.1/rust-anything-v6.4.1-x86_64-apple-darwin.tar.gz) | `e0c62cd6510d` |
+| Linux (glibc, arm64) | [tar.gz](https://github.com/erkamyaman/rust-anything/releases/download/v6.4.1/rust-anything-v6.4.1-aarch64-unknown-linux-gnu.tar.gz) | `7efebcc94862` |
+| Linux (glibc, x64) | [tar.gz](https://github.com/erkamyaman/rust-anything/releases/download/v6.4.1/rust-anything-v6.4.1-x86_64-unknown-linux-gnu.tar.gz) | `9ea2b2e77f34` |
+| Linux (musl, arm64) | [tar.gz](https://github.com/erkamyaman/rust-anything/releases/download/v6.4.1/rust-anything-v6.4.1-aarch64-unknown-linux-musl.tar.gz) | `a9355a3a680e` |
+| Linux (musl, x64) | [tar.gz](https://github.com/erkamyaman/rust-anything/releases/download/v6.4.1/rust-anything-v6.4.1-x86_64-unknown-linux-musl.tar.gz) | `4352ba977b18` |
+| Windows (x64) | [zip](https://github.com/erkamyaman/rust-anything/releases/download/v6.4.1/rust-anything-v6.4.1-x86_64-pc-windows-msvc.zip) | `8b99c80558e3` |
+| Debian / Ubuntu (amd64) | [deb](https://github.com/erkamyaman/rust-anything/releases/download/v6.4.1/rust-anything_6.4.1-1_amd64.deb) | `e926a3875cd7` |
+| Debian / Ubuntu (arm64) | [deb](https://github.com/erkamyaman/rust-anything/releases/download/v6.4.1/rust-anything_6.4.1-1_arm64.deb) | `1f91b562242d` |
 
 Compare the **full** SHA-256 of your download with the linked checksum file. The prefixes above are for identification only.
 
-Checksum file SHA-256 · `453cfe53e65600e9435f0ed61e98a1852e83c63bb4bfb69ab65b1ac9e5f26e1d`
+Checksum file SHA-256 · `191dbcf95820f34dd81b1e7481f51aff978beab4bd1c3d17a41862ecb81bf499`
 
 From a checkout, run `python3 scripts/release-proof.py` with Python 3.11+ and the authenticated GitHub CLI to check the latest stable release against this table. After reviewing a new release, add `--update` to refresh the table.
 
@@ -70,12 +72,13 @@ cargo install --path .
 The plugin starts `rust-anything mcp` from `PATH`. If the binary is missing in a cloud
 environment, add an installation command to the environment's setup script.
 The npm package ships prebuilt binaries for macOS (arm64, x64), Linux with glibc (arm64, x64) and
-Windows x64. Releases after 6.4.0 also ship binaries for Linux with musl (arm64, x64, including
+Windows x64. Since 6.4.1 there are also binaries for Linux with musl (arm64, x64, including
 Alpine), in the npm package and as static `x86_64-unknown-linux-musl` and
 `aarch64-unknown-linux-musl` tarballs on GitHub. They run on glibc systems too old for the glibc
 build, but a musl build leaves the host's native build out of `package` output and skips the anneal
-check, so prefer the glibc build when it runs. On musl with 6.4.0 or older, and on any other
-platform, use `cargo install rust-anything`.
+check, so prefer the glibc build when it runs. On musl systems the launcher picks the musl binary,
+and on a glibc system too old for the glibc build set `RUST_ANYTHING_LIBC=musl` to use it too. On
+musl with 6.4.0 or older, and on any other platform, use `cargo install rust-anything`.
 On Windows the plugin cannot start npm's `.cmd` shim, so use Scoop or Cargo there.
 
 `record`, `diff` and `bench` run the original in its own runtime: Node 22.6+ for TS (it runs `.ts`

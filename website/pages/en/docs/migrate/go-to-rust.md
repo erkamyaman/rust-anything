@@ -40,7 +40,7 @@ rust-anything diff rust/text-rs
 rust-anything bench rust/text-rs
 ```
 
-`inputs.jsonl` holds your own cases, one per line. Copy them from your test tables, because recording from a running test suite does not cover Go yet. The bridge is a Go package with the original API, so callers do not change. Choose a unit that does a lot of work per call. If `bench` says the crossing dominates, move more of the caller into Rust or stop.
+`inputs.jsonl` holds your own cases, one per line. `rust-anything record rust/text-rs --from-tests -- go test ./pkg/text` adds the calls your tests make and leaves your files as they are. The bridge is a Go package with the original API, so callers do not change. Choose a unit that does a lot of work per call. If `bench` says the crossing dominates, move more of the caller into Rust or stop.
 
 ## Path B: a whole CLI or service
 
@@ -70,7 +70,7 @@ The [incremental rewrite guide](/docs/migrate/incremental-rewrite) explains each
 
 ### Which tools do I need to move Go to Rust?
 
-cgo to call Rust from Go, and Go's built-in fuzzing for rules you can state. Rust Anything checks the Rust against the Go. It cannot record from `go test` yet, so copy your test tables into an inputs file.
+cgo to call Rust from Go, and Go's built-in fuzzing for rules you can state. Rust Anything checks the Rust against the Go. It can also record the calls your `go test` suite makes.
 
 ### Is Rust faster than Go?
 

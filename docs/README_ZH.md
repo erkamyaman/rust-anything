@@ -30,7 +30,7 @@ Rust Anything 录制一个程序的行为，把同样的输入在 Rust 上重放
 <img src="assets/pro-mark.svg" width="44" height="44" alt=""><br>
 <b>Rust Anything Pro</b><br>
 值得换成 Rust 吗？给出实际的加速范围和每个方案的 token 成本，另附 52 个迁移 skill。<br>
-<a href="https://rustanything.ai/pro">了解 Pro</a>
+<a href="https://rustanything.ai/zh/pro">了解 Pro</a>
 </td>
 <td width="33%" valign="top">
 <a href="https://github.com/erkamyaman/rustify"><img src="https://raw.githubusercontent.com/erkamyaman/rustify/main/assets/rustify.png" width="44" height="44" alt=""></a><br>
@@ -79,7 +79,7 @@ at or above the 1.30x target. That is a ceiling: a real port lands below it.
 
 如果连把项目自己的代码全部移植都达不到目标，它会直接说 **保留原始程序**。token 成本来自我们录下的 32 次代理移植。[答案是怎么算出来的](https://rustanything.ai/docs/concepts/worth-it)
 
-[Pro](https://rustanything.ai/pro#worth-it) 会根据录下的移植，把同一份测量转换成实际的加速范围，以及每个方案的 token 成本和通过率。只发送 ref、数字和公开的包名；函数名和文件名留在你的电脑上。[Rustify](https://github.com/erkamyaman/rustify) 在 Assess 页面就能做这两件事。
+[Pro](https://rustanything.ai/zh/pro#worth-it) 会根据录下的移植，把同一份测量转换成实际的加速范围，以及每个方案的 token 成本和通过率。只发送 ref、数字和公开的包名；函数名和文件名留在你的电脑上。[Rustify](https://github.com/erkamyaman/rustify) 在 Assess 页面就能做这两件事。
 
 指南（英文）：[Python](https://rustanything.ai/docs/migrate/python-to-rust) · [TypeScript](https://rustanything.ai/docs/migrate/typescript-to-rust) · [Go](https://rustanything.ai/docs/migrate/go-to-rust) · [逐步重写](https://rustanything.ai/docs/migrate/incremental-rewrite) · [成本与加速](https://rustanything.ai/docs/migrate/cost-and-speedup) · [与 PyO3、napi-rs、Hurl 等工具比较](https://rustanything.ai/docs/compare/overview)
 
@@ -297,7 +297,7 @@ rust-anything 在你自己的机器上运行。CLI、它的本地 MCP 服务器�
 <p align="center">
   由 <a href="https://github.com/erkamyaman">erKam Yaman</a> 在 Türkiye 🇹🇷 制作<br>
   X: <a href="https://x.com/RustAnything">@RustAnything</a> · <a href="https://x.com/erkamyaman_ng">@erkamyaman_ng</a><br>
-  我的另一个项目：<a href="https://github.com/erkamyaman/blood-native">Blood Native</a>，用 Blood 语言编写的 iOS 和 Android 应用<br>
+  我的其他项目：<a href="https://github.com/erkamyaman/unslop-anything">Unslop</a>（修复一看就是 AI 做的界面）、<a href="https://github.com/erkamyaman/sleepytoken">sleepytoken</a>（在你睡觉时用掉剩余的 AI token）、<a href="https://github.com/erkamyaman/safe-anything">safe-anything</a>（找出安全漏洞）和 <a href="https://github.com/erkamyaman/blood-native">Blood Native</a>（用 Blood 语言编写的 iOS 和 Android 应用）<br>
   Rust Anything 免费且开源。如果它对你的工作有帮助，你的赞助能让它持续发展。
 </p>
 
@@ -332,6 +332,14 @@ rust-anything 在你自己的机器上运行。CLI、它的本地 MCP 服务器�
   </a>
 </p>
 
+<div align="center">
+
+![Exa logo](https://exa.imgix.net/site/brand/exa-mark-email.png)
+
+Sponsored by **Exa**, the search engine for AI. [Try Exa Search →](<https://exa.ai/?utm_source=github&utm_medium=readme&utm_campaign=oss_builder_grant&utm_content=oss_6d73649a4b7e721f497273e1d0dbd75c>)
+
+</div>
+
 <p align="center">
   <a href="https://contextmode.ai">
     <picture>
@@ -354,7 +362,7 @@ rust-anything 在你自己的机器上运行。CLI、它的本地 MCP 服务器�
   <a href="https://github.com/sponsors/erkamyaman">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="assets/sponsors/sponsors-dark.svg">
-      <img src="assets/sponsors/sponsors-light.svg" width="800" alt="赞助商：Santosh Yadav、Hakan Soytürk、Ali Yilmaz、Ashley Hunter、Fatih Uzuntaş、bugrcvi、starwish.ing、omerrgoren">
+      <img src="assets/sponsors/sponsors-light.svg" width="800" alt="赞助商：Santosh Yadav、Hakan Soytürk、Ali Yilmaz、Ashley Hunter、Fatih Uzuntaş、bugrcvi、starwish.ing、omerrgoren, Azazel">
     </picture>
   </a>
 </p>

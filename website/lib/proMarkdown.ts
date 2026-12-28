@@ -8,7 +8,7 @@ const ORIGIN = 'https://rustanything.ai'
 const absolute = (text: string) => text.replace(/\]\(\//g, `](${ORIGIN}/`)
 
 export const PRO_SUMMARY =
-  'Rust Anything Pro is an optional subscription for people moving code to Rust. It adds a realistic speedup range, ' +
+  'Rust Anything Pro is an optional paid plan for people moving code to Rust. It adds a realistic speedup range, ' +
   `token costs, Rust crate lookups, ${proSkills.length} migration skills and ${securityChecks.length} local security checks to the free, MIT-licensed CLI.`
 
 export const PRO_WHEN = [
@@ -24,7 +24,7 @@ export const PRO_WHEN_NOT = [
 ]
 
 export const PRO_SETUP = [
-  `Subscribe on Polar and copy the license key shown after checkout, or open the customer portal: ${PORTAL_URL}`,
+  `Pay on Polar and copy the license key shown after checkout, or open the customer portal: ${PORTAL_URL}`,
   'Put the key in the RUST_ANYTHING_PRO_KEY environment variable yourself. Never paste it into a chat.',
   `Add ${MCP_URL} as an HTTP MCP server with the header "Authorization: Bearer" and that variable.`,
   'Ask the agent to call crate_lookup for one package to confirm access.',
@@ -73,12 +73,13 @@ ${list(PRO_WHEN_NOT)}
 | Plan | Price | How to get it |
 | --- | --- | --- |
 | Free | $0, MIT license | [Install the CLI](${PLANS.free.url}) |
-| Pro monthly | $${PRO.monthly} per month. $${LAUNCH.monthly} per month with ${LAUNCH.code} for the first 100 monthly subscribers, kept while subscribed | [Checkout on Polar](${PLANS.pro.monthly.checkout}) |
+| Pro monthly | $${PRO.monthly} per month. $${LAUNCH.monthly} per month with ${LAUNCH.code} for the first 100 people who use it, kept while subscribed | [Checkout on Polar](${PLANS.pro.monthly.checkout}) |
+| Pro 90 days | $${PRO.days90} once, does not renew | [Checkout on Polar](${PLANS.pro.days90.checkout}) |
 | Pro yearly | $${PRO.yearly} per year | [Checkout on Polar](${PLANS.pro.yearly.checkout}) |
 | Team | $${TEAM_SEAT.monthly} per seat per month, 2 to 25 seats | Quote from hello@rustanything.ai |
 | Enterprise | 26 seats or more | Quote from hello@rustanything.ai |
 
-USD. Paid plans renew until canceled. Only the buyer can review the total and pay. Machine-readable prices: ${ORIGIN}/api/plans.json
+USD. Monthly and yearly renew until canceled. Every plan takes cards. The 90 days plan also takes WeChat Pay and Alipay in mainland China, Hong Kong and Macao. Only the buyer can review the total and pay. Machine-readable prices: ${ORIGIN}/api/plans.json
 
 ## Is Rust worth it? A sample answer
 

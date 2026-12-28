@@ -37,6 +37,15 @@ pub(crate) const SKIP_DIRS: &[&str] = &[
 
 // ---- discovery -------------------------------------------------------------------------------
 
+pub(crate) fn is_test_module(path: &Path) -> bool {
+    std::fs::read(path).is_ok_and(|source| {
+        let source = String::from_utf8_lossy(&source);
+        ["unittest", "pytest", "TestCase", "django.test"]
+            .iter()
+            .any(|word| source.contains(word))
+    })
+}
+
 pub fn discover(root: &Path) -> Result<Workspace> {
     let mut manifests = Vec::new();
     let mut files = Vec::new();
@@ -65,7 +74,9 @@ pub fn discover(root: &Path) -> Result<Workspace> {
                 manifests.push(dir);
             }
         } else if name.ends_with(".py") && name != "setup.py" && name != "conftest.py" {
-            let is_test = name.starts_with("test_")
+            // `startapp` writes the tests of an app to `tests.py`.
+            let is_test = (name == "tests.py" && is_test_module(entry.path()))
+                || name.starts_with("test_")
                 || name.ends_with("_test.py")
                 || rel
                     .split('/')
@@ -196,6 +207,9 @@ fn read_package(root: &Path, dir: &str) -> Package {
     if let Ok(text) = std::fs::read_to_string(root.join(join("setup.py"))) {
         deps.extend(setup_py_requirements(&text));
     }
+    if let Ok(text) = std::fs::read_to_string(root.join(join("Pipfile"))) {
+        deps.extend(pipfile_packages(&text));
+    }
     let root_canon = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
     requirements_from(
         &root_canon,
@@ -229,6 +243,22 @@ fn read_package(root: &Path, dir: &str) -> Package {
         dev_deps: Vec::new(),
         namespaces: Vec::new(),
     }
+}
+
+/// `[packages]` of a Pipfile; `[dev-packages]` are tools.
+fn pipfile_packages(text: &str) -> Vec<String> {
+    let Ok(doc) = super::without_bom(text).parse::<toml_edit::DocumentMut>() else {
+        return Vec::new();
+    };
+    doc.get("packages")
+        .and_then(|p| p.as_table_like())
+        .map(|t| {
+            t.iter()
+                .filter(|(_, spec)| spec.get("path").is_none())
+                .map(|(name, _)| normalized_name(name))
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// A string literal, implicitly joined literals or either in parentheses: the left side of `%`
@@ -279,6 +309,91 @@ fn setup_cfg_requirements(text: &str) -> Vec<String> {
         return Vec::new();
     }
     values.iter().filter_map(|v| requirement_name(v)).collect()
+}
+
+/// The commands `console_scripts` and `gui_scripts` install, as (name, target, manifest), from
+/// `entry_points` in setup.py and `[options.entry_points]` in setup.cfg.
+pub(crate) fn setup_scripts(root: &Path) -> Vec<(String, String, &'static str)> {
+    let read = |file: &str| {
+        let raw = std::fs::read_to_string(root.join(file)).unwrap_or_default();
+        super::without_bom(&raw).to_string()
+    };
+    let mut out = Vec::new();
+    for (lines, file) in [
+        (setup_py_scripts(&read("setup.py")), "setup.py"),
+        (setup_cfg_scripts(&read("setup.cfg")), "setup.cfg"),
+    ] {
+        let lines = lines.iter().flat_map(|text| text.lines());
+        for line in lines.filter(|line| !line.trim_start().starts_with('#')) {
+            if let Some((name, target)) = line.split_once('=') {
+                // `demo = demo.cli:main [extra]` also names the extras it needs.
+                let target = target.split('[').next().unwrap_or(target);
+                out.push((name.trim().to_string(), target.trim().to_string(), file));
+            }
+        }
+    }
+    out
+}
+
+const SCRIPT_GROUPS: [&str; 2] = ["console_scripts", "gui_scripts"];
+
+/// The `name = module:function` strings of `entry_points={"console_scripts": [...]}`.
+fn setup_py_scripts(source: &str) -> Vec<String> {
+    let Some(tree) = syntax::parse(&language(), source) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    syntax::walk(tree.root_node(), |node| {
+        let field = |name| node.child_by_field_name(name);
+        let (Some(key), Some(value)) = (field("key"), field("value")) else {
+            return;
+        };
+        let in_entry_points = node
+            .parent()
+            .and_then(|dict| dict.parent())
+            .filter(|arg| arg.kind() == "keyword_argument")
+            .and_then(|arg| arg.child_by_field_name("name"))
+            .is_some_and(|name| text(name, source) == "entry_points");
+        let is_script = plain_string_literal(key, source)
+            .is_some_and(|group| SCRIPT_GROUPS.contains(&group.as_str()));
+        if !in_entry_points || !is_script {
+            return;
+        }
+        let items = match value.kind() {
+            "list" | "tuple" => named_children(value),
+            _ => vec![value],
+        };
+        out.extend(
+            items
+                .into_iter()
+                .filter_map(|i| plain_string_literal(i, source)),
+        );
+    });
+    out
+}
+
+/// The indented `name = module:function` lines of `[options.entry_points]`.
+fn setup_cfg_scripts(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let (mut in_section, mut in_group) = (false, false);
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with(['#', ';']) {
+            continue;
+        }
+        if line.starts_with(char::is_whitespace) {
+            if in_section && in_group {
+                out.push(trimmed.to_string());
+            }
+            continue;
+        }
+        if trimmed.starts_with('[') {
+            in_section = trimmed == "[options.entry_points]";
+        }
+        let key = trimmed.split('=').next().unwrap_or(trimmed).trim();
+        in_group = SCRIPT_GROUPS.contains(&key);
+    }
+    out
 }
 
 /// The files of `install_requires = file: a.txt, b.txt`, which setuptools reads the requirements
@@ -334,6 +449,21 @@ fn setup_cfg_install_requires(text: &str) -> Vec<String> {
     out
 }
 
+/// The value a module-level `name = ...` gave `name` last before `at`.
+fn module_value<'t>(root: Node<'t>, name: &str, at: Node, source: &str) -> Option<Node<'t>> {
+    named_children(root)
+        .into_iter()
+        .take_while(|statement| statement.end_byte() <= at.start_byte())
+        .filter_map(|statement| statement.named_child(0))
+        .filter(|node| node.kind() == "assignment")
+        .filter(|node| {
+            node.child_by_field_name("left")
+                .is_some_and(|left| text(left, source) == name)
+        })
+        .last()?
+        .child_by_field_name("right")
+}
+
 /// String literals inside `install_requires=[...]` of a `setup(...)` call in `setup.py`.
 fn setup_py_requirements(raw: &str) -> Vec<String> {
     let source = super::without_bom(raw);
@@ -365,9 +495,13 @@ fn setup_py_requirements(raw: &str) -> Vec<String> {
             if text(kname, source) != "install_requires" {
                 continue;
             }
-            let Some(val) = arg.child_by_field_name("value") else {
+            let Some(mut val) = arg.child_by_field_name("value") else {
                 continue;
             };
+            // `install_requires=REQUIRES`, with the list written above the call.
+            if val.kind() == "identifier" {
+                val = module_value(tree.root_node(), text(val, source), val, source).unwrap_or(val);
+            }
             if !matches!(val.kind(), "list" | "tuple") {
                 continue;
             }
@@ -1616,18 +1750,22 @@ pub fn resolve_with(
         };
         return try_module(&base).map_or(Resolution::Unresolved, Resolution::File);
     }
+    let segments: Vec<&str> = spec.split('.').collect();
     let path = spec.replace('.', "/");
-    for &root in &paths.roots {
-        let base = if root.is_empty() {
-            path.clone()
-        } else {
-            format!("{root}/{path}")
-        };
-        if let Some(i) = try_module(&base) {
-            return Resolution::File(i);
+    // A module compiled into the interpreter is found before any `sys.path` entry, so a
+    // `sys.py` at a package root never answers `import sys` either.
+    if !BUILT_IN.contains(&segments[0]) {
+        for &root in &paths.roots {
+            let base = if root.is_empty() {
+                path.clone()
+            } else {
+                format!("{root}/{path}")
+            };
+            if let Some(i) = try_module(&base) {
+                return Resolution::File(i);
+            }
         }
     }
-    let segments: Vec<&str> = spec.split('.').collect();
     // A script's own folder is first on `sys.path`: a module beside the importing file is the
     // workspace's, whatever the package roots are. A module compiled into the interpreter is
     // found before any path is searched, so a sibling `sys.py` never answers `import sys`.
@@ -1686,7 +1824,7 @@ fn module_elsewhere(
     index: &HashMap<&str, usize>,
     paths: &PathIndex,
 ) -> Option<Resolution> {
-    if lookup(top).is_some() {
+    if lookup(top).is_some() && top != "crypto" {
         return None;
     }
     let outside_a_package = |path: &str| {
@@ -3129,7 +3267,9 @@ pub fn exports_in(
         if !dataclass && !typed_dict {
             opaque_class_names.push(name.clone());
         }
-        class_names.push(name);
+        if !typed_dict {
+            class_names.push(name);
+        }
     }
     let overloads = overload_stubs(root, source);
     for item in named_children(root) {
@@ -3226,6 +3366,7 @@ pub fn exports_in(
                     &type_aliases,
                     &aliases,
                     &definition_reads,
+                    &class_names,
                     &opaque_class_names,
                 ) else {
                     continue;
@@ -3588,6 +3729,7 @@ pub(super) fn requires_import(name: &str) -> bool {
                 | "shutil.get_terminal_size"
                 | "os.get_terminal_size"
                 | "shutil.disk_usage"
+                | "os.process_cpu_count"
                 | "os.getloadavg"
                 | "os.times"
                 | "shutil.which"
@@ -4526,11 +4668,22 @@ pub(crate) fn is_main_guard(statement: Node, source: &str) -> bool {
     if operator.kind() != "==" {
         return false;
     }
-    let operand = |node| text(unwrap_parens(node), source);
-    matches!(
-        (operand(*left), operand(*right)),
-        ("__name__", "\"__main__\"" | "'__main__'") | ("\"__main__\"" | "'__main__'", "__name__")
-    )
+    let (left, right) = (unwrap_parens(*left), unwrap_parens(*right));
+    let is_name = |node: Node| node.kind() == "identifier" && text(node, source) == "__name__";
+    let is_main = |node| {
+        // Only `str` prefixes: a template string (`t"__main__"`) never equals a str.
+        let mut str_prefixes = true;
+        syntax::walk(node, |n| {
+            if n.kind() == "string_start" {
+                let prefix = text(n, source).trim_end_matches(['"', '\'']);
+                str_prefixes &= ["", "r", "u", "f", "rf", "fr"]
+                    .iter()
+                    .any(|p| prefix.eq_ignore_ascii_case(p));
+            }
+        });
+        str_prefixes && plain_string_literal(node, source).as_deref() == Some("__main__")
+    };
+    (is_name(left) && is_main(right)) || (is_name(right) && is_main(left))
 }
 
 /// Names that read the command line or set the exit status.
@@ -4658,6 +4811,43 @@ pub(crate) fn dunder_all(root: Node, source: &str) -> Option<Vec<String>> {
     names
 }
 
+/// The top-level functions and classes whose names have no leading underscore and that `__all__`
+/// does not list, with their lines. Empty when the module has no `__all__` that can be read, since
+/// every such name is public then.
+pub(crate) fn outside_dunder_all(source: &str) -> Vec<(String, u32)> {
+    let Some(tree) = parse(source) else {
+        return Vec::new();
+    };
+    let root = tree.root_node();
+    let Some(all) = dunder_all(root, source) else {
+        return Vec::new();
+    };
+    let mut out: Vec<(String, u32)> = Vec::new();
+    for item in named_children(root) {
+        if item.kind() == "delete_statement" {
+            out.retain(|(name, _)| !binding_target_contains(item, name, source));
+        }
+        let (_, definition) = unwrap_decorated(item, source);
+        if !matches!(
+            definition.kind(),
+            "function_definition" | "class_definition"
+        ) {
+            continue;
+        }
+        let Some(name) = definition.child_by_field_name("name") else {
+            continue;
+        };
+        let name = text(name, source);
+        if name.starts_with('_') || all.iter().any(|n| n == name) {
+            continue;
+        }
+        // The last definition of a name is the one the module keeps.
+        out.retain(|(earlier, _)| earlier != name);
+        out.push((name.to_string(), syntax::line(definition)));
+    }
+    out
+}
+
 fn plain_string_literal(item: Node, source: &str) -> Option<String> {
     if item.kind() == "concatenated_string" {
         return named_children(item)
@@ -4684,8 +4874,10 @@ fn plain_string_literal(item: Node, source: &str) -> Option<String> {
     Some(content)
 }
 
-/// The values of a list or tuple made only of plain string literals (comments allowed).
+/// The values of a list or tuple made only of plain string literals (comments allowed), also
+/// inside parentheses: `__all__ = (['a'])` is still that list.
 fn string_literals(node: Node, source: &str) -> Option<Vec<String>> {
+    let node = unwrap_parens(node);
     if !matches!(node.kind(), "list" | "tuple" | "expression_list") {
         return None;
     }
@@ -5548,6 +5740,7 @@ fn class(
     file_aliases: &[super::TypeAlias],
     module_aliases: &ImportedBindings,
     definition_reads: &HashMap<usize, String>,
+    all_classes: &[String],
     opaque_classes: &[String],
 ) -> Option<ExportedClass> {
     let visible_aliases = without_type_parameter_aliases(node, source, file_aliases);
@@ -5645,10 +5838,23 @@ fn class(
                     if f.is_async || f.is_generator {
                         blockers.push(format!("async or generator method `{}`", f.name));
                     }
-                    if f.returns
-                        .split(|c: char| !(c.is_alphanumeric() || c == '_'))
-                        .any(|w| w == name || w == "Self")
-                    {
+                    let mut type_params = class_type_params.clone();
+                    type_params.extend(type_parameter_names(definition, source));
+                    let mut returned = all_classes.to_vec();
+                    returned.extend(["Self".into(), ".Self".into(), format!(".{name}")]);
+                    let returns_instance = definition
+                        .child_by_field_name("return_type")
+                        .is_some_and(|hint| {
+                            named_class(
+                                text(hint, source),
+                                &returned,
+                                &visible_aliases,
+                                file_aliases,
+                                &type_params,
+                            )
+                            .is_some()
+                        });
+                    if returns_instance {
                         blockers.push(format!("method `{}` returns an instance", f.name));
                     }
                     if f.blocker.is_none() {
@@ -5660,10 +5866,8 @@ fn class(
                             definition_reads,
                         );
                     }
-                    if f.blocker.is_none() {
-                        let mut type_params = class_type_params.clone();
-                        type_params.extend(type_parameter_names(definition, source));
-                        if let Some(class) = named_parameter_class(
+                    if f.blocker.is_none()
+                        && let Some(class) = named_parameter_class(
                             definition,
                             source,
                             opaque_classes,
@@ -5671,12 +5875,12 @@ fn class(
                             file_aliases,
                             &type_params,
                             true,
-                        ) {
-                            f.blocker = Some(format!(
-                                "takes an instance of `{class}`, which would cross as plain data, \
-                                 not as the class"
-                            ));
-                        }
+                        )
+                    {
+                        f.blocker = Some(format!(
+                            "takes an instance of `{class}`, which would cross as plain data, \
+                             not as the class"
+                        ));
                     }
                     methods.push(f);
                 }
@@ -6303,6 +6507,12 @@ mod tests {
             "__name__ == '__main__'",
             "\"__main__\" == __name__",
             "((__name__) == ((\"__main__\")))",
+            r#"__name__ == r"__main__""#,
+            "__name__ == u'__main__'",
+            r#"R"__main__" == __name__"#,
+            r#"__name__ == """__main__""""#,
+            "'''__main__''' == __name__",
+            r#"__name__ == ("__main" "__")"#,
         ] {
             let source = format!("def main() -> int:\n    return 0\nif {condition}:\n    main()\n");
             let (functions, _) = exports("app.py", &source);
@@ -6321,6 +6531,13 @@ mod tests {
             "__name__ != ('__main__')",
             "__name__ == ('__main__') == other",
             "\"__name__ == ('__main__')\"",
+            r#"__name__ == b"__main__""#,
+            "rb'__main__' == __name__",
+            r#"__name__ == f"{x}""#,
+            r#"__name__ == t"__main__""#,
+            "Tr'__main__' == __name__",
+            r#"__name__ == rr"__main__""#,
+            "`__main__` == __name__",
         ] {
             let source = format!("def main() -> int:\n    return 0\nif {condition}:\n    main()\n");
             let (functions, _) = exports("app.py", &source);
@@ -6855,6 +7072,197 @@ def first[
     }
 
     #[test]
+    fn a_method_returning_another_class_instance_blocks_the_class() {
+        let src = "class Token:\n    pass\n\nclass Parser:\n    def take(self) -> Token:\n        return Token()\n";
+        let (_, classes) = exports("parser.py", src);
+        let parser = classes.iter().find(|c| c.name == "Parser").unwrap();
+        assert!(
+            parser
+                .blocker
+                .as_deref()
+                .is_some_and(|b| b.contains("method `take` returns an instance")),
+            "{:?}",
+            parser.blocker
+        );
+        let scratch = crate::app::temp_dir("python-method-return").unwrap();
+        std::fs::write(scratch.join("parser.py"), src).unwrap();
+        let report = crate::analyze::analyze_lang(&scratch, crate::lang::Lang::Python).unwrap();
+        std::fs::remove_dir_all(&scratch).unwrap();
+        assert_eq!(report.units.len(), 1);
+        assert_eq!(report.units[0].exports, 2);
+        assert_eq!(report.units[0].bridgeable, 1, "{:?}", report.units[0].notes);
+    }
+
+    #[test]
+    fn mapped_method_return_names_do_not_block_classes() {
+        let src = r#"from typing import Literal
+
+class Token:
+    pass
+
+class string:
+    pass
+
+class Parser:
+    def token(self) -> Literal["Token"]:
+        return "Token"
+
+    def text(self) -> str:
+        return ""
+"#;
+        let (_, classes) = exports("mapped_returns.py", src);
+        let parser = classes.iter().find(|c| c.name == "Parser").unwrap();
+        assert_eq!(parser.blocker, None, "{:?}", parser.blocker);
+    }
+
+    #[test]
+    fn qualified_method_returns_block_the_containing_class() {
+        for hint in [r#""parser.Parser""#, "parser.Parser"] {
+            let src =
+                format!("class Parser:\n    def clone(self) -> {hint}:\n        return self\n");
+            let (_, classes) = exports("qualified_returns.py", &src);
+            let parser = classes.iter().find(|c| c.name == "Parser").unwrap();
+            assert!(
+                parser
+                    .blocker
+                    .as_deref()
+                    .is_some_and(|b| b.contains("method `clone` returns an instance")),
+                "{hint}: {:?}",
+                parser.blocker
+            );
+        }
+    }
+
+    #[test]
+    fn tuple_method_returns_name_the_contained_class() {
+        let src = r#"class Token:
+    pass
+
+class Parser:
+    def take(self) -> tuple[Token, int]:
+        return Token(), 1
+"#;
+        let (_, classes) = exports("tuple_returns.py", src);
+        let parser = classes.iter().find(|c| c.name == "Parser").unwrap();
+        assert!(
+            parser
+                .blocker
+                .as_deref()
+                .is_some_and(|b| b.contains("method `take` returns an instance")),
+            "{:?}",
+            parser.blocker
+        );
+    }
+
+    #[test]
+    fn plain_dicts_and_classes_of_other_modules_do_not_block_returns_or_parameters() {
+        let src = r#"import datetime
+import typing
+from dataclasses import dataclass
+from typing import TypedDict
+
+@dataclass
+class Text:
+    value: int
+
+class date:
+    pass
+
+class Row(TypedDict):
+    name: str
+
+def label(x: int) -> typing.Text:
+    return str(x)
+
+def year(d: datetime.date) -> int:
+    return d.year
+
+def row(name: str) -> Row:
+    return {"name": name}
+
+def own(x: int) -> Text:
+    return Text(x)
+
+class Shelf:
+    def __init__(self, name: str):
+        self._name = name
+
+    def title(self) -> typing.Text:
+        return self._name
+
+    def row(self, name: str) -> Row:
+        return {"name": self._name + name}
+
+    def rows(self) -> list[Row]:
+        return []
+
+class Maker:
+    def make(self) -> list[Text]:
+        return []
+"#;
+        let (fns, classes) = exports("shelf.py", src);
+        let function = |name: &str| fns.iter().find(|f| f.name == name).unwrap().blocker.clone();
+        let class = |name: &str| {
+            let class = classes.iter().find(|c| c.name == name).unwrap();
+            class.blocker.clone()
+        };
+        for name in ["label", "year", "row"] {
+            assert_eq!(function(name), None, "{name}");
+        }
+        assert!(function("own").unwrap().contains("instance of `Text`"));
+        assert_eq!(class("Shelf"), None);
+        assert!(class("Maker").unwrap().contains("method `make` returns"));
+    }
+
+    #[test]
+    fn literal_self_does_not_block_but_self_annotations_do() {
+        let src = r#"import typing
+from typing import Literal, TypeAlias
+
+MySelf: TypeAlias = Self
+
+class LiteralOnly:
+    def label(self) -> Literal["Self"]:
+        return "Self"
+
+class Bare:
+    def clone(self) -> Self:
+        return self
+
+class Qualified:
+    def clone(self) -> typing.Self:
+        return self
+
+class Quoted:
+    def clone(self) -> "Self":
+        return self
+
+class Aliased:
+    def clone(self) -> MySelf:
+        return self
+"#;
+        let (_, classes) = exports("self_returns.py", src);
+        let blocker = |name: &str| {
+            classes
+                .iter()
+                .find(|c| c.name == name)
+                .unwrap()
+                .blocker
+                .clone()
+        };
+        assert_eq!(blocker("LiteralOnly"), None, "{:?}", blocker("LiteralOnly"));
+        for name in ["Bare", "Qualified", "Quoted", "Aliased"] {
+            assert!(
+                blocker(name)
+                    .as_deref()
+                    .is_some_and(|b| b.contains("method `clone` returns an instance")),
+                "{name}: {:?}",
+                blocker(name)
+            );
+        }
+    }
+
+    #[test]
     fn pep_695_class_type_parameters_shadow_aliases_in_constructors() {
         let src = r#"from typing import TypeAlias
 Row: TypeAlias = list[int]
@@ -7179,6 +7587,17 @@ class Reader:
                 .methods
                 .iter()
                 .all(|method| method.blocker.is_none())
+        );
+    }
+
+    #[test]
+    fn install_requires_can_name_a_list() {
+        let setup = "OLD = ['six']\nREQUIRES = OLD\nREQUIRES = [\n    'requests>=2',\n    'click',\n]\nsetup(name='x', install_requires=REQUIRES)\nREQUIRES = ['late']\n";
+        assert_eq!(setup_py_requirements(setup), ["requests", "click"]);
+        assert!(setup_py_requirements("setup(install_requires=UNKNOWN)").is_empty());
+        assert!(
+            setup_py_requirements("R = read('requirements.txt')\nsetup(install_requires=R)")
+                .is_empty()
         );
     }
 
@@ -7530,6 +7949,34 @@ def total(xs: collections.abc.Sequence[int], m: collections.abc.Mapping[str, int
     }
 
     #[test]
+    fn the_tests_module_of_a_django_app_is_a_test() {
+        let root = std::env::temp_dir().join(format!("ra-py-django-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let jinja =
+            "from .runtime import Undefined\n\ndef test_odd(value):\n    return value % 2 == 1\n";
+        for (file, text) in [
+            ("jinja/tests.py", jinja),
+            ("shop/contests.py", "import unittest\n"),
+            ("shop/models.py", ""),
+            ("shop/tests.py", "from django.test import TestCase\n"),
+        ] {
+            let file = root.join(file);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, text).unwrap();
+        }
+        let ws = discover(&root).unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+        let tests: Vec<_> = ws
+            .files
+            .iter()
+            .filter(|f| f.kind == FileKind::Test)
+            .collect();
+        assert_eq!(ws.files.len(), 4);
+        assert_eq!(tests.len(), 1);
+        assert_eq!(tests[0].path, "shop/tests.py");
+    }
+
+    #[test]
     fn standard_library_imports_resolve_without_dependencies() {
         let ws = Workspace {
             packages: vec![],
@@ -7639,6 +8086,66 @@ def total(xs: collections.abc.Sequence[int], m: collections.abc.Mapping[str, int
     }
 
     #[test]
+    fn builtin_imports_take_precedence_over_the_workspace_root() {
+        let ws = Workspace {
+            packages: vec![],
+            files: vec![],
+        };
+        let index = HashMap::from([("sys.py", 0), ("json.py", 1)]);
+        assert!(matches!(
+            resolve("consumer.py", "json", &index, &ws),
+            Resolution::File(1)
+        ));
+        assert!(matches!(
+            resolve("consumer.py", "sys", &index, &ws),
+            Resolution::Stdlib
+        ));
+    }
+
+    #[test]
+    fn builtin_imports_take_precedence_over_a_package_source_root() {
+        let ws = Workspace {
+            packages: vec![Package {
+                name: "pkg".into(),
+                dir: String::new(),
+                src_root: "src".into(),
+                deps: vec![],
+                dev_deps: vec![],
+                namespaces: vec![],
+            }],
+            files: vec![],
+        };
+        let index = HashMap::from([("src/sys.py", 0), ("src/sys/sub.py", 1)]);
+        assert!(matches!(
+            resolve("consumer.py", "sys", &index, &ws),
+            Resolution::Stdlib
+        ));
+        assert!(matches!(
+            resolve("consumer.py", "sys.sub", &index, &ws),
+            Resolution::Stdlib
+        ));
+    }
+
+    #[test]
+    fn a_relative_import_can_resolve_a_file_with_a_builtin_name() {
+        let ws = Workspace {
+            packages: vec![],
+            files: vec![],
+        };
+        let index = HashMap::from([("pkg/__init__.py", 0), ("pkg/mod.py", 1), ("pkg/sys.py", 2)]);
+        let facts = scan("from . import sys\n");
+        let import = facts
+            .imports
+            .iter()
+            .find(|i| i.specifier == ".sys")
+            .unwrap();
+        assert!(matches!(
+            resolve("pkg/mod.py", &import.specifier, &index, &ws),
+            Resolution::File(2)
+        ));
+    }
+
+    #[test]
     fn reads_python_manifests_with_utf8_bom() {
         let root = std::env::temp_dir().join(format!("ra-py-bom-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
@@ -7715,6 +8222,24 @@ def total(xs: collections.abc.Sequence[int], m: collections.abc.Mapping[str, int
             Some(Resolution::Stdlib) => "stdlib".into(),
             Some(Resolution::Unresolved) => "unresolved".into(),
         }
+    }
+
+    #[test]
+    fn a_lower_case_crypto_is_a_module_of_the_project() {
+        let ws = Workspace {
+            packages: vec![],
+            files: vec![],
+        };
+        let index = HashMap::from([("backend/crypto.py", 0), ("backend/routes/login.py", 1)]);
+        let paths = PathIndex::new(&index, &ws);
+        assert!(matches!(
+            resolve_with("backend/routes/login.py", "crypto", &index, &paths),
+            Resolution::File(0)
+        ));
+        assert!(matches!(
+            resolve_with("backend/routes/login.py", "Crypto.Cipher", &index, &paths),
+            Resolution::External(name) if name == "crypto"
+        ));
     }
 
     #[test]
@@ -7806,6 +8331,21 @@ def total(xs: collections.abc.Sequence[int], m: collections.abc.Mapping[str, int
                 "{files} imports of unknown libraries scanned {n} paths of {files}"
             );
         }
+    }
+
+    #[test]
+    fn a_pipfile_names_the_runtime_packages() {
+        let root = std::env::temp_dir().join(format!("ra-py-pipfile-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(
+            root.join("Pipfile"),
+            "[packages]\nflask = \"*\"\nmy-app = {path = \".\", editable = true}\nPsycopg2_Binary = {version = \">=2.9\"}\n\n[dev-packages]\npytest = \"*\"\n\n[requires]\npython_version = \"3.12\"\n",
+        )
+        .unwrap();
+        let ws = discover(&root).unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(ws.packages[0].deps, ["flask", "psycopg2-binary"]);
     }
 
     #[test]
@@ -8120,6 +8660,22 @@ def total(xs: collections.abc.Sequence[int], m: collections.abc.Mapping[str, int
         let source =
             "__all__: list[str]\n__all__: list[str] = [\n    r'a',  # first\n    \"_c\",\n]\n";
         assert_eq!(exported(source), ["a", "_c"]);
+    }
+
+    #[test]
+    fn a_parenthesized_all_list_is_read() {
+        assert_eq!(exported("__all__ = (['_c'])\n"), ["_c"]);
+        assert_eq!(
+            exported("__all__ = ((\n    'a',  # first\n    '_c',\n))\n"),
+            ["a", "_c"]
+        );
+        assert_eq!(
+            exported("__all__ = ['a']\n__all__ += (['_c'])\n"),
+            ["a", "_c"]
+        );
+        assert_eq!(exported("__all__: list[str] = (['_c'])\n"), ["_c"]);
+        // A parenthesized string is a string, not a list of names.
+        assert_eq!(exported("__all__ = ('a')\n"), ["a", "b"]);
     }
 
     #[test]
@@ -8703,6 +9259,7 @@ def joined(name: str) -> str: return str(pathlib.Path(name).parent)
             ("time", "time.tzname"),
             ("os", "os.get_terminal_size()"),
             ("os", "os.getloadavg()"),
+            ("os", "os.process_cpu_count()"),
             ("os", "os.times()"),
             ("shutil", "shutil.disk_usage('root')"),
             ("shutil", "shutil.which('git')"),
@@ -8976,7 +9533,9 @@ def own(system: str) -> str: return system.lower()
         let source = r#"import os
 import shutil
 from shutil import which as find
+from os import process_cpu_count as available
 
+def workers() -> int: return available() or 1
 def width() -> int: return shutil.get_terminal_size().columns
 def rows() -> int: return os.get_terminal_size().lines
 def free(path: str) -> int: return shutil.disk_usage(path).free
@@ -8994,6 +9553,7 @@ def own(width: int) -> int: return width * 2
                 .as_deref()
         };
         for (name, call) in [
+            ("workers", "os.process_cpu_count"),
             ("width", "shutil.get_terminal_size"),
             ("rows", "os.get_terminal_size"),
             ("free", "shutil.disk_usage"),
@@ -10582,6 +11142,7 @@ def nested_shadow() -> str:
         }
         // An attribute or a local that is only called `environ` is not the environment.
         for code in [
+            "from os import *\ndef f():\n    return process_cpu_count()\n",
             "def f(request):\n    return request.environ['PATH_INFO']\n",
             "def f(environ):\n    return environ['PATH_INFO']\n",
             "import sys\ndef f(request):\n    return request.argv[0]\n",

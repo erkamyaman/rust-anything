@@ -300,7 +300,7 @@ rust-anything сиздин компьютериңизде иштейт. CLI, а�
 <p align="center">
   Türkiye 🇹🇷 өлкөсүндө <a href="https://github.com/erkamyaman">erKam Yaman</a> жасаган<br>
   X: <a href="https://x.com/RustAnything">@RustAnything</a> · <a href="https://x.com/erkamyaman_ng">@erkamyaman_ng</a><br>
-  Дагы бир долбоорум: <a href="https://github.com/erkamyaman/blood-native">Blood Native</a>, Blood тилиндеги iOS жана Android колдонмолору<br>
+  Башка долбоорлорум: <a href="https://github.com/erkamyaman/unslop-anything">Unslop</a> (AI жасагандай көрүнгөн интерфейстерди оңдойт), <a href="https://github.com/erkamyaman/sleepytoken">sleepytoken</a> (калган AI токендериңизди сиз уктап жатканда жумшайт), <a href="https://github.com/erkamyaman/safe-anything">safe-anything</a> (коопсуздуктагы кемчиликтерди табат) жана <a href="https://github.com/erkamyaman/blood-native">Blood Native</a> (Blood тилиндеги iOS жана Android колдонмолору)<br>
   Rust Anything акысыз жана ачык булактуу. Ишиңизге жардам берсе, демөөрчүлүгүңүз аны алга жылдырат.
 </p>
 
@@ -335,6 +335,14 @@ rust-anything сиздин компьютериңизде иштейт. CLI, а�
   </a>
 </p>
 
+<div align="center">
+
+![Exa logo](https://exa.imgix.net/site/brand/exa-mark-email.png)
+
+Sponsored by **Exa**, the search engine for AI. [Try Exa Search →](<https://exa.ai/?utm_source=github&utm_medium=readme&utm_campaign=oss_builder_grant&utm_content=oss_6d73649a4b7e721f497273e1d0dbd75c>)
+
+</div>
+
 <p align="center">
   <a href="https://contextmode.ai">
     <picture>
@@ -357,7 +365,7 @@ rust-anything сиздин компьютериңизде иштейт. CLI, а�
   <a href="https://github.com/sponsors/erkamyaman">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="assets/sponsors/sponsors-dark.svg">
-      <img src="assets/sponsors/sponsors-light.svg" width="800" alt="Демөөрчүлөр: Santosh Yadav, Hakan Soytürk, Ali Yilmaz, Ashley Hunter, Fatih Uzuntaş, bugrcvi, starwish.ing, omerrgoren">
+      <img src="assets/sponsors/sponsors-light.svg" width="800" alt="Демөөрчүлөр: Santosh Yadav, Hakan Soytürk, Ali Yilmaz, Ashley Hunter, Fatih Uzuntaş, bugrcvi, starwish.ing, omerrgoren, Azazel">
     </picture>
   </a>
 </p>

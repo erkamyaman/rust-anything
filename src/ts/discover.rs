@@ -56,7 +56,9 @@ const SKIP_DIRS: &[&str] = &[
 const OUTPUT_DIRS: &[&str] = &["dist", "build", "out", "target", "coverage"];
 pub(crate) const SOURCE_EXTS: &[&str] = &["ts", "mts", "cts", "js", "mjs", "cjs"];
 pub(crate) const UI_EXTS: &[&str] = &["tsx", "jsx", "vue", "svelte", "astro"];
-const TEST_DIRS: &[&str] = &["test", "tests", "__tests__", "e2e"];
+const TEST_DIRS: &[&str] = &["test", "tests", "__tests__", "__mocks__", "e2e"];
+/// `login.test.ts`, `login.cy.ts` (Cypress), `login.e2e.ts`, `app.e2e-spec.ts` (Nest).
+const TEST_NAMES: &[&str] = &[".test.", ".spec.", ".cy.", ".e2e.", ".e2e-spec."];
 
 /// Whether discovery skips the folder named `name` under `parent`, in the repository `top`,
 /// because of that name. The obligation registry asks here too, so the folders it calls skipped
@@ -150,8 +152,7 @@ fn classify(rel: &str) -> Option<FileKind> {
     if name.contains(".config.") || name.starts_with('.') {
         return None;
     }
-    let is_test = name.contains(".test.")
-        || name.contains(".spec.")
+    let is_test = TEST_NAMES.iter().any(|mark| name.contains(mark))
         || rel.split('/').any(|part| TEST_DIRS.contains(&part));
     if SOURCE_EXTS.contains(&ext) {
         Some(if is_test {
@@ -229,6 +230,70 @@ fn read_package(root: &Path, rel: &str) -> Result<Option<Package>> {
     }))
 }
 
+/// The files a `#name` import may point at, from `imports` of the nearest package.json at or above
+/// `dir`: root-relative, in the order the manifest lists them.
+pub(crate) fn subpath_imports(root: &Path, dir: &str, spec: &str) -> Vec<String> {
+    let mut current = dir;
+    let (folder, text) = loop {
+        let manifest = root.join(current).join("package.json");
+        if let Ok(text) = std::fs::read_to_string(manifest) {
+            break (current, text);
+        }
+        if current.is_empty() {
+            return Vec::new();
+        }
+        current = current.rsplit_once('/').map_or("", |(up, _)| up);
+    };
+    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+    let Ok(json) = serde_json::from_str::<serde_json::Value>(text) else {
+        return Vec::new();
+    };
+    // Node takes an exact name first, then the longest prefix before a `*`.
+    let matched = json["imports"].as_object().and_then(|imports| {
+        imports
+            .iter()
+            .filter_map(|(name, target)| {
+                let Some((prefix, suffix)) = name.split_once('*') else {
+                    return (name == spec).then_some((usize::MAX, "", target));
+                };
+                let star = spec.strip_prefix(prefix)?.strip_suffix(suffix)?;
+                (!star.is_empty()).then_some((prefix.len(), star, target))
+            })
+            .max_by_key(|(weight, ..)| *weight)
+    });
+    let mut out = Vec::new();
+    if let Some((_, star, target)) = matched {
+        targets(target, &mut |path| {
+            if let Some(path) = path.strip_prefix("./") {
+                out.push(join(folder, &path.replace('*', star)));
+            }
+        });
+    }
+    out
+}
+
+/// Every path of an `imports` target: a string, a fallback list or an object of conditions.
+fn targets(target: &serde_json::Value, found: &mut impl FnMut(&str)) {
+    match target {
+        serde_json::Value::String(path) => found(path),
+        serde_json::Value::Array(list) => list.iter().for_each(|t| targets(t, found)),
+        serde_json::Value::Object(map) => {
+            let node = |key: &str| {
+                matches!(
+                    key,
+                    "node" | "import" | "module-sync" | "require" | "default"
+                )
+            };
+            for first in [true, false] {
+                map.iter()
+                    .filter(|(key, _)| node(key) == first)
+                    .for_each(|(_, t)| targets(t, found));
+            }
+        }
+        _ => {}
+    }
+}
+
 /// The package whose folder is the longest prefix of `path`.
 fn owning_package(packages: &[Package], path: &str) -> usize {
     packages
@@ -287,10 +352,44 @@ mod tests {
         assert_eq!(classify("src/a.ts"), Some(FileKind::Source));
         assert_eq!(classify("src/a.test.ts"), Some(FileKind::Test));
         assert_eq!(classify("test/_utils.ts"), Some(FileKind::Test));
+        for test in [
+            "src/__mocks__/api.ts",
+            "src/login.cy.ts",
+            "playwright/login.e2e.ts",
+            "src/app.e2e-spec.ts",
+        ] {
+            assert_eq!(classify(test), Some(FileKind::Test), "{test}");
+        }
+        assert_eq!(
+            classify("packages/cypress/src/index.ts"),
+            Some(FileKind::Source)
+        );
+        assert_eq!(classify("src/cy.ts"), Some(FileKind::Source));
         assert_eq!(classify("src/App.vue"), Some(FileKind::Ui));
         assert_eq!(classify("src/types.d.ts"), None);
         assert_eq!(classify("vite.config.ts"), None);
         assert_eq!(classify("README.md"), None);
+    }
+
+    #[test]
+    fn subpath_imports_name_files_of_the_package() {
+        let root = tree(
+            "subpath",
+            &[(
+                "web/package.json",
+                r##"{"name":"web","imports":{"#lib/*":"./src/lib/*.js","#lib/db/*":{"types":"./src/db/*.ts","default":"./dist/db/*.js"},"#env":["./src/env.ts"],"#dep":"zod","#db":{"test":"./src/mock.ts","default":"./src/db.ts"}}}"##,
+            )],
+        );
+        let found = |spec| subpath_imports(&root, "web/src/pages", spec);
+        assert_eq!(found("#lib/date"), ["web/src/lib/date.js"]);
+        let mut db = found("#lib/db/user");
+        db.sort();
+        assert_eq!(db, ["web/dist/db/user.js", "web/src/db/user.ts"]);
+        assert_eq!(found("#env"), ["web/src/env.ts"]);
+        assert_eq!(found("#db"), ["web/src/db.ts", "web/src/mock.ts"]);
+        assert!(found("#dep").is_empty() && found("#gone").is_empty());
+        assert!(subpath_imports(&root, "other", "#env").is_empty());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

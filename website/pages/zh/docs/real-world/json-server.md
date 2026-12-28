@@ -1,5 +1,5 @@
 ---
-title: json-server
+title: 用 Rust 重写的 json-server
 description: 第一个端到端迁移的整个应用。一个与 Node 服务端应答完全一致的 Rust 二进制，514/514 条录制 HTTP 用例。
 ---
 
@@ -10,6 +10,8 @@ description: 第一个端到端迁移的整个应用。一个与 Node 服务端�
 用整应用流程（`app record`、`front-door`、`wire`、`lift`）端到端迁移的应用：
 结果是一个与 Node 服务端应答完全一致的 Rust 二进制。全部内容位于
 [`demo/real-world/json-server-rs`](https://github.com/erkamyaman/rust-anything/tree/main/demo/real-world/json-server-rs)。
+
+**试着故意制造一次失败。** 安装 Python 3.11+ 和 Rust 之后，在仓库根目录运行 `python3 scripts/replay-proof.py`。这项检查会改掉一个临时数据库中的一个标题，并用 `--case` 从 514 条用例中选出一条。`GET /posts` 仍然返回 200，但 `app replay` 必须指出响应体在第 4 行第 17 列不同。换回原来的标题之后，全部 514 条录制用例都必须一致，且没有任何一条被跳过。[查看这两次的结果](https://github.com/erkamyaman/rust-anything/blob/main/website/content/replay-proof.json)。这次回放使用保存下来的 Node 响应，回退一项报告为 `null`。独立二进制的构建和下面早先的回退率测量，属于另外的检查。
 
 | 步骤 | 结果 |
 | --- | --- |
@@ -83,8 +85,8 @@ description: 第一个端到端迁移的整个应用。一个与 Node 服务端�
 | --- | ---: | ---: |
 | 从启动到首个响应，测试夹具数据库 | 85 / 79 ms | 9.9 / 7.9 ms |
 | 从启动到首个响应，10,000 篇帖子 | 95 / 91 ms | 48 / 47 ms |
-| 空闲内存（RSS），测试夹具数据库 | 74 MB | 3.5 MB |
-| 空闲内存（RSS），10,000 篇帖子 | 94 MB | 41 MB |
+| 空闲时的内存占用（RSS），测试夹具数据库 | 74 MB | 3.5 MB |
+| 空闲时的内存占用（RSS），10,000 篇帖子 | 94 MB | 41 MB |
 | 运行期间峰值内存（RSS），测试夹具数据库 | 424 / 390 MB | 18 MB |
 | 运行期间峰值内存（RSS），10,000 篇帖子 | 462 / 485 MB | 289 / 291 MB |
 

@@ -97,6 +97,43 @@ pub(super) fn nests_too_deep(source: &str) -> Option<u32> {
     None
 }
 
+pub(super) fn declares_a_value(source: &str) -> bool {
+    nests_too_deep(source).is_some()
+        || super::facts::on_stack_for(source, &|| {
+            let allocator = Allocator::default();
+            let ret = Parser::new(&allocator, source, SourceType::d_ts()).parse();
+            let types = crate::ts::exports::types_of_program(source, &ret.program);
+            let is_type = |name: &str| types.iter().any(|t| t.name == name);
+            let erased = |statement: &Statement<'_>| match statement {
+                Statement::ImportDeclaration(_)
+                | Statement::TSInterfaceDeclaration(_)
+                | Statement::TSTypeAliasDeclaration(_)
+                | Statement::TSExternalModuleDeclaration(_)
+                | Statement::TSGlobalDeclaration(_) => true,
+                Statement::ExportDeclaration(export) => matches!(
+                    export.declaration,
+                    Declaration::TSInterfaceDeclaration(_) | Declaration::TSTypeAliasDeclaration(_)
+                ),
+                Statement::ExportDefaultDeclaration(export) => match &export.declaration {
+                    ExportDefaultDeclarationKind::TSInterfaceDeclaration(_) => true,
+                    ExportDefaultDeclarationKind::Identifier(id) => is_type(id.name.as_str()),
+                    _ => false,
+                },
+                Statement::ExportNamedDeclaration(export) => {
+                    export.export_kind.is_type()
+                        || export
+                            .specifiers
+                            .iter()
+                            .all(|s| s.export_kind.is_type() || is_type(s.local.name().as_str()))
+                }
+                Statement::ExportFromDeclaration(export) => export.export_kind.is_type(),
+                Statement::ExportAllDeclaration(export) => export.export_kind.is_type(),
+                _ => false,
+            };
+            ret.fatal_error || !ret.program.body.iter().all(erased)
+        })
+}
+
 /// What `read` knows about a TS/JS file.
 pub(super) fn read(path: &str, source: &str) -> FileFacts {
     // The parser descends recursively: a file whose brackets nest too deep would overflow the

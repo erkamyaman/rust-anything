@@ -246,8 +246,7 @@ impl Reach {
 /// What `record` saved about the conditions. `None` for a recording made before this was
 /// measured, or in a language it is not measured for.
 pub fn saved(crate_dir: &Path) -> Option<Reach> {
-    let text = std::fs::read_to_string(crate_dir.join(crate::recording::RECORDED_FROM)).ok()?;
-    let saved: Value = serde_json::from_str(&text).ok()?;
+    let saved = crate::recording::saved_from(crate_dir)?;
     serde_json::from_value(saved.get("reach")?.clone()).ok()
 }
 

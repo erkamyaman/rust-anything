@@ -1,5 +1,6 @@
 import { softwareOffers, PLANS } from '../lib/pro.ts'
 import { PRO_FAQ } from '../lib/proFaq.ts'
+import { questions as PRO_FAQ_ZH } from '../lib/zh/pro.ts'
 import { CLICK_COUNTER } from '../lib/events.ts'
 import { defineMiddleware } from 'void'
 import monaSans from '@fontsource-variable/mona-sans/files/mona-sans-latin-wdth-normal.woff2?url'
@@ -134,7 +135,7 @@ function structuredData(path: string, title: string, description: string, html: 
           publisher: { '@id': ORG_ID },
           mainEntity: { '@id': `${PLANS.url}#plan-pro` },
         },
-        ...faqPage(url, PRO_FAQ.map(({ q, a }) => ({ q, a: a.replace(/\[([^\]]+)\]\([^)]+\)/g, '$1').replace(/`/g, '') }))),
+        ...faqPage(url, (localeOf(path) === 'zh' ? PRO_FAQ_ZH : PRO_FAQ).map(({ q, a }) => ({ q, a: a.replace(/\[([^\]]+)\]\([^)]+\)/g, '$1').replace(/`/g, '') }))),
         { '@type': 'SoftwareApplication', name: PLANS.free.name, url: PLANS.free.url,
           license: 'https://opensource.org/licenses/MIT',
           offers: { '@type': 'Offer', price: PLANS.free.price, priceCurrency: PLANS.currency } },
@@ -167,7 +168,6 @@ function structuredData(path: string, title: string, description: string, html: 
           url: SITE_ORIGIN,
           downloadUrl: 'https://crates.io/crates/rust-anything',
           softwareHelp: `${SITE_ORIGIN}/docs/introduction/quick-start`,
-          codeRepository: REPO_URL,
           license: 'https://opensource.org/licenses/MIT',
           offers: { '@type': 'Offer', price: '0', priceCurrency: 'USD' },
           author: AUTHOR,
@@ -233,7 +233,7 @@ export default defineMiddleware(async (c, next) => {
     })
   }
   const untranslated = stripLocale(path)
-  if (untranslated !== path && ENGLISH_ONLY.has(untranslated)) {
+  if (untranslated !== path && ENGLISH_ONLY.has(untranslated) && !hasTranslation(untranslated, localeOf(path))) {
     return new Response(null, { status: 301, headers: { Location: `${untranslated}${reqUrl.search}` } })
   }
   c.set('shared', { path })
@@ -272,7 +272,7 @@ export default defineMiddleware(async (c, next) => {
   const rest = stripLocale(path)
   const home = found && (rest === '/' || rest === '')
   const pageTitle = home ? `Rust Anything: ${title}` : ''
-  const socialTitle = path === '/pro' ? 'Rust Anything Pro' : pageTitle || title
+  const socialTitle = rest === '/pro' ? 'Rust Anything Pro' : pageTitle || title
   const tags = [
     `<link rel="preload" href="${monaSans}" as="font" type="font/woff2" crossorigin>`,
     descMatch ? '' : `<meta name="description" content="${escapeAttr(description)}">`,
@@ -287,7 +287,7 @@ export default defineMiddleware(async (c, next) => {
   ].join('')
   const info = localeInfo(localeOf(path))
   const htmlOpen = `<html lang="${info.lang}"${'rtl' in info && info.rtl ? ' dir="rtl"' : ''}`
-  const alternates = found && (rest === '/' || rest.startsWith('/docs/')) ? LOCALE_LINKS(rest) : ''
+  const alternates = found && (rest === '/' || rest === '/pro' || rest.startsWith('/docs/')) ? LOCALE_LINKS(rest) : ''
   const titledHead = pageTitle
     ? head.replace(/<title>[\s\S]*?<\/title>/i, `<title>${escapeAttr(pageTitle)}</title>`)
     : head

@@ -34,9 +34,159 @@ pub(crate) fn mod_directive<'a>(go_mod: &'a str, directive: &str) -> Option<&'a 
     })
 }
 
-/// The module path declared in a go.mod.
+/// The module path declared in a go.mod. A file without a grouped `module (` ... `)` block is
+/// read as before; a path never starts with `(`.
 pub fn module_path(go_mod: &str) -> Option<String> {
-    mod_directive(go_mod, "module").and_then(module_name)
+    let lines: Vec<&str> = super::without_bom(go_mod)
+        .lines()
+        .map(|line| go_mod_code(line).trim_matches(go_space))
+        .collect();
+    if !top_level(&lines).any(|line| module_block(line).is_some()) {
+        return mod_directive(go_mod, "module")
+            .filter(|path| !path.starts_with('('))
+            .and_then(module_name);
+    }
+    grouped_module_path(&lines)
+}
+
+/// The lines outside other blocks (`require (` ... `)`); an unclosed block hides the rest.
+fn top_level<'a>(lines: &'a [&'a str]) -> impl Iterator<Item = &'a str> + 'a {
+    let mut inside = false;
+    lines.iter().copied().filter(move |line| {
+        if inside {
+            inside = *line != ")";
+            return false;
+        }
+        inside = other_block(line);
+        !inside
+    })
+}
+
+/// Whether `line` opens a non-module block. Such an opener never holds a quote.
+fn other_block(line: &str) -> bool {
+    line.ends_with('(') && !line.contains(['"', '`']) && module_directive_rest(line).is_none()
+}
+
+/// The characters the go.mod lexer skips between tokens on a line.
+fn go_space(c: char) -> bool {
+    matches!(c, ' ' | '\t' | '\r')
+}
+
+/// Characters that end a go.mod word.
+const PUNCTUATION: &str = "()[]{},";
+
+/// The remainder of a line whose first go.mod word is `module`.
+fn module_directive_rest(line: &str) -> Option<&str> {
+    line.strip_prefix("module").filter(|rest| {
+        rest.is_empty() || rest.starts_with(|c: char| go_space(c) || PUNCTUATION.contains(c))
+    })
+}
+
+/// For a `module (` or `module ()` line, whether the block already closes on that line.
+fn module_block(line: &str) -> Option<bool> {
+    let inside = line
+        .strip_prefix("module")?
+        .trim_start_matches(go_space)
+        .strip_prefix('(')?;
+    match inside.trim_start_matches(go_space) {
+        "" => Some(false),
+        ")" => Some(true),
+        _ => None,
+    }
+}
+
+/// The module path of a go.mod that uses the grouped form, which the go tool also accepts. It is
+/// read only when the file's module statements are plain: one non-empty block with one entry, or
+/// empty blocks beside one single-line declaration. Anything else gives no path.
+fn grouped_module_path(lines: &[&str]) -> Option<String> {
+    let (mut single, mut grouped, mut blocks, mut bare) = (None, None, 0, false);
+    let mut lines = lines.iter().copied();
+    while let Some(line) = lines.next() {
+        if let Some(closed_here) = module_block(line) {
+            // `module ()` is an empty block: it declares nothing.
+            if closed_here {
+                continue;
+            }
+            let (mut path, mut closed) = (None, false);
+            for line in lines.by_ref() {
+                match line {
+                    "" => {}
+                    ")" => {
+                        closed = true;
+                        break;
+                    }
+                    // One token per entry; a second entry repeats the module statement.
+                    _ if path.is_none() && one_go_mod_token(line) => path = Some(line),
+                    _ => return None,
+                }
+            }
+            if !closed {
+                return None;
+            }
+            if path.is_some() {
+                grouped = path;
+                blocks += 1;
+            }
+        } else if let Some(rest) = module_directive_rest(line) {
+            let mut words = rest.split(go_space).filter(|word| !word.is_empty());
+            match (words.next(), words.next()) {
+                (None, _) => bare = true,
+                // One token, as the go tool requires; `module ( path` is not one.
+                (Some(path), None) if single.is_none() && one_go_mod_token(path) => {
+                    single = Some(path)
+                }
+                _ => return None,
+            }
+        } else if other_block(line) {
+            // Entries of other blocks (`replace (` ... `)`) are not module statements.
+            lines.by_ref().find(|line| *line == ")")?;
+        }
+    }
+    match (single, grouped, bare) {
+        (Some(path), None, false) => module_name(path).filter(|name| !name.is_empty()),
+        (None, Some(path), false) if blocks == 1 => {
+            module_name(path).filter(|name| !name.is_empty())
+        }
+        _ => None,
+    }
+}
+
+/// `line` without its `//` comment. A `//` inside a quoted string belongs to the string.
+fn go_mod_code(line: &str) -> &str {
+    let (mut quote, mut escaped) = (None, false);
+    for (i, c) in line.char_indices() {
+        match quote {
+            Some(_) if escaped => escaped = false,
+            Some('"') if c == '\\' => escaped = true,
+            Some(q) if c == q => quote = None,
+            Some(_) => {}
+            None if c == '"' || c == '`' => quote = Some(c),
+            None if line[i..].starts_with("//") => return &line[..i],
+            None => {}
+        }
+    }
+    line
+}
+
+/// Whether `entry` is a single go.mod token: one closed quoted string, or a word of printable ASCII
+/// without brackets, commas, quotes or `/*`. Anything else is left unread.
+fn one_go_mod_token(entry: &str) -> bool {
+    if let Some(body) = entry.strip_prefix('"') {
+        let mut escaped = false;
+        for (i, c) in body.char_indices() {
+            match c {
+                _ if escaped => escaped = false,
+                '\\' => escaped = true,
+                '"' => return i + 1 == body.len(),
+                _ => {}
+            }
+        }
+        return false;
+    }
+    entry
+        .chars()
+        .all(|c| c.is_ascii_graphic() && !PUNCTUATION.contains(c) && !"\"'`".contains(c))
+        && !entry.contains("/*")
 }
 
 fn module_name(path: &str) -> Option<String> {
@@ -329,6 +479,11 @@ fn is_unix_goos(os: &str) -> bool {
 }
 
 fn tag_on(tag: &str) -> bool {
+    let tag = if tag == "boringcrypto" {
+        "goexperiment.boringcrypto"
+    } else {
+        tag
+    };
     if WORKLOAD_TAGS.with_borrow(|tags| match tags {
         Some(tags) => tags.split([',', ' ', '\t']).any(|t| t == tag),
         None => target().build_tags.contains(tag),
@@ -428,6 +583,9 @@ fn build_expr_holds(expr: &str, tag_on: fn(&str) -> bool) -> Option<bool> {
 /// The old `// +build` lines: each line is an OR of comma-separated ANDs, and the lines AND.
 fn legacy_build_holds(lines: &[&str], tag_on: fn(&str) -> bool) -> bool {
     lines.iter().all(|line| {
+        if line.is_empty() {
+            return tag_on("ignore");
+        }
         line.split_whitespace().any(|term| {
             term.split(',').all(|part| {
                 let (negated, tag) = match part.strip_prefix('!') {
@@ -480,15 +638,20 @@ pub(crate) fn file_applies(name: &str, source: &str) -> Option<bool> {
 // the scan can report the error and the normal bridge refusal applies.
 fn header_applies(source: &str, tag_on: fn(&str) -> bool) -> Option<bool> {
     let mut block = false;
+    let mut legacy_header = true;
     let mut plus_build = Vec::new();
     let mut eligible = 0;
     let mut modern = None;
-    // A legacy constraint needs a blank line before package documentation.
+    // A legacy constraint needs a blank line within the leading run of line comments.
     // A block comment can contain examples that look exactly like directives.
     for raw in super::without_bom(source).lines() {
         let mut line = raw.trim();
-        if !block && line.is_empty() {
-            eligible = plus_build.len();
+        if legacy_header {
+            if line.is_empty() {
+                eligible = plus_build.len();
+            } else if !line.starts_with("//") {
+                legacy_header = false;
+            }
         }
         loop {
             if block {
@@ -517,10 +680,11 @@ fn header_applies(source: &str, tag_on: fn(&str) -> bool) -> Option<bool> {
             if modern.replace(expr.trim()).is_some() {
                 return None;
             }
-        } else if let Some(expr) = comment
-            .trim_start()
-            .strip_prefix("+build")
-            .filter(|s| s.starts_with(char::is_whitespace))
+        } else if legacy_header
+            && let Some(expr) = comment
+                .trim_start()
+                .strip_prefix("+build")
+                .filter(|s| s.is_empty() || s.starts_with(char::is_whitespace))
         {
             plus_build.push(expr.trim());
         }
@@ -3869,6 +4033,172 @@ require "test.invalid/\u0061" v1.0.0"#;
     }
 
     #[test]
+    fn grouped_module_rejects_empty_entry() {
+        assert_eq!(module_path("module(\n\"\"\n)\n"), None);
+    }
+
+    #[test]
+    fn grouped_module_rejects_empty_single_line_path() {
+        assert_eq!(module_path("module ()\nmodule \"\"\n"), None);
+    }
+
+    #[test]
+    fn grouped_module_rejects_malformed_module_before_block() {
+        assert_eq!(
+            module_path("module example.com/wrong (\nmodule (\nexample.com/demo\n)\n"),
+            None
+        );
+        assert_eq!(
+            module_path("module example.com/wrong (\nmodule (\nexample.com/demo\n)\n)\n"),
+            None
+        );
+    }
+
+    #[test]
+    fn grouped_module_directive_names_the_module() {
+        let grouped = "module ( // the module\n  example.com/demo\n)\n\ngo 1.21\n";
+        assert_eq!(module_path(grouped).as_deref(), Some("example.com/demo"));
+        assert_eq!(
+            module_path("module (\n\t\"example.com/\\x71uoted\"\n) // end\n").as_deref(),
+            Some("example.com/quoted")
+        );
+        assert_eq!(
+            module_path("module(\nexample.com/demo\n)\n").as_deref(),
+            Some("example.com/demo")
+        );
+        assert_eq!(
+            module_path("module (\n\n  // only a comment\n)\nmodule example.com/demo\n").as_deref(),
+            Some("example.com/demo")
+        );
+        assert_eq!(
+            module_path(&format!("{grouped}replace (\n  module => ./other\n)\n")).as_deref(),
+            Some("example.com/demo")
+        );
+        assert_eq!(
+            module_path("module\nmodule example.com/demo\n").as_deref(),
+            Some("example.com/demo")
+        );
+        assert_eq!(
+            module_path("module (\n  \"example.com/a//b\" // c\n)\n").as_deref(),
+            Some("example.com/a//b")
+        );
+        assert_eq!(
+            module_path("replace example.com/dep => \"./local(//dir\"\nmodule example.com/demo\n")
+                .as_deref(),
+            Some("example.com/demo")
+        );
+        assert_eq!(
+            module_path("replace example.com/dep => \"./local(\nmodule example.com/demo\n")
+                .as_deref(),
+            Some("example.com/demo")
+        );
+        // Files without a grouped block read as before, malformed ones included.
+        for (input, path) in [
+            ("\u{A0}module example.com/demo\n", "example.com/demo"),
+            ("require (\nmodule example.com/demo\n", "example.com/demo"),
+            (
+                "module(example.com/bad)\nmodule example.com/demo\n",
+                "example.com/demo",
+            ),
+        ] {
+            assert_eq!(module_path(input).as_deref(), Some(path), "{input}");
+        }
+        assert_eq!(module_path("module\u{A0}(\nexample.com/demo\n)\n"), None);
+        assert_eq!(
+            module_path("module example.com/demo\nrequire (\nmodule(\n").as_deref(),
+            Some("example.com/demo")
+        );
+        assert_eq!(
+            module_path("module ()\nmodule example.com/demo extra\n"),
+            None
+        );
+        assert_eq!(
+            module_path("module example.com/demo\nmodule \u{C}(\nexample.com/other\n)\n")
+                .as_deref(),
+            Some("example.com/demo")
+        );
+        assert_eq!(
+            module_path("module (\nexample.com/demo\n)\nmodule)\n"),
+            None
+        );
+        assert_eq!(
+            module_path("module example.com/demo\nmodulex (\nmodule(\n)\n").as_deref(),
+            Some("example.com/demo")
+        );
+        assert_eq!(module_path("module ()\nmodule\"example.com/demo\"\n"), None);
+        assert_eq!(module_path("module (\n)\n"), None);
+        assert_eq!(module_path("module ()\n"), None);
+        for empty in ["module ()", "module ( )"] {
+            assert_eq!(
+                module_path(&format!("{empty}\nmodule example.com/demo\n")).as_deref(),
+                Some("example.com/demo")
+            );
+        }
+        assert_eq!(
+            module_path("module(\n  \"example.com/demo\" // c\n)\n").as_deref(),
+            Some("example.com/demo")
+        );
+        assert_eq!(
+            module_path("module (\n  \"example.com/a,b\"\n)\n").as_deref(),
+            Some("example.com/a,b")
+        );
+        for rejected in [
+            "module (\n  \"example.com/a\"\"example.com/b\"\n)\n",
+            "module (\n  \"example.com/demo\n)\n",
+            "module (\n  example.com/a'b\n)\n",
+            "module (\n  example.com/a/*b\n)\n",
+            "module (example.com/demo)\n",
+            "module ( example.com/demo\nmodule example.com/demo\n",
+            "module (\n  example.com/a\n)\nmodule (\n  example.com/b\n)\n",
+            "module (\n  example.com/a\n)\nmodule example.com/b\n",
+            "module example.com/a\nmodule (\n  example.com/b\n)\n",
+            "module (\n  example.com/a\u{1}b\n)\n",
+            "module (\n  example.com/a b\n)\n",
+            "module (\n  example.com/a\u{200B}b\n)\n",
+            "module (\n\u{A0}example.com/demo\n)\n",
+            "module (\n  example.com/a[b]\n)\n",
+            "module\nmodule (\n  example.com/demo\n)\n",
+            "module (\n  example.com/demo\n)\nmodule\n",
+        ] {
+            assert_eq!(module_path(rejected), None, "{rejected}");
+        }
+        assert_eq!(module_path("module (\n  example.com/a,b\n)\n"), None);
+        assert_eq!(module_path("module ( example.com/demo\n)\n"), None);
+        assert_eq!(
+            module_path("module (\n  example.com/a\n  example.com/b\n)\n"),
+            None
+        );
+        assert_eq!(module_path("module (\n  example.com/demo\n"), None);
+
+        let scratch = crate::app::temp_dir("grouped-go-module").unwrap();
+        std::fs::create_dir_all(scratch.join("sub")).unwrap();
+        std::fs::write(scratch.join("go.mod"), grouped).unwrap();
+        std::fs::write(
+            scratch.join("base.go"),
+            "package demo\n\nimport \"example.com/demo/sub\"\n\nfunc Base() int { return sub.Value() }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            scratch.join("sub/sub.go"),
+            "package sub\n\nfunc Value() int { return 1 }\n",
+        )
+        .unwrap();
+        let workspace = discover(&scratch).unwrap();
+        std::fs::remove_dir_all(scratch).unwrap();
+        let index: HashMap<&str, usize> = workspace
+            .files
+            .iter()
+            .enumerate()
+            .map(|(i, file)| (file.path.as_str(), i))
+            .collect();
+        let sub = index["sub/sub.go"];
+        assert!(matches!(
+            resolve("example.com/demo/sub", &index, &workspace),
+            super::super::Resolution::File(i) if i == sub
+        ));
+    }
+
+    #[test]
     fn loose_go_files_are_not_owned_by_a_nested_module() {
         let scratch = crate::app::temp_dir("loose-go-module").unwrap();
         let root = scratch.join("fmt");
@@ -5891,6 +6221,43 @@ require ()\n";
     }
 
     #[test]
+    fn boringcrypto_constraints_use_the_goexperiment_tag() {
+        let source = "//go:build boringcrypto\n\npackage demo\n";
+        {
+            let _target = target_scope_with(|| {
+                Some(BuildTarget {
+                    os: "linux".into(),
+                    arch: "amd64".into(),
+                    tags: HashSet::from(["goexperiment.boringcrypto".into()]),
+                    ..BuildTarget::fallback()
+                })
+            });
+            assert_eq!(file_applies("boring.go", source), Some(true));
+            let legacy = "// +build boringcrypto\n\npackage demo\n";
+            assert_eq!(file_applies("boring.go", legacy), Some(true));
+        }
+
+        let _target = target_scope_with(|| {
+            Some(BuildTarget {
+                os: "linux".into(),
+                arch: "amd64".into(),
+                ..BuildTarget::fallback()
+            })
+        });
+        assert_eq!(file_applies("boring.go", source), Some(false));
+        {
+            let _tags = workload_tags(&["go".into(), "test".into(), "-tags=boringcrypto".into()]);
+            assert_eq!(file_applies("boring.go", source), Some(false));
+        }
+        let _tags = workload_tags(&[
+            "go".into(),
+            "test".into(),
+            "-tags=goexperiment.boringcrypto".into(),
+        ]);
+        assert_eq!(file_applies("boring.go", source), Some(true));
+    }
+
+    #[test]
     fn explicit_build_tags_are_scoped_to_the_workload() {
         let source = "//go:build rare_custom_mode && café\n\npackage demo";
         assert!(!host_applies("api.go", source));
@@ -5950,6 +6317,46 @@ require ()\n";
             "a.go",
             &format!("// +build !{}\n\npackage demo\n", target().os)
         ));
+    }
+
+    #[test]
+    fn legacy_build_constraints_stop_at_a_block_comment() {
+        fn tag_on(tag: &str) -> bool {
+            tag == "darwin"
+        }
+
+        let source = "/* License */\n\n// +build linux\n\npackage demo\n";
+        assert_eq!(header_applies(source, tag_on), Some(true));
+
+        let source = "// +build linux\n\n/* License */\n\npackage demo\n";
+        assert_eq!(header_applies(source, tag_on), Some(false));
+
+        let source = "/* License */\n\n//go:build linux\n\npackage demo\n";
+        assert_eq!(header_applies(source, tag_on), Some(false));
+
+        let source = "// +build linux\n/* License */\n\npackage demo\n";
+        assert_eq!(header_applies(source, tag_on), Some(true));
+    }
+
+    #[test]
+    fn bare_legacy_build_constraints_use_the_ignore_tag() {
+        for source in [
+            "// +build\n\npackage demo\n",
+            "// +build \n\npackage demo\n",
+        ] {
+            assert_eq!(header_applies(source, |_| false), Some(false), "{source:?}");
+            assert_eq!(
+                header_applies(source, |tag| tag == "ignore"),
+                Some(true),
+                "{source:?}"
+            );
+        }
+
+        let source = "// +buildfoo\n\npackage demo\n";
+        assert_eq!(header_applies(source, |_| false), Some(true));
+
+        let source = "// +build\npackage demo\n";
+        assert_eq!(header_applies(source, |_| false), Some(true));
     }
 
     #[test]

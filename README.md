@@ -14,6 +14,7 @@
 <a href="https://github.com/erkamyaman/rust-anything/stargazers"><img src="https://img.shields.io/github/stars/erkamyaman/rust-anything?style=flat&colorA=111111&colorB=b34a1a&label=stars" alt="GitHub stars"></a>
 <a href="#license"><img src="https://img.shields.io/badge/license-MIT-111111?style=flat&colorA=111111&colorB=b34a1a" alt="MIT license"></a>
 <a href="src"><img src="https://img.shields.io/badge/100%25-Rust-b34a1a?style=flat&colorA=111111&colorB=b34a1a" alt="100% Rust"></a>
+<a href="CONTRIBUTORS.md"><img src="https://img.shields.io/badge/contributors-thank_you-b34a1a?labelColor=111111" alt="Contributors"></a>
 </p>
 
 Rust Anything records what a program does, replays the same inputs against Rust and shows you where the two differ. Run it locally with or without a coding agent. No account or telemetry.
@@ -291,6 +292,12 @@ memory limit on macOS, and the Linux path has not been run yet (see [STATUS](doc
 
 rust-anything runs on your machine. The CLI, its local MCP server and the bundled skill send none of your code, recordings or results anywhere, collect no telemetry, and need no account. What reaches the network is what you or your agent run: Cargo, the package managers your original needs, and the RustSec database when `gate` runs `cargo deny` or `cargo audit`. Details: [Privacy](docs/privacy.md).
 
+## Prior art
+
+[Matt Pocock’s agent skills](https://github.com/mattpocock/skills) shaped the [whole-app workflow](docs/whole-apps.md). Before a rewrite, the agent asks you to settle design decisions, records the answers and researches how each dependency behaves. The next session can pick up those decisions without asking you to make them again.
+
+Thanks to the [contributors](https://github.com/erkamyaman/rust-anything/graphs/contributors) who have extended the language adapters, verification tools and documentation. The [changelog](CHANGELOG.md) links individual fixes to their pull requests.
+
 ## Consulting
 
 Moving a codebase to Rust? I offer consulting for Rust migrations: [hello@rustanything.ai](mailto:hello@rustanything.ai)
@@ -300,7 +307,7 @@ Moving a codebase to Rust? I offer consulting for Rust migrations: [hello@rustan
 <p align="center">
   Made in Türkiye 🇹🇷 by <a href="https://github.com/erkamyaman">erKam Yaman</a><br>
   X: <a href="https://x.com/RustAnything">@RustAnything</a> · <a href="https://x.com/erkamyaman_ng">@erkamyaman_ng</a><br>
-  Also by me: <a href="https://github.com/erkamyaman/blood-native">Blood Native</a>, iOS and Android apps in the Blood language<br>
+  Also by me: <a href="https://github.com/erkamyaman/unslop-anything">Unslop</a> (fixes AI-looking UI), <a href="https://github.com/erkamyaman/sleepytoken">sleepytoken</a> (spends your leftover AI tokens while you sleep), <a href="https://github.com/erkamyaman/safe-anything">safe-anything</a> (finds security holes) and <a href="https://github.com/erkamyaman/blood-native">Blood Native</a> (iOS and Android apps in the Blood language)<br>
   Rust Anything is free and open source. If it helps your work, sponsoring keeps it going.
 </p>
 
@@ -335,6 +342,14 @@ Moving a codebase to Rust? I offer consulting for Rust migrations: [hello@rustan
   </a>
 </p>
 
+<div align="center">
+
+![Exa logo](https://exa.imgix.net/site/brand/exa-mark-email.png)
+
+Sponsored by **Exa**, the search engine for AI. [Try Exa Search →](<https://exa.ai/?utm_source=github&utm_medium=readme&utm_campaign=oss_builder_grant&utm_content=oss_6d73649a4b7e721f497273e1d0dbd75c>)
+
+</div>
+
 <p align="center">
   <a href="https://contextmode.ai">
     <picture>
@@ -357,7 +372,7 @@ Moving a codebase to Rust? I offer consulting for Rust migrations: [hello@rustan
   <a href="https://github.com/sponsors/erkamyaman">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="docs/assets/sponsors/sponsors-dark.svg">
-      <img src="docs/assets/sponsors/sponsors-light.svg" width="800" alt="Sponsors: Santosh Yadav, Hakan Soytürk, Ali Yilmaz, Ashley Hunter, Fatih Uzuntaş, bugrcvi, starwish.ing, omerrgoren">
+      <img src="docs/assets/sponsors/sponsors-light.svg" width="800" alt="Sponsors: Santosh Yadav, Hakan Soytürk, Ali Yilmaz, Ashley Hunter, Fatih Uzuntaş, bugrcvi, starwish.ing, omerrgoren, Azazel">
     </picture>
   </a>
 </p>

@@ -10,7 +10,7 @@ export default function Terms() {
       navbar={<Navbar currentPath="/terms" locale="en" ui={messages('en').ui} nav={localizedNav('en')} />}
     >
       <h1>Terms of service</h1>
-      <p>Last updated: 19 December 2026.</p>
+      <p>Last updated: 28 December 2026.</p>
       <p>
         These terms cover rustanything.ai and Rust Anything Pro, run by Erkam Yaman in Istanbul, Türkiye. Contact:{' '}
         <a href="mailto:hello@rustanything.ai">hello@rustanything.ai</a>.
@@ -23,7 +23,7 @@ export default function Terms() {
         use, change and share it.
       </p>
 
-      <h2>Pro subscriptions</h2>
+      <h2>Pro plans</h2>
       <ul>
         <li>The <a href="/pro">Pro page</a> shows what each plan includes and what it costs.</li>
         <li>A Pro license is for one developer. Keep your key private and do not share or resell it.</li>
@@ -32,10 +32,13 @@ export default function Terms() {
 
       <h2>Payment, renewal and cancellation</h2>
       <p>
-        <a href="https://polar.sh/legal/terms">Polar</a> is the seller of your subscription. It takes payment and handles
+        <a href="https://polar.sh/legal/terms">Polar</a> is the seller of your plan. It takes payment and handles
         tax and invoices. A subscription renews each month or year until you cancel. Cancel from the link in your
         receipt or the <a href={PORTAL_URL}>customer portal</a>. Your access continues until the end of the period you
         paid for.
+      </p>
+      <p>
+        The 90 days plan is one payment. It does not renew, and your key stops working 90 days after you buy it.
       </p>
 
       <h2>Refunds</h2>

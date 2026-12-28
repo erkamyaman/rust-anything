@@ -330,7 +330,7 @@ impl CaseMeta {
     /// The file's text as `load` reads it, for a caller that opens the file itself (the
     /// obligations' wildcard sweep, under its own guard).
     pub(crate) fn parse(text: &str) -> serde_json::Result<CaseMeta> {
-        serde_json::from_str(text)
+        serde_json::from_str(crate::lang::without_bom(text))
     }
 
     pub(crate) fn save(&mut self, dir: &Path) -> Result<()> {
@@ -824,7 +824,12 @@ fn run_in(
         .map(|_| crate::dumped::hold(&work, dumped));
     let log = sandbox.join("fallback.log");
     let (program, rest) = command.split_first().context("empty command")?;
-    let mut cmd = crate::process::command(resolve_word(repo, program));
+    let case_path = case
+        .env
+        .iter()
+        .find(|(key, _)| key.eq_ignore_ascii_case("PATH"))
+        .map(|(_, path)| std::ffi::OsStr::new(path));
+    let mut cmd = crate::process::command_with_path(resolve_word(repo, program), case_path);
     cmd.args(rest.iter().map(|w| resolve_word(repo, w)))
         .args(&case.args)
         .current_dir(&work);
@@ -8433,5 +8438,20 @@ mod tests {
         let _ = std::fs::remove_dir_all(&repo);
         let config = loaded.unwrap().unwrap();
         assert_eq!(config.name, "bom-app");
+    }
+
+    #[test]
+    fn a_case_meta_file_with_a_utf8_bom_loads() {
+        let dir = temp_dir("case-meta-bom").unwrap();
+        std::fs::write(
+            dir.join(META_FILE),
+            "\u{feff}{\"schema\":\"rust-anything-cases/1\",\"cases\":{\"c\":{\"digest\":\"d\"}}}",
+        )
+        .unwrap();
+        let meta = CaseMeta::load(&dir);
+        let _ = std::fs::remove_dir_all(&dir);
+        let meta = meta.unwrap().unwrap();
+        assert_eq!(meta.schema, "rust-anything-cases/1");
+        assert!(meta.cases.contains_key("c"));
     }
 }

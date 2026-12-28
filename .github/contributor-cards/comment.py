@@ -37,7 +37,7 @@ def body(login, root=OUT):
         t = L[lang]
         n = s["prs"] or s["commits"]
         w = (t["work_pr"] if s["prs"] else t["work_commit"]).format(n=n)
-        native = t["cap"].format(work=w, rank=s["rank"], total=s["total"], tier=t["tiers"][s["tier"]])
+        native = t["cap"].format(work=w, rank=s["rank"], total=s["total"], tier=t["tiers"].get(s["tier"], s["tier"]))
         out += ["", t["cards"], "",
                 f"![{l}'s Rust Anything card, dark, {t['name']}]({RAW}/{l}/card-dark-{lang}.png)", "",
                 f"![{l}'s Rust Anything card, light, {t['name']}]({RAW}/{l}/card-light-{lang}.png)", "",

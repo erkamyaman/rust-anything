@@ -444,6 +444,41 @@ fn brief(crate_dir: &Path) -> Result<String> {
     Ok(out)
 }
 
+/// The end of a Rust raw string literal starting at `i`, or `None` when none starts there.
+/// An unterminated literal runs to the end of the source, as the normal string scan does.
+fn raw_string_end(bytes: &[u8], i: usize) -> Option<usize> {
+    if i >= bytes.len() {
+        return None;
+    }
+    let name_char = |b: u8| b == b'_' || b.is_ascii_alphanumeric();
+    if i > 0 && (name_char(bytes[i - 1]) || bytes[i - 1] == b'#') {
+        return None;
+    }
+    let mut at = i;
+    if matches!(bytes[i], b'b' | b'c') {
+        if bytes.get(i + 1) != Some(&b'r') {
+            return None;
+        }
+        at += 1;
+    } else if bytes[i] != b'r' {
+        return None;
+    }
+    at += 1;
+    let hashes = bytes[at..].iter().take_while(|&&b| b == b'#').count();
+    at += hashes;
+    if bytes.get(at) != Some(&b'"') {
+        return None;
+    }
+    let closing = |end: usize| {
+        bytes.get(end) == Some(&b'"') && (0..hashes).all(|h| bytes.get(end + 1 + h) == Some(&b'#'))
+    };
+    Some(
+        (at + 1..bytes.len())
+            .find(|&end| closing(end))
+            .map_or(bytes.len(), |end| end + 1 + hashes),
+    )
+}
+
 /// Spaces out comments and string/char literals, keeping bytes and newlines in place, so
 /// text that only mentions a function in a comment or a string cannot look like its signature.
 fn code_only(source: &str) -> String {
@@ -479,6 +514,23 @@ fn code_only(source: &str) -> String {
                     i += 1;
                 }
             }
+        } else if let Some(end) = raw_string_end(bytes, i) {
+            // Keep the closing delimiter (`"` plus hashes) visible as a marker on its line:
+            // tokens on the same line after a multiline raw string ends must not look like a
+            // function signature.
+            let mut close = end;
+            while close > i && bytes[close - 1] == b'#' {
+                close -= 1;
+            }
+            if close > i && bytes[close - 1] == b'"' {
+                close -= 1;
+            }
+            for byte in &mut out[i..close] {
+                if *byte != b'\n' {
+                    *byte = b' ';
+                }
+            }
+            i = end;
         } else if bytes[i] == b'"' {
             out[i] = b' ';
             i += 1;
@@ -862,6 +914,44 @@ mod tests {
             line.contains("2 todo!() or unimplemented!() left"),
             "{line}"
         );
+    }
+
+    #[test]
+    fn brief_does_not_count_todos_inside_raw_strings() {
+        let (dir, crate_dir) = bridged("todo-raw-string");
+        let port_path = crate_dir.join("src/port.rs");
+        std::fs::write(
+            &port_path,
+            r##"pub fn shout_loud(s: String, times: Option<f64>) -> Result<String, String> {
+    let sample = r#"a "todo!()" b"#;
+    Ok(s)
+}
+
+pub fn first() { unimplemented!() }
+"##,
+        )
+        .unwrap();
+        let text = brief(&crate_dir).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        let line = text
+            .lines()
+            .find(|line| line.starts_with("port: src/port.rs"))
+            .unwrap();
+        assert!(
+            line.contains("1 todo!() or unimplemented!() left"),
+            "{line}"
+        );
+    }
+
+    #[test]
+    fn code_only_keeps_the_raw_string_closing_delimiter_marker() {
+        let code =
+            code_only("discard!(\nr#\"sample\n\"# pub fn shout() {}\n);\npub fn shout(n: u8) {}\n");
+        let line = code
+            .lines()
+            .find(|line| line.contains("pub fn shout()"))
+            .unwrap();
+        assert!(line.trim_start().starts_with("\"#"), "{line:?}");
     }
 
     #[test]

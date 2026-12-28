@@ -2,8 +2,7 @@ import type { Messages } from '../../lib/messages/en'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { SearchIcon, CloseIcon } from './icons'
-import { securityChecks } from '../../lib/proSecurity'
-import { proSkills } from '../../lib/proSkills'
+import { PRO_SEARCH } from '../../lib/proSearch'
 import { withLocale } from '../../lib/locales'
 
 interface Entry {
@@ -26,48 +25,26 @@ const indexPromises = new Map<string, Promise<Entry[]>>()
 function loadIndex(locale: string) {
   let p = indexPromises.get(locale)
   if (!p) {
-    p = fetch(`/search-index.${locale}.json`)
-      .then(async (r) => {
+    const pro =
+      locale === 'zh' ? import('../../lib/zh/proSearch').then((m) => m.PRO_SEARCH_ZH) : Promise.resolve(PRO_SEARCH)
+    p = Promise.all([fetch(`/search-index.${locale}.json`), pro])
+      .then(async ([r, t]) => {
         if (!r.ok) throw new Error('Search unavailable')
         const docs = await r.json()
         if (!Array.isArray(docs)) throw new Error('Invalid search index')
+        const L = (path: string) => withLocale(path, locale)
         return [
-          {
-            href: '/pro',
-            title: 'Rust Anything Pro',
-            description: 'Migration skills, reports, pricing and billing',
-            headings: [],
-            body: 'pricing cost billing teams coverage gaps shipping checkout case study migration reports skills',
-          },
-          {
-            href: '/pro#security',
-            title: 'Pro Security checks and fixes',
-            description: 'Local checks for permissions, private data, request handling and release files',
-            headings: [],
-            body: 'permissions revocation duplicate event sensitive logs security_list security_get ' +
-              securityChecks.map(c => c.name + ' ' + c.id).join(' '),
-          },
-          ...proSkills.map((skill) => ({
-            href: '/pro#' + skill.id,
+          { ...t.pro, href: L('/pro'), headings: [] },
+          { ...t.security, href: L('/pro#security'), headings: [] },
+          ...t.skills.map((skill) => ({
+            href: L('/pro#' + skill.id),
             title: skill.title,
             description: skill.description,
             headings: [],
-            body: skill.id + ' · Rust Anything Pro skill · ' + skill.description,
+            body: skill.id + ' · ' + t.skill + ' · ' + skill.description,
           })),
-          {
-            href: '/pro/setup',
-            title: 'Set up Pro',
-            description: 'Connect your MCP client',
-            headings: [],
-            body: 'setup key license MCP client',
-          },
-          {
-            href: '/verify',
-            title: 'Verification',
-            description: 'How each port is checked',
-            headings: [],
-            body: 'verify ports fallback measurements',
-          },
+          { ...t.setup, href: L('/pro/setup'), headings: [] },
+          { ...t.verify, href: '/verify', headings: [] },
           ...docs,
         ]
       })

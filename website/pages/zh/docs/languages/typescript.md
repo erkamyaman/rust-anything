@@ -1,6 +1,6 @@
 ---
-title: TypeScript/JavaScript
-description: 通过 napi-rs 或 wasm-bindgen 把 Node.js 代码（TypeScript 或 JavaScript）迁移到 Rust，并保持原有 API。
+title: 把 TypeScript 和 JavaScript 移植到 Rust
+description: 通过 napi-rs 或 wasm-bindgen，把 Node.js 代码（TypeScript 或 JavaScript）移植到 Rust，并保持原有 API。
 ---
 
 # TypeScript/JavaScript
@@ -10,7 +10,7 @@ description: 通过 napi-rs 或 wasm-bindgen 把 Node.js 代码（TypeScript 或
 | 单元 | 文件夹或单个文件 |
 | 桥接层 | napi-rs 或 wasm-bindgen，配合生成的二进制传输协议；支持类和异步 |
 | 录制与回放方式 | Node，直接运行 `.ts` 源码 |
-| 依赖 | Node 22.6+（`profile` 需要 Node 24+） |
+| 依赖 | Node 22.6+（`profile -- node` 在这个版本上就能用；`npx` 和 `npm run` 需要允许在 `NODE_OPTIONS` 中使用 `--cpu-prof` 的 Node，例如 24） |
 | 状态 | 已验证 |
 
 ## 选择桥接层
@@ -28,14 +28,14 @@ description: 通过 napi-rs 或 wasm-bindgen 把 Node.js 代码（TypeScript 或
 以下问题都是在真实代码上由录制用例发现的：
 
 - `str.length`、`indexOf` 和 `slice` 按 UTF-16 码元计数，所以一个 emoji 占两个位置。请使用生成的 `utf16` 辅助函数。
-- 不带 `u` 标志的 `/.../i` 只对 ASCII 字母做大小写折叠，而 Rust 的 `regex` 会折叠 Unicode，所以在 vercel/ms 中 `"1 ſ"`（长 s）和开尔文符号会被解析成秒。
+- 不带 `u` 标志的 `/.../i` 只对 ASCII 字母做大小写折叠，而 Rust 的 `regex` 会折叠 Unicode，所以在 vercel/ms 中，`"1 ſ"`（长 s）和开尔文符号本来会被解析成秒。
 - `Math.round` 对 .5 向上取整（`-2.5` 得到 `-2`）；Rust 的 `round` 则远离零取整。生成的 `js.rs` 中有 `js::math_round`。
 - `${n}` 会输出 `1e+21`、`5e-324`，并把 `-0` 输出为 `0`。`js::number_to_string` 可以复现这些行为。
 - `String.prototype.trim` 使用 JS 的空白字符定义，而不是 Rust 的 `char::is_whitespace`。
 
 ## 速度
 
-逐次调用时，移植版每次都要付出跨越桥接层的代价，而 V8 运行小函数只需纳秒级时间。在录制用例上，vercel/ms 逐次调用的速度是 0.56x；从 JS 调用时，x18n 的 core 移植版比 TS 更慢。改成批处理后，循环被迁到 Rust：
+逐次调用时，移植版每次都要付出跨越桥接层的代价，而 V8 运行小函数只需纳秒级时间。在录制用例上，vercel/ms 的 Rust 移植版逐次调用更慢，耗时是原来的 1.8 倍；从 JS 调用时，x18n 的 core 移植版也比 TS 更慢。改成批处理后，循环移到 Rust 中：
 
 | 工作负载 | 原实现 | 使用 rust-anything |
 | --- | ---: | ---: |
@@ -43,6 +43,8 @@ description: 通过 napi-rs 或 wasm-bindgen 把 Node.js 代码（TypeScript 或
 | 浏览器中的同一搜索（wasm，单线程） | 10 ms | 0.95 ms：11.5x |
 | Fuse.js，50,000 个字符串 | 91.2 ms | 2.8 ms：32x |
 | vercel/ms `parse` x100,000 | 11.8 ms | 0.65 ms：18x（计入数据交接为 3.4x） |
-| vercel/ms `format` x100,000 | 2.1 ms | 计入数据交接为 2.5 ms：0.8x |
+| vercel/ms `format` x100,000 | 2.1 ms | 计入数据交接为 2.5 ms：更慢，耗时是原来的 1.2 倍 |
 
 案例研究：[json-server](/docs/real-world/json-server)、[Fuse.js](/docs/real-world/fuse-js)、[vercel/ms](/docs/real-world/vercel-ms)、[x18n](/docs/real-world/x18n)。
+
+分步计划见[把 TypeScript 迁移到 Rust](/docs/migrate/typescript-to-rust)，与 napi-rs 的关系见 [napi-rs](/docs/compare/napi-rs)。

@@ -302,7 +302,7 @@ rust-anything app inspect trace-01 --status 404
 <p align="center">
   صُنع في Türkiye 🇹🇷 بواسطة <a href="https://github.com/erkamyaman">erKam Yaman</a><br>
   X: <a href="https://x.com/RustAnything">@RustAnything</a> · <a href="https://x.com/erkamyaman_ng">@erkamyaman_ng</a><br>
-  من مشاريعي أيضًا: <a href="https://github.com/erkamyaman/blood-native">Blood Native</a>، تطبيقات iOS وAndroid بلغة Blood<br>
+  من مشاريعي أيضًا: <a href="https://github.com/erkamyaman/unslop-anything">Unslop</a> (يصلح الواجهات التي تبدو من صنع الذكاء الاصطناعي)، و<a href="https://github.com/erkamyaman/sleepytoken">sleepytoken</a> (يستهلك ما تبقى من رموز الذكاء الاصطناعي أثناء نومك)، و<a href="https://github.com/erkamyaman/safe-anything">safe-anything</a> (يكشف الثغرات الأمنية)، و<a href="https://github.com/erkamyaman/blood-native">Blood Native</a> (تطبيقات iOS وAndroid بلغة Blood)<br>
   Rust Anything مجاني ومفتوح المصدر. إن كان يفيدك في عملك، فرعايتك تبقيه مستمرًا.
 </p>
 
@@ -337,6 +337,14 @@ rust-anything app inspect trace-01 --status 404
   </a>
 </p>
 
+<div align="center" dir="ltr">
+
+![Exa logo](https://exa.imgix.net/site/brand/exa-mark-email.png)
+
+Sponsored by **Exa**, the search engine for AI. [Try Exa Search →](<https://exa.ai/?utm_source=github&utm_medium=readme&utm_campaign=oss_builder_grant&utm_content=oss_6d73649a4b7e721f497273e1d0dbd75c>)
+
+</div>
+
 <p align="center">
   <a href="https://contextmode.ai">
     <picture>
@@ -359,7 +367,7 @@ rust-anything app inspect trace-01 --status 404
   <a href="https://github.com/sponsors/erkamyaman">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="assets/sponsors/sponsors-dark.svg">
-      <img src="assets/sponsors/sponsors-light.svg" width="800" alt="الرعاة: Santosh Yadav, Hakan Soytürk, Ali Yilmaz, Ashley Hunter, Fatih Uzuntaş, bugrcvi, starwish.ing, omerrgoren">
+      <img src="assets/sponsors/sponsors-light.svg" width="800" alt="الرعاة: Santosh Yadav, Hakan Soytürk, Ali Yilmaz, Ashley Hunter, Fatih Uzuntaş, bugrcvi, starwish.ing, omerrgoren, Azazel">
     </picture>
   </a>
 </p>

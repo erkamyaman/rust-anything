@@ -2760,3 +2760,19 @@ fn inline_type_only_imports_do_not_make_a_runtime_framework() {
         ["routes are declared by @nestjs/common, which has no detector"]
     );
 }
+
+#[test]
+fn type_only_uses_of_prefixed_server_packages_are_reported() {
+    for package in ["apollo-server-express", "@adonisjs/core", "@elysiajs/eden"] {
+        let s = run(&format!(
+            "import {{ Server }} from '{package}';\nclass A {{ constructor(private s: Server) {{}} }}"
+        ));
+        assert_eq!(
+            reasons(&s, Family::Route),
+            [format!(
+                "routes are declared by {package}, which has no detector"
+            )],
+            "{package}"
+        );
+    }
+}

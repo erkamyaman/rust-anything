@@ -622,6 +622,10 @@ fn decode_quoted_printable(input: &[u8]) -> Vec<u8> {
                 i = j + 1;
                 continue;
             }
+            // The line end after the last `=` belongs to the boundary that follows the part.
+            if j == input.len() {
+                break;
+            }
             if i + 2 < input.len()
                 && let (Some(hi), Some(lo)) = (hex_val(input[i + 1]), hex_val(input[i + 2]))
             {
@@ -1124,6 +1128,14 @@ JVBERi0xLjQ=\r\n\
                 sha256_hex(b"%PDF-1.4")
             )
         );
+    }
+
+    #[test]
+    fn a_soft_break_before_the_boundary_is_not_text() {
+        assert_eq!(decode_quoted_printable(b"long line="), b"long line");
+        assert_eq!(decode_quoted_printable(b"long line= "), b"long line");
+        assert_eq!(decode_quoted_printable(b"a=3D"), b"a=");
+        assert_eq!(decode_quoted_printable(b"a=\r\nb=3"), b"ab=3");
     }
 
     #[test]

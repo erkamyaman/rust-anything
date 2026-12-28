@@ -1802,6 +1802,24 @@ fn instance_fields<'py>(obj: &Bound<'py, PyAny>) -> PyResult<Option<Bound<'py, P
     Ok(Some(fields))
 }
 
+fn attributes(obj: &Bound<'_, PyAny>, fields: &Bound<'_, PyDict>) -> Result<Value, String> {
+    let class = obj.get_type();
+    let kind = class.get_type();
+    let member = || -> PyResult<bool> {
+        Ok(fields.get_item("__objclass__")?.is_some_and(|c| c.is(&class))
+            && kind.is(&obj.py().import("enum")?.getattr("EnumMeta")?))
+    };
+    if !member().map_err(|e| e.to_string())? {
+        return from_py(fields);
+    }
+    let fields = fields.copy().map_err(|e| e.to_string())?;
+    fields.set_item("__objclass__", obj.py().None()).map_err(|e| e.to_string())?;
+    let mut attrs = from_py(&fields)?;
+    let kind = kind.name().map_err(|e| e.to_string())?.to_string();
+    attrs["__objclass__"] = json!({"$object": kind, "attrs": {"$repr": "mappingproxy"}});
+    Ok(attrs)
+}
+
 /// A Python object as a JSON value.
 pub fn from_py(obj: &Bound<'_, PyAny>) -> Result<Value, String> {
     if obj.is_none() {
@@ -1888,13 +1906,16 @@ pub fn from_py(obj: &Bound<'_, PyAny>) -> Result<Value, String> {
             Err(not_utf8) => json!({"$path": {"$bytes": not_utf8.into_bytes()}}),
         });
     }
+    if let Some(value) = clock_or_range(obj).map_err(|e| e.to_string())? {
+        return Ok(value);
+    }
     if let Some(fields) = instance_fields(obj).map_err(|e| e.to_string())? {
         // An instance reached again through its own fields is written as the recorder writes
         // it; without this the conversion would never end.
         let Some(_guard) = enter_cycle(obj.as_ptr() as usize) else {
             return Ok(json!({"$cycle": true}));
         };
-        let attrs = from_py(&fields)?;
+        let attrs = attributes(obj, &fields)?;
         let name = obj.get_type().name().map_err(|e| e.to_string())?;
         return Ok(Value::Object(Map::from_iter([
             ("$object".to_string(), Value::String(name.to_string())),
@@ -1902,6 +1923,31 @@ pub fn from_py(obj: &Bound<'_, PyAny>) -> Result<Value, String> {
         ])));
     }
     Err(type_error(obj))
+}
+
+/// A `datetime`, `date`, `time`, `timedelta` or `range`, as the recorder writes it.
+fn clock_or_range(obj: &Bound<'_, PyAny>) -> PyResult<Option<Value>> {
+    let py = obj.py();
+    let datetime = standard_datetime(py)?;
+    // A `datetime` is a `date` too.
+    for class in ["datetime", "date", "time"] {
+        if obj.is_instance(&datetime.getattr(class)?)? {
+            let text: String = obj.call_method0("isoformat")?.extract()?;
+            return Ok(Some(marked(&format!("${class}"), Value::String(text))));
+        }
+    }
+    if obj.is_instance(&datetime.getattr("timedelta")?)? {
+        let part = |name: &str| obj.getattr(name)?.extract::<i64>();
+        let parts = json!([part("days")?, part("seconds")?, part("microseconds")?]);
+        return Ok(Some(marked("$timedelta", parts)));
+    }
+    if obj.is_instance(&py.import("builtins")?.getattr("range")?)? {
+        // The bounds may exceed i64.
+        let part = |name: &str| Ok::<_, PyErr>(obj.getattr(name)?.str()?.to_string());
+        let parts = json!([part("start")?, part("stop")?, part("step")?]);
+        return Ok(Some(marked("$range", parts)));
+    }
+    Ok(None)
 }
 
 /// The file-system bytes of an `os.PathLike` object (`pathlib.Path` and friends), from

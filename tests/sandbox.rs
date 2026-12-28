@@ -359,3 +359,76 @@ fn linux_memory_limit_is_enforced() {
         String::from_utf8_lossy(&output.stderr)
     );
 }
+
+#[test]
+fn diff_can_replay_a_python_port_with_the_recording_sandbox() {
+    if !common::have("python3") || !sandbox_runs() {
+        return;
+    }
+    let root = project(
+        "diff",
+        &[
+            (
+                "pyproject.toml",
+                "[project]\nname = \"probe\"\nversion = \"0.1.0\"\n",
+            ),
+            ("probe.py", TOUCH_PY),
+        ],
+    );
+    let dir = root.join("port");
+    ok(cli(&[
+        "bridge".as_ref(),
+        root.as_os_str(),
+        "probe.py".as_ref(),
+        "--out".as_ref(),
+        dir.as_os_str(),
+    ]));
+    let inputs = root.join("inputs.jsonl");
+    std::fs::write(&inputs, "{\"fn\":\"touch\",\"args\":[7]}\n").unwrap();
+    ok(cli(&[
+        "record".as_ref(),
+        dir.as_os_str(),
+        "--count".as_ref(),
+        "0".as_ref(),
+        "--inputs".as_ref(),
+        inputs.as_os_str(),
+        "--sandbox".as_ref(),
+    ]));
+    let lib = rust_anything::bridge::Manifest::load(&dir)
+        .unwrap()
+        .lib_name();
+    let package = dir.join("python").join(lib);
+    std::fs::create_dir_all(&package).unwrap();
+    std::fs::write(package.join("__init__.py"), TOUCH_PY).unwrap();
+    common::mark_built(&dir);
+    let marker = package.join("marker.txt");
+    let plain = cli(&["diff".as_ref(), dir.as_os_str()]);
+    ok(plain);
+    assert!(marker.is_file());
+    std::fs::remove_file(&marker).unwrap();
+    let saved = |name: &str| -> serde_json::Value {
+        let text = std::fs::read_to_string(dir.join(".rust-anything").join(name)).unwrap();
+        serde_json::from_str(&text).unwrap()
+    };
+    let default_id = saved("last-diff.json")["replay_id"].clone();
+    assert!(default_id.is_string());
+    let history = dir.join(".rust-anything/diff-history.jsonl");
+    std::fs::remove_file(&history).unwrap();
+    let said = ok(cli(&[
+        "diff".as_ref(),
+        dir.as_os_str(),
+        "--sandbox".as_ref(),
+    ]));
+    assert!(
+        said.contains("comparison loosened: port run inside the limits of `record --sandbox`"),
+        "{said}"
+    );
+    assert!(!marker.exists());
+    let sandboxed = saved("last-diff.json");
+    assert!(sandboxed["replay_id"].is_null());
+    assert!(sandboxed["notes"].to_string().contains("record --sandbox"));
+    assert_eq!(sandboxed["uses_default_receipt"], true);
+    assert_eq!(saved("last-default-diff.json")["replay_id"], default_id);
+    assert!(!history.exists());
+    let _ = std::fs::remove_dir_all(root);
+}

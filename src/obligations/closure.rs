@@ -164,19 +164,44 @@ impl Resolver<'_> {
             if let Some(hidden) = self.unread_code(&candidates) {
                 return not_read(spec, &hidden);
             }
-            // A file that is present and is not code (JSON, CSS, text) is data: the code that
-            // reads it is read. A declarations file alone (`x.d.ts`) holds only types, which
-            // compilation erases along with the import.
-            let declarations = |c: &String| {
-                c.strip_suffix(".ts")
-                    .filter(|stem| !stem.ends_with(".d"))
-                    .is_some_and(|stem| self.root.join(format!("{stem}.d.ts")).is_file())
-            };
-            if candidates
-                .iter()
-                .any(|c| self.root.join(c).is_file() || declarations(c))
-            {
+            // JSON, CSS and other files already present are data. A declaration
+            // sibling alone cannot supply a runtime value. Type-only imports
+            // returned above.
+            if candidates.iter().any(|c| self.root.join(c).is_file()) {
                 return Followed::Ignored;
+            }
+            let declaration_exts: &[&str] = if spec.ends_with(".mjs") || spec.ends_with(".mts") {
+                &[".d.mts"]
+            } else if spec.ends_with(".cjs") || spec.ends_with(".cts") {
+                &[".d.cts"]
+            } else if spec.ends_with(".js")
+                || spec.ends_with(".jsx")
+                || spec.ends_with(".ts")
+                || spec.ends_with(".tsx")
+            {
+                &[".d.ts"]
+            } else {
+                &[".d.ts", ".d.mts", ".d.cts"]
+            };
+            let declarations = |c: &String| {
+                let stem = c
+                    .strip_suffix(".ts")
+                    .or_else(|| c.strip_suffix(".mts"))
+                    .or_else(|| c.strip_suffix(".cts"))
+                    .filter(|stem| !stem.ends_with(".d"))?;
+                declaration_exts
+                    .iter()
+                    .map(|declaration| self.root.join(format!("{stem}{declaration}")))
+                    .find(|file| file.is_file())
+            };
+            if let Some(file) = candidates.iter().find_map(declarations) {
+                if std::fs::read_to_string(file).is_ok_and(|text| !ts_file::declares_a_value(&text))
+                {
+                    return Followed::Ignored;
+                }
+                return Followed::Unfollowed(format!(
+                    "import \"{spec}\" is not followed: only a type declaration backs the runtime import"
+                ));
             }
             // No file: a module generated at build time, or a broken import. It cannot be proved
             // that there is nothing behind it.
@@ -318,4 +343,43 @@ fn readable(root: &Path, lang: Lang, path: &str) -> bool {
         _ => false,
     };
     right_kind && root.join(path).is_file()
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn distinguish_declaration_only_runtime_imports_from_erased_types() {
+        let root = crate::app::temp_dir("closure-declarations").unwrap();
+        for (path, text) in [
+            ("package.json", "{\"name\":\"t\",\"version\":\"1.0.0\"}\n"),
+            (
+                "src/index.ts",
+                "import { A } from './a.mjs'\nimport { B } from './b.cjs'\nimport type { C } from './c.mjs'\nexport const x: C = [A, B]\n",
+            ),
+            ("src/a.d.mts", "export declare const A: number\n"),
+            ("src/c.d.mts", "export type C = number[]\n"),
+            ("src/b.d.cts", "export declare const B: number\n"),
+        ] {
+            let full = root.join(path);
+            std::fs::create_dir_all(full.parent().unwrap()).unwrap();
+            std::fs::write(full, text).unwrap();
+        }
+        let ledger = crate::obligations::ledger(&root, None).unwrap();
+        let sites: std::collections::BTreeSet<&str> = ledger
+            .unresolved
+            .iter()
+            .filter(|u| u.reason.contains("is not followed"))
+            .map(|u| u.reason.as_str())
+            .collect();
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(sites.len(), 2, "{sites:#?}");
+        for spec in ["./a.mjs", "./b.cjs"] {
+            assert!(
+                sites
+                    .iter()
+                    .any(|msg| msg.contains(spec) && msg.contains("only a type declaration")),
+                "{sites:#?}"
+            );
+        }
+    }
 }

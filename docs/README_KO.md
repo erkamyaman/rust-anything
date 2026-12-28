@@ -300,7 +300,7 @@ rust-anything은 여러분의 컴퓨터에서 실행됩니다. CLI, 로컬 MCP �
 <p align="center">
   Türkiye 🇹🇷에서 <a href="https://github.com/erkamyaman">erKam Yaman</a>가 만들었습니다<br>
   X: <a href="https://x.com/RustAnything">@RustAnything</a> · <a href="https://x.com/erkamyaman_ng">@erkamyaman_ng</a><br>
-  다른 프로젝트: <a href="https://github.com/erkamyaman/blood-native">Blood Native</a>, Blood 언어로 만드는 iOS와 Android 앱<br>
+  다른 프로젝트: <a href="https://github.com/erkamyaman/unslop-anything">Unslop</a>(AI가 만든 티가 나는 UI를 고칩니다), <a href="https://github.com/erkamyaman/sleepytoken">sleepytoken</a>(남은 AI 토큰을 자는 동안 씁니다), <a href="https://github.com/erkamyaman/safe-anything">safe-anything</a>(보안 허점을 찾습니다), <a href="https://github.com/erkamyaman/blood-native">Blood Native</a>(Blood 언어로 만드는 iOS와 Android 앱)<br>
   Rust Anything은 무료 오픈 소스입니다. 작업에 도움이 된다면, 후원이 개발을 이어 가게 합니다.
 </p>
 
@@ -335,6 +335,14 @@ rust-anything은 여러분의 컴퓨터에서 실행됩니다. CLI, 로컬 MCP �
   </a>
 </p>
 
+<div align="center">
+
+![Exa logo](https://exa.imgix.net/site/brand/exa-mark-email.png)
+
+Sponsored by **Exa**, the search engine for AI. [Try Exa Search →](<https://exa.ai/?utm_source=github&utm_medium=readme&utm_campaign=oss_builder_grant&utm_content=oss_6d73649a4b7e721f497273e1d0dbd75c>)
+
+</div>
+
 <p align="center">
   <a href="https://contextmode.ai">
     <picture>
@@ -357,7 +365,7 @@ rust-anything은 여러분의 컴퓨터에서 실행됩니다. CLI, 로컬 MCP �
   <a href="https://github.com/sponsors/erkamyaman">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="assets/sponsors/sponsors-dark.svg">
-      <img src="assets/sponsors/sponsors-light.svg" width="800" alt="후원자: Santosh Yadav, Hakan Soytürk, Ali Yilmaz, Ashley Hunter, Fatih Uzuntaş, bugrcvi, starwish.ing, omerrgoren">
+      <img src="assets/sponsors/sponsors-light.svg" width="800" alt="후원자: Santosh Yadav, Hakan Soytürk, Ali Yilmaz, Ashley Hunter, Fatih Uzuntaş, bugrcvi, starwish.ing, omerrgoren, Azazel">
     </picture>
   </a>
 </p>

@@ -62,6 +62,74 @@ const SYSTEM_MODULES: &[&str] = &[
     "_Concurrency",
 ];
 
+/// More frameworks of Apple's platforms and C modules of the Swift toolchains. A target of the
+/// project can share one of these names (`Network`, `Security`), so its own folder comes first.
+const PLATFORM_MODULES: &[&str] = &[
+    "ARKit",
+    "AVFAudio",
+    "AVFoundation",
+    "AVKit",
+    "Accelerate",
+    "AppIntents",
+    "AudioToolbox",
+    "AuthenticationServices",
+    "BackgroundTasks",
+    "CloudKit",
+    "CommonCrypto",
+    "Compression",
+    "Contacts",
+    "CoreAudio",
+    "CoreBluetooth",
+    "CoreImage",
+    "CoreLocation",
+    "CoreML",
+    "CoreMedia",
+    "CoreMotion",
+    "CoreServices",
+    "CoreSpotlight",
+    "CoreTelephony",
+    "CoreText",
+    "CoreVideo",
+    "EventKit",
+    "GameplayKit",
+    "HealthKit",
+    "IOKit",
+    "ImageIO",
+    "Intents",
+    "LocalAuthentication",
+    "MapKit",
+    "MediaPlayer",
+    "MessageUI",
+    "Metal",
+    "MetalKit",
+    "NaturalLanguage",
+    "Network",
+    "NetworkExtension",
+    "OSLog",
+    "ObjectiveC",
+    "PDFKit",
+    "PassKit",
+    "Photos",
+    "PhotosUI",
+    "QuartzCore",
+    "QuickLook",
+    "SafariServices",
+    "SceneKit",
+    "Security",
+    "Speech",
+    "SpriteKit",
+    "StoreKit",
+    "SwiftData",
+    "SystemConfiguration",
+    "UniformTypeIdentifiers",
+    "UserNotifications",
+    "Vision",
+    "WatchConnectivity",
+    "WatchKit",
+    "WebKit",
+    "WidgetKit",
+];
+
 /// UI frameworks: a file that imports one is UI, flagged and not ported.
 const UI_MODULES: &[&str] = &["SwiftUI", "UIKit", "AppKit", "WatchKit"];
 
@@ -94,53 +162,96 @@ pub fn package_dependencies(manifest: &str) -> Vec<String> {
     out
 }
 
+fn decode_swift_string(after: &str) -> Option<String> {
+    let hashes = after.len() - after.trim_start_matches('#').len();
+    let body = after[hashes..]
+        .strip_prefix('"')
+        .filter(|b| !b.starts_with("\"\""))?;
+    let hash_slice = &after[..hashes];
+    let (mut decoded, mut rest) = (String::new(), body);
+    while let Some(ch) = rest.chars().next() {
+        if ch == '"' && rest[1..].starts_with(hash_slice) {
+            let tail = rest[1 + hashes..].trim_start();
+            return (tail.is_empty() || tail.starts_with([',', ')'])).then_some(decoded);
+        }
+        if matches!(ch, '\n' | '\r') {
+            return None;
+        }
+        if ch == '\\' && rest[1..].starts_with(hash_slice) {
+            let after_esc = &rest[1 + hashes..];
+            if let Some(hex) = after_esc.strip_prefix("u{") {
+                let (digits, suffix) = hex.split_once('}')?;
+                if !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    return None;
+                }
+                let code = (1..=8)
+                    .contains(&digits.len())
+                    .then(|| u32::from_str_radix(digits, 16).ok())
+                    .flatten()?;
+                decoded.push(char::from_u32(code)?);
+                rest = suffix;
+            } else {
+                decoded.push(match *after_esc.as_bytes().first()? {
+                    b @ (b'\\' | b'"' | b'\'') => char::from(b),
+                    b'0' => '\0',
+                    b't' => '\t',
+                    b'n' => '\n',
+                    b'r' => '\r',
+                    _ => return None,
+                });
+                rest = &after_esc[1..];
+            }
+        } else {
+            decoded.push(ch);
+            rest = &rest[ch.len_utf8()..];
+        }
+    }
+    None
+}
+
+fn skip_swift_string(s: &str) -> Option<&str> {
+    let hashes = s.len() - s.trim_start_matches('#').len();
+    let after_hashes = &s[hashes..];
+    let (delim, mut rest) = if let Some(b) = after_hashes.strip_prefix("\"\"\"") {
+        ("\"\"\"", b)
+    } else {
+        ("\"", after_hashes.strip_prefix('"')?)
+    };
+    let hash_slice = &s[..hashes];
+    while let Some(ch) = rest.chars().next() {
+        if rest.starts_with(delim) && rest[delim.len()..].starts_with(hash_slice) {
+            return Some(&rest[delim.len() + hashes..]);
+        }
+        if ch == '\\' && rest[1..].starts_with(hash_slice) {
+            rest = &rest[1 + hashes..];
+            if let Some(next) = rest.chars().next() {
+                rest = &rest[next.len_utf8()..];
+            }
+        } else {
+            rest = &rest[ch.len_utf8()..];
+        }
+    }
+    Some("")
+}
+
 fn package_name(call: &str) -> Option<String> {
     let quoted = |key: &str| -> Option<String> {
-        for (idx, _) in call.match_indices(key) {
-            if call[..idx]
-                .chars()
-                .next_back()
-                .is_some_and(|c| c.is_alphanumeric() || c == '_')
+        let mut rest = call;
+        while let Some(ch) = rest.chars().next() {
+            if let Some(after_str) = skip_swift_string(rest) {
+                rest = after_str;
+                continue;
+            }
+            if rest.starts_with(key)
+                && !call[..call.len() - rest.len()]
+                    .chars()
+                    .next_back()
+                    .is_some_and(|c| c.is_alphanumeric() || c == '_')
+                && let Some(after) = rest[key.len()..].trim_start().strip_prefix(':')
             {
-                continue;
+                return decode_swift_string(after.trim_start());
             }
-            let Some(after) = call[idx + key.len()..].trim_start().strip_prefix(':') else {
-                continue;
-            };
-            let after = after.trim_start();
-            let hashes = after.len() - after.trim_start_matches('#').len();
-            let Some(body) = after[hashes..].strip_prefix('"') else {
-                continue;
-            };
-            let end = format!("\"{}", &after[..hashes]);
-            let Some((value, tail)) = body.split_once(&end) else {
-                continue;
-            };
-            if tail.starts_with('#') {
-                return None;
-            }
-            let marker = format!("\\{}", &after[..hashes]);
-            let mut rest = value;
-            let mut decoded = String::new();
-            while let Some((prefix, tail)) = rest.split_once(&marker) {
-                decoded.push_str(prefix);
-                if let Some(hex) = tail.strip_prefix("u{") {
-                    let (digits, suffix) = hex.split_once('}')?;
-                    decoded.push(char::from_u32(u32::from_str_radix(digits, 16).ok()?)?);
-                    rest = suffix;
-                } else {
-                    decoded.push(match tail.as_bytes().first()? {
-                        b'\\' => '\\',
-                        b't' => '\t',
-                        b'n' => '\n',
-                        b'r' => '\r',
-                        _ => return None,
-                    });
-                    rest = &tail[1..];
-                }
-            }
-            decoded.push_str(rest);
-            return Some(decoded);
+            rest = &rest[ch.len_utf8()..];
         }
         None
     };
@@ -192,35 +303,51 @@ fn package_name(call: &str) -> Option<String> {
         })
 }
 
+/// `Tests` of a Swift package, or `ShopTests` and `ShopUITests` of an Xcode project. `ABTests`
+/// is a feature, not a test target.
+fn is_test_dir(dir: &str) -> bool {
+    dir.strip_suffix("Tests").is_some_and(|target| {
+        target.is_empty()
+            || target.ends_with("UI")
+            || target.ends_with(|c: char| c.is_lowercase() || c.is_ascii_digit())
+    })
+}
+
 fn is_test(rel: &str, name: &str) -> bool {
+    // `Sources` holds the code of a package, whatever the folders around it are called.
+    let is_test_target = |(dir, _): (&str, &str)| {
+        !dir.split('/').any(|part| part == "Sources") && dir.split('/').any(is_test_dir)
+    };
     rel.split('/').any(|c| c == "Tests")
+        || rel.rsplit_once('/').is_some_and(is_test_target)
         || name.ends_with("Tests.swift")
         || name.ends_with("Test.swift")
 }
 
 fn imports_ui(path: &Path) -> bool {
-    std::fs::read_to_string(path).is_ok_and(|raw| {
-        let source = super::without_bom(&raw);
-        let Some(tree) = syntax::parse(&language(), source) else {
-            return false;
-        };
-        let mut found = false;
-        syntax::walk(tree.root_node(), |node| {
-            if found || node.kind() != "import_declaration" {
-                return;
+    let Some((raw, _)) = crate::analyze::read_source(path) else {
+        return false;
+    };
+    let source = super::without_bom(&raw);
+    let Some(tree) = syntax::parse(&language(), source) else {
+        return false;
+    };
+    let mut found = false;
+    syntax::walk(tree.root_node(), |node| {
+        if found || node.kind() != "import_declaration" {
+            return;
+        }
+        if let Some(module) = named_children(node)
+            .into_iter()
+            .find(|n| n.kind() == "identifier")
+        {
+            let root_module = text(module, source).split('.').next().unwrap_or("");
+            if UI_MODULES.contains(&root_module) {
+                found = true;
             }
-            if let Some(module) = named_children(node)
-                .into_iter()
-                .find(|n| n.kind() == "identifier")
-            {
-                let root_module = text(module, source).split('.').next().unwrap_or("");
-                if UI_MODULES.contains(&root_module) {
-                    found = true;
-                }
-            }
-        });
-        found
-    })
+        }
+    });
+    found
 }
 
 pub fn discover(root: &Path) -> Result<Workspace> {
@@ -558,6 +685,10 @@ pub fn resolve(spec: &str, index: &HashMap<&str, usize>, ws: &Workspace) -> supe
             return super::Resolution::File(*i);
         }
     }
+    if PLATFORM_MODULES.contains(&module) {
+        return super::Resolution::Stdlib;
+    }
+
     super::Resolution::External(module.to_string())
 }
 
@@ -948,10 +1079,22 @@ fn visibility(function: Node, source: &str) -> Option<String> {
 }
 
 fn has_attribute(function: Node, source: &str, name: &str) -> bool {
+    let target = name.strip_prefix('@').unwrap_or(name);
     named_children(function)
         .into_iter()
         .filter(|n| n.kind() == "modifiers")
-        .any(|m| text(m, source).contains(name))
+        .flat_map(named_children)
+        .filter(|n| n.kind() == "attribute")
+        .any(|attr| {
+            named_children(attr)
+                .into_iter()
+                .find(|n| n.kind() == "user_type")
+                .is_some_and(|ty| {
+                    let attr_name: String = text(ty, source).split_whitespace().collect();
+                    attr_name == target
+                        || (target == "MainActor" && attr_name == "_Concurrency.MainActor")
+                })
+        })
 }
 
 /// The functions a declaration's body calls, by the name written at the call.
@@ -1327,7 +1470,8 @@ fn function_export(
 /// The top-level functions of a Swift file that the rest of its module can call (not `private`
 /// or `fileprivate`).
 pub fn exports(path: &str, source: &str) -> Vec<ExportedFn> {
-    if !path.ends_with(".swift") || path.ends_with("Package.swift") {
+    let file_name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    if !path.ends_with(".swift") || file_name == "Package.swift" {
         return Vec::new();
     }
     let Some(tree) = syntax::parse(&language(), source) else {
@@ -1667,6 +1811,26 @@ func generic(_ value: Pair<Int>) -> Int { 0 }
     }
 
     #[test]
+    fn helpers_in_an_xcode_test_folder_are_tests() {
+        for path in [
+            "Tests/ShopTests/Fakes.swift",
+            "ShopTests/Fakes.swift",
+            "ShopUITests/Launch.swift",
+            "App/CartTests.swift",
+        ] {
+            assert!(is_test(path, path.rsplit('/').next().unwrap()), "{path}");
+        }
+        for path in [
+            "Shop/ABTests/Variant.swift",
+            "Shop/Latest.swift",
+            "Sources/Shop/SplitTests/Variant.swift",
+            "SplitTests/Sources/Core/Core.swift",
+        ] {
+            assert!(!is_test(path, path.rsplit('/').next().unwrap()), "{path}");
+        }
+    }
+
+    #[test]
     fn exports_are_top_level_and_visible() {
         let src = r###"import Foundation
 
@@ -1833,6 +1997,40 @@ func rawGreet(_ name: String, note: String = #"hi \#(defaultWidth)"#) -> String 
 
         let untyped = out.iter().find(|f| f.name == "untyped").unwrap();
         assert_eq!(untyped.blocker, None);
+    }
+
+    #[test]
+    fn an_apple_framework_is_not_a_package() {
+        let ws = Workspace {
+            packages: vec![Package {
+                name: "app".into(),
+                dir: String::new(),
+                src_root: "Sources".into(),
+                deps: Vec::new(),
+                dev_deps: Vec::new(),
+                namespaces: Vec::new(),
+            }],
+            files: Vec::new(),
+        };
+        let index = HashMap::from([("Sources/Network/Client.swift", 0usize)]);
+        for module in ["CoreLocation", "Security", "OSLog", "WebKit"] {
+            assert!(
+                matches!(
+                    resolve(module, &index, &ws),
+                    crate::lang::Resolution::Stdlib
+                ),
+                "{module}"
+            );
+        }
+        // The project's own `Network` target wins over Apple's framework.
+        assert!(matches!(
+            resolve("Network", &index, &ws),
+            crate::lang::Resolution::File(0)
+        ));
+        assert!(matches!(
+            resolve("Alamofire", &index, &ws),
+            crate::lang::Resolution::External(_)
+        ));
     }
 
     #[test]
@@ -2085,6 +2283,29 @@ let package = Package(
     }
 
     #[test]
+    fn a_swiftui_source_saved_as_utf16_is_discovered_as_ui() {
+        let dir = crate::app::temp_dir("swift-utf16-ui").unwrap();
+        let source = "import SwiftUI\npublic func view() -> Int { 1 }\n";
+        let mut bytes = vec![0xffu8, 0xfe];
+        bytes.extend(source.encode_utf16().flat_map(u16::to_le_bytes));
+        std::fs::write(dir.join("Screen.swift"), &bytes).unwrap();
+
+        let ws = discover(&dir).unwrap();
+        let report = crate::analyze::analyze(&dir).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert_eq!(ws.files[0].kind, FileKind::Ui);
+        assert_eq!(report.summary.ui_files, 1, "{report:?}");
+        assert_eq!(report.units[0].status, crate::analyze::Status::Keep);
+        assert!(
+            report.units[0]
+                .notes
+                .iter()
+                .any(|note| note.contains("UI code"))
+        );
+    }
+
+    #[test]
     fn swift_defaults_require_one_literal_and_preserve_spaces() {
         assert!(!literal_default(r###"#"a"# + secret + #"b"#"###));
         assert!(!literal_default(r###"#"a"# + café"###));
@@ -2274,6 +2495,122 @@ let package = Package(
         assert_eq!(
             package_dependencies(manifest),
             ["swift-utils", "swift-log", "team:tools", "tools"]
+        );
+    }
+
+    #[test]
+    fn exports_only_skips_exact_package_swift_manifest_basename() {
+        let src = "public func add(_ a: Int, _ b: Int) -> Int { a + b }";
+        let fns = exports("Sources/App/MyPackage.swift", src);
+        assert_eq!(fns.len(), 1);
+        assert_eq!(fns[0].name, "add");
+        assert!(exports("Package.swift", src).is_empty());
+        assert!(exports("sub/Package.swift", src).is_empty());
+    }
+
+    #[test]
+    fn reject_computed_names_and_signed_scalars() {
+        assert_eq!(
+            package_name(r#"(name: "Foo" + suffix, url: "https://example.test/bar.git")"#)
+                .as_deref(),
+            Some("bar")
+        );
+        assert_eq!(
+            package_name(r#"(name: "Quote\"Pkg" + "Tail", path: "../Actual")"#).as_deref(),
+            Some("Actual")
+        );
+        assert_eq!(
+            package_name(
+                r#"(name: String("url:ignored"), url: "https://example.test/Actual.git", from: "1.0.0")"#
+            )
+            .as_deref(),
+            Some("Actual")
+        );
+        assert_eq!(
+            package_name("(name: \"\"\"\nurl: \"https://example.test/Ghost.git\"\n\"\"\", path: \"../Actual\")")
+                .as_deref(),
+            Some("Actual")
+        );
+        assert_eq!(decode_swift_string(r#""\u{+41}""#), None);
+    }
+
+    #[test]
+    fn package_dependencies_decode_escaped_quotes_and_reject_multiline() {
+        let manifest = concat!(
+            r####"let package = Package(dependencies: [
+            .package(name: "Quote\"Pkg", url: "https://example.test/a.git", from: "1.0.0"),
+            .package(name: "Slash\\", url: "https://example.test/b.git", from: "1.0.0"),
+            .package(name: #"Raw"Esc\#"End"#, url: "https://example.test/c.git", from: "1.0.0"),
+            .package(name: "Single\'Quote\u{21}", url: "https://example.test/d.git", from: "1.0.0"),
+            .package(name: #"ExtraHash"##),"####,
+            "\n.package(name: \"\"\"\nMulti\n\"\"\"),.package(name: #\"\"\"\nExt\n\"\"\"#)])"
+        );
+        assert_eq!(
+            package_dependencies(manifest),
+            ["Quote\"Pkg", "Slash\\", "Raw\"Esc\"End", "Single'Quote!"]
+        );
+    }
+
+    #[test]
+    fn has_attribute_matches_attribute_ast_nodes_only() {
+        let src = r#"
+@available(*, deprecated, message: "Use @MainActor instead")
+public func deprecatedMainActorMsg(_ x: Int) -> Int { x }
+
+@available(*, deprecated, message: "No longer @objc")
+public func deprecatedObjcMsg(_ x: Int) -> Int { x }
+
+@MainActorHelper
+public func customMainActorPrefix(_ x: Int) -> Int { x }
+
+@objcCompatible
+public func customObjcPrefix(_ x: Int) -> Int { x }
+
+@_Concurrency.MainActor
+public func qualifiedMainActor(_ x: Int) -> Int { x }
+
+@MainActor
+public func plainMainActor(_ x: Int) -> Int { x }
+
+@objc
+public func plainObjc(_ x: Int) -> Int { x }
+
+@objc(customName)
+public func namedObjc(_ x: Int) -> Int { x }
+"#;
+        let fns = exports("Sources/Cache/Cache.swift", src);
+        let blocker = |name: &str| {
+            fns.iter()
+                .find(|f| f.name == name)
+                .map(|f| f.blocker.as_deref())
+        };
+        assert_eq!(blocker("deprecatedMainActorMsg"), Some(None));
+        assert_eq!(blocker("deprecatedObjcMsg"), Some(None));
+        assert_eq!(blocker("customMainActorPrefix"), Some(None));
+        assert_eq!(blocker("customObjcPrefix"), Some(None));
+        assert!(
+            blocker("qualifiedMainActor")
+                .flatten()
+                .unwrap_or("")
+                .contains("@MainActor")
+        );
+        assert!(
+            blocker("plainMainActor")
+                .flatten()
+                .unwrap_or("")
+                .contains("@MainActor")
+        );
+        assert!(
+            blocker("plainObjc")
+                .flatten()
+                .unwrap_or("")
+                .contains("@objc")
+        );
+        assert!(
+            blocker("namedObjc")
+                .flatten()
+                .unwrap_or("")
+                .contains("@objc")
         );
     }
 }

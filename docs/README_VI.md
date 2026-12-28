@@ -297,7 +297,7 @@ rust-anything chạy trên máy của bạn. CLI, MCP server cục bộ của n�
 <p align="center">
   Sản xuất tại Türkiye 🇹🇷 bởi <a href="https://github.com/erkamyaman">erKam Yaman</a><br>
   X: <a href="https://x.com/RustAnything">@RustAnything</a> · <a href="https://x.com/erkamyaman_ng">@erkamyaman_ng</a><br>
-  Một dự án khác của tôi: <a href="https://github.com/erkamyaman/blood-native">Blood Native</a>, ứng dụng iOS và Android bằng ngôn ngữ Blood<br>
+  Các dự án khác của tôi: <a href="https://github.com/erkamyaman/unslop-anything">Unslop</a> (sửa giao diện trông như do AI làm), <a href="https://github.com/erkamyaman/sleepytoken">sleepytoken</a> (dùng số token AI còn lại khi bạn ngủ), <a href="https://github.com/erkamyaman/safe-anything">safe-anything</a> (tìm lỗ hổng bảo mật) và <a href="https://github.com/erkamyaman/blood-native">Blood Native</a> (ứng dụng iOS và Android bằng ngôn ngữ Blood)<br>
   Rust Anything miễn phí và mã nguồn mở. Nếu nó giúp ích cho công việc của bạn, tài trợ sẽ giúp dự án tiếp tục.
 </p>
 
@@ -332,6 +332,14 @@ rust-anything chạy trên máy của bạn. CLI, MCP server cục bộ của n�
   </a>
 </p>
 
+<div align="center">
+
+![Exa logo](https://exa.imgix.net/site/brand/exa-mark-email.png)
+
+Sponsored by **Exa**, the search engine for AI. [Try Exa Search →](<https://exa.ai/?utm_source=github&utm_medium=readme&utm_campaign=oss_builder_grant&utm_content=oss_6d73649a4b7e721f497273e1d0dbd75c>)
+
+</div>
+
 <p align="center">
   <a href="https://contextmode.ai">
     <picture>
@@ -354,7 +362,7 @@ rust-anything chạy trên máy của bạn. CLI, MCP server cục bộ của n�
   <a href="https://github.com/sponsors/erkamyaman">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="assets/sponsors/sponsors-dark.svg">
-      <img src="assets/sponsors/sponsors-light.svg" width="800" alt="Nhà tài trợ: Santosh Yadav, Hakan Soytürk, Ali Yilmaz, Ashley Hunter, Fatih Uzuntaş, bugrcvi, starwish.ing, omerrgoren">
+      <img src="assets/sponsors/sponsors-light.svg" width="800" alt="Nhà tài trợ: Santosh Yadav, Hakan Soytürk, Ali Yilmaz, Ashley Hunter, Fatih Uzuntaş, bugrcvi, starwish.ing, omerrgoren, Azazel">
     </picture>
   </a>
 </p>

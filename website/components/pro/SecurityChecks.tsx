@@ -1,5 +1,6 @@
 import { securityChecks, securityPrompt, type SecurityCheck } from '../../lib/proSecurity'
-import CopyButton from './CopyButton'
+import { fill, withLocale } from '../../lib/locales'
+import CopyButton, { COPY_TEXT } from './CopyButton'
 
 // Observations from the synthetic before/after fixtures shipped with Pro Security.
 // A row is [observation, original, port, fixed]. Only differences get color.
@@ -127,39 +128,58 @@ const examples: Record<SecurityCheck, Example> = {
   },
 }
 
-export default function SecurityChecks() {
+export const SECURITY_TEXT = {
+  title: '{n} security fixes you can verify',
+  setup: 'Set up Security',
+  intro:
+    'Included with Pro, Team and Enterprise. Run a check locally with Python 3.11+, apply the suggested fix in your code and rerun the check.',
+  choose: 'Choose a security example',
+  names: Object.fromEntries(securityChecks.map(({ id, name }) => [id, name])) as Record<SecurityCheck, string>,
+  examples,
+  synthetic: 'Synthetic example',
+  observation: 'Observation',
+  headers: ['Original', 'Rust port', 'Fixed'],
+  releaseHeaders: ['Approved', 'Package', 'Fixed'],
+  fix: 'How to fix it',
+  prompt: 'View agent prompt',
+  copy: 'Copy prompt',
+  note: 'These examples show recorded results. A pass covers only the cases you run.',
+  button: COPY_TEXT,
+}
+
+export default function SecurityChecks({ t = SECURITY_TEXT, locale = 'en' }: { t?: typeof SECURITY_TEXT; locale?: string }) {
   return (
     <section id="security" aria-labelledby="security-title" className="mt-12 scroll-mt-20 border-t border-line pt-9">
       <div className="flex flex-wrap items-baseline justify-between gap-x-6 gap-y-2">
         <h2 id="security-title" className="font-display text-3xl font-semibold tracking-tight sm:text-4xl">
-          {securityChecks.length} security fixes you can verify
+          {fill(t.title, { n: String(securityChecks.length) })}
         </h2>
-        <a href="/pro/setup#security-checks" className="font-medium text-rust underline underline-offset-4">
-          Set up Security
+        <a href={withLocale('/pro/setup#security-checks', locale)} className="font-medium text-rust underline underline-offset-4">
+          {t.setup}
         </a>
       </div>
       <p className="mt-3 max-w-3xl leading-relaxed text-muted">
-        Included with Pro, Team and Enterprise. Run a check locally with Python 3.11+, apply the suggested fix in your code and rerun the check.
+        {t.intro}
       </p>
       <div className="mt-6 grid overflow-hidden rounded-xl border border-line bg-card md:grid-cols-[15rem_1fr] lg:grid-cols-[19rem_1fr]">
         <fieldset className="grid min-w-0 grid-cols-2 content-start gap-1 border-b border-line bg-bg-soft p-2 md:grid-cols-1 md:border-r md:border-b-0 md:p-4">
-          <legend className="sr-only">Choose a security example</legend>
-          {securityChecks.map(({ name, id }, i) => (
+          <legend className="sr-only">{t.choose}</legend>
+          {securityChecks.map(({ id }, i) => (
             <label key={id} className="flex cursor-pointer items-center justify-between gap-1 rounded-md border border-transparent px-2 py-2.5 text-[13px] leading-snug sm:text-sm font-medium hover:bg-brand-soft has-checked:border-line has-checked:bg-card has-checked:text-rust has-focus-visible:outline-2 has-focus-visible:outline-rust sm:px-4 md:py-2 md:text-[15px]">
               <input type="radio" className="peer sr-only" id={'demo-' + id} name="security-example" defaultChecked={i === 0} aria-controls={'result-' + id} />
-              {name}
+              {t.names[id]}
               <span className="hidden opacity-0 peer-checked:opacity-100 md:inline" aria-hidden="true">→</span>
             </label>
           ))}
         </fieldset>
         <div aria-live="polite" className="min-w-0 p-4 sm:p-7 lg:p-9">
           {securityChecks.map(({ id }) => {
-            const { title, description, rows, scope, fix } = examples[id]
-            const headers = id === 'release-integrity' ? ['Approved', 'Package', 'Fixed'] : ['Original', 'Rust port', 'Fixed']
+            const { title, description, rows, scope, fix } = t.examples[id]
+            const headers = id === 'release-integrity' ? t.releaseHeaders : t.headers
             return (
               <article key={id} id={'result-' + id} className="security-result">
                 <div className="flex flex-wrap justify-between gap-2 text-xs text-muted sm:text-sm">
-                  <span>Synthetic example</span>
+                  <span>{t.synthetic}</span>
                   <code>{id}</code>
                 </div>
                 <h3 className="mt-3 font-display text-xl leading-tight font-semibold tracking-tight text-balance sm:text-2xl">{title}</h3>
@@ -168,7 +188,7 @@ export default function SecurityChecks() {
                   <caption className="sr-only">{title}</caption>
                   <thead className="text-muted">
                     <tr>
-                      <th scope="col" className="w-[31%] py-2 text-left font-medium">Observation</th>
+                      <th scope="col" className="w-[31%] py-2 text-left font-medium">{t.observation}</th>
                       {headers.map(label => <th key={label} scope="col" className="py-2 font-medium">{label}</th>)}
                     </tr>
                   </thead>
@@ -184,16 +204,16 @@ export default function SecurityChecks() {
                   </tbody>
                 </table>
                 <div className="mt-5">
-                  <h4 className="font-semibold">How to fix it</h4>
+                  <h4 className="font-semibold">{t.fix}</h4>
                   <p className="mt-1 max-w-2xl text-[15px] leading-relaxed">{fix}</p>
                 </div>
                 <p className="mt-3 text-sm leading-relaxed text-muted">{scope}</p>
                 <div className="mt-6 flex flex-wrap items-start justify-between gap-2 border-t border-line pt-3">
                   <details className="min-w-0 flex-1 basis-36 text-sm">
-                    <summary className="cursor-pointer py-2 font-medium underline-offset-4 hover:underline">View agent prompt</summary>
+                    <summary className="cursor-pointer py-2 font-medium underline-offset-4 hover:underline">{t.prompt}</summary>
                     <p className="pt-2 font-mono text-xs leading-relaxed text-muted [overflow-wrap:anywhere]">{securityPrompt(id)}</p>
                   </details>
-                  <CopyButton prompt text={securityPrompt(id)} label="Copy prompt" />
+                  <CopyButton prompt text={securityPrompt(id)} label={t.copy} t={t.button} />
                 </div>
               </article>
             )
@@ -201,7 +221,7 @@ export default function SecurityChecks() {
         </div>
       </div>
       <p className="mt-3 text-sm leading-relaxed text-muted">
-        These examples show recorded results. A pass covers only the cases you run.
+        {t.note}
       </p>
     </section>
   )

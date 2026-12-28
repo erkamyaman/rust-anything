@@ -1577,6 +1577,52 @@ app.router.add_resource('/res')
 }
 
 #[test]
+fn aiohttp_connect_and_query_routes_keep_their_method_and_path() {
+    let source = "\
+from aiohttp import web
+
+routes = web.RouteTableDef()
+
+@routes.route('CONNECT', '/connect')
+async def connect(request): ...
+
+@routes.query('/decorated')
+async def decorated(request): ...
+
+app = web.Application()
+app.router.add_route('QUERY', '/query', query)
+app.router.add_query('/shortcut', query)
+app.add_routes([web.query('/free', query)])
+";
+    assert_eq!(
+        found(source, Family::Route),
+        [
+            "CONNECT /connect",
+            "QUERY /decorated",
+            "QUERY /free",
+            "QUERY /query",
+            "QUERY /shortcut"
+        ]
+    );
+}
+
+#[test]
+fn a_query_attribute_kept_in_a_variable_is_not_a_route() {
+    let source = "\
+from aiohttp import web
+
+async def page(request):
+    query = request.query
+    return web.Response(text=query['page'])
+
+app = web.Application()
+app.router.add_get('/page', page)
+";
+    assert_eq!(found(source, Family::Route), ["GET /page"]);
+    assert_eq!(unresolved(source, Family::Route), none());
+}
+
+#[test]
 fn route_like_calls_that_are_not_routes_are_ignored() {
     let source = "\
 import requests

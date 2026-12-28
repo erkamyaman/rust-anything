@@ -377,7 +377,7 @@ pub(crate) fn text_at(kind: &str, expected: &str, actual: &str) -> At {
 }
 
 /// What each wire marker (`{"$bigint": "12"}`) stands for in the original.
-const MARKERS: [(&str, &str); 10] = [
+const MARKERS: [(&str, &str); 11] = [
     ("$undefined", "undefined"),
     ("$num", "number"),
     ("$bigint", "bigint"),
@@ -385,6 +385,7 @@ const MARKERS: [(&str, &str); 10] = [
     ("$map", "Map"),
     ("$set", "Set"),
     ("$date", "Date"),
+    ("$regexp", "RegExp"),
     ("$bytes", "Uint8Array"),
     ("$buffer", "Buffer"),
     ("$typed", "typed array"),
@@ -1340,6 +1341,23 @@ mod tests {
             &json!({ "ok": { "$bigint": "2" } }),
         );
         assert_eq!(at.label(), "return $.$bigint (value)");
+    }
+
+    #[test]
+    fn a_regexp_marker_the_glue_passed_on_as_an_object_is_named() {
+        let marker = json!({ "$regexp": { "source": "a+", "flags": "g" } });
+        let escaped = json!({ "$object": marker.clone() });
+        let at = locate_value(
+            &json!({ "ok": marker.clone() }),
+            &json!({ "ok": escaped.clone() }),
+        );
+        assert_eq!(at.label(), "return $ (marker not revived)");
+        assert_eq!(at.expected_type.as_deref(), Some("RegExp"));
+        assert_eq!(at.actual_type.as_deref(), Some("object"));
+        let at = locate_value(&json!({ "ok": escaped }), &json!({ "ok": marker }));
+        assert_eq!(at.label(), "return $ (object read as a marker)");
+        assert_eq!(at.expected_type.as_deref(), Some("object"));
+        assert_eq!(at.actual_type.as_deref(), Some("RegExp"));
     }
 
     /// Maskito port: the original recursed until V8 threw `Maximum call stack size exceeded` on

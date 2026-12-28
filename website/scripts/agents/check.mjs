@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { probe as fetch } from "./probe.mjs";
 import { createHash } from "node:crypto";
 import { runInNewContext } from "node:vm";
 
@@ -186,10 +187,10 @@ if (!personal) {
   assert.equal(search.status, 200);
   const {products} = await search.json();
   assert.equal(products.length, 1);
-  assert.deepEqual(products[0].variants.map(v => v.price.amount), [1900, 19000]);
+  assert.deepEqual(products[0].variants.map(v => v.price.amount), [1900, 2700, 19000]);
   for (const page of ['/', '/pro']) {
     const html = await (await fetch(base + page)).text();
-    for (const offer of [plans.pro.monthly, plans.pro.yearly]) assert.ok(html.includes(offer.checkout));
+    for (const offer of [plans.pro.monthly, plans.pro.days90, plans.pro.yearly]) assert.ok(html.includes(offer.checkout));
   }
   console.log('Public plans, Polar links, MCP and UCP catalog agree');
 }

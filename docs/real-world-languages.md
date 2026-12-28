@@ -1,7 +1,7 @@
 # Real code in eight languages
 
 rust-anything was run end to end (analyze, bridge, record, port, diff, gate, bench) on real code in
-each language it supports. The code had to be already on this machine: code downloaded from the
+each language in the table below. The code had to be already on this machine: code downloaded from the
 internet was not executed. So the targets are standard-library modules shipped with the
 installed toolchains, and for Java and C, where no suitable library source was on disk, the JDK
 and glibc themselves serve as the oracle behind a thin facade. For PHP the code is PEAR's
@@ -216,8 +216,9 @@ Handled in the first port, and confirmed by the recorded cases:
 ### Limits these runs showed
 
 - **C APIs that pass buffers.** aklomp/base64's public functions take `char *out, size_t *outlen`
-  or a `struct base64_state *`. The C bridge carries scalars and `const char *` only, so it keeps
-  them all in C, with the reason. Supporting the output-buffer pattern is the next step for C.
+  or a `struct base64_state *`. In this run the C bridge carried scalars and `const char *` only, so
+  it kept them all in C, with the reason. It now also carries byte buffers paired with a length,
+  out-pointers to one scalar and structs of scalars.
 - **C macros.** 43 of base64's 51 files define functions through macros
   (`BASE64_ENC_FUNCTION(arch)`); the parser reports errors there and the plan marks those units
   partial. SIMD intrinsics are not called out as a risk yet.

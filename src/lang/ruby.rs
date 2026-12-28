@@ -164,7 +164,7 @@ fn runtime_group(line: &str) -> bool {
     static RUNTIME: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     let pattern = RUNTIME.get_or_init(|| {
         regex::Regex::new(
-            r#"^group[\s(]+(?::(?:production|default)\b|['"](?:production|default)['"])"#,
+            r#"^group[\s(]+(?:(?::\w+|['"]\w+['"])\s*,\s*)*(?::(?:production|default)|['"](?:production|default)['"])(?:$|[\s,){}])"#,
         )
         .unwrap()
     });
@@ -172,37 +172,46 @@ fn runtime_group(line: &str) -> bool {
 }
 
 /// Whether the trailing options on a `gem` line assign it to a Bundler group (`group:`,
-/// `groups:`, `:group =>`, `:groups =>`) outside string literals and `#` comments.
+/// `groups:`, `:group =>`, `:groups =>`) outside string literals and `#` comments. A gem the
+/// production or default group holds is a runtime one, as in a `group :production do` block.
 fn has_inline_group(rest: &str) -> bool {
     static INLINE_GROUP: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     let pattern = INLINE_GROUP.get_or_init(|| {
         regex::Regex::new(r#"(?:^|[,\s(])(?:groups?:(?:[^:]|$)|:groups?\s*=>)"#)
             .expect("valid regex")
     });
+    static RUNTIME: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let runtime = RUNTIME.get_or_init(|| {
+        regex::Regex::new(
+            r"(?:^|[,\s(])(?:groups?:|:groups?\s*=>)\s*(?::|\[[^\]]*:|%[iw]\[\s*(?:[^\s\]]+\s+)*)(?:production|default)(?:$|[\s,\]);])",
+        )
+        .expect("valid regex")
+    });
     let mut code = String::with_capacity(rest.len());
-    let mut chars = rest.chars().peekable();
-    let mut quote: Option<char> = None;
-    while let Some(ch) = chars.next() {
-        match quote {
-            Some(q) => {
-                if ch == '\\' {
-                    let _ = chars.next();
-                } else if ch == q {
-                    quote = None;
-                    code.push(' ');
+    let mut chars = rest.char_indices();
+    while let Some((start, ch)) = chars.next() {
+        match ch {
+            '\'' | '"' => {
+                code.push(' ');
+                while let Some((end, c)) = chars.next() {
+                    if c == '\\' {
+                        chars.next();
+                    } else if c == ch {
+                        let value = &rest[start + 1..end];
+                        if matches!(value, "production" | "default") {
+                            code.push(':');
+                            code.push_str(value);
+                        }
+                        break;
+                    }
                 }
+                code.push(' ');
             }
-            None => match ch {
-                '\'' | '"' => {
-                    quote = Some(ch);
-                    code.push(' ');
-                }
-                '#' => break,
-                _ => code.push(ch),
-            },
+            '#' | ';' => break,
+            _ => code.push(ch),
         }
     }
-    pattern.is_match(&code)
+    pattern.is_match(&code) && !runtime.is_match(&code)
 }
 
 /// The structural braces of a Ruby line in source order: `(byte offset, brace)` pairs,
@@ -236,7 +245,7 @@ fn brace_events(line: &str) -> Vec<(usize, char)> {
 /// The gem names called with `gem` in a fragment of a line (inside a one-line block):
 /// only calls in executable tokens count, so the contents of comments and of unrelated
 /// strings are skipped, while a real call's own string argument is read.
-fn inline_gems(body: &str) -> Vec<String> {
+fn inline_gems(body: &str) -> Vec<(usize, String)> {
     let chars: Vec<(usize, char)> = body.char_indices().collect();
     let word = |c: char| c.is_alphanumeric() || c == '_';
     let mut out = Vec::new();
@@ -291,7 +300,7 @@ fn inline_gems(body: &str) -> Vec<String> {
                     }
                 }
                 if !name.is_empty() {
-                    out.push(name);
+                    out.push((pos, name));
                 }
                 i = j;
                 continue;
@@ -367,9 +376,10 @@ fn is_group_opener(before: &str, do_block: bool) -> bool {
 /// the group context of that stretch. `inline_gems` skips comments and unrelated strings,
 /// so a decoy `gem` in a quoted string does not count.
 fn add_segment_gems(segment: &str, in_group: bool, deps: &mut Vec<String>, dev: &mut Vec<String>) {
-    let grouped = in_group || has_inline_group(segment);
-    for name in inline_gems(segment) {
-        if grouped {
+    let mut calls = inline_gems(segment).into_iter().peekable();
+    while let Some((start, name)) = calls.next() {
+        let end = calls.peek().map_or(segment.len(), |(next, _)| *next);
+        if in_group || has_inline_group(&segment[start..end]) {
             dev.push(name);
         } else {
             deps.push(name);
@@ -413,7 +423,13 @@ fn gem_names(text: &str) -> (Vec<String>, Vec<String>) {
         // ordinary frames that open and close on the same line. A block that closes on the
         // same line leaves no frame open.
         let do_block = opens_a_block(code) && block_balance(code) > 0;
-        if t == "end" || t.starts_with("end ") {
+        if code == "end"
+            || code.strip_prefix("end").is_some_and(|rest| {
+                rest.chars()
+                    .next()
+                    .is_some_and(|c| !(c.is_alphanumeric() || matches!(c, '_' | '?' | '!')))
+            })
+        {
             do_frames.pop();
         }
         if do_block {
@@ -717,6 +733,64 @@ const METAPROGRAMMING: &[&str] = &[
     "refine",
 ];
 
+fn has_interpolation(node: Node) -> bool {
+    named_children(node)
+        .into_iter()
+        .any(|c| c.kind() == "interpolation")
+}
+
+/// The text of a quoted string without interpolation or escapes.
+fn plain_string<'a>(node: Node, source: &'a str) -> Option<&'a str> {
+    let literal = text(node, source);
+    let plain = node.kind() == "string"
+        && literal.starts_with(['"', '\''])
+        && !literal.contains('\\')
+        && !has_interpolation(node);
+
+    plain.then(|| literal.trim_matches(['"', '\'']))
+}
+
+/// The path of a `require` that starts at the file's own folder, as `./path`:
+/// `File.expand_path("../util", __FILE__)`, `File.join(__dir__, "util")` and
+/// `File.dirname(__FILE__) + "/util"`. Anything else is computed at runtime.
+fn beside_file(node: Node, source: &str) -> Option<String> {
+    let own_folder = |n: Node| matches!(text(n, source), "__dir__" | "File.dirname(__FILE__)");
+    if node.kind() == "binary" {
+        if text(node.child_by_field_name("operator")?, source) != "+" {
+            return None;
+        }
+
+        let folder = node.child_by_field_name("left").filter(|n| own_folder(*n));
+        let path = plain_string(node.child_by_field_name("right")?, source)?;
+        return folder.and(path.strip_prefix('/')).map(|p| format!("./{p}"));
+    }
+
+    if text(node.child_by_field_name("receiver")?, source) != "File" {
+        return None;
+    }
+
+    let args = named_children(node.child_by_field_name("arguments")?);
+    match (text(node.child_by_field_name("method")?, source), &args[..]) {
+        ("join", [folder, parts @ ..]) if own_folder(*folder) && !parts.is_empty() => {
+            let parts: Option<Vec<&str>> = parts.iter().map(|p| plain_string(*p, source)).collect();
+            Some(format!("./{}", parts?.join("/")))
+        }
+        ("expand_path", [path]) => beside_file(*path, source),
+        ("expand_path", [path, folder]) if own_folder(*folder) => {
+            // `/tmp/a` and `~/a` replace the folder.
+            plain_string(*path, source)
+                .filter(|p| !p.starts_with(['/', '~']))
+                .map(|p| format!("./{p}"))
+        }
+        // `__FILE__` is the file, so the first `..` only leaves its name.
+        ("expand_path", [path, file]) if text(*file, source) == "__FILE__" => {
+            let path = plain_string(*path, source)?.strip_prefix("../")?;
+            Some(format!("./{path}"))
+        }
+        _ => None,
+    }
+}
+
 pub fn scan(source: &str) -> FileFacts {
     let mut facts = FileFacts {
         loc: syntax::loc(source, crate::lang::Lang::Ruby),
@@ -745,8 +819,14 @@ pub fn scan(source: &str) -> FileFacts {
                     let arg = node
                         .child_by_field_name("arguments")
                         .and_then(|a| named_children(a).into_iter().next());
+                    let beside = arg.and_then(|a| beside_file(a, source));
                     match arg {
-                        Some(a) if a.kind() == "string" && !text(a, source).contains("#{") => {
+                        _ if beside.is_some() => facts.imports.push(Import {
+                            specifier: beside.unwrap_or_default(),
+                            type_only: false,
+                            dynamic: false,
+                        }),
+                        Some(a) if a.kind() == "string" && !has_interpolation(a) => {
                             let spec = text(a, source).trim_matches(|c| c == '"' || c == '\'');
                             facts.imports.push(Import {
                                 specifier: if method == "require_relative" {
@@ -759,6 +839,20 @@ pub fn scan(source: &str) -> FileFacts {
                             });
                         }
                         _ => add(&mut facts, Risk::DynamicCode, node),
+                    }
+                }
+                // `autoload :Parser, "mygem/parser"` requires the file when the constant is used.
+                "autoload" => {
+                    let path = node
+                        .child_by_field_name("arguments")
+                        .and_then(|a| named_children(a).into_iter().nth(1))
+                        .filter(|p| p.kind() == "string" && !has_interpolation(*p));
+                    if let Some(path) = path {
+                        facts.imports.push(Import {
+                            specifier: text(path, source).trim_matches(['"', '\'']).to_string(),
+                            type_only: false,
+                            dynamic: false,
+                        });
                     }
                 }
                 "eval" | "instance_exec" | "class_exec" => add(&mut facts, Risk::DynamicCode, node),
@@ -906,6 +1000,29 @@ const STDLIB: &[&str] = &[
     "openssl",
     "cgi",
     "rbconfig",
+    "delegate",
+    "did_you_mean",
+    "error_highlight",
+    "expect",
+    "fcntl",
+    "fiddle",
+    "find",
+    "io/console/size",
+    "io/nonblock",
+    "io/wait",
+    "ipaddr",
+    "net/https",
+    "net/protocol",
+    "pstore",
+    "pty",
+    "random/formatter",
+    "readline",
+    "reline",
+    "resolv",
+    "rubygems",
+    "tsort",
+    "un",
+    "win32ole",
 ];
 
 pub fn resolve(
@@ -986,12 +1103,10 @@ pub fn yard_to_ts(types: &str) -> String {
             format!("{inner}[]")
         };
     }
-    if let Some(inner) = t.strip_prefix("Hash{").and_then(|r| r.strip_suffix('}'))
-        && let Some((k, v)) = inner.split_once("=>")
-    {
-        let key = yard_to_ts(k);
+    if let Some((k, v)) = hash_types(t) {
+        let key = yard_to_ts(&k);
         return if key == "string" {
-            format!("Record<string, {}>", yard_to_ts(v))
+            format!("Record<string, {}>", yard_to_ts(&v))
         } else {
             "unknown".into()
         };
@@ -1006,6 +1121,21 @@ pub fn yard_to_ts(types: &str) -> String {
         "Hash" => "Record<string, unknown>".into(),
         "Symbol" => "string".into(),
         _ => "unknown".into(),
+    }
+}
+
+/// The key and value types of `Hash{String => Integer}` or `Hash<String, Integer>`: YARD
+/// documents both.
+fn hash_types(t: &str) -> Option<(String, String)> {
+    if let Some(inner) = t.strip_prefix("Hash{").and_then(|r| r.strip_suffix('}')) {
+        let (k, v) = inner.split_once("=>")?;
+        return Some((k.to_string(), v.to_string()));
+    }
+
+    let inner = t.strip_prefix("Hash<")?.strip_suffix('>')?;
+    match split_top(inner, ',').as_slice() {
+        [k, v] => Some((k.clone(), v.clone())),
+        _ => None,
     }
 }
 
@@ -1076,6 +1206,14 @@ fn literal_type(value: &str) -> Option<&'static str> {
     }
 }
 
+fn tag_rest<'a>(line: &'a str, tag: &str) -> Option<&'a str> {
+    let rest = line.strip_prefix(tag)?;
+    rest.chars()
+        .next()
+        .is_some_and(char::is_whitespace)
+        .then(|| rest.trim_start())
+}
+
 fn method_fn(
     path: &str,
     module: &str,
@@ -1087,18 +1225,17 @@ fn method_fn(
     let doc = doc_above(lines, node.start_position().row);
     let yard_param = |p: &str| {
         doc.iter().find_map(|l| {
-            let rest = l.strip_prefix("@param ")?;
+            let rest = tag_rest(l, "@param")?;
             // YARD takes the name and the type in either order: `@param name [Type]` and
             // `@param [Type] name`.
-            let (pname, types) = if rest.trim_start().starts_with('[') {
-                let close = rest.trim_start().find(']')?;
-                let types = &rest.trim_start()[1..close];
-                let after = rest.trim_start()[close + 1..].trim_start();
+            let (pname, types) = if let Some(after_open) = rest.strip_prefix('[') {
+                let (types, after) = after_open.split_once(']')?;
                 let pname = after.split_whitespace().next()?;
                 (pname, types)
             } else {
-                let (pname, rest) = rest.split_once(' ')?;
-                let types = rest.trim().strip_prefix('[')?.split(']').next()?;
+                let split = rest.find(char::is_whitespace)?;
+                let (pname, rest) = rest.split_at(split);
+                let (types, _) = rest.trim_start().strip_prefix('[')?.split_once(']')?;
                 (pname, types)
             };
             if pname.trim_start_matches(':').trim_end_matches(':') != p {
@@ -1110,8 +1247,8 @@ fn method_fn(
     let returns = doc
         .iter()
         .find_map(|l| {
-            let rest = l.strip_prefix("@return ")?.trim().strip_prefix('[')?;
-            Some(yard_to_ts(rest.split(']').next()?))
+            let (types, _) = tag_rest(l, "@return")?.strip_prefix('[')?.split_once(']')?;
+            Some(yard_to_ts(types))
         })
         .unwrap_or_else(|| "unknown".into());
     let mut blocker = None;
@@ -1268,6 +1405,80 @@ fn infer_numbers(params: &mut [Param], node: Node, source: &str) {
     }
 }
 
+/// Keep one method table per receiver across reopenings. A direct singleton
+/// shadows the module's instance method, even if that singleton is private.
+#[derive(Default)]
+struct Methods<'t> {
+    direct: HashMap<String, Node<'t>>,
+    instance: HashMap<String, Node<'t>>,
+    private: HashSet<String>,
+    extends_self: bool,
+    // A visibility override on the singleton class survives changes to the
+    // instance method. An undef entry also blocks lookup through extend self.
+    singleton_private: HashMap<String, bool>,
+}
+
+impl<'t> Methods<'t> {
+    fn define(&mut self, node: Node<'t>, source: &str, private: bool) {
+        if let Some(name) = node.child_by_field_name("name") {
+            let name = text(name, source);
+            self.direct.insert(name.into(), node);
+            self.singleton_private.insert(name.into(), private);
+        }
+    }
+
+    fn visibility(&mut self, args: &[Node<'t>], source: &str, private: bool) {
+        for name in visibility_names(args, source) {
+            self.singleton_private.insert(name, private);
+        }
+    }
+
+    /// Both class << M and class << self edit the same singleton table.
+    fn singleton_class(&mut self, node: Node<'t>, source: &str) {
+        let mut private = false;
+        for item in node
+            .child_by_field_name("body")
+            .map(named_children)
+            .unwrap_or_default()
+        {
+            match item.kind() {
+                "identifier" => match text(item, source) {
+                    "private" | "protected" => private = true,
+                    "public" => private = false,
+                    _ => {}
+                },
+                "method" => self.define(item, source, private),
+                "call" if changes_default_visibility(item, source) => {
+                    private = bare_method(item, source) != Some("public");
+                }
+                "call" => match bare_method(item, source) {
+                    Some(remove @ ("remove_method" | "undef_method")) => {
+                        for name in visibility_names(&visibility_arguments(item), source) {
+                            self.direct.remove(&name);
+                            if remove == "undef_method" {
+                                self.singleton_private.insert(name, true);
+                            } else {
+                                self.singleton_private.remove(&name);
+                            }
+                        }
+                    }
+                    Some(change @ ("private" | "protected" | "public")) => {
+                        let args = visibility_arguments(item);
+                        for &arg in &args {
+                            if arg.kind() == "method" {
+                                self.define(arg, source, change != "public");
+                            }
+                        }
+                        self.visibility(&args, source, change != "public");
+                    }
+                    _ => {}
+                },
+                _ => {}
+            }
+        }
+    }
+}
+
 /// Module functions: `def self.name` in a module or class, and methods after `module_function`,
 /// in a module that calls `extend self`, or inside `class << self`. The receiver goes into
 /// `prototype` as `Module::Path.name(...)`.
@@ -1279,223 +1490,230 @@ pub fn exports(path: &str, source: &str) -> Vec<ExportedFn> {
         return Vec::new();
     };
     let lines: Vec<&str> = source.lines().collect();
-    let mut out = Vec::new();
+    let mut receivers = HashMap::<String, Methods>::new();
+    let objects = object_constants(tree.root_node(), source);
     for child in named_children(tree.root_node()) {
-        if matches!(child.kind(), "module" | "class") {
-            namespace(path, child, source, &lines, &mut Vec::new(), &mut out);
+        match child.kind() {
+            "module" | "class" => namespace(child, source, "", &mut receivers),
+            "singleton_method" | "singleton_class" => {
+                let field = if child.kind() == "singleton_method" {
+                    "object"
+                } else {
+                    "value"
+                };
+                if let Some(owner) = child
+                    .child_by_field_name(field)
+                    .and_then(|object| constant_receiver(object, source))
+                    .filter(|constant| !objects.contains(constant))
+                {
+                    let methods = receivers.entry(owner).or_default();
+                    if child.kind() == "singleton_method" {
+                        methods.define(child, source, false);
+                    } else {
+                        methods.singleton_class(child, source);
+                    }
+                }
+            }
+            "call" => {
+                if let Some(method @ ("private_class_method" | "public_class_method")) =
+                    child.child_by_field_name("method").map(|n| text(n, source))
+                    && let Some(owner) = child
+                        .child_by_field_name("receiver")
+                        .and_then(|receiver| constant_receiver(receiver, source))
+                {
+                    receivers.entry(owner).or_default().visibility(
+                        &visibility_arguments(child),
+                        source,
+                        method == "private_class_method",
+                    );
+                }
+            }
+            _ => {}
         }
     }
-    out.sort_by_key(|f| f.line);
-    out
+    let mut public = Vec::new();
+    for (owner, methods) in &receivers {
+        for (name, &node) in &methods.direct {
+            if !methods
+                .singleton_private
+                .get(name)
+                .copied()
+                .unwrap_or(false)
+            {
+                public.push((owner, node));
+            }
+        }
+        if methods.extends_self {
+            for (name, &node) in &methods.instance {
+                if !methods.direct.contains_key(name)
+                    && !methods
+                        .singleton_private
+                        .get(name)
+                        .copied()
+                        .unwrap_or_else(|| methods.private.contains(name))
+                {
+                    public.push((owner, node));
+                }
+            }
+        }
+    }
+    public.sort_by_key(|(_, node)| node.start_byte());
+    public
+        .into_iter()
+        .filter_map(|(owner, node)| method_fn(path, owner, node, source, &lines))
+        .collect()
 }
 
-/// `def self.x` and `def x` inside `class << self` replace the same method.
-/// A new definition gets the current default visibility, even if a named
-/// visibility call previously changed the method it replaces.
-fn define_singleton(
-    found: &mut Vec<ExportedFn>,
-    hidden: &mut HashSet<String>,
-    method: Option<ExportedFn>,
-    private: bool,
-) {
-    if let Some(method) = method {
-        found.retain(|f| f.name != method.name);
-        if private {
-            hidden.insert(method.name.clone());
-        } else {
-            hidden.remove(&method.name);
-        }
-        found.push(method);
+fn object_constants(root: Node<'_>, source: &str) -> HashSet<String> {
+    named_children(root)
+        .into_iter()
+        .filter(|node| matches!(node.kind(), "assignment" | "operator_assignment"))
+        .filter_map(|node| {
+            let left = node.child_by_field_name("left")?;
+            let right = node.child_by_field_name("right")?;
+            (left.kind() == "constant" && !makes_namespace(right, source))
+                .then(|| text(left, source).to_string())
+        })
+        .collect()
+}
+
+fn makes_namespace(value: Node<'_>, source: &str) -> bool {
+    let field = |name| {
+        value
+            .child_by_field_name(name)
+            .map_or("", |node| text(node, source))
+    };
+    match value.kind() {
+        "constant" | "scope_resolution" => true,
+        "call" => matches!(
+            (field("receiver"), field("method")),
+            ("Class" | "Module" | "Struct", "new") | ("Data", "define")
+        ),
+        _ => false,
     }
 }
 
-/// The module functions of one `module` or `class`, and of the namespaces nested in it.
-fn namespace(
-    path: &str,
-    node: Node,
+/// The name of a constant receiver, unwrapping parentheses: `Calculator` in `def Calculator.add`
+/// or `def (Calculator).add`. A root-qualified `::Calculator` names the same constant. A local
+/// variable or `self` receiver names no exported module.
+fn constant_receiver(mut node: Node<'_>, source: &str) -> Option<String> {
+    while node.kind() == "parenthesized_statements" {
+        node = single_expression(node)?;
+    }
+    if node.kind() == "constant" {
+        return Some(text(node, source).to_string());
+    }
+    let name = text(node, source);
+    (node.kind() == "scope_resolution" && name.starts_with("::"))
+        .then(|| name.trim_start_matches("::").to_string())
+}
+
+/// Walk namespace bodies in source order. A root-qualified name temporarily
+/// ignores the enclosing namespace without changing it for later siblings.
+fn namespace<'t>(
+    node: Node<'t>,
     source: &str,
-    lines: &[&str],
-    scope: &mut Vec<String>,
-    out: &mut Vec<ExportedFn>,
+    parent: &str,
+    receivers: &mut HashMap<String, Methods<'t>>,
 ) {
     let Some(name) = node.child_by_field_name("name") else {
         return;
     };
-    scope.push(text(name, source).to_string());
-    let receiver = scope.join("::");
+    let name = text(name, source);
+    let receiver = if parent.is_empty() || name.starts_with("::") {
+        name.trim_start_matches("::").to_owned()
+    } else {
+        format!("{parent}::{name}")
+    };
     let is_module = node.kind() == "module";
-    let body = node
-        .child_by_field_name("body")
-        .map(named_children)
-        .unwrap_or_default();
-    // Unlike `module_function`, `extend self` covers the methods defined before it too.
-    let extend_self = is_module
-        && body
-            .iter()
-            .any(|i| i.kind() == "call" && is_extend_self(*i, source));
     let mut module_function = false;
     let mut private = false;
-    let mut hidden = HashSet::new();
-    let mut private_names: Vec<String> = Vec::new();
-    let mut extended = Vec::new();
-    let mut found = Vec::new();
-    // Instance methods so far, for `module_function :name` after them.
-    let mut instance: Vec<Node> = Vec::new();
-    for item in body {
+    for item in node
+        .child_by_field_name("body")
+        .map(named_children)
+        .unwrap_or_default()
+    {
+        if matches!(item.kind(), "module" | "class") {
+            namespace(item, source, &receiver, receivers);
+            continue;
+        }
+        let methods = receivers.entry(receiver.clone()).or_default();
         match item.kind() {
             "identifier" if text(item, source) == "module_function" && is_module => {
                 module_function = true;
-            }
-            "identifier" if matches!(text(item, source), "private" | "protected") => {
-                private = true;
-                module_function = false;
-            }
-            "identifier" if text(item, source) == "public" => {
                 private = false;
+            }
+            "identifier" if matches!(text(item, source), "private" | "protected" | "public") => {
+                private = text(item, source) != "public";
                 module_function = false;
             }
-            "call"
-                if matches!(
-                    bare_method(item, source),
-                    Some("private_class_method" | "public_class_method")
-                ) =>
-            {
-                let hide = bare_method(item, source) == Some("private_class_method");
-                let args = visibility_arguments(item);
-                for &arg in &args {
-                    if arg.kind() == "singleton_method"
-                        && arg.child_by_field_name("object").is_some_and(is_self)
-                    {
-                        define_singleton(
-                            &mut found,
-                            &mut hidden,
-                            method_fn(path, &receiver, arg, source, lines),
-                            hide,
-                        );
+            "singleton_class" if item.child_by_field_name("value").is_some_and(is_self) => {
+                methods.singleton_class(item, source);
+            }
+            "singleton_method" if item.child_by_field_name("object").is_some_and(is_self) => {
+                methods.define(item, source, false);
+            }
+            "method" if is_module => {
+                if let Some(name) = item.child_by_field_name("name") {
+                    let name = text(name, source);
+                    methods.instance.insert(name.into(), item);
+                    set_visibility(
+                        &mut methods.private,
+                        vec![name.into()],
+                        private || module_function,
+                    );
+                    if module_function {
+                        methods.define(item, source, false);
                     }
                 }
-                set_visibility(&mut hidden, visibility_names(&args, source), hide);
             }
+            "call" if is_module && is_extend_self(item, source) => methods.extends_self = true,
             "call" if changes_default_visibility(item, source) => {
                 private = bare_method(item, source) != Some("public");
                 module_function = false;
             }
-            "call" if matches!(bare_method(item, source), Some("private" | "protected")) => {
-                private_names.extend(visibility_names(&visibility_arguments(item), source));
-            }
-            "call" if bare_method(item, source) == Some("public") => {
-                let public = visibility_names(&visibility_arguments(item), source);
-                private_names.retain(|n| !public.contains(n));
-            }
-            "call" if is_module && bare_method(item, source) == Some("module_function") => {
-                let args = visibility_arguments(item);
-                // Exact symbols: `:soundex_str` must not also name `soundex`.
-                let named = visibility_names(&args, source);
-                // `module_function def area ... end` defines and exports the method in one
-                // statement; the definition is the call's argument, not an earlier item in the
-                // module body.
-                for &arg in &args {
-                    if arg.kind() == "method" {
-                        define_singleton(
-                            &mut found,
-                            &mut hidden,
-                            method_fn(path, &receiver, arg, source, lines),
-                            false,
-                        );
-                    }
-                }
-                for m in &instance {
-                    let name = m
-                        .child_by_field_name("name")
-                        .map_or("", |n| text(n, source));
-                    if named.iter().any(|s| s == name) {
-                        define_singleton(
-                            &mut found,
-                            &mut hidden,
-                            method_fn(path, &receiver, *m, source, lines),
-                            false,
-                        );
-                    }
-                }
-            }
-            "singleton_method" if item.child_by_field_name("object").is_some_and(is_self) => {
-                define_singleton(
-                    &mut found,
-                    &mut hidden,
-                    method_fn(path, &receiver, item, source, lines),
-                    false,
-                );
-            }
-            "method" if (module_function || extend_self) && !private => {
-                let method = method_fn(path, &receiver, item, source, lines);
-                if module_function {
-                    define_singleton(&mut found, &mut hidden, method, false);
-                } else {
-                    extended.extend(method);
-                }
-            }
-            "method" if !private => instance.push(item),
-            "singleton_class" if item.child_by_field_name("value").is_some_and(is_self) => {
-                let mut private_here = false;
-                for m in item
-                    .child_by_field_name("body")
-                    .map(named_children)
-                    .unwrap_or_default()
-                {
-                    match m.kind() {
-                        "identifier" => match text(m, source) {
-                            "private" | "protected" => private_here = true,
-                            "public" => private_here = false,
-                            _ => {}
-                        },
-                        "call" if changes_default_visibility(m, source) => {
-                            private_here = bare_method(m, source) != Some("public");
-                        }
-                        // Here private_class_method targets the singleton class's
-                        // own singleton methods, one level higher.
-                        "call"
-                            if matches!(
-                                bare_method(m, source),
-                                Some("private" | "protected" | "public")
-                            ) =>
+            "call" => match bare_method(item, source) {
+                Some(change @ ("private_class_method" | "public_class_method")) => {
+                    let hide = change == "private_class_method";
+                    let args = visibility_arguments(item);
+                    for &arg in &args {
+                        if arg.kind() == "singleton_method"
+                            && arg.child_by_field_name("object").is_some_and(is_self)
                         {
-                            let hide = bare_method(m, source) != Some("public");
-                            let args = visibility_arguments(m);
-                            for &arg in &args {
-                                if arg.kind() == "method" {
-                                    define_singleton(
-                                        &mut found,
-                                        &mut hidden,
-                                        method_fn(path, &receiver, arg, source, lines),
-                                        hide,
-                                    );
-                                }
-                            }
-                            set_visibility(&mut hidden, visibility_names(&args, source), hide);
+                            methods.define(arg, source, hide);
                         }
-                        "method" => define_singleton(
-                            &mut found,
-                            &mut hidden,
-                            method_fn(path, &receiver, m, source, lines),
-                            private_here,
-                        ),
-                        _ => {}
                     }
+                    methods.visibility(&args, source, hide);
                 }
-            }
-            "module" | "class" => namespace(path, item, source, lines, scope, out),
+                Some(change @ ("private" | "protected" | "public" | "module_function"))
+                    if is_module =>
+                {
+                    let args = visibility_arguments(item);
+                    for &arg in &args {
+                        if arg.kind() == "method"
+                            && let Some(name) = arg.child_by_field_name("name")
+                        {
+                            methods.instance.insert(text(name, source).into(), arg);
+                            methods.private.remove(text(name, source));
+                        }
+                    }
+                    let names = visibility_names(&args, source);
+                    if change == "module_function" {
+                        for name in &names {
+                            if let Some(&method) = methods.instance.get(name)
+                                && (methods.extends_self || !methods.private.contains(name))
+                            {
+                                methods.define(method, source, false);
+                            }
+                        }
+                    }
+                    set_visibility(&mut methods.private, names, change != "public");
+                }
+                _ => {}
+            },
             _ => {}
         }
     }
-    // A singleton definition shadows the method inherited via extend self,
-    // including when the overriding method is private.
-    extended
-        .retain(|f| !private_names.contains(&f.name) && !found.iter().any(|s| s.name == f.name));
-    found.extend(extended);
-    found.retain(|f| !hidden.contains(&f.name));
-    found.sort_by_key(|f| f.line);
-    out.extend(found);
-    scope.pop();
 }
 
 fn changes_default_visibility(call: Node, source: &str) -> bool {
@@ -1675,6 +1893,37 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_standard_library_is_not_a_gem() {
+        let ws = Workspace {
+            packages: Vec::new(),
+            files: Vec::new(),
+        };
+        let resolved = |spec| resolve("a.rb", spec, &HashMap::new(), &ws);
+        for spec in [
+            "delegate",
+            "find",
+            "io/wait",
+            "ipaddr",
+            "net/https",
+            "resolv",
+            "tsort",
+        ] {
+            assert!(
+                matches!(resolved(spec), crate::lang::Resolution::Stdlib),
+                "{spec}"
+            );
+        }
+        // Gems that share a first segment with a library stay gems, and so does `prime`, which
+        // Ruby bundles as a gem that a Gemfile has to name.
+        for spec in ["net/ssh", "io/event", "prime", "rack"] {
+            assert!(
+                matches!(resolved(spec), crate::lang::Resolution::External(_)),
+                "{spec}"
+            );
+        }
+    }
+
+    #[test]
     fn production_gems_and_parenthesized_visibility() {
         let (deps, dev) = gem_names(
             "group :production do\ngem(\n 'rack'\n)\nend\ngroup :test do\ngem(\n 'rspec'\n)\nend",
@@ -1687,6 +1936,37 @@ mod tests {
         );
         assert_eq!(f.len(), 1);
         assert!(f[0].name.contains("visible"));
+    }
+
+    #[test]
+    fn inline_groups_belong_to_their_own_gem_call() {
+        let (deps, dev) = gem_names(
+            r#"gem "rspec", group: :test; gem "pg", group: "production"
+gem("db", groups: ['staging', 'default']); gem "mock", group: :production?
+gem "server", groups: %w[test production]
+gem "tool", groups: %w[test production-like]
+gem "foo", require: "group: 'production'", group: :test
+gem "bar", group: :test, require: "production"
+"#,
+        );
+        assert_eq!(deps, ["pg", "db", "server"]);
+        assert_eq!(dev, ["rspec", "mock", "tool", "foo", "bar"]);
+    }
+
+    #[test]
+    fn an_inline_production_group_is_a_runtime_dependency() {
+        let (deps, dev) = gem_names(
+            r#"gem "pg", group: :production
+gem "puma", "~> 6.0", groups: [:staging, :production]
+gem "redis", :group => :default
+gem "newrelic", group: %i[production staging]
+gem "rspec", group: :test
+gem "pry", groups: [:development, :test], require: :production
+gem "mock", group: :production_like
+"#,
+        );
+        assert_eq!(deps, ["pg", "puma", "redis", "newrelic"]);
+        assert_eq!(dev, ["rspec", "pry", "mock"]);
     }
 
     #[test]
@@ -1706,6 +1986,28 @@ end
         let (deps, dev) = gem_names(source);
         assert_eq!(deps, ["rack", "webrick"]);
         assert_eq!(dev, ["rake"]);
+    }
+
+    #[test]
+    fn a_production_group_is_read_in_any_position() {
+        let (deps, dev) = gem_names(
+            r#"group :staging, :production do
+  gem "redis"
+end
+group(:staging, "production") { gem "pg" }
+group :staging, :production? do
+  gem "debug"
+end
+group :staging, :default! do
+  gem "mock"
+end
+group :development, :test do
+  gem "rspec"
+end
+"#,
+        );
+        assert_eq!(deps, ["redis", "pg"]);
+        assert_eq!(dev, ["debug", "mock", "rspec"]);
     }
 
     #[test]
@@ -1851,6 +2153,22 @@ group :test {
     }
 
     #[test]
+    fn maps_both_yard_hash_forms() {
+        assert_eq!(yard_to_ts("Hash<String, Integer>"), "Record<string, int>");
+        assert_eq!(
+            yard_to_ts("Hash<Symbol, Array<Integer>>, nil"),
+            "Record<string, int[]> | undefined"
+        );
+        assert_eq!(
+            yard_to_ts("Hash<String, Hash<String, Float>>"),
+            "Record<string, Record<string, number>>"
+        );
+        assert_eq!(yard_to_ts("Hash<Integer, String>"), "unknown");
+        assert_eq!(yard_to_ts("Hash<String>"), "unknown");
+        assert_eq!(yard_to_ts("Hash{Symbol => Integer}"), "Record<string, int>");
+    }
+
+    #[test]
     fn finds_module_functions() {
         let src = "module Textkit\n  # Slug.\n  # @param text [String]\n  # @return [String]\n  \
                    def self.slugify(text, sep = \"-\", max: nil)\n    text\n  end\n\n  \
@@ -1931,6 +2249,14 @@ end
         let fns = exports("lib/shapes.rb", src);
         let names: Vec<&str> = fns.iter().map(|f| f.name.as_str()).collect();
         assert_eq!(names, ["area", "perimeter"]);
+    }
+
+    #[test]
+    fn module_function_with_a_second_inline_definition_exports_the_last_one() {
+        let src = "module Sums\n  module_function def add(x) = x\n  module_function def add(x, y) = x + y\nend\n";
+        let fns = exports("lib/sums.rb", src);
+        assert_eq!(fns.len(), 1);
+        assert_eq!(fns[0].params.len(), 2);
     }
 
     #[test]
@@ -2123,6 +2449,15 @@ end
     }
 
     #[test]
+    fn autoloaded_files_are_imports() {
+        let facts = scan(
+            "module Mygem\n  autoload :Parser, \"mygem/parser\"\n  autoload(:Fmt, 'mygem/fmt')\n  autoload :Bare\nend\nMygem.autoload :Late, \"mygem/late\"\nautoload :Built, \"#{dir}/built\"\n",
+        );
+        let specs: Vec<&str> = facts.imports.iter().map(|i| i.specifier.as_str()).collect();
+        assert_eq!(specs, ["mygem/parser", "mygem/fmt", "mygem/late"]);
+    }
+
+    #[test]
     fn scans_division_and_integer_operator_assignments() {
         let facts = scan("x = a / b\nx /= 2\nx %= 3\ny = a ** b\ny **= 2\ny <<= 1\n");
         assert_eq!(
@@ -2132,6 +2467,51 @@ end
         assert_eq!(
             facts.risks.get(&Risk::IntegerSemantics).map(Vec::as_slice),
             Some(&[4, 5, 6][..])
+        );
+    }
+
+    #[test]
+    fn a_require_from_the_files_own_folder_is_an_import() {
+        let facts = scan(
+            r#"
+require File.expand_path("../mygem/util", __FILE__)
+require File.expand_path("mygem/more", __dir__)
+require File.expand_path("../other", File.dirname(__FILE__))
+require File.join(File.dirname(__FILE__), "mygem", "extra")
+require File.dirname(__FILE__) + "/mygem/old"
+require File.expand_path(File.dirname(__FILE__) + "/mygem/older")
+"#,
+        );
+        let specs: Vec<&str> = facts.imports.iter().map(|i| i.specifier.as_str()).collect();
+        assert_eq!(
+            specs,
+            [
+                "./mygem/util",
+                "./mygem/more",
+                "./../other",
+                "./mygem/extra",
+                "./mygem/old",
+                "./mygem/older"
+            ]
+        );
+        assert!(!facts.risks.contains_key(&Risk::DynamicCode));
+
+        let computed = scan(
+            r##"
+require File.join(__dir__, name)
+require File.join(root, "a")
+require File.expand_path("#{name}", __dir__)
+require File.expand_path("a", __FILE__)
+require File.expand_path("/tmp/a", __dir__)
+require File.join(__dir__, "u\x74il")
+require(__dir__ || "/a")
+require name
+"##,
+        );
+        assert!(computed.imports.is_empty(), "{:?}", computed.imports);
+        assert_eq!(
+            computed.risks.get(&Risk::DynamicCode).map(Vec::len),
+            Some(8)
         );
     }
 
@@ -2469,5 +2849,417 @@ end
         assert!(!ws.packages.iter().any(|p| p.dir == "lib"));
         assert!(!ws.files.iter().any(|f| f.path == "svc/gems.rb"));
         assert!(ws.files.iter().any(|f| f.path == "lib/gems.rb"));
+    }
+
+    #[test]
+    fn gem_names_closes_group_block_on_end_with_comment_or_semicolon() {
+        let gemfile = r#"
+group :test do
+  gem "rspec"
+  endpoint = 1
+  gem "factory_bot"
+end# close test group
+gem "rack"
+group :development do
+  gem "minitest"
+end; gem "puma"
+"#;
+        let (deps, dev) = gem_names(gemfile);
+        assert_eq!(deps, vec!["rack", "puma"]);
+        assert_eq!(dev, vec!["rspec", "factory_bot", "minitest"]);
+    }
+
+    #[test]
+    fn a_top_level_singleton_definition_on_a_constant_is_an_export() {
+        let root = crate::app::temp_dir("ruby-constant-receiver").unwrap();
+        std::fs::create_dir_all(root.join("lib")).unwrap();
+        let source = "class Calculator\n  def self.double(x)\n    x * 2\n  end\nend\n\ndef Calculator.triple(x)\n  x * 3\nend\n";
+        std::fs::write(root.join("lib/calculator.rb"), source).unwrap();
+
+        let fns = exports("lib/calculator.rb", source);
+        let names: Vec<&str> = fns.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(names, ["double", "triple"], "{fns:?}");
+        assert_eq!(fns[1].prototype.as_deref(), Some("Calculator.triple(x)"));
+
+        let report = crate::analyze::analyze_lang(&root, crate::lang::Lang::Ruby).unwrap();
+        let unit = report
+            .units
+            .iter()
+            .find(|unit| unit.files.iter().any(|file| file == "lib/calculator.rb"))
+            .unwrap();
+        assert_eq!((unit.exports, unit.bridgeable), (2, 2), "{unit:?}");
+
+        let out = root.join("out");
+        let outcome = crate::bridge::bridge(&crate::bridge::Options {
+            root: &root,
+            unit: "lib/calculator.rb",
+            kind: None,
+            out: Some(out.clone()),
+            name: Some("calculator-rs".into()),
+            force: false,
+            lang: None,
+            keep: vec![],
+            batch: vec![],
+            allocator: crate::bridge::Allocator::default(),
+            as_json: vec![],
+        })
+        .unwrap();
+        assert_eq!(outcome.exports, ["double", "triple"]);
+        let wrapper = std::fs::read_dir(out.join("ruby"))
+            .unwrap()
+            .filter_map(|entry| std::fs::read_to_string(entry.ok()?.path()).ok())
+            .find(|text| text.contains("class << Calculator"))
+            .expect("generated Ruby wrapper");
+        assert!(wrapper.contains("def triple"), "{wrapper}");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn singleton_methods_of_a_plain_object_are_not_exports() {
+        let src = r#"
+MISSING = Object.new
+def MISSING.inspect
+  "MISSING"
+end
+MISSING.freeze
+
+ROUTES = {}
+def ROUTES.add(path, handler)
+  self[path] = handler
+end
+
+LOG = Struct.new(:lines).new([])
+class << LOG
+  def push(line) = lines << line
+end
+
+Point = Struct.new(:x, :y)
+def Point.parse(text) = text
+
+Shape = Class.new(Base) do
+  def area = 1
+end
+def Shape.unit(n) = n
+
+Alias = Point
+def Alias.zero(n) = n
+
+module Lookup
+  def self.find(h, key) = h[key]
+end
+"#;
+        let names: Vec<String> = exports("lib/lookup.rb", src)
+            .into_iter()
+            .map(|f| f.name)
+            .collect();
+        assert_eq!(names, ["parse", "unit", "zero", "find"]);
+    }
+
+    #[test]
+    fn a_top_level_singleton_definition_replaces_the_class_definition() {
+        let src = "class Calculator\n  def self.scale(x)\n    x * 2\n  end\nend\n\ndef Calculator.scale(x, factor)\n  x * factor\nend\n";
+        let fns = exports("lib/calculator.rb", src);
+        assert_eq!(fns.len(), 1, "{fns:?}");
+        assert_eq!(fns[0].name, "scale");
+        assert_eq!(signature(&fns[0]), "x, factor");
+        assert_eq!(fns[0].line, 7);
+    }
+
+    #[test]
+    fn the_last_top_level_singleton_definition_is_exported_once() {
+        let src = "def Calculator.scale(x) = x * 2\ndef Calculator.scale(x, y) = x * y\n";
+        let fns = exports("lib/calculator.rb", src);
+        assert_eq!(fns.len(), 1, "{fns:?}");
+        assert_eq!(signature(&fns[0]), "x, y");
+    }
+
+    #[test]
+    fn private_class_method_in_a_reopening_hides_an_earlier_top_level_definition() {
+        let src = "def Calculator.triple(x) = x * 3\n\nclass Calculator\n  private_class_method :triple\nend\n";
+        let fns = exports("lib/calculator.rb", src);
+        assert!(fns.is_empty(), "{fns:?}");
+    }
+
+    #[test]
+    fn singleton_methods_with_the_same_name_on_different_receivers_are_kept() {
+        let src =
+            "class First\n  def self.run(x) = x\nend\n\nclass Second\n  def self.run(x) = x\nend\n";
+        let fns = exports("lib/calculator.rb", src);
+        let keys: Vec<(String, String)> = fns.iter().map(receiver).collect();
+        assert_eq!(
+            keys,
+            vec![
+                ("First".to_string(), "run".to_string()),
+                ("Second".to_string(), "run".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn top_level_singleton_definitions_on_different_receivers_are_both_kept() {
+        let src = "def A.f(x) = x\n\ndef B.f(x) = x\n";
+        let fns = exports("lib/calculator.rb", src);
+        let keys: Vec<(String, String)> = fns.iter().map(receiver).collect();
+        assert_eq!(
+            keys,
+            vec![
+                ("A".to_string(), "f".to_string()),
+                ("B".to_string(), "f".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_top_level_singleton_class_hides_a_named_singleton_method() {
+        let src = "class Calculator; end\ndef Calculator.triple(x) = x * 3\n\
+                   class << Calculator\n  private :triple\nend\n";
+        assert!(exports("lib/calculator.rb", src).is_empty());
+
+        let src = "class Calculator; end\ndef Calculator.triple(x) = x * 3\n\
+                   class << Calculator\n  private :triple\n  public :triple\nend\n";
+        let fns = exports("lib/calculator.rb", src);
+        assert_eq!(fns.len(), 1, "{fns:?}");
+        assert_eq!(fns[0].name, "triple");
+    }
+
+    #[test]
+    fn extend_self_does_not_replace_a_top_level_singleton_definition() {
+        let src = "module M\nend\n\ndef M.f(a) = a\n\n\
+                   module M\n  extend self\n  def f(a, b) = a + b\nend\n";
+        let fns = exports("lib/m.rb", src);
+        assert_eq!(fns.len(), 1, "{fns:?}");
+        assert_eq!(signature(&fns[0]), "a");
+        assert_eq!(fns[0].line, 4);
+    }
+
+    #[test]
+    fn a_top_level_singleton_definition_beats_a_same_line_extended_method() {
+        let src = "module M; end\n\
+                   def M.f(a); a; end; module M; extend self; def f(a, b); a + b; end; end\n";
+        let fns = exports("lib/m.rb", src);
+        assert_eq!(fns.len(), 1, "{fns:?}");
+        assert_eq!(signature(&fns[0]), "a");
+        assert_eq!(fns[0].line, 2);
+    }
+
+    #[test]
+    fn a_top_level_singleton_class_definition_replaces_a_previous_definition() {
+        let src = "class Calculator; end\n\
+                   def Calculator.triple(x); x * 3; end\n\
+                   class << Calculator\n  def triple(x, y); x * y; end\nend\n";
+        let fns = exports("lib/calculator.rb", src);
+        assert_eq!(fns.len(), 1, "{fns:?}");
+        assert_eq!(signature(&fns[0]), "x, y");
+        assert_eq!(fns[0].line, 4);
+    }
+
+    #[test]
+    fn yard_tags_handle_aligned_spaces_and_tabs() {
+        let src = "\
+module Demo
+  # @param  text   [String]
+  # @param\tcount\t[Integer]
+  # @param\t[Boolean]\tflag
+  # @return\t[String]
+  def self.format(text, count, flag)
+    text
+  end
+
+  # @parameter text [String]
+  # @returns [Integer]
+  def self.ignored(text)
+    text
+  end
+end
+";
+        let fns = exports("demo.rb", src);
+        let fmt = fns.iter().find(|f| f.name == "format").unwrap();
+        assert_eq!(fmt.params[0].ts_type, "string");
+        assert_eq!(fmt.params[1].ts_type, "int");
+        assert_eq!(fmt.params[2].ts_type, "boolean");
+        assert_eq!(fmt.returns, "string");
+
+        let ign = fns.iter().find(|f| f.name == "ignored").unwrap();
+        assert_eq!(ign.params[0].ts_type, "unknown");
+        assert_eq!(ign.returns, "unknown");
+    }
+
+    #[test]
+    fn yard_tags_require_closing_bracket() {
+        let src = "\
+module Demo
+  # @param count [String
+  # @param count [Integer]
+  # @return\t[String
+  # @return [Integer]
+  def self.recover(count)
+    count
+  end
+
+  # @param text [String
+  # @return [Boolean
+  def self.unclosed(text)
+    text
+  end
+end
+";
+        let fns = exports("demo.rb", src);
+        let rec = fns.iter().find(|f| f.name == "recover").unwrap();
+        assert_eq!(rec.params[0].ts_type, "int");
+        assert_eq!(rec.returns, "int");
+
+        let unc = fns.iter().find(|f| f.name == "unclosed").unwrap();
+        assert_eq!(unc.params[0].ts_type, "unknown");
+        assert_eq!(unc.returns, "unknown");
+    }
+
+    #[test]
+    fn a_top_level_private_class_method_call_hides_the_singleton_method() {
+        let src = "class Calculator\n  def self.triple(x) = x * 3\nend\n\n\
+                   Calculator.private_class_method :triple\n";
+        assert!(exports("lib/calculator.rb", src).is_empty());
+
+        let src = "class Calculator\n  def self.triple(x) = x * 3\n  def self.quad(x) = x * 4\nend\n\n\
+                   Calculator.private_class_method [:triple, :quad]\n";
+        assert!(exports("lib/calculator.rb", src).is_empty());
+
+        let src = "class Calculator\n  def self.triple(x) = x * 3\nend\n\n\
+                   Calculator.private_class_method :triple\nCalculator.public_class_method :triple\n";
+        assert_eq!(exports("lib/calculator.rb", src).len(), 1);
+    }
+
+    #[test]
+    fn a_top_level_singleton_class_removal_discards_an_earlier_definition() {
+        let src = "class Calculator; end\ndef Calculator.triple(x) = x * 3\n\
+                   class << Calculator\n  undef_method :triple\nend\n";
+        assert!(exports("lib/calculator.rb", src).is_empty());
+
+        let src = "class Calculator; end\ndef Calculator.triple(x) = x * 3\n\
+                   class << Calculator\n  remove_method :triple\nend\n";
+        assert!(exports("lib/calculator.rb", src).is_empty());
+    }
+
+    #[test]
+    fn a_root_qualified_singleton_class_hides_the_discovered_method() {
+        let src = "class Calculator; end\ndef Calculator.triple(x) = x * 3\n\
+                   class << ::Calculator\n  private :triple\nend\n";
+        assert!(exports("lib/calculator.rb", src).is_empty());
+    }
+
+    #[test]
+    fn a_removal_after_a_definition_in_the_singleton_class_removes_it() {
+        let src = "class Calculator; end\n\
+                   class << Calculator\n  def triple(x) = x * 3\n  remove_method :triple\nend\n";
+        assert!(exports("lib/calculator.rb", src).is_empty());
+
+        let src = "class Calculator\n  class << self\n    def triple(x) = x * 3\n    undef_method :triple\n  end\nend\n";
+        assert!(exports("lib/calculator.rb", src).is_empty());
+    }
+
+    #[test]
+    fn a_reopening_hides_an_extend_self_method_made_private() {
+        let src = "module M\n  extend self\n  def helper(x) = x\nend\n\n\
+                   module M\n  private :helper\nend\n";
+        assert!(exports("lib/m.rb", src).is_empty());
+
+        let src = "module M\n  extend self\n  def helper(x) = x\nend\n\n\
+                   module M\n  private :helper\n  public :helper\nend\n";
+        assert_eq!(exports("lib/m.rb", src).len(), 1);
+    }
+
+    #[test]
+    fn an_instance_private_call_does_not_hide_a_direct_singleton_method() {
+        let src = "module M\n  extend self\n  def self.helper(x) = x\n  def helper(x) = x\nend\n\n\
+                   module M\n  private :helper\nend\n";
+        let fns = exports("lib/m.rb", src);
+        assert_eq!(fns.len(), 1, "{fns:?}");
+        assert_eq!(fns[0].name, "helper");
+    }
+
+    #[test]
+    fn redefining_an_extended_method_after_making_it_private_exports_the_new_public_one() {
+        let src = "module M\n  extend self\n  def helper(x) = x\n  private :helper\n  def helper(x, y) = x + y\nend\n";
+        let fns = exports("lib/m.rb", src);
+        assert_eq!(fns.len(), 1, "{fns:?}");
+        assert_eq!(signature(&fns[0]), "x, y");
+    }
+    #[test]
+    fn a_root_qualified_reopening_preserves_the_enclosing_namespace() {
+        let src = "class Box; end\ndef Box.x(a) = a\nmodule Outer\nclass ::Box; private_class_method :x; end\nclass Child; def self.y(a) = a; end\nend";
+        let functions = exports("lib/box.rb", src);
+        assert_eq!(functions.len(), 1);
+        assert_eq!(receiver(&functions[0]), ("Outer::Child".into(), "y".into()));
+    }
+
+    #[test]
+    fn reopened_extended_methods_keep_the_latest_signature_and_visibility() {
+        let src =
+            "module M; extend self; def f(x) = x; end\nmodule M; private; def f(x, y) = y; end";
+        assert!(exports("lib/m.rb", src).is_empty());
+        for expose in [
+            "M.public_class_method :f",
+            "module M; public :f; end",
+            "module M; module_function :f; end",
+        ] {
+            let methods = exports("lib/m.rb", &format!("{src}\n{expose}"));
+            assert_eq!(methods.len(), 1, "{expose}");
+            assert_eq!(signature(&methods[0]), "x, y");
+        }
+    }
+
+    #[test]
+    fn module_function_copies_the_extended_method_at_the_time_of_the_call() {
+        let src = "module M; extend self; def f(x) = x; module_function :f; end\nmodule M; def f(x,y) = y; private :f; end";
+        let methods = exports("lib/m.rb", src);
+        assert_eq!(methods.len(), 1);
+        assert_eq!(signature(&methods[0]), "x");
+    }
+
+    #[test]
+    fn removing_the_singleton_exposes_the_inherited_method_but_undef_blocks_it() {
+        let src = "module M; extend self; def f(x) = x; def self.f(x,y) = y; end";
+        for scope in [
+            "class << M; ACTION :f; end",
+            "module M; class << self; ACTION :f; end; end",
+        ] {
+            let check = |action| {
+                exports(
+                    "lib/m.rb",
+                    &format!("{src}\n{}", scope.replace("ACTION", action)),
+                )
+            };
+            let inherited = check("remove_method");
+            assert_eq!(inherited.len(), 1);
+            assert_eq!(signature(&inherited[0]), "x");
+            assert!(check("undef_method").is_empty());
+        }
+    }
+
+    #[test]
+    fn interpolation_checks_use_ast_nodes_for_require_and_autoload() {
+        for src in ["require 'foo#{bar}'", "autoload :Foo, 'foo#{bar}'"] {
+            let facts = scan(src);
+            assert_eq!(facts.imports.len(), 1, "{src}");
+            assert_eq!(facts.imports[0].specifier, "foo#{bar}", "{src}");
+            assert!(!facts.risks.contains_key(&Risk::DynamicCode), "{src}");
+        }
+
+        for src in [
+            r##"require "#@lib""##,
+            r##"require "#$lib""##,
+            r##"require "#@@lib""##,
+            r##"require File.expand_path("#@name", __dir__)"##,
+        ] {
+            let facts = scan(src);
+            assert!(facts.imports.is_empty(), "{src}");
+            assert_eq!(
+                facts.risks.get(&Risk::DynamicCode).map(Vec::as_slice),
+                Some(&[1][..]),
+                "{src}"
+            );
+        }
+
+        let autoload_dynamic = scan(r##"autoload :Foo, "#@path""##);
+        assert!(autoload_dynamic.imports.is_empty());
     }
 }
