@@ -4781,6 +4781,7 @@ func TagWithUint(s string, id uint64) string { return s }
             no_messages: false,
             end_state: None,
             domain: Default::default(),
+            proved: Vec::new(),
         };
         let mut api = crate::codegen::parse_port(
             "pub fn lower(s: String) -> Result<String, String> { Ok(s) }\n\
