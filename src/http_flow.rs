@@ -223,13 +223,17 @@ impl Bindings {
         }
         let mut body: Value = crate::replay_json::parse(&resp.body)
             .context("flow response must be valid JSON with unique keys")?;
+        let mut staged = BTreeMap::new();
         for (name, pointer) in &flow.capture {
             let captured = body
                 .pointer(pointer)
                 .with_context(|| format!("capture {name}: missing response pointer {pointer}"))?;
             scalar_kind(captured).with_context(|| format!("capture {name}"))?;
-            ensure!(!self.0.contains_key(name), "duplicate capture {name}");
-            self.0.insert(name.clone(), captured.clone());
+            ensure!(
+                !self.0.contains_key(name) && !staged.contains_key(name),
+                "duplicate capture {name}"
+            );
+            staged.insert(name.clone(), captured.clone());
         }
         let references = flow.references()?;
         // Validate against the untouched response before replacing any fields.
@@ -237,9 +241,9 @@ impl Bindings {
             let actual = body
                 .pointer(pointer)
                 .with_context(|| format!("missing response reference {pointer}"))?;
-            let expected = self
-                .0
+            let expected = staged
                 .get(*name)
+                .or_else(|| self.0.get(*name))
                 .with_context(|| format!("missing response binding {name}"))?;
             ensure!(
                 actual == expected,
@@ -254,6 +258,7 @@ impl Bindings {
             *target = serde_json::json!({"$flow_binding": name, "type": kind});
         }
         resp.body = serde_json::to_vec(&body)?;
+        self.0.extend(staged);
         Ok(())
     }
 }
@@ -296,5 +301,35 @@ mod replay_tests {
         assert!(path_refs("/search?q={{x}}").is_err());
         assert!(path_refs("/users/{{id").is_err());
         assert!(path_refs("/users/{{id}}x").is_err());
+    }
+
+    #[test]
+    fn failed_response_validation_does_not_commit_partial_captures() {
+        let mut bindings = Bindings::default();
+        let original_body = br#"{"id":42,"echo":99}"#.to_vec();
+        let mut resp = Resp {
+            status: 200,
+            headers: BTreeMap::new(),
+            body: original_body.clone(),
+        };
+        let flow = Flow {
+            expect_status: 200,
+            capture: BTreeMap::from([("order".into(), "/id".into())]),
+            response_refs: BTreeMap::from([("/echo".into(), "order".into())]),
+        };
+        assert!(bindings.response(&flow, &mut resp).is_err());
+        assert!(bindings.0.is_empty());
+        assert_eq!(resp.body, original_body);
+
+        let partial_capture_flow = Flow {
+            expect_status: 200,
+            capture: BTreeMap::from([
+                ("first".into(), "/id".into()),
+                ("missing".into(), "/absent".into()),
+            ]),
+            response_refs: BTreeMap::new(),
+        };
+        assert!(bindings.response(&partial_capture_flow, &mut resp).is_err());
+        assert!(bindings.0.is_empty());
     }
 }

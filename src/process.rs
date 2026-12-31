@@ -412,15 +412,14 @@ fn program_exists(cmd: &Command) -> bool {
 
 /// Where `cmd`'s executable is: its explicit path, or the first match on its effective `PATH`.
 fn find_program(cmd: &Command) -> Option<PathBuf> {
-    find_program_with_paths(cmd, &effective_env(cmd, "PATH")?)
+    find_program_with_paths(cmd, effective_env(cmd, "PATH").as_deref())
 }
 
 /// Resolves a command as it will be found with the environment the caller will give it.
 /// In particular, Unix `Command::spawn` uses the platform default search path when PATH is
 /// removed, while Windows still searches the parent PATH after its system directories.
 fn find_program_for_env(cmd: &Command, inherit_env: bool) -> Option<PathBuf> {
-    let paths = effective_path(cmd, inherit_env)?;
-    find_program_with_paths(cmd, &paths)
+    find_program_with_paths(cmd, effective_path(cmd, inherit_env).as_deref())
 }
 
 fn effective_path(cmd: &Command, inherit_env: bool) -> Option<std::ffi::OsString> {
@@ -444,7 +443,7 @@ fn effective_path(cmd: &Command, inherit_env: bool) -> Option<std::ffi::OsString
     }
 }
 
-fn find_program_with_paths(cmd: &Command, paths: &OsStr) -> Option<PathBuf> {
+fn find_program_with_paths(cmd: &Command, paths: Option<&OsStr>) -> Option<PathBuf> {
     let program = cmd.get_program();
     let prog_str = program.to_string_lossy();
     let base = cmd
@@ -460,6 +459,7 @@ fn find_program_with_paths(cmd: &Command, paths: &OsStr) -> Option<PathBuf> {
         };
         return file_exists_as_executable(&path).then_some(path);
     }
+    let paths = paths?;
     // On Unix, `Command::spawn` changes into `current_dir` before searching `PATH`; on Windows,
     // `resolve_exe` resolves relative `PATH` entries against the parent's working directory.
     let path_base = if cfg!(windows) {
@@ -1839,5 +1839,28 @@ mod tests {
                 assert_eq!(result.unwrap().unwrap_err().kind(), kind);
             }
         }
+    }
+
+    #[test]
+    fn explicit_executable_path_is_found_without_path_env() {
+        let dir = crate::app::temp_dir("process-explicit-no-path").unwrap();
+        let script = dir.join("run.sh");
+        std::fs::write(&script, "#!/no/such/interpreter\n").unwrap();
+
+        let mut cmd = Command::new(&script);
+        cmd.env_remove("PATH");
+        assert_eq!(find_program(&cmd), Some(script.clone()));
+        assert!(program_exists(&cmd));
+
+        let err = spawn_error(
+            &cmd,
+            "script",
+            std::io::Error::new(std::io::ErrorKind::NotFound, "missing interpreter"),
+        );
+        assert!(!err.downcast_ref::<SpawnError>().unwrap().missing);
+        let msg = format!("{err:#}");
+        assert!(msg.contains("interpreter or loader"), "{msg}");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

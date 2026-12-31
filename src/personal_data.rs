@@ -255,9 +255,20 @@ pub fn in_cases(cases: &[Value]) -> Option<Found> {
 fn in_item(item: &toml_edit::Item, found: &mut BTreeSet<Kind>) {
     if let Some(text) = item.as_str() {
         in_text(text, found);
+    } else if let Some(n) = item.as_integer() {
+        if card(&n.to_string()) {
+            found.insert(Kind::CardNumber);
+        }
     } else if let Some(items) = item.as_array() {
         for value in items {
             in_item(&toml_edit::Item::Value(value.clone()), found);
+        }
+    } else if let Some(tables) = item.as_array_of_tables() {
+        for table in tables {
+            for (key, item) in table.iter() {
+                in_text(key, found);
+                in_item(item, found);
+            }
         }
     } else if let Some(table) = item.as_table_like() {
         for (key, item) in table.iter() {
@@ -490,5 +501,25 @@ mod tests {
         }
         assert!(files > 1000, "only {files} demo files were read");
         assert!(noisy.is_empty(), "{noisy:#?}");
+    }
+
+    #[test]
+    fn toml_arrays_of_tables_and_integer_cards_are_scanned() {
+        let doc: DocumentMut = r#"
+[request]
+card = 4111111111111111
+
+[[request.headers]]
+name = "X-Contact"
+value = "erika@corp-mail.com"
+"#
+        .parse()
+        .unwrap();
+        let mut found = BTreeSet::new();
+        in_item(doc.get("request").unwrap(), &mut found);
+        assert_eq!(
+            found.into_iter().collect::<Vec<_>>(),
+            [Kind::EmailAddress, Kind::CardNumber]
+        );
     }
 }

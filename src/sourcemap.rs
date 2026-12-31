@@ -189,7 +189,11 @@ impl SourceMap {
 }
 
 fn read_limited(path: &Path, what: &str) -> Result<String, String> {
-    let size = std::fs::metadata(path)
+    use std::io::Read as _;
+
+    let file = std::fs::File::open(path).map_err(|e| format!("{what} cannot be read: {e}"))?;
+    let size = file
+        .metadata()
         .map_err(|e| format!("{what} cannot be read: {e}"))?
         .len();
     if size > MAX_BYTES {
@@ -197,7 +201,15 @@ fn read_limited(path: &Path, what: &str) -> Result<String, String> {
             "{what} is {size} bytes, over the {MAX_BYTES}-byte limit for reading source maps"
         ));
     }
-    let bytes = std::fs::read(path).map_err(|e| format!("{what} cannot be read: {e}"))?;
+    let mut bytes = Vec::new();
+    file.take(MAX_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("{what} cannot be read: {e}"))?;
+    if bytes.len() as u64 > MAX_BYTES {
+        return Err(format!(
+            "{what} is over the {MAX_BYTES}-byte limit for reading source maps"
+        ));
+    }
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
@@ -213,8 +225,9 @@ fn mapping_url(text: &str) -> Option<&str> {
     let mut found = None;
     let mut in_block_comment = false;
     for line in text.lines() {
-        let mut rest = line.trim_start();
+        let mut rest = line;
         loop {
+            rest = rest.trim_start();
             if rest.is_empty() {
                 break;
             }
@@ -855,6 +868,26 @@ mod tests {
             changed,
             Some(true),
             "the source is no longer what was built"
+        );
+    }
+
+    #[test]
+    fn mapping_url_tolerates_whitespace_after_block_comments() {
+        assert_eq!(
+            mapping_url("/* banner */   //# sourceMappingURL=app.js.map\n"),
+            Some("app.js.map")
+        );
+        assert_eq!(
+            mapping_url("//# sourceMappingURL=app.js.map\n/* license */   \n"),
+            Some("app.js.map")
+        );
+        assert_eq!(
+            mapping_url("//# sourceMappingURL=app.js.map\n/* a */ /* b */\n"),
+            Some("app.js.map")
+        );
+        assert_eq!(
+            mapping_url("//# sourceMappingURL=app.js.map\n/* a */ const x = 1;\n"),
+            None
         );
     }
 }
