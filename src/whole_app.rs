@@ -109,7 +109,7 @@ fn framework_pattern(lang: Lang) -> Option<&'static str> {
             r"\b(?:Starlette|Litestar|Quart|Sanic|falcon\.(?:asgi\.)?App|falcon\.API)\(|\bBottle\(\)|\bNinjaAPI\(|\bweb\.Application\(|\bcherrypy\.quickstart\(|\.make_wsgi_app\(|\bdash\.Dash\(|\bDash\(\s*__name__\b|@hug\.(?:get|post|put|patch|delete|get_post|http|call)\(|\bhug\.API\([^()]*\)\.http\b"
         }
         Lang::Ruby => {
-            r#"(?m)^require\s+["']sinatra["']|Grape::API|^\s*class\s+[\w:]+\s*<\s*Roda\s*(?:$|[;#])|Hanami::Application|^\s*class\s+[\w:]+\s*<\s*Hanami::App\s*(?:$|[;#])"#
+            r#"(?m)^require\s+["']sinatra["']|Grape::API|^\s*class\s+[\w:]+\s*<\s*Roda\s*(?:$|[;#])|Cuba.define|Hanami::Application|^\s*class\s+[\w:]+\s*<\s*Hanami::App\s*(?:$|[;#])"#
         }
         Lang::Java | Lang::Kotlin => {
             r"\b(?:Javalin\.create\(|Micronaut\.run\(|Quarkus\.(?:run\(\s*(?:\*?\w+\s*)?\)|waitForExit\()|Jooby\.runApp\(|\bextends Jooby\b|spark\.Spark\b|\bSpark\.(?:get|post|put|delete|port)\(|RatpackServer\.(?:start|of)\(|WebServer\.builder\(|Vertx\.vertx\(|Undertow\.builder\()"
@@ -2810,6 +2810,23 @@ extra = { callable = "demo.extra:main", extras = ["x"] }
             let plan = whole_app(&dir, &report);
             std::fs::remove_dir_all(&dir).unwrap();
             assert_eq!(plan.shape, shape, "{code}: {:?}", plan.entry_points);
+        }
+    }
+
+    #[test]
+    fn a_cuba_app_is_a_server() {
+        for (text, shape) in [
+            (
+                "require 'cuba'\nCuba.define do\n  on get do\n    res.write 'ok'\n  end\nend\n",
+                "server",
+            ),
+            ("class App\n  def self.define\n  end\nend\n", "library"),
+        ] {
+            let dir = repo(&[("app.rb", text)]);
+            let report = crate::analyze::analyze_lang(&dir, Lang::Ruby).unwrap();
+            let plan = whole_app(&dir, &report);
+            std::fs::remove_dir_all(&dir).unwrap();
+            assert_eq!(plan.shape, shape, "{text}: {:?}", plan.entry_points);
         }
     }
 
