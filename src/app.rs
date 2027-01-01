@@ -4727,6 +4727,78 @@ fn case_header(doc: &DocumentMut, path: &Path) -> Result<CaseHeader> {
     Ok(header)
 }
 
+/// How a recorded CLI case configures `PATH`, matching `run_in`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum CasePath {
+    /// Inherits the parent process `PATH` unchanged.
+    Inherit,
+    /// Explicitly overrides `PATH` via `env.add`.
+    Override(std::ffi::OsString),
+    /// Clears or removes `PATH` without re-adding it (`env.inherit = false` or `env.remove`).
+    Unset,
+}
+
+fn is_path_env_key(key: &str) -> bool {
+    if cfg!(windows) {
+        key.eq_ignore_ascii_case("PATH")
+    } else {
+        key == "PATH"
+    }
+}
+
+/// Distinct effective `PATH` configurations across runnable CLI cases in `rust/app-cases/*.toml`.
+/// Returns an empty vector when no runnable CLI cases exist on disk.
+pub(crate) fn case_paths(repo: &Path) -> Result<Vec<CasePath>> {
+    let dir = cases_dir(repo);
+    let entries = match std::fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => {
+            return Err(error).with_context(|| format!("reading cases in {}", dir.display()));
+        }
+    };
+    let mut paths: Vec<PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_file() && p.extension().is_some_and(|e| e == "toml"))
+        .collect();
+    paths.sort();
+
+    let mut out = Vec::new();
+    for path in paths {
+        let text = std::fs::read_to_string(&path)
+            .with_context(|| format!("reading {}", path.display()))?;
+        let doc: DocumentMut = text
+            .parse()
+            .with_context(|| format!("parsing {}", path.display()))?;
+        let header = case_header(&doc, &path)?;
+        if matches!(header.status, Expect::Skip) {
+            continue;
+        }
+        let added = if cfg!(windows) {
+            header
+                .env
+                .iter()
+                .rev()
+                .find(|(k, _)| k.eq_ignore_ascii_case("PATH"))
+                .map(|(_, v)| v.as_str())
+        } else {
+            header.env.get("PATH").map(String::as_str)
+        };
+        let entry = if let Some(value) = added {
+            CasePath::Override(std::ffi::OsString::from(value))
+        } else if !header.inherit_env || header.env_remove.iter().any(|k| is_path_env_key(k)) {
+            CasePath::Unset
+        } else {
+            CasePath::Inherit
+        };
+        if !out.contains(&entry) {
+            out.push(entry);
+        }
+    }
+    Ok(out)
+}
+
 fn load_spec(dir: &Path, path: &Path) -> Result<Spec> {
     let name = path
         .file_stem()
