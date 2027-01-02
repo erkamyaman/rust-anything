@@ -103,7 +103,7 @@ fn framework_pattern(lang: Lang) -> Option<&'static str> {
             r"\bNestFactory\.create(?:Microservice)?(?:<[^(]*>)?\(|(?:=>?|\breturn|\bdefault)\s*(?:await\s+)?[Ff]astify(?:<[^(]*>)?\(|\bHapi\.server\(|(?:=>?|\breturn|\bdefault)\s*polka\(|\bnew Polka\(|(?:=>?|\breturn|\bdefault)\s*(?:await\s+)?feathers\(|\bsails\.lift\(|\bnew ApolloServer(?:<[^(]*>)?\(|\bnew RestApplication\(|\bextends\s+(?:\w+\(\s*)*RestApplication\b"
         }
         Lang::Go => {
-            r"\b(?:gin\.(?:Default|New)|echo\.New|fiber\.New|iris\.(?:Default|New)|grpc\.NewServer|chi\.New(?:Router|Mux)|mux\.NewRouter|rest\.MustNewServer|buffalo\.New|martini\.(?:Classic|New)|httprouter\.New|macaron\.(?:Classic|New)|kratos\.New|kitex\.NewServer)\("
+            r"\b(?:gin\.(?:Default|New)|echo\.New|fiber\.New|iris\.(?:Default|New)|grpc\.NewServer|chi\.New(?:Router|Mux)|mux\.NewRouter|rest\.MustNewServer|buffalo\.New|martini\.(?:Classic|New)|httprouter\.New|macaron\.(?:Classic|New)|kratos\.New)\("
         }
         Lang::Python => {
             r"\b(?:Starlette|Litestar|Quart|Sanic|falcon\.(?:asgi\.)?App|falcon\.API)\(|\bBottle\(\)|\bNinjaAPI\(|\bweb\.Application\(|\bcherrypy\.quickstart\(|\.make_wsgi_app\(|\bdash\.Dash\(|\bDash\(\s*__name__\b|@hug\.(?:get|post|put|patch|delete|get_post|http|call)\(|\bhug\.API\([^()]*\)\.http\b"
@@ -697,8 +697,24 @@ fn code_entries(root: &Path, report: &Report) -> Vec<EntryPoint> {
         if report.language == Lang::Go && !code.contains("package main") {
             continue;
         }
+        let kitex = if report.language == Lang::Go && code.contains("NewServer") {
+            let bindings = crate::lang::go::kitex_bindings(&text);
+            if bindings.is_empty() {
+                None
+            } else {
+                let names = bindings
+                    .iter()
+                    .map(|name| regex::escape(name))
+                    .collect::<Vec<_>>()
+                    .join("|");
+                Regex::new(&format!(r"\b(?:{names})\s*\.\s*NewServer\s*\(")).ok()
+            }
+        } else {
+            None
+        };
         let served = match_in_code(&server, &text, &code)
-            .or_else(|| match_in_code(framework.as_ref()?, &text, &code));
+            .or_else(|| match_in_code(framework.as_ref()?, &text, &code))
+            .or_else(|| match_in_code(kitex.as_ref()?, &text, &code));
         if let Some(m) = served {
             out.push(EntryPoint {
                 kind: "server",
@@ -2815,11 +2831,22 @@ extra = { callable = "demo.extra:main", extras = ["x"] }
 
     #[test]
     fn a_kitex_server_is_a_server() {
-        for (call, shape) in [
-            ("kitex.NewServer()", "server"),
-            ("other.NewServer()", "cli"),
+        for (import, call, shape) in [
+            (
+                "rpc \"github.com/cloudwego/kitex/server\"",
+                "rpc.NewServer()",
+                "server",
+            ),
+            (
+                "\"example.com/demo/kitex_gen/foo/echo\"",
+                "echo.NewServer()",
+                "server",
+            ),
+            ("\"example.com/kitex\"", "kitex.NewServer()", "cli"),
         ] {
-            let main = format!("package main\n\nfunc main() {{\n\ta := {call}\n\t_ = a\n}}\n");
+            let main = format!(
+                "package main\nimport {import}\nfunc main() {{\n\ta := {call}\n\t_ = a\n}}\n"
+            );
             let dir = repo(&[("main.go", &main)]);
             let report = crate::analyze::analyze_lang(&dir, Lang::Go).unwrap();
             let plan = whole_app(&dir, &report);

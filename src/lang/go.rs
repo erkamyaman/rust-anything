@@ -4776,6 +4776,19 @@ pub fn sentinel_errors(sources: &[String]) -> Vec<SentinelError> {
     out
 }
 
+pub(crate) fn kitex_bindings(source: &str) -> Vec<String> {
+    let Some(tree) = syntax::parse(&language(), source) else {
+        return vec![];
+    };
+    go_import_bindings(tree.root_node(), source)
+        .into_iter()
+        .filter(|(_, path)| {
+            path == "github.com/cloudwego/kitex/server" || path.contains("/kitex_gen/")
+        })
+        .map(|(name, _)| name)
+        .collect()
+}
+
 /// Maps local import identifiers (`errors`, `stderrors`, `fmt`, ...) to their import paths.
 fn go_import_bindings(root: Node, source: &str) -> HashMap<String, String> {
     let mut out = HashMap::new();
