@@ -44,23 +44,33 @@ fn files(crate_dir: &Path, m: &Manifest, rust: bool) -> Result<Vec<PathBuf>> {
         let wrapper = crate_dir
             .join(crate::codegen_powershell::wrapper_path(m))
             .canonical()?;
-        let (using, types): (Vec<String>, Vec<String>) = files
+        let definitions = files
             .iter()
             // A `.ps1` the Windows PowerShell ISE saved is UTF-16 with a byte-order mark, and
             // `read_source` is the reader this crate gives a source: read as strict UTF-8 it
             // contributed nothing, `types` came out empty, and the port raised a class no one
             // had declared.
             .filter_map(|file| crate::analyze::read_source(file).map(|(source, _)| (file, source)))
-            .map(|(file, source)| type_definitions(&source, file.parent()))
-            .unzip();
-        let types = types.concat();
-        if types.is_empty() {
-            return Ok(vec![wrapper]);
+            .map(|(file, source)| {
+                type_definitions(crate::lang::without_bom(&source), file.parent())
+            })
+            .filter(|(_, types)| !types.is_empty());
+        // Parse each source separately, as the original driver does. Concatenating
+        // imports makes short type names (e.g. Timer) ambiguous across namespaces.
+        let mut scripts = Vec::new();
+        for (index, (using, types)) in definitions.enumerate() {
+            let name = if index == 0 {
+                "types.ps1".to_owned()
+            } else {
+                format!("types-{index}.ps1")
+            };
+            let path = crate_dir.join(WORK_DIR).join(name);
+            std::fs::create_dir_all(crate_dir.join(WORK_DIR))?;
+            std::fs::write(&path, using + &types)?;
+            scripts.push(path.canonical()?);
         }
-        let path = crate_dir.join(WORK_DIR).join("types.ps1");
-        std::fs::create_dir_all(crate_dir.join(WORK_DIR))?;
-        std::fs::write(&path, using.concat() + &types)?;
-        return Ok(vec![path.canonical()?, wrapper]);
+        scripts.push(wrapper);
+        return Ok(scripts);
     }
     Ok(files)
 }
@@ -544,6 +554,86 @@ mod tests {
             std::fs::read_to_string(&types).unwrap(),
             "class ValidationError : Exception {\n}\n"
         );
+    }
+
+    #[test]
+    fn a_utf8_bom_source_keeps_its_type_definitions_for_the_port() {
+        // A script saved as UTF-8 with a byte-order mark (Notepad and Windows PowerShell save
+        // one) still declares the classes the original throws; without them the port raises a
+        // class no one declared under `diff`.
+        let tmp = TempDir::new("ps-utf8-bom-types");
+        let source = "using namespace System.Collections.Generic\n\
+                      class ValidationError : Exception {\n    [List[string]]$Names\n}\n\
+                      \n\
+                      function Test-Age {\n    param([int]$Age)\n    $Age\n}\n";
+        let mut bytes = vec![0xef, 0xbb, 0xbf];
+        bytes.extend(source.as_bytes());
+        std::fs::write(tmp.0.join("Tools.psm1"), bytes).unwrap();
+        let m = manifest(&tmp.0, vec![export("Test-Age", "Tools.psm1")], Vec::new());
+        let crate_dir = tmp.0.join("rust/tools");
+        let wrapper = crate_dir.join(crate::codegen_powershell::wrapper_path(&m));
+        std::fs::create_dir_all(wrapper.parent().unwrap()).unwrap();
+        std::fs::write(&wrapper, "# wrapper").unwrap();
+        let got = files(&crate_dir, &m, true).unwrap();
+        let types = crate_dir.join(WORK_DIR).join("types.ps1");
+        assert!(
+            types.is_file(),
+            "the port wrote no type definitions, so the wrapper raises a class no one declared"
+        );
+        assert_eq!(
+            got,
+            vec![types.canonical().unwrap(), wrapper.canonical().unwrap()]
+        );
+        assert_eq!(
+            std::fs::read_to_string(&types).unwrap(),
+            "using namespace System.Collections.Generic\nclass ValidationError : Exception {\n    [List[string]]$Names\n}\n"
+        );
+    }
+
+    #[test]
+    fn type_imports_do_not_leak_between_sources() {
+        let tmp = TempDir::new("ps-using-scopes");
+        for (file, prefix, namespace, name) in [
+            ("A.ps1", "", "System.Timers", "Alpha"),
+            ("B.ps1", "\u{feff}", "System.Threading", "Beta"),
+        ] {
+            std::fs::write(
+                tmp.0.join(file),
+                format!(
+                    "{prefix}using namespace {namespace}\nclass {name} {{\n    [Timer]$Clock\n}}\n"
+                ),
+            )
+            .unwrap();
+        }
+        let m = manifest(
+            &tmp.0,
+            vec![export("a", "A.ps1"), export("b", "B.ps1")],
+            Vec::new(),
+        );
+        let crate_dir = tmp.0.join("rust/tools");
+        let wrapper = crate_dir.join(crate::codegen_powershell::wrapper_path(&m));
+        std::fs::create_dir_all(wrapper.parent().unwrap()).unwrap();
+        std::fs::write(&wrapper, "# wrapper").unwrap();
+        let got = files(&crate_dir, &m, true).unwrap();
+        assert_eq!(got.len(), 3);
+        assert_eq!(got[2], wrapper.canonical().unwrap());
+        if crate::setup::on_path("pwsh") {
+            let status = Command::new("pwsh")
+                .current_dir(crate_dir.join(WORK_DIR))
+                .args([
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-Command",
+                    r#"$ErrorActionPreference = 'Stop'
+. ./types.ps1
+. ./types-1.ps1
+if ([Alpha].GetProperty('Clock').PropertyType.FullName -ne 'System.Timers.Timer') { exit 1 }
+if ([Beta].GetProperty('Clock').PropertyType.FullName -ne 'System.Threading.Timer') { exit 1 }"#,
+                ])
+                .status()
+                .unwrap();
+            assert!(status.success());
+        }
     }
 
     #[test]
