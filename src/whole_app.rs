@@ -103,7 +103,7 @@ fn framework_pattern(lang: Lang) -> Option<&'static str> {
             r"\bNestFactory\.create(?:Microservice)?(?:<[^(]*>)?\(|(?:=>?|\breturn|\bdefault)\s*(?:await\s+)?[Ff]astify(?:<[^(]*>)?\(|\bHapi\.server\(|(?:=>?|\breturn|\bdefault)\s*polka\(|\bnew Polka\(|(?:=>?|\breturn|\bdefault)\s*(?:await\s+)?feathers\(|\bsails\.lift\(|\bnew ApolloServer(?:<[^(]*>)?\(|\bnew RestApplication\(|\bextends\s+(?:\w+\(\s*)*RestApplication\b"
         }
         Lang::Go => {
-            r"\b(?:gin\.(?:Default|New)|echo\.New|fiber\.New|iris\.(?:Default|New)|grpc\.NewServer|chi\.New(?:Router|Mux)|mux\.NewRouter|rest\.MustNewServer|buffalo\.New|martini\.(?:Classic|New)|httprouter\.New|macaron\.(?:Classic|New)|kratos\.New)\("
+            r"\b(?:gin\.(?:Default|New)|echo\.New|fiber\.New|iris\.(?:Default|New)|grpc\.NewServer|chi\.New(?:Router|Mux)|mux\.NewRouter|rest\.MustNewServer|buffalo\.New|martini\.(?:Classic|New)|httprouter\.New|macaron\.(?:Classic|New)|kratos\.New|beego\.Run\s*)\("
         }
         Lang::Python => {
             r"\b(?:Starlette|Litestar|Quart|Sanic|falcon\.(?:asgi\.)?App|falcon\.API)\(|\bBottle\(\)|\bNinjaAPI\(|\bweb\.Application\(|\bcherrypy\.quickstart\(|\.make_wsgi_app\(|\bdash\.Dash\(|\bDash\(\s*__name__\b|@hug\.(?:get|post|put|patch|delete|get_post|http|call)\(|\bhug\.API\([^()]*\)\.http\b"
@@ -693,6 +693,19 @@ fn code_entries(root: &Path, report: &Report) -> Vec<EntryPoint> {
         // reject a regex match that starts in a blanked region. The raw text still supplies the
         // match, so patterns that name a string literal (`if __name__ == "__main__"`) still work.
         let code = crate::lang::effects::blank(report.language, &text);
+        let beego_web = if report.language == Lang::Go && code.contains("Run") {
+            crate::lang::go::beego_web_binding(&text).and_then(|web| {
+                let other = framework.as_ref()?.as_str();
+                Regex::new(&format!(
+                    r"{other}|\b{}\s*\.\s*Run\s*\(",
+                    regex::escape(&web)
+                ))
+                .ok()
+            })
+        } else {
+            None
+        };
+        let framework = beego_web.as_ref().or(framework.as_ref());
         let line_of = |at: usize| text[..at].matches('\n').count() + 1;
         if report.language == Lang::Go && !code.contains("package main") {
             continue;
@@ -2093,6 +2106,47 @@ extra = { callable = "demo.extra:main", extras = ["x"] }
         let plan = whole_app(&dir, &report);
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(plan.shape, "server", "{:?}", plan.entry_points);
+    }
+
+    #[test]
+    fn beego_v2_web_respects_imports() {
+        for (import, call, shape) in [
+            (
+                "\"github.com/beego/beego/v2/server/web\"",
+                "web.Run()",
+                "server",
+            ),
+            (
+                "site \"github.com/beego/beego/v2/server/web\"",
+                "site.Run()",
+                "server",
+            ),
+            ("\"example.org/web\"", "web.Run()", "cli"),
+        ] {
+            let main = format!("package main\nimport {import}\nfunc main() {{ {call} }}\n");
+            let dir = repo(&[("main.go", &main)]);
+            let report = crate::analyze::analyze_lang(&dir, Lang::Go).unwrap();
+            let plan = whole_app(&dir, &report);
+            std::fs::remove_dir_all(&dir).unwrap();
+            assert_eq!(plan.shape, shape, "{main}: {:?}", plan.entry_points);
+        }
+    }
+
+    #[test]
+    fn a_beego_app_is_a_server() {
+        for (call, shape) in [
+            ("beego.Run ()", "server"),
+            ("beego.Run()", "server"),
+            ("web.Run()", "cli"),
+            ("other.Run()", "cli"),
+        ] {
+            let main = format!("package main\n\nfunc main() {{\n\t{call}\n}}\n");
+            let dir = repo(&[("main.go", &main)]);
+            let report = crate::analyze::analyze_lang(&dir, Lang::Go).unwrap();
+            let plan = whole_app(&dir, &report);
+            std::fs::remove_dir_all(&dir).unwrap();
+            assert_eq!(plan.shape, shape, "{call}: {:?}", plan.entry_points);
+        }
     }
 
     #[test]
