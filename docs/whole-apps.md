@@ -510,8 +510,9 @@ ambiguous JSON before resolving pointers.
   after checking their values within the run. With a stable baseline, a string ID changing
   to an integer is a difference. Existing normalizers still apply: if the original itself
   changes ID type between recording runs, the body is reported as noisy. Review that noise
-  before relying on the recording. Other fields, headers and side effects keep their existing
-  comparisons.
+  before relying on the recording. Other fields keep their exact integer digits even outside
+  the 64-bit range, with or without `--normalize key-order`. Record again if an older recording
+  rounded those integers. Headers and side effects keep their existing comparisons.
 - `app replay --case 04-confirm` executes and checks all cases through `04-confirm`, including
   the cancellation. If `02-read.toml` is missing, replay counts `02-read` as a failure
   even when the other three steps pass. Cases after `04-confirm` are outside the selection.

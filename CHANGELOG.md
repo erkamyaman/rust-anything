@@ -42,6 +42,8 @@
 
 - `app record --normalize key-order` now marks changing JSON values in the same layout that `app replay` compares. A changing number could make the original app fail its own recording.
 
+- HTTP flows with `capture` or `response_refs` now keep large integers in other fields exact. Two different integers outside the 64-bit range could round to the same value and pass replay. Record affected flows again.
+
 - With `--normalize key-order`, JSON Lines output now replays when a number changes between runs. Replay still checks the stable fields on each line and the number of rows.
 
 - For cases recorded with `--normalize key-order`, `app replay` still masks JSON keys when a changing number first matches a pattern on replay. Sorting the original keys could reject a valid result or miss a duplicate key after normalization.

@@ -729,38 +729,58 @@ fn reveals_wildcard(original: &str, sorted: &str) -> bool {
     sorted.matches("[..]").count() > original.matches("[..]").count()
 }
 
-#[derive(Serialize)]
-#[serde(untagged)]
-enum SortedJson<'a> {
-    Object(BTreeMap<String, Self>),
-    Array(Vec<Self>),
-    Integer(&'a RawValue),
-    Value(Value),
+// After replay_json::parse has checked for duplicate keys and limited nesting, the
+// caller may sort objects or replace a captured scalar with a flow marker. Follow
+// that tree, using the original tokens only where Value rounded an integer to f64.
+pub(crate) fn exact_json<'a>(
+    value: &'a Value,
+    source: &'a str,
+) -> serde_json::Result<impl Serialize + 'a> {
+    let raw = has_oversized_integer(source)
+        .then(|| serde_json::from_str(source))
+        .transpose()?;
+    Ok(ExactJson { value, raw })
 }
 
-// Only used after parse has checked for duplicate keys and limited nesting.
-// Keep integer tokens verbatim: a Value would round large ones to f64.
-fn sort_exact(raw: &RawValue) -> Option<SortedJson<'_>> {
-    let text = raw.get();
-    Some(match text.as_bytes()[0] {
-        b'{' => {
-            let fields: BTreeMap<String, &RawValue> = serde_json::from_str(text).ok()?;
-            SortedJson::Object(
-                fields
-                    .into_iter()
-                    .map(|(key, v)| Some((key, sort_exact(v)?)))
-                    .collect::<Option<_>>()?,
-            )
+struct ExactJson<'a> {
+    value: &'a Value,
+    raw: Option<&'a RawValue>,
+}
+
+impl Serialize for ExactJson<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::{Error, SerializeMap};
+
+        let Some(raw) = self.raw else {
+            return self.value.serialize(serializer);
+        };
+        let text = raw.get();
+        match (self.value, text.as_bytes()[0]) {
+            (Value::Object(values), b'{') => {
+                let fields: BTreeMap<String, &RawValue> =
+                    serde_json::from_str(text).map_err(S::Error::custom)?;
+                let mut map = serializer.serialize_map(Some(values.len()))?;
+                for (key, value) in values {
+                    let raw = fields.get(key).copied();
+                    map.serialize_entry(key, &ExactJson { value, raw })?;
+                }
+                map.end()
+            }
+            (Value::Array(values), b'[') => {
+                let items: Vec<&RawValue> = serde_json::from_str(text).map_err(S::Error::custom)?;
+                serializer.collect_seq(values.iter().enumerate().map(|(i, value)| ExactJson {
+                    value,
+                    raw: items.get(i).copied(),
+                }))
+            }
+            (Value::Number(n), b'-' | b'0'..=b'9')
+                if n.is_f64() && text.len() >= 20 && !text.contains(['.', 'e', 'E']) =>
+            {
+                raw.serialize(serializer)
+            }
+            _ => self.value.serialize(serializer),
         }
-        b'[' => {
-            let items: Vec<&RawValue> = serde_json::from_str(text).ok()?;
-            SortedJson::Array(items.into_iter().map(sort_exact).collect::<Option<_>>()?)
-        }
-        b'-' | b'0'..=b'9' if text.len() >= 20 && !text.contains(['.', 'e', 'E']) => {
-            SortedJson::Integer(raw)
-        }
-        _ => SortedJson::Value(serde_json::from_str(text).ok()?),
-    })
+    }
 }
 
 fn has_oversized_integer(text: &str) -> bool {
@@ -777,12 +797,8 @@ fn sorted_json(text: &str, pretty: bool) -> Option<String> {
         return None;
     }
     let mut value = crate::replay_json::parse(text.as_bytes()).ok()?;
-    let sorted = if has_oversized_integer(text) {
-        sort_exact(serde_json::from_str(text).ok()?)?
-    } else {
-        value.sort_all_objects();
-        SortedJson::Value(value)
-    };
+    value.sort_all_objects();
+    let sorted = exact_json(&value, text).ok()?;
     if pretty {
         serde_json::to_string_pretty(&sorted).ok()
     } else {

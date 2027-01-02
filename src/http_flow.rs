@@ -257,11 +257,16 @@ impl Bindings {
             let kind = scalar_kind(target)?;
             *target = serde_json::json!({"$flow_binding": name, "type": kind});
         }
-        let bom = resp.body.starts_with(b"\xef\xbb\xbf");
-        resp.body = serde_json::to_vec(&body)?;
-        if bom {
-            resp.body.splice(..0, *b"\xef\xbb\xbf");
-        }
+        let mut compared = Vec::new();
+        let text = std::str::from_utf8(&resp.body)?;
+        let source = if let Some(rest) = text.strip_prefix('\u{feff}') {
+            compared.extend_from_slice(b"\xef\xbb\xbf");
+            rest
+        } else {
+            text
+        };
+        serde_json::to_writer(&mut compared, &crate::app::exact_json(&body, source)?)?;
+        resp.body = compared;
         self.0.extend(staged);
         Ok(())
     }
@@ -292,6 +297,34 @@ mod replay_tests {
     }
 
     #[test]
+    fn binding_an_id_keeps_other_integers_exact() {
+        let mut flow = Flow {
+            expect_status: 200,
+            capture: BTreeMap::from([("order".into(), "/id".into())]),
+            response_refs: BTreeMap::new(),
+        };
+        let mut bindings = Bindings::default();
+        let mut resp = Resp {
+            status: 200,
+            headers: BTreeMap::new(),
+            body: br#"{"z":[18446744073709551616,{"n":-9223372036854775809}],"id":7,"a":0.25}"#
+                .to_vec(),
+        };
+        bindings.response(&flow, &mut resp).unwrap();
+        let first = resp.body.clone();
+        flow.capture.clear();
+        flow.response_refs.insert("/id".into(), "order".into());
+        resp.body =
+            br#"{"z":[18446744073709551617,{"n":-9223372036854775810}],"id":7,"a":0.25}"#.to_vec();
+        bindings.response(&flow, &mut resp).unwrap();
+        assert_ne!(first, resp.body);
+        assert_eq!(
+            first,
+            br#"{"z":[18446744073709551616,{"n":-9223372036854775809}],"id":{"$flow_binding":"order","type":"integer"},"a":0.25}"#
+        );
+    }
+
+    #[test]
     fn a_bom_stays_in_the_compared_body() {
         let flow = Flow {
             expect_status: 200,
@@ -310,6 +343,10 @@ mod replay_tests {
         let bound = r#"{"id":{"$flow_binding":"order","type":"integer"}}"#;
         assert_eq!(compared("\u{feff}{\"id\": 1}"), format!("\u{feff}{bound}"));
         assert_eq!(compared("{\"id\": 1}"), bound);
+        assert_eq!(
+            compared("\u{feff}{\"id\": 1, \"n\": 18446744073709551617}"),
+            "\u{feff}{\"id\":{\"$flow_binding\":\"order\",\"type\":\"integer\"},\"n\":18446744073709551617}"
+        );
     }
 
     #[test]
