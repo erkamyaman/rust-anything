@@ -47,7 +47,9 @@ fn resolve_user_cache(
     if cfg!(target_os = "macos") {
         return home().join("Library").join("Caches");
     }
-    non_empty_dir(xdg_cache_home).unwrap_or_else(|| home().join(".cache"))
+    non_empty_dir(xdg_cache_home)
+        .filter(|path| path.is_absolute())
+        .unwrap_or_else(|| home().join(".cache"))
 }
 
 pub(crate) fn user_cache() -> PathBuf {
@@ -991,6 +993,27 @@ mod tests {
             survived,
             "the new owner's cleanup deleted a folder outside the cache"
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn user_cache_ignores_relative_xdg_cache_home() {
+        let home = std::ffi::OsString::from("/tmp/rust-anything-home");
+        let relative = resolve_user_cache(
+            None,
+            Some("relative-cache".into()),
+            Some(home.clone()),
+            None,
+        );
+        assert_eq!(relative, PathBuf::from("/tmp/rust-anything-home/.cache"));
+
+        let absolute = resolve_user_cache(
+            None,
+            Some("/tmp/custom-cache".into()),
+            Some(home),
+            None,
+        );
+        assert_eq!(absolute, PathBuf::from("/tmp/custom-cache"));
     }
 
     #[test]
