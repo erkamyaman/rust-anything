@@ -7197,7 +7197,7 @@ mod tests {
             "#!/bin/sh\r\necho decoy\n".to_string(),
         ];
         for shebang in &broken_shebangs {
-            install_script(&decoy, &shebang);
+            install_script(&decoy, shebang);
             set_exec_mode(&decoy, 0o755);
             let hidden = HiddenOriginal::hide_with_path(
                 &repo,
