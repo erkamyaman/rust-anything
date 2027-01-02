@@ -1007,12 +1007,7 @@ mod tests {
         );
         assert_eq!(relative, PathBuf::from("/tmp/rust-anything-home/.cache"));
 
-        let absolute = resolve_user_cache(
-            None,
-            Some("/tmp/custom-cache".into()),
-            Some(home),
-            None,
-        );
+        let absolute = resolve_user_cache(None, Some("/tmp/custom-cache".into()), Some(home), None);
         assert_eq!(absolute, PathBuf::from("/tmp/custom-cache"));
     }
 
