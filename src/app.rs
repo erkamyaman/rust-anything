@@ -966,11 +966,7 @@ fn run_in(
         .map(|_| crate::dumped::hold(&work, dumped));
     let log = sandbox.join("fallback.log");
     let (program, rest) = command.split_first().context("empty command")?;
-    let case_path = case
-        .env
-        .iter()
-        .find(|(key, _)| key.eq_ignore_ascii_case("PATH"))
-        .map(|(_, path)| std::ffi::OsStr::new(path));
+    let case_path = env_path_override(&case.env).map(std::ffi::OsStr::new);
     let mut cmd = crate::process::command_with_path(resolve_word(repo, program), case_path);
     cmd.args(rest.iter().map(|w| resolve_word(repo, w)))
         .args(&case.args)
@@ -4746,6 +4742,24 @@ fn is_path_env_key(key: &str) -> bool {
     }
 }
 
+/// Selects the effective `PATH` value from `env.add`, matching `Command::envs`: Windows folds
+/// keys case-insensitively so the last `BTreeMap` entry wins, while Unix matches `"PATH"`
+/// literally.
+fn env_path_override(env: &BTreeMap<String, String>) -> Option<&str> {
+    env_path_override_for(env, cfg!(windows))
+}
+
+fn env_path_override_for(env: &BTreeMap<String, String>, case_insensitive: bool) -> Option<&str> {
+    if case_insensitive {
+        env.iter()
+            .rev()
+            .find(|(k, _)| k.eq_ignore_ascii_case("PATH"))
+            .map(|(_, v)| v.as_str())
+    } else {
+        env.get("PATH").map(String::as_str)
+    }
+}
+
 /// Distinct effective `PATH` configurations across runnable CLI cases in `rust/app-cases/*.toml`.
 /// Returns an empty vector when no runnable CLI cases exist on disk.
 pub(crate) fn case_paths(repo: &Path) -> Result<Vec<CasePath>> {
@@ -4775,16 +4789,7 @@ pub(crate) fn case_paths(repo: &Path) -> Result<Vec<CasePath>> {
         if matches!(header.status, Expect::Skip) {
             continue;
         }
-        let added = if cfg!(windows) {
-            header
-                .env
-                .iter()
-                .rev()
-                .find(|(k, _)| k.eq_ignore_ascii_case("PATH"))
-                .map(|(_, v)| v.as_str())
-        } else {
-            header.env.get("PATH").map(String::as_str)
-        };
+        let added = env_path_override(&header.env);
         let entry = if let Some(value) = added {
             CasePath::Override(std::ffi::OsString::from(value))
         } else if !header.inherit_env || header.env_remove.iter().any(|k| is_path_env_key(k)) {
@@ -9708,5 +9713,93 @@ mod tests {
         let meta = meta.unwrap().unwrap();
         assert_eq!(meta.schema, "rust-anything-cases/1");
         assert!(meta.cases.contains_key("c"));
+    }
+
+    #[test]
+    fn env_path_override_matches_command_envs_precedence() {
+        let mut env = BTreeMap::new();
+        assert_eq!(env_path_override_for(&env, true), None);
+        assert_eq!(env_path_override_for(&env, false), None);
+
+        env.insert("Path".into(), "mixed".into());
+        assert_eq!(env_path_override_for(&env, true), Some("mixed"));
+        assert_eq!(env_path_override_for(&env, false), None);
+
+        env.insert("PATH".into(), "upper".into());
+        // In BTreeMap order, "PATH" precedes "Path", so `Command::envs` writes "PATH" then
+        // overwrites it with "Path" under Windows case-insensitive folding.
+        assert_eq!(env_path_override_for(&env, true), Some("mixed"));
+        assert_eq!(env_path_override_for(&env, false), Some("upper"));
+
+        env.insert("path".into(), "lower".into());
+        assert_eq!(env_path_override_for(&env, true), Some("lower"));
+        assert_eq!(env_path_override_for(&env, false), Some("upper"));
+
+        // Verify the simulated Windows last-write-wins fold against `Command::envs` iteration.
+        let mut cmd = std::process::Command::new("probe");
+        cmd.envs(&env);
+        let mut last_folded = None;
+        for (k, v) in cmd.get_envs() {
+            if k.to_string_lossy().eq_ignore_ascii_case("PATH") {
+                last_folded = v.and_then(|s| s.to_str()).map(str::to_owned);
+            }
+        }
+        assert_eq!(last_folded.as_deref(), env_path_override_for(&env, true));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_run_in_and_case_paths_agree_when_path_and_mixed_case_path_coexist() {
+        let repo = temp_dir("app-win-path-case").unwrap();
+        let outside = temp_dir("app-win-path-case-out").unwrap();
+        let sandbox = temp_dir("app-win-path-case-sbx").unwrap();
+        let cases_dir = repo.join(CASES_DIR);
+        let scripts = repo.join("scripts");
+        std::fs::create_dir_all(&cases_dir).unwrap();
+        std::fs::create_dir_all(&scripts).unwrap();
+
+        std::fs::write(scripts.join("ra-path-case-wrap.cmd"), "@echo scripts\r\n").unwrap();
+        std::fs::write(outside.join("ra-path-case-wrap.cmd"), "@echo outside\r\n").unwrap();
+
+        let toml_path = |p: &Path| serde_json::to_string(&p.to_string_lossy().as_ref()).unwrap();
+        std::fs::write(
+            cases_dir.join("both.toml"),
+            format!(
+                "args = []\n[env.add]\nPATH = {}\nPath = {}\n",
+                toml_path(&scripts),
+                toml_path(&outside),
+            ),
+        )
+        .unwrap();
+
+        let paths = case_paths(&repo).unwrap();
+        assert_eq!(
+            paths,
+            vec![CasePath::Override(std::ffi::OsString::from(
+                outside.to_string_lossy().as_ref()
+            ))]
+        );
+
+        let mut case = Case::new(Vec::new());
+        case.env
+            .insert("PATH".into(), scripts.to_string_lossy().into_owned());
+        case.env
+            .insert("Path".into(), outside.to_string_lossy().into_owned());
+        let run = run_in(
+            &["ra-path-case-wrap".into()],
+            &repo,
+            &case,
+            std::time::Duration::from_secs(10),
+            &sandbox,
+            None,
+            None,
+            false,
+        )
+        .unwrap();
+        assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "outside");
+
+        let _ = std::fs::remove_dir_all(&sandbox);
+        let _ = std::fs::remove_dir_all(&outside);
+        let _ = std::fs::remove_dir_all(&repo);
     }
 }
