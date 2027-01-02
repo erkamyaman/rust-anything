@@ -2074,8 +2074,7 @@ fn parse_shebang_interpreter(path: &Path) -> Option<PathBuf> {
     use std::os::unix::ffi::OsStrExt as _;
 
     // Matches Linux `BINPRM_BUF_SIZE` (256) and macOS `MAXINTERP` (512) without reading whole
-    // binaries. Lines exceeding the platform limit fail with `ENOEXEC` rather than `ENOENT`, so
-    // `Command` stops scanning `PATH` instead of falling through.
+    // binaries. Linux can truncate optional arguments if the interpreter is complete.
     #[cfg(target_os = "linux")]
     const MAX_SHEBANG: usize = 256;
     #[cfg(not(target_os = "linux"))]
@@ -2105,8 +2104,16 @@ fn parse_shebang_interpreter(path: &Path) -> Option<PathBuf> {
     // `#!/bin/sh\r\n` looks up `/bin/sh\r` and fails `execve` with `ENOENT`).
     let line_end = match header.iter().position(|&b| b == b'\n' || b == b'\0') {
         Some(pos) => pos,
-        // Reached platform line-length limit without terminating '\n'/'\0': treat conservatively as
-        // terminal (Match) rather than skipping.
+        #[cfg(target_os = "linux")]
+        None if filled == buf.len() => {
+            let rest = &header[2..filled - 1];
+            let start = rest.iter().position(|&b| b != b' ' && b != b'\t')?;
+            rest[start..]
+                .iter()
+                .position(|&b| b == b' ' || b == b'\t')?;
+            filled - 1
+        }
+        #[cfg(not(target_os = "linux"))]
         None if filled == buf.len() => return None,
         None => header.len(),
     };
@@ -2268,6 +2275,14 @@ fn resolve_path_executables(
                 dir.join(word)
             } else if let Some(cwd) = unix_cwd {
                 cwd.join(&dir).join(word)
+            } else if let Ok(rest) = dir.strip_prefix("../..") {
+                // CLI case cwd is temp_dir/<run>/cwd. Preserve possible repository
+                // wrappers without assuming these paths shadow later entries.
+                let possible = std::env::temp_dir().join(rest).join(word);
+                if possible.is_file() {
+                    matches.push(possible);
+                }
+                continue;
             } else {
                 continue;
             };
@@ -7129,7 +7144,22 @@ mod tests {
 
         let decoy = outside.join("wrap");
         let repo_wrap = repo.join("bin/wrap");
-        std::fs::write(&repo_wrap, "#!/bin/sh\necho repo-wrap\n").unwrap();
+        let install_script = |target: &std::path::Path, text: &str| {
+            let source = outside.join("source.txt");
+            std::fs::write(&source, text).unwrap();
+            if target.exists() {
+                std::fs::remove_file(target).unwrap();
+            }
+            assert!(
+                std::process::Command::new("cp")
+                    .arg(source)
+                    .arg(target)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        };
+        install_script(&repo_wrap, "#!/bin/sh\necho repo-wrap\n");
         set_exec_mode(&repo_wrap, 0o755);
         std::fs::write(repo.join("bin/app.py"), "print(1)\n").unwrap();
 
@@ -7140,17 +7170,34 @@ mod tests {
         let path_env = std::env::join_paths([&outside, &repo.join("bin")]).unwrap();
         let run: Vec<String> = ["wrap", "python3", "bin/app.py"].map(String::from).to_vec();
 
+        let relative = std::path::Path::new("../..")
+            .join(repo.file_name().unwrap())
+            .join("bin");
+        {
+            let hidden = HiddenOriginal::hide_with_path(
+                &repo,
+                &run,
+                Some(&["wrap".into()]),
+                Some(relative.as_os_str()),
+            )
+            .unwrap();
+            assert_eq!(hidden.names(&repo), ["bin/app.py"]);
+            assert!(repo_wrap.is_file());
+        }
+
         // 1. Positive: decoy scripts whose shebang interpreter is missing, non-executable, a
         // directory, or has a CRLF line ending fail `execve` with `ENOENT`/`EACCES`, so `Command`
         // skips them and runs `/repo/bin/wrap` — which must stay protected.
         let broken_shebangs = [
+            #[cfg(target_os = "linux")]
+            format!("#!/no/such/interpreter {}\n", "x".repeat(400)),
             format!("#!{}/missing-interp\necho decoy\n", outside.display()),
             format!("#!{}\necho decoy\n", noexec_interp.display()),
             format!("#!{}/interp_dir\necho decoy\n", outside.display()),
             "#!/bin/sh\r\necho decoy\n".to_string(),
         ];
         for shebang in &broken_shebangs {
-            std::fs::write(&decoy, shebang).unwrap();
+            install_script(&decoy, &shebang);
             set_exec_mode(&decoy, 0o755);
             let hidden = HiddenOriginal::hide_with_path(
                 &repo,
@@ -7180,7 +7227,7 @@ mod tests {
             ("#! \t /bin/sh -e\necho decoy\n", true),
             ("#!\necho decoy\n", false),
         ] {
-            std::fs::write(&decoy, runnable).unwrap();
+            install_script(&decoy, runnable);
             set_exec_mode(&decoy, 0o755);
             let hidden = HiddenOriginal::hide_with_path(
                 &repo,
