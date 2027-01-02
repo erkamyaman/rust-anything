@@ -2279,7 +2279,7 @@ fn resolve_path_executables(
                 // CLI case cwd is temp_dir/<run>/cwd. Preserve possible repository
                 // wrappers without assuming these paths shadow later entries.
                 let possible = std::env::temp_dir().join(rest).join(word);
-                if possible.is_file() {
+                if is_executable_file(&possible) {
                     matches.push(possible);
                 }
                 continue;
@@ -7027,6 +7027,28 @@ mod tests {
 
         std::fs::remove_dir_all(&outside).unwrap();
         std::fs::remove_dir_all(&repo).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unknown_case_cwd_skips_non_executable_relative_candidates() {
+        let dir = crate::app::temp_dir("lift-relative-candidate").unwrap();
+        let wrapper = dir.join("wrap");
+        std::fs::write(&wrapper, "#!/bin/sh\n").unwrap();
+        set_exec_mode(&wrapper, 0o644);
+        let relative = Path::new("../..").join(dir.file_name().unwrap());
+        let resolve = || {
+            resolve_path_executables(
+                "wrap",
+                None,
+                Some(relative.as_os_str()),
+                &app::CasePath::Inherit,
+            )
+        };
+        assert!(resolve().is_empty());
+        set_exec_mode(&wrapper, 0o755);
+        assert_eq!(resolve(), vec![wrapper]);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[cfg(unix)]
