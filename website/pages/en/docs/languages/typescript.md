@@ -47,4 +47,4 @@ Per call, a port pays the bridge every time, and V8 runs small functions in nano
 
 Case studies: [json-server](/docs/real-world/json-server), [Fuse.js](/docs/real-world/fuse-js), [vercel/ms](/docs/real-world/vercel-ms), [x18n](/docs/real-world/x18n).
 
-Step by step: [TypeScript to Rust migration](/docs/migrate/typescript-to-rust). How it relates to [napi-rs](/docs/compare/napi-rs).
+Step by step: [TypeScript to Rust migration](/docs/migrate/typescript-to-rust). How it relates to [napi-rs](/docs/compare/napi-rs). The same programs in both languages: [Rust vs JavaScript and TypeScript](/docs/compare/rust-vs-javascript).

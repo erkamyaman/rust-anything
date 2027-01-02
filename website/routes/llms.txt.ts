@@ -107,7 +107,8 @@ Install Rust Anything (npm i -g rust-anything, or cargo install rust-anything) a
 - [trycmd and snapbox](https://rustanything.ai/docs/compare/trycmd-snapbox) and [Hurl](https://rustanything.ai/docs/compare/hurl) test against output or rules you approve. Rust Anything takes the expected answers from the original program.
 - [GoReplay](https://rustanything.ai/docs/compare/goreplay) copies live HTTP traffic to a test server. Rust Anything compares the answers.
 - [Rust vs Python](https://rustanything.ai/docs/compare/rust-vs-python): ten programs measured with the same output in both languages. Nine ran 2 to 103 times faster in Rust and one no faster, with 2 to 9 times less memory. Also what Python does better, and a program that got 17 times faster by moving one function of 7 lines to Rust
-- [Rust vs C and C++](https://rustanything.ai/docs/compare/rust-vs-c): eight programs measured with the same output in all three languages. Rust took 0.5 to 1.3 times as long as C. Also twelve classic mistakes: C ran on with a wrong result and no warning in seven, Rust in one, and the lines where C and Rust answer differently
+- [Rust vs C and C++](https://rustanything.ai/docs/compare/rust-vs-c): eight programs measured with the same output in all three languages. Rust took 0.4 to 1.3 times as long as C. Also twelve classic mistakes: C ran on with a wrong result and no warning in seven, Rust in one, and the lines where C and Rust answer differently
+- [Rust vs JavaScript and TypeScript](https://rustanything.ai/docs/compare/rust-vs-javascript): eight programs and a web service measured in Node and Rust, with memory, WebAssembly and what JavaScript does better. Also twelve classic mistakes, and which of them TypeScript and Rust notice.
 
 ## Blog
 

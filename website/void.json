@@ -7,6 +7,7 @@
       "/en/*": { "to": "/:splat", "status": 301 },
       "/pricing": { "to": "/pro#pricing", "status": 301 },
       "/docs/compare/rust-vs-cpp": { "to": "/docs/compare/rust-vs-c", "status": 301 },
+      "/docs/compare/rust-vs-typescript": { "to": "/docs/compare/rust-vs-javascript", "status": 301 },
       "/docs/introduction/what-it-cant-catch": { "to": "/docs/concepts/limits", "status": 301 },
       "/guides/python-to-rust": { "to": "/docs/migrate/python-to-rust", "status": 301 },
       "/docs": { "to": "/docs/introduction/what-is-rust-anything", "status": 301 },

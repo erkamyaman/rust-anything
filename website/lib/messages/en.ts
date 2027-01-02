@@ -151,6 +151,7 @@ export const en = {
       '/docs/compare/goreplay': 'GoReplay',
       '/docs/compare/rust-vs-python': 'Rust vs Python',
       '/docs/compare/rust-vs-c': 'Rust vs C and C++',
+      '/docs/compare/rust-vs-javascript': 'Rust vs JavaScript',
       '/docs/reference/cli': 'CLI',
       '/docs/reference/mcp-tools': 'MCP tools',
       '/docs/real-world/overview': 'Overview',

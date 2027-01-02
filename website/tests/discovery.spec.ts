@@ -9,7 +9,7 @@ const guides = docPages('en')
 type Node = { '@type': string; mainEntity?: { name: string; acceptedAnswer: { text: string } }[] }
 
 test('guides publish the questions readers can see', async ({ page }) => {
-  expect(guides).toHaveLength(24)
+  expect(guides).toHaveLength(25)
   for (const path of guides) {
     await page.goto(path)
     const graph = await page

@@ -1,0 +1,164 @@
+{
+ "about": {
+  "date": "2027-01-02",
+  "node": "v26.13.0",
+  "rust": "rustc 1.100.0 (0ef1bc386 2026-11-09)",
+  "machine": "Darwin 27.3.0 arm64, 10 cores",
+  "runs": 15,
+  "lines": {
+   "js": 190,
+   "rust": 315
+  },
+  "bytes": {
+   "node": 147346864,
+   "js": 754,
+   "rust": 480928
+  }
+ },
+ "programs": {
+  "planets": {
+   "js": {
+    "seconds": 0.4734,
+    "cpu": 0.4754,
+    "memory": 61931520
+   },
+   "rust": {
+    "seconds": 0.1992,
+    "cpu": 0.198,
+    "memory": 1720320
+   }
+  },
+  "typos": {
+   "js": {
+    "seconds": 0.1318,
+    "cpu": 0.1387,
+    "memory": 64552960
+   },
+   "rust": {
+    "seconds": 0.0327,
+    "cpu": 0.0316,
+    "memory": 2031616
+   }
+  },
+  "route": {
+   "js": {
+    "seconds": 0.2113,
+    "cpu": 0.2233,
+    "memory": 108756992
+   },
+   "rust": {
+    "seconds": 0.0774,
+    "cpu": 0.0762,
+    "memory": 11698176
+   }
+  },
+  "top": {
+   "js": {
+    "seconds": 1.4354,
+    "cpu": 1.7246,
+    "memory": 517832704
+   },
+   "rust": {
+    "seconds": 0.4523,
+    "cpu": 0.4497,
+    "memory": 275775488
+   }
+  },
+  "sales": {
+   "js": {
+    "seconds": 0.5363,
+    "cpu": 0.5561,
+    "memory": 79659008
+   },
+   "rust": {
+    "seconds": 0.1796,
+    "cpu": 0.1782,
+    "memory": 1753088
+   }
+  },
+  "words": {
+   "js": {
+    "seconds": 1.9741,
+    "cpu": 2.0061,
+    "memory": 104923136
+   },
+   "rust": {
+    "seconds": 0.4376,
+    "cpu": 0.4359,
+    "memory": 7815168
+   }
+  },
+  "sort": {
+   "js": {
+    "seconds": 2.9243,
+    "cpu": 2.9455,
+    "memory": 609206272
+   },
+   "rust": {
+    "seconds": 0.4025,
+    "cpu": 0.3983,
+    "memory": 123977728
+   }
+  },
+  "logs": {
+   "js": {
+    "seconds": 1.0803,
+    "cpu": 1.1024,
+    "memory": 95682560
+   },
+   "rust": {
+    "seconds": 0.3767,
+    "cpu": 0.3754,
+    "memory": 1720320
+   }
+  },
+  "hello": {
+   "js": {
+    "seconds": 0.0247,
+    "cpu": 0.0236,
+    "memory": 54312960
+   },
+   "rust": {
+    "seconds": 0.0026,
+    "cpu": 0.0015,
+    "memory": 1654784
+   }
+  }
+ },
+ "more": {
+  "hello": {
+   "js": {
+    "seconds": 0.0254,
+    "cpu": 0.0244,
+    "memory": 54312960
+   },
+   "ts": {
+    "seconds": 0.0499,
+    "cpu": 0.0553,
+    "memory": 80150528
+   }
+  },
+  "planets": {
+   "js": {
+    "seconds": 0.48,
+    "cpu": 0.482,
+    "memory": 61915136
+   },
+   "ts": {
+    "seconds": 0.5077,
+    "cpu": 0.514,
+    "memory": 87752704
+   },
+   "browser": {
+    "seconds": 0.3252,
+    "cpu": 0.325,
+    "memory": 59064320
+   },
+   "rust": {
+    "seconds": 0.2015,
+    "cpu": 0.2001,
+    "memory": 1720320
+   }
+  }
+ }
+}

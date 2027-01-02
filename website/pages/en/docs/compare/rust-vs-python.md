@@ -175,4 +175,4 @@ Yes. [PyO3](/docs/compare/pyo3) turns a Rust function into a Python module, so y
 
 Everything on this page is free. [Rust Anything Pro](/pro#worth-it) tells you before you start how much faster functions like yours really got and what they cost. It also names the Rust crate for each of your Python packages and says what it does differently.
 
-Next: [Python to Rust migration](/docs/migrate/python-to-rust) · [Rust vs C and C++](/docs/compare/rust-vs-c) · [Port checker](/docs/migrate/port-checker) · [Programs rewritten in Rust](/docs/migrate/rewritten-in-rust#from-python) · [Speedup calculator](/docs/migrate/speedup-calculator)
+Next: [Python to Rust migration](/docs/migrate/python-to-rust) · [Rust vs C and C++](/docs/compare/rust-vs-c) · [Rust vs JavaScript](/docs/compare/rust-vs-javascript) · [Port checker](/docs/migrate/port-checker) · [Programs rewritten in Rust](/docs/migrate/rewritten-in-rust#from-python) · [Speedup calculator](/docs/migrate/speedup-calculator)

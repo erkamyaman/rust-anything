@@ -37,6 +37,7 @@ const CTAS: Record<string, ProCta> = {
   '/docs/agents/claude-code': estimate,
   '/docs/agents/codex': estimate,
   '/docs/compare/rust-vs-c': plans,
+  '/docs/compare/rust-vs-javascript': plans,
   '/docs/compare/rust-vs-python': plans,
   '/docs/concepts/analyze': estimate,
   '/docs/concepts/go': estimate,

@@ -162,6 +162,7 @@
       "/docs/compare/goreplay": "GoReplay",
       "/docs/compare/rust-vs-python": "Rust 与 Python 对比",
       "/docs/compare/rust-vs-c": "Rust 与 C、C++ 对比",
+      "/docs/compare/rust-vs-javascript": "Rust 与 JavaScript 对比",
       "/docs/real-world/prettier": "Prettier",
       "/docs/project/batch-2026-12": "2026 年 12 月桥接层审计"
     }
