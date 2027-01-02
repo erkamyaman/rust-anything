@@ -4776,16 +4776,20 @@ pub fn sentinel_errors(sources: &[String]) -> Vec<SentinelError> {
     out
 }
 
-pub(crate) fn kitex_bindings(source: &str) -> Vec<String> {
+pub(crate) fn kitex_bindings(source: &str) -> Vec<(String, bool)> {
     let Some(tree) = syntax::parse(&language(), source) else {
         return vec![];
     };
     go_import_bindings(tree.root_node(), source)
         .into_iter()
         .filter(|(_, path)| {
-            path == "github.com/cloudwego/kitex/server" || path.contains("/kitex_gen/")
+            matches!(
+                path.as_str(),
+                "github.com/cloudwego/kitex/server"
+                    | "github.com/cloudwego/kitex/server/genericserver"
+            ) || path.contains("/kitex_gen/")
         })
-        .map(|(name, _)| name)
+        .map(|(name, path)| (name, path.contains("/kitex_gen/")))
         .collect()
 }
 

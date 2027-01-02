@@ -702,19 +702,24 @@ fn code_entries(root: &Path, report: &Report) -> Vec<EntryPoint> {
             if bindings.is_empty() {
                 None
             } else {
-                let names = bindings
+                // Generated service constructors take a handler. Thrift structs
+                // named Server also get a NewServer(), but with no arguments.
+                let alternatives = bindings
                     .iter()
-                    .map(|name| regex::escape(name))
+                    .map(|(name, generated)| {
+                        let handler = if *generated { r"\s*[^)\s]" } else { "" };
+                        format!(r"\b{}\s*\.\s*NewServer\s*\({handler}", regex::escape(name))
+                    })
                     .collect::<Vec<_>>()
                     .join("|");
-                Regex::new(&format!(r"\b(?:{names})\s*\.\s*NewServer\s*\(")).ok()
+                Regex::new(&alternatives).ok()
             }
         } else {
             None
         };
         let served = match_in_code(&server, &text, &code)
             .or_else(|| match_in_code(framework.as_ref()?, &text, &code))
-            .or_else(|| match_in_code(kitex.as_ref()?, &text, &code));
+            .or_else(|| kitex.as_ref()?.find(&code));
         if let Some(m) = served {
             out.push(EntryPoint {
                 kind: "server",
@@ -2839,7 +2844,17 @@ extra = { callable = "demo.extra:main", extras = ["x"] }
             ),
             (
                 "\"example.com/demo/kitex_gen/foo/echo\"",
-                "echo.NewServer()",
+                "echo.NewServer(handler)",
+                "server",
+            ),
+            (
+                "\"example.com/demo/kitex_gen/types\"",
+                "types.NewServer()",
+                "cli",
+            ),
+            (
+                "\"github.com/cloudwego/kitex/server/genericserver\"",
+                "genericserver.NewServer(handler, g)",
                 "server",
             ),
             ("\"example.com/kitex\"", "kitex.NewServer()", "cli"),
