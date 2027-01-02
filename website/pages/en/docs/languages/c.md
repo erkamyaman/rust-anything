@@ -21,7 +21,7 @@ Inputs outside a C function's contract (`isalpha(INT_MAX)`) can segfault. The C 
 
 ## Should you port it?
 
-Speed is rarely the reason. In [eight programs we measured](/docs/compare/rust-vs-c), Rust took 0.5 to 1.3 times as long as C. Safety is: of twelve classic mistakes, seven got past the C compiler and gave a wrong result, and one got past Rust.
+Speed is rarely the reason. In [eight programs we measured](/docs/compare/rust-vs-c), Rust took 0.4 to 1.3 times as long as C. Safety is: of twelve classic mistakes, seven got past the C compiler and gave a wrong result, and one got past Rust.
 
 Often not, and `analyze` tells you where. C that touches hardware registers, relies on its compiler's type sizes or memory layout, or uses inline assembly (`volatile`, bitfields, packed structs, `__asm__`, integers cast to addresses) is marked "keep in C": a recording on your machine proves nothing about the target, and stable driver or firmware code gains little from a rewrite. The portable logic around it (parsing, protocols, data handling) is what moves well.
 

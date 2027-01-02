@@ -5,24 +5,24 @@ description: "Same programs, same answers: Rust is about as fast as C and C++. T
 
 # Rust vs C and C++
 
-**Rust runs about as fast as C and C++. The difference is what happens when you make a mistake.** We measured eight programs that print exactly the same answers in all three languages: Rust took 0.5 to 1.3 times as long as C. Then we planted twelve classic mistakes. In seven of them C ran on with a wrong result and no warning. In Rust, one got through.
+**Rust runs about as fast as C and C++. The difference is what happens when you make a mistake.** We measured eight programs that print exactly the same answers in all three languages: Rust took 0.4 to 1.3 times as long as C. Then we planted twelve classic mistakes. In seven of them C ran on with a wrong result and no warning. In Rust, one got through.
 
 ## Is Rust as fast as C and C++?
 
 | Program | C | C++ | Rust |
 | --- | ---: | ---: | ---: |
-| Move the sun and 4 planets, 10 million steps | 0.31 s | 0.35 s | 0.20 s |
-| Find the closest of 5,000 words for 100 typos | 0.035 s | 0.033 s | 0.032 s |
-| Find the cheapest way through an 800 by 800 grid | 0.061 s | 0.095 s | 0.078 s |
-| Load 2 million sales as objects and sort them | 0.41 s | 0.38 s | 0.45 s |
-| Add up 2 million CSV rows by country | 0.14 s | 0.17 s | 0.18 s |
-| Count 18 million words | 0.50 s | 0.50 s | 0.44 s |
-| Sort 3 million names | 0.85 s | 0.77 s | 0.41 s |
-| Read 3 million log lines | 0.33 s | 0.31 s | 0.38 s |
+| Move the sun and 4 planets, 10 million steps | 0.30 s | 0.34 s | 0.20 s |
+| Find the closest of 5,000 words for 100 typos | 0.034 s | 0.032 s | 0.032 s |
+| Find the cheapest way through an 800 by 800 grid | 0.058 s | 0.092 s | 0.075 s |
+| Load 2 million sales as objects and sort them | 0.40 s | 0.37 s | 0.43 s |
+| Add up 2 million CSV rows by country | 0.13 s | 0.16 s | 0.14 s |
+| Count 18 million words | 0.48 s | 0.48 s | 0.40 s |
+| Sort 3 million names | 0.82 s | 0.75 s | 0.30 s |
+| Read 3 million log lines | 0.32 s | 0.30 s | 0.22 s |
 
 Each time covers the whole program: start, read the file, do the work, print.
 
-Rust was the fastest in three programs, C in two, C++ in two, and one was a tie. No language wins, and most gaps come from what each one brings along. Rust's sort is faster than the one C has on a Mac. C and C++ cut lines of text into pieces a bit faster.
+Rust was the fastest in four programs, C in two, C++ in one, and one was a tie. In half of them Rust and C are close. The biggest gap comes from what a language brings along: Rust's sort is much faster than the one C has on a Mac.
 
 The planets need a note. With its normal settings, clang joins a multiplication and an addition into one step on this chip. C then takes 0.18 s, the fastest of all, but it prints [other digits](#where-rust-gives-a-different-answer). For the table we switched that off, so that all three print the same.
 
@@ -33,11 +33,11 @@ The planets need a note. With its normal settings, clang joins a multiplication 
 | Program | C | C++ | Rust |
 | --- | ---: | ---: | ---: |
 | 2 million sales as objects | 179 MB | 362 MB | 276 MB |
-| 3 million names | 76 MB | 186 MB | 124 MB |
+| 3 million names | 76 MB | 186 MB | 100 MB |
 | 800 by 800 grid | 5 MB | 8 MB | 12 MB |
 | Log lines, one at a time | 1.5 MB | 1.5 MB | 1.7 MB |
 
-C needs the least. For a text it keeps only the address, while C++ and Rust also keep the length.
+C needs the least here. For a text it keeps only the address, while C++ and Rust also keep the length.
 
 ## What happens when you make a mistake?
 
@@ -72,11 +72,11 @@ Big projects see the same. In Android, [76% of the security holes in 2019](https
 - **Smaller programs.** About 34 KB each in C, 37 to 59 KB in C++, 460 to 520 KB in Rust, because Rust packs its library into every program.
 - **C runs on almost every chip**, and almost every other language can call it.
 - **Decades of code.** Games, browsers, databases and operating systems are written in C and C++. In the [2026 Stack Overflow survey](https://survey.stackoverflow.co/2026/technology/data) 24% had worked with C++ in the past year, 22% with C and 18% with Rust.
-- **C++ needed the least code**: 263 lines for the eight programs, 315 in Rust and 419 in C, which has no lists or maps of its own.
+- **C++ needed the least code**: 263 lines for the eight programs, 316 in Rust and 419 in C, which has no lists or maps of its own.
 
 ## What Rust does better
 
-- **It finds mistakes before your users do**, as shown above.
+- **It finds most of these mistakes before the program runs**, as shown above.
 - **The same answer on every chip.** What C leaves open, Rust decides.
 - **One tool for everything.** `cargo` gets the packages, builds, tests and formats, the same way in every project.
 - **Safe threads.** Data that two threads could change at the same time doesn't compile.
@@ -89,7 +89,7 @@ C can call a Rust function like any other C function. So we took the typo progra
 | --- | ---: |
 | Nothing | 0.034 s |
 | One function | 0.035 s |
-| The whole program | 0.031 s |
+| The whole program | 0.032 s |
 
 It didn't get faster, and that's normal. **Move C code to Rust for safety, not for speed**, and start with the part that reads files or messages from strangers. With [Rust Anything](/docs/introduction/what-is-rust-anything), free and open source, it goes like this:
 
@@ -137,7 +137,7 @@ Rust gives the same answer on both chips. The third row is the planet program ag
 
 ## How we measured
 
-- All three versions take the same steps, in plain code, with only what each language brings along. No packages, and no `unsafe` in our Rust.
+- All three versions take the same steps, in plain code, with only what each language brings along. In three programs our Rust works with raw bytes instead of text, as C does. No packages, and no `unsafe` in our Rust.
 - A script compares the complete output first. It stops if one byte differs.
 - Then each program runs 15 times, the three languages in turn. The tables show the median.
 - Apple clang 21 with `-O3 -Wall -Wextra`, and `-ffp-contract=off` for the same digits. Rust 1.100.0 with its normal release build.
@@ -157,11 +157,11 @@ python3 mistakes.py
 
 ### Is Rust faster than C?
 
-No, about the same. In our eight programs Rust took between 0.5 and 1.3 times as long as C. When one of them is much faster, it is usually because of a better library or a better idea, not because of the language.
+No, about the same. In our eight programs Rust took between 0.4 and 1.3 times as long as C. When one of them is much faster, it is often because of a better library or a better idea, not because of the language.
 
 ### Is Rust faster than C++?
 
-About the same too. Rust was faster in four of the eight programs, C++ in three, and one was a tie.
+Often a little. Rust was faster in six of our eight programs, C++ in one, and one was a tie.
 
 ### Is Rust safer than C++?
 

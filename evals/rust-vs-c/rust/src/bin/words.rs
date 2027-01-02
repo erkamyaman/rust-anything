@@ -1,5 +1,4 @@
 use std::{
-    cmp::Reverse,
     collections::HashMap,
     env,
     error::Error,
@@ -23,7 +22,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         line.clear();
     }
     let mut counts: Vec<(String, u64)> = counts.into_iter().collect();
-    counts.sort_by_key(|(word, count)| (Reverse(*count), word.clone()));
+    counts.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     for (word, count) in counts.iter().take(20) {
         println!("{word} {count}");
     }
