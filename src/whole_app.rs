@@ -697,8 +697,29 @@ fn code_entries(root: &Path, report: &Report) -> Vec<EntryPoint> {
         if report.language == Lang::Go && !code.contains("package main") {
             continue;
         }
+        let kitex = if report.language == Lang::Go && code.contains("NewServer") {
+            let bindings = crate::lang::go::kitex_bindings(&text);
+            if bindings.is_empty() {
+                None
+            } else {
+                // Generated service constructors take a handler. Thrift structs
+                // named Server also get a NewServer(), but with no arguments.
+                let alternatives = bindings
+                    .iter()
+                    .map(|(name, generated)| {
+                        let handler = if *generated { r"\s*[^)\s]" } else { "" };
+                        format!(r"\b{}\s*\.\s*NewServer\s*\({handler}", regex::escape(name))
+                    })
+                    .collect::<Vec<_>>()
+                    .join("|");
+                Regex::new(&alternatives).ok()
+            }
+        } else {
+            None
+        };
         let served = match_in_code(&server, &text, &code)
-            .or_else(|| match_in_code(framework.as_ref()?, &text, &code));
+            .or_else(|| match_in_code(framework.as_ref()?, &text, &code))
+            .or_else(|| kitex.as_ref()?.find(&code));
         if let Some(m) = served {
             out.push(EntryPoint {
                 kind: "server",
@@ -2810,6 +2831,42 @@ extra = { callable = "demo.extra:main", extras = ["x"] }
             let plan = whole_app(&dir, &report);
             std::fs::remove_dir_all(&dir).unwrap();
             assert_eq!(plan.shape, shape, "{code}: {:?}", plan.entry_points);
+        }
+    }
+
+    #[test]
+    fn a_kitex_server_is_a_server() {
+        for (import, call, shape) in [
+            (
+                "rpc \"github.com/cloudwego/kitex/server\"",
+                "rpc.NewServer()",
+                "server",
+            ),
+            (
+                "\"example.com/demo/kitex_gen/foo/echo\"",
+                "echo.NewServer(handler)",
+                "server",
+            ),
+            (
+                "\"example.com/demo/kitex_gen/types\"",
+                "types.NewServer()",
+                "cli",
+            ),
+            (
+                "\"github.com/cloudwego/kitex/server/genericserver\"",
+                "genericserver.NewServer(handler, g)",
+                "server",
+            ),
+            ("\"example.com/kitex\"", "kitex.NewServer()", "cli"),
+        ] {
+            let main = format!(
+                "package main\nimport {import}\nfunc main() {{\n\ta := {call}\n\t_ = a\n}}\n"
+            );
+            let dir = repo(&[("main.go", &main)]);
+            let report = crate::analyze::analyze_lang(&dir, Lang::Go).unwrap();
+            let plan = whole_app(&dir, &report);
+            std::fs::remove_dir_all(&dir).unwrap();
+            assert_eq!(plan.shape, shape, "{call}: {:?}", plan.entry_points);
         }
     }
 
