@@ -460,6 +460,9 @@ rust-anything app lift .
   the parser does not know is compared by its bytes; the common charsets are decoded, and
   `Reply-To`, `Sender`, `In-Reply-To`, `References`, `List-Unsubscribe`, `List-Id`, `X-Priority`
   and `Importance` are part of the recorded message.
+- If `app replay` cannot read or parse an HTTP case, it reports the error before starting
+  the server and leaves the previous `replay-report.md` in place. A full replay still counts
+  each deleted case as a failure, even if all the recorded `.toml` files are gone.
 - The front door is an axum server that starts the original on a port of its own and proxies
   every route no unit answers. `wire --route` takes axum routes: `METHOD /path/{param}`, `/path`
   for any method, `*` for everything else; the glue gets the route, its parameters and the

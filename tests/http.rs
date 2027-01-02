@@ -3054,6 +3054,39 @@ fn http_flow_reuses_new_ids_and_checks_the_mutating_prefix() {
 }
 
 #[test]
+fn http_flow_replay_reports_a_malformed_case_before_starting_the_server() {
+    let Some((repo, python)) = flow_repo("malformed") else {
+        return;
+    };
+    let recorded = flow_record(&repo, python);
+    assert!(
+        recorded.status.success(),
+        "{}",
+        String::from_utf8_lossy(&recorded.stderr)
+    );
+    let dir = app::cases_dir(&repo);
+    let report = dir.join(app::REPORT_FILE);
+    std::fs::write(&report, "previous replay").unwrap();
+    std::fs::remove_file(repo.join("started")).unwrap();
+    for (case, contents, reason) in [
+        (None, "[request\n", "parsing"),
+        (Some("04-confirm"), "[request\n", "parsing"),
+        (None, "", "no [request]"),
+    ] {
+        std::fs::write(dir.join("http/02-read.toml"), contents).unwrap();
+        let out = flow_replay(&repo, python, "correct", case);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success() && stderr.contains(reason) && stderr.contains("02-read.toml"),
+            "{case:?} {contents:?}: {stderr}{}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+        assert!(!repo.join("started").exists());
+        assert_eq!(std::fs::read_to_string(&report).unwrap(), "previous replay");
+    }
+}
+
+#[test]
 fn http_flow_replay_counts_missing_cases_only_through_the_selected_step() {
     let Some((repo, python)) = flow_repo("missing-prefix") else {
         return;
@@ -3210,7 +3243,11 @@ fn a_recorded_http_case_whose_files_are_gone_is_not_a_case_that_passed() {
     std::fs::remove_file(dir.join("b.toml")).unwrap();
     std::fs::remove_file(dir.join("a.body")).unwrap();
     let gone = replay(&repo, build);
+    // Even without any case files, both names are still on record.
+    std::fs::remove_dir_all(&dir).unwrap();
+    let all_gone = replay(&repo, build);
     let _ = std::fs::remove_dir_all(&repo);
+    assert_eq!((all_gone.passed, all_gone.total), (0, 2));
     assert_eq!((gone.passed, gone.total), (0, 2), "{:?}", gone.failures);
     let fields: Vec<(String, String)> = gone
         .failures

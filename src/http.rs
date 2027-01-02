@@ -3195,8 +3195,12 @@ fn recorded_body(request: &Item) -> RecordedBody {
 }
 
 fn request_header(doc: &DocumentMut, path: &Path) -> Result<RequestHeader> {
-    let request = doc.get("request").context("no [request]")?;
-    let response = doc.get("response").context("no [response]")?;
+    let request = doc
+        .get("request")
+        .with_context(|| format!("{}: no [request]", path.display()))?;
+    let response = doc
+        .get("response")
+        .with_context(|| format!("{}: no [response]", path.display()))?;
     Ok(RequestHeader {
         method: request
             .get("method")
@@ -3313,7 +3317,9 @@ fn load_spec(dir: &Path, path: &Path) -> Result<Spec> {
     };
     Ok(Spec {
         flow: Flow::read(&doc).with_context(|| format!("{}: invalid flow", path.display()))?,
-        recorded_path: recorded_path(&doc, &head.path)?.to_string(),
+        recorded_path: recorded_path(&doc, &head.path)
+            .with_context(|| format!("{}: invalid flow", path.display()))?
+            .to_string(),
         effects: read_expected(crate::effects::EXT)?,
         req: Req {
             method: head.method,
@@ -3518,28 +3524,37 @@ pub(crate) fn read_inputs_for_test(path: &Path) -> Result<Vec<(Option<String>, R
 }
 
 fn load_specs(dir: &Path, record: &str) -> Result<Vec<Spec>> {
-    let no_cases = || format!("no HTTP cases in {}: run `{record}` first", dir.display());
+    let specs = load_specs_allow_empty(dir)?;
+    ensure!(
+        !specs.is_empty(),
+        "no HTTP cases in {}: run `{record}` first",
+        dir.display()
+    );
+    Ok(specs)
+}
+
+fn load_specs_allow_empty(dir: &Path) -> Result<Vec<Spec>> {
+    let reading = || format!("reading HTTP cases in {}", dir.display());
     let entries = match std::fs::read_dir(dir) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => bail!("{}", no_cases()),
-        Err(error) => {
-            return Err(error).with_context(|| format!("reading HTTP cases in {}", dir.display()));
-        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        entries => entries.with_context(reading)?,
     };
-    let mut paths: Vec<PathBuf> = entries
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.is_file() && p.extension().is_some_and(|e| e == "toml"))
-        .collect();
+    let mut paths = Vec::new();
+    for entry in entries {
+        let path = entry.with_context(reading)?.path();
+        if path.extension().is_some_and(|e| e == "toml")
+            && path
+                .metadata()
+                .with_context(|| format!("reading {}", path.display()))?
+                .is_file()
+        {
+            paths.push(path);
+        }
+    }
     // By case name, the order recording sent them in: `add` before `add-again`, which sorted as
     // file names (`add-again.toml` < `add.toml`) would swap, and a server's state with them.
     paths.sort_by(|a, b| a.file_stem().cmp(&b.file_stem()));
-    let specs = paths
-        .iter()
-        .map(|p| load_spec(dir, p))
-        .collect::<Result<Vec<_>>>()?;
-    ensure!(!specs.is_empty(), "{}", no_cases());
-    Ok(specs)
+    paths.iter().map(|p| load_spec(dir, p)).collect()
 }
 
 pub(crate) fn replay(
@@ -3552,14 +3567,13 @@ pub(crate) fn replay(
     timeout: Duration,
 ) -> Result<ReplayOutcome> {
     let dir = app::cases_dir(repo);
-    // A recording whose every `.toml` is gone has no specs at all, and `load_specs` refuses an
-    // empty folder before the recorded-name check below can count them; with names on record the
-    // empty list is what it should be, and each name is counted as a case that did not pass
-    // (review of #1848).
-    let mut specs = match load_specs(&dir.join(HTTP_DIR), &record_hint(repo)) {
-        Ok(specs) => specs,
-        Err(error) if config.recorded.is_empty() => return Err(error),
-        Err(_) => Vec::new(),
+    let http_dir = dir.join(HTTP_DIR);
+    // With names on record we can count removed cases even if every .toml is gone.
+    // A case that is still there but cannot be loaded must report its own error.
+    let mut specs = if config.recorded.is_empty() {
+        load_specs(&http_dir, &record_hint(repo))?
+    } else {
+        load_specs_allow_empty(&http_dir)?
     };
     let available = case.map(|_| {
         specs
