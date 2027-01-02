@@ -2035,70 +2035,273 @@ fn collect_in_repo_hops(
     }
 }
 
-/// Resolves a bare wrapper executable on `path_env` matching `app::replay` / `process::command_with_path`.
-fn resolve_path_executable(
+#[cfg(not(windows))]
+fn is_executable_file(path: &Path) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    if !meta.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        meta.permissions().mode() & 0o111 != 0
+            && rustix::fs::access(path, rustix::fs::Access::EXEC_OK).is_ok()
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
+#[cfg(not(windows))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum UnixCandidate {
+    /// Not runnable (`ENOENT` / `EACCES` / broken shebang interpreter): `Command` skips it.
+    Skip,
+    /// Runnable (or fails with a terminal error like `ENOEXEC`/`ELOOP` where `PATH` search stops):
+    /// protect and stop scanning.
+    Match,
+    /// Relative shebang interpreter while replay `cwd` is unknown: protect and keep scanning.
+    #[cfg(unix)]
+    Uncertain,
+}
+
+#[cfg(unix)]
+fn parse_shebang_interpreter(path: &Path) -> Option<PathBuf> {
+    use std::io::Read as _;
+    use std::os::unix::ffi::OsStrExt as _;
+
+    // Matches Linux `BINPRM_BUF_SIZE` (256) and macOS `MAXINTERP` (512) without reading whole
+    // binaries. Linux can truncate optional arguments if the interpreter is complete.
+    #[cfg(target_os = "linux")]
+    const MAX_SHEBANG: usize = 256;
+    #[cfg(not(target_os = "linux"))]
+    const MAX_SHEBANG: usize = 512;
+
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut buf = [0u8; MAX_SHEBANG];
+    let mut filled = 0;
+    while filled < buf.len() {
+        match file.read(&mut buf[filled..]) {
+            Ok(0) => break,
+            Ok(n) => {
+                filled += n;
+                if buf[..filled].contains(&b'\n') {
+                    break;
+                }
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return None,
+        }
+    }
+    let header = &buf[..filled];
+    if !header.starts_with(b"#!") {
+        return None;
+    }
+    // Unix kernels terminate shebang parsing at '\n' or '\0' and do NOT strip '\r' (so
+    // `#!/bin/sh\r\n` looks up `/bin/sh\r` and fails `execve` with `ENOENT`).
+    let line_end = match header.iter().position(|&b| b == b'\n' || b == b'\0') {
+        Some(pos) => pos,
+        #[cfg(target_os = "linux")]
+        None if filled == buf.len() => {
+            let rest = &header[2..filled - 1];
+            let start = rest.iter().position(|&b| b != b' ' && b != b'\t')?;
+            rest[start..]
+                .iter()
+                .position(|&b| b == b' ' || b == b'\t')?;
+            filled - 1
+        }
+        #[cfg(not(target_os = "linux"))]
+        None if filled == buf.len() => return None,
+        None => header.len(),
+    };
+    let rest = &header[2..line_end];
+    let start = rest.iter().position(|&b| b != b' ' && b != b'\t')?;
+    let after_ws = &rest[start..];
+    let token_len = after_ws
+        .iter()
+        .position(|&b| b == b' ' || b == b'\t')
+        .unwrap_or(after_ws.len());
+    Some(PathBuf::from(std::ffi::OsStr::from_bytes(
+        &after_ws[..token_len],
+    )))
+}
+
+#[cfg(not(windows))]
+fn classify_unix_executable(
+    path: &Path,
+    unix_cwd: Option<&Path>,
+    interpreters: &mut Vec<PathBuf>,
+) -> UnixCandidate {
+    if !is_executable_file(path) {
+        return UnixCandidate::Skip;
+    }
+    classify_unix_shebang_chain(path, unix_cwd, 0, interpreters)
+}
+
+#[cfg(not(windows))]
+fn classify_unix_shebang_chain(
+    path: &Path,
+    unix_cwd: Option<&Path>,
+    depth: usize,
+    interpreters: &mut Vec<PathBuf>,
+) -> UnixCandidate {
+    #[cfg(unix)]
+    {
+        // Linux enforces `BINPRM_MAX_RECURSION` (4) shebang hops before returning `ELOOP` (which
+        // stops `PATH` search).
+        if depth >= 4 {
+            return UnixCandidate::Match;
+        }
+        let Some(interp) = parse_shebang_interpreter(path) else {
+            return UnixCandidate::Match;
+        };
+        let resolved = if interp.is_absolute() {
+            interp
+        } else if let Some(cwd) = unix_cwd {
+            cwd.join(interp)
+        } else {
+            return UnixCandidate::Uncertain;
+        };
+        if !is_executable_file(&resolved) {
+            interpreters.clear();
+            return UnixCandidate::Skip;
+        }
+        interpreters.push(resolved);
+        // Linux recursively resolves up to 4 nested shebangs; Darwin/BSD kernels reject nested
+        // shebangs with `ENOEXEC`, where `PATH` search stops at this candidate.
+        #[cfg(target_os = "linux")]
+        if let Some(next) = interpreters.last().cloned() {
+            return classify_unix_shebang_chain(&next, unix_cwd, depth + 1, interpreters);
+        }
+        UnixCandidate::Match
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (path, unix_cwd, depth, interpreters);
+        UnixCandidate::Match
+    }
+}
+
+/// Resolves bare wrapper executable candidate(s) for one case's `PATH` configuration, matching
+/// `app::replay` / `http::Server::start` / `process::command_with_path`.
+fn resolve_path_executables(
     word: &str,
-    repo: &Path,
-    path_env: Option<&std::ffi::OsStr>,
-) -> Option<PathBuf> {
-    let paths = path_env?;
+    unix_cwd: Option<&Path>,
+    parent_path: Option<&std::ffi::OsStr>,
+    case_path: &app::CasePath,
+) -> Vec<PathBuf> {
     #[cfg(windows)]
     {
-        let _ = repo;
+        let _ = unix_cwd;
         let cwd = std::env::current_dir().ok();
-        let dirs: Vec<PathBuf> = std::env::split_paths(paths)
-            .filter(|dir| !dir.as_os_str().is_empty())
-            .map(|dir| {
-                if dir.is_absolute() {
-                    dir
-                } else if let Some(base) = &cwd {
-                    base.join(dir)
-                } else {
-                    dir
-                }
-            })
+        let resolve_dirs = |paths: &std::ffi::OsStr| -> Vec<PathBuf> {
+            std::env::split_paths(paths)
+                .filter(|dir| !dir.as_os_str().is_empty())
+                .map(|dir| {
+                    if dir.is_absolute() {
+                        dir
+                    } else if let Some(base) = &cwd {
+                        base.join(dir)
+                    } else {
+                        dir
+                    }
+                })
+                .collect()
+        };
+        let child_dirs = match case_path {
+            app::CasePath::Override(override_path) => resolve_dirs(override_path.as_os_str()),
+            app::CasePath::Inherit | app::CasePath::Unset => Vec::new(),
+        };
+        let parent_dirs = parent_path.map(resolve_dirs).unwrap_or_default();
+        // Matches `std::process::Command` and `process::batch_script`: Windows always searches
+        // `child_dirs -> current_exe().parent() -> System32 -> Windows -> parent_dirs`.
+        let native: Vec<PathBuf> = std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.parent().map(Path::to_path_buf))
+            .into_iter()
+            .chain(
+                std::env::var_os("SystemRoot")
+                    .map(PathBuf::from)
+                    .into_iter()
+                    .flat_map(|root| [root.join("System32"), root]),
+            )
             .collect();
         let name = Path::new(word);
-        if name.extension().is_none() {
+        let found = if name.extension().is_none() {
             let mut exe = std::ffi::OsString::from(word);
             exe.push(".exe");
-            if let Some(found) = dirs
+            child_dirs
                 .iter()
+                .chain(&native)
+                .chain(&parent_dirs)
                 .map(|dir| dir.join(&exe))
                 .find(|cand| cand.is_file())
-            {
-                return Some(found);
-            }
-            if let Some(found) = dirs.iter().find_map(|dir| {
-                ["cmd", "bat"]
-                    .iter()
-                    .map(|ext| dir.join(name).with_extension(ext))
-                    .find(|cand| cand.is_file())
-            }) {
-                return Some(found);
-            }
-        }
-        dirs.into_iter()
-            .map(|dir| dir.join(name))
-            .find(|cand| cand.is_file())
+                .or_else(|| {
+                    child_dirs.iter().chain(&parent_dirs).find_map(|dir| {
+                        ["cmd", "bat"]
+                            .iter()
+                            .map(|ext| dir.join(name).with_extension(ext))
+                            .find(|cand| cand.is_file())
+                    })
+                })
+        } else {
+            child_dirs
+                .into_iter()
+                .chain(native)
+                .chain(parent_dirs)
+                .map(|dir| dir.join(name))
+                .find(|cand| cand.is_file())
+        };
+        found.into_iter().collect()
     }
     #[cfg(not(windows))]
     {
-        let mut relative_fallback: Option<PathBuf> = None;
+        let paths = match case_path {
+            app::CasePath::Inherit => match parent_path {
+                Some(path) => path,
+                None => return Vec::new(),
+            },
+            app::CasePath::Override(override_path) => override_path.as_os_str(),
+            // Matches `process::effective_path`: Unix `Command::spawn` uses the default search
+            // path when `PATH` is removed or the environment is cleared without re-adding `PATH`.
+            app::CasePath::Unset => std::ffi::OsStr::new("/bin:/usr/bin"),
+        };
+        let mut matches = Vec::new();
         for dir in std::env::split_paths(paths) {
-            if dir.is_absolute() {
-                let cand = dir.join(word);
-                if cand.is_file() {
-                    return Some(cand);
+            let cand = if dir.is_absolute() {
+                dir.join(word)
+            } else if let Some(cwd) = unix_cwd {
+                cwd.join(&dir).join(word)
+            } else if let Ok(rest) = dir.strip_prefix("../..") {
+                // CLI case cwd is temp_dir/<run>/cwd. Preserve possible repository
+                // wrappers without assuming these paths shadow later entries.
+                let possible = std::env::temp_dir().join(rest).join(word);
+                if is_executable_file(&possible) {
+                    matches.push(possible);
                 }
-            } else if relative_fallback.is_none() {
-                let cand = repo.join(&dir).join(word);
-                if cand.is_file() {
-                    relative_fallback = Some(cand);
+                continue;
+            } else {
+                continue;
+            };
+            let mut interpreters = Vec::new();
+            match classify_unix_executable(&cand, unix_cwd, &mut interpreters) {
+                UnixCandidate::Skip => {}
+                UnixCandidate::Match => {
+                    matches.push(cand);
+                    matches.extend(interpreters);
+                    break;
+                }
+                #[cfg(unix)]
+                UnixCandidate::Uncertain => {
+                    matches.push(cand);
+                    matches.extend(interpreters);
                 }
             }
         }
-        relative_fallback
+        matches
     }
 }
 
@@ -2108,18 +2311,72 @@ impl HiddenOriginal {
     /// by `--wrapper` stay in place so the wrapper can still run; when a wrapper shares a
     /// top-level folder with an original entry point, only the highest subtree of the original
     /// that does not hold the wrapper is moved away.
+    fn hide_for_replay(
+        repo: &Path,
+        run: &[String],
+        wrapper: Option<&[String]>,
+        config: Option<&app::Config>,
+    ) -> Result<Self> {
+        Self::hide_for_replay_with_path(
+            repo,
+            run,
+            wrapper,
+            config,
+            std::env::var_os("PATH").as_deref(),
+        )
+    }
+
+    #[cfg(test)]
     fn hide(repo: &Path, run: &[String], wrapper: Option<&[String]>) -> Result<Self> {
         Self::hide_with_path(repo, run, wrapper, std::env::var_os("PATH").as_deref())
     }
 
+    #[cfg(test)]
     fn hide_with_path(
         repo: &Path,
         run: &[String],
         wrapper: Option<&[String]>,
         path_env: Option<&std::ffi::OsStr>,
     ) -> Result<Self> {
+        let config = app::Config::load(repo)?;
+        Self::hide_for_replay_with_path(repo, run, wrapper, config.as_ref(), path_env)
+    }
+
+    fn hide_for_replay_with_path(
+        repo: &Path,
+        run: &[String],
+        wrapper: Option<&[String]>,
+        config: Option<&app::Config>,
+        parent_path: Option<&std::ffi::OsStr>,
+    ) -> Result<Self> {
         let mut wrapper_paths: Vec<PathBuf> = Vec::new();
         let mut traversed_dirs: Vec<PathBuf> = Vec::new();
+        let needs_path_lookup = wrapper.and_then(|words| words.first()).is_some_and(|word| {
+            !word.is_empty()
+                && !word.starts_with('-')
+                && !word.contains('/')
+                && !word.contains('\\')
+                && !repo.join(word).is_file()
+        });
+        let (case_paths, unix_cwd) = if !needs_path_lookup {
+            (Vec::new(), None)
+        } else if let Some(http) = config.and_then(|c| c.http.as_ref()) {
+            // `http::Server::start` uses `repo` as `cwd` only when no `--fresh` snapshot is set.
+            (
+                vec![app::CasePath::Inherit],
+                http.fresh.is_empty().then_some(repo),
+            )
+        } else {
+            let paths = app::case_paths(repo)?;
+            (
+                if paths.is_empty() {
+                    vec![app::CasePath::Inherit]
+                } else {
+                    paths
+                },
+                None,
+            )
+        };
         for (idx, word) in wrapper.into_iter().flatten().enumerate() {
             if word.starts_with('-') || word.is_empty() {
                 continue;
@@ -2134,17 +2391,34 @@ impl HiddenOriginal {
                         &mut wrapper_paths,
                         &mut traversed_dirs,
                     );
-                } else if let Some(found) = resolve_path_executable(word, repo, path_env) {
-                    collect_in_repo_hops(repo, &found, &mut wrapper_paths, &mut traversed_dirs);
-                } else if cfg!(windows) && Path::new(word).extension().is_none() {
-                    let with_exe = repo.join(format!("{word}.exe"));
-                    if with_exe.is_file() {
-                        collect_in_repo_hops(
-                            repo,
-                            &with_exe,
-                            &mut wrapper_paths,
-                            &mut traversed_dirs,
-                        );
+                } else {
+                    let mut any_unresolved = false;
+                    for case_path in &case_paths {
+                        let found =
+                            resolve_path_executables(word, unix_cwd, parent_path, case_path);
+                        if found.is_empty() {
+                            any_unresolved = true;
+                        } else {
+                            for path in found {
+                                collect_in_repo_hops(
+                                    repo,
+                                    &path,
+                                    &mut wrapper_paths,
+                                    &mut traversed_dirs,
+                                );
+                            }
+                        }
+                    }
+                    if any_unresolved && cfg!(windows) && Path::new(word).extension().is_none() {
+                        let with_exe = repo.join(format!("{word}.exe"));
+                        if with_exe.is_file() {
+                            collect_in_repo_hops(
+                                repo,
+                                &with_exe,
+                                &mut wrapper_paths,
+                                &mut traversed_dirs,
+                            );
+                        }
                     }
                 }
             } else if !is_bare || repo.join(word).is_file() {
@@ -3066,7 +3340,8 @@ fn lift_app_dir(opts: &LiftOptions) -> Result<LiftOutcome> {
                 std::fs::remove_file(input)
                     .with_context(|| format!("removing {}", input.display()))?;
             }
-            let hidden = HiddenOriginal::hide(&repo, &run, wrapper_words)?;
+            let hidden =
+                HiddenOriginal::hide_for_replay(&repo, &run, wrapper_words, config.as_ref())?;
             let names = hidden.names(&repo);
             let kept = relative_to(&repo, &hidden.kept);
             let build = replay_build(wrapper_words, &exe);
@@ -6287,6 +6562,11 @@ mod tests {
         let (wrap_arg, wrap_file) = ("my-wrap", "my-wrap");
         std::fs::write(repo.join("path_bin").join(wrap_file), "echo ok\n").unwrap();
         std::fs::write(repo.join("decoy").join(wrap_file), "echo decoy\n").unwrap();
+        #[cfg(unix)]
+        {
+            set_exec_mode(&repo.join("path_bin").join(wrap_file), 0o755);
+            set_exec_mode(&repo.join("decoy").join(wrap_file), 0o755);
+        }
         std::fs::write(repo.join("path_bin/app.py"), "print(1)\n").unwrap();
         let path_env =
             std::env::join_paths([PathBuf::from("decoy"), repo.join("path_bin")]).unwrap();
@@ -6392,6 +6672,686 @@ mod tests {
                     .into_owned()]
             );
             assert!(repo.join("MixedDir/wrap.sh").is_file());
+        }
+
+        std::fs::remove_dir_all(&outside).unwrap();
+        std::fs::remove_dir_all(&repo).unwrap();
+    }
+
+    #[cfg(unix)]
+    fn set_exec_mode(path: &Path, mode: u32) {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    #[test]
+    fn hidden_original_protects_wrappers_from_case_effective_path() {
+        let repo = crate::app::temp_dir("lift-hide-case-path").unwrap();
+        let outside = crate::app::temp_dir("lift-hide-case-path-out").unwrap();
+        let repo = repo.canonical().unwrap();
+        let outside = outside.canonical().unwrap();
+        let cases_dir = repo.join(crate::app::CASES_DIR);
+        std::fs::create_dir_all(&cases_dir).unwrap();
+        std::fs::create_dir_all(repo.join("scripts")).unwrap();
+        std::fs::create_dir_all(repo.join("tools")).unwrap();
+
+        #[cfg(windows)]
+        let (wrap_arg, wrap_file) = ("my-wrap", "my-wrap.cmd");
+        #[cfg(not(windows))]
+        let (wrap_arg, wrap_file) = ("my-wrap", "my-wrap");
+
+        let scripts_wrap = repo.join("scripts").join(wrap_file);
+        let tools_wrap = repo.join("tools").join(wrap_file);
+        let outside_wrap = outside.join(wrap_file);
+        std::fs::write(&scripts_wrap, "#!/bin/sh\n").unwrap();
+        std::fs::write(&tools_wrap, "#!/bin/sh\n").unwrap();
+        std::fs::write(&outside_wrap, "#!/bin/sh\n").unwrap();
+        #[cfg(unix)]
+        {
+            set_exec_mode(&scripts_wrap, 0o755);
+            set_exec_mode(&tools_wrap, 0o755);
+            set_exec_mode(&outside_wrap, 0o755);
+        }
+        std::fs::write(repo.join("scripts/app.py"), "print(1)\n").unwrap();
+        std::fs::write(repo.join("tools/helper.py"), "print(2)\n").unwrap();
+
+        std::fs::write(
+            cases_dir.join(crate::app::CONFIG_FILE),
+            format!(
+                r#"{{"schema":"s","name":"demo","run":["{wrap_arg}","python3","scripts/app.py","tools/helper.py"]}}"#
+            ),
+        )
+        .unwrap();
+        let toml_path = |p: &Path| serde_json::to_string(&p.to_string_lossy().as_ref()).unwrap();
+
+        // 1. Positive: union of `env.add.PATH` from a case, `inherit=false` + `remove` overridden
+        // by `env.add.PATH`, and a case inheriting parent `PATH` protects both wrappers.
+        std::fs::write(
+            cases_dir.join("case_override.toml"),
+            format!(
+                "args = [\"a\"]\nenv.add.PATH = {}\n",
+                toml_path(&repo.join("scripts"))
+            ),
+        )
+        .unwrap();
+        std::fs::write(cases_dir.join("case_inherit.toml"), "args = [\"b\"]\n").unwrap();
+        std::fs::write(
+            cases_dir.join("case_clear_then_add.toml"),
+            format!(
+                "args = [\"c\"]\n[env]\ninherit = false\nremove = [\"PATH\"]\n[env.add]\nPATH = {}\n",
+                toml_path(&repo.join("scripts"))
+            ),
+        )
+        .unwrap();
+
+        let parent_tools = std::env::join_paths([repo.join("tools")]).unwrap();
+        let run: Vec<String> = [wrap_arg, "python3", "scripts/app.py", "tools/helper.py"]
+            .map(String::from)
+            .to_vec();
+        {
+            let hidden = HiddenOriginal::hide_with_path(
+                &repo,
+                &run,
+                Some(&[wrap_arg.into()]),
+                Some(parent_tools.as_os_str()),
+            )
+            .unwrap();
+            assert_eq!(
+                hidden.names(&repo),
+                [
+                    PathBuf::from("scripts")
+                        .join("app.py")
+                        .to_string_lossy()
+                        .into_owned(),
+                    PathBuf::from("tools")
+                        .join("helper.py")
+                        .to_string_lossy()
+                        .into_owned(),
+                ]
+            );
+            assert!(scripts_wrap.is_file());
+            assert!(tools_wrap.is_file());
+        }
+
+        // 2. Negative control: when every case overrides `PATH` to an external directory, an
+        // unused in-repo wrapper on the parent `PATH` must NOT prevent hiding `scripts/`.
+        std::fs::remove_file(cases_dir.join("case_override.toml")).unwrap();
+        std::fs::remove_file(cases_dir.join("case_inherit.toml")).unwrap();
+        std::fs::remove_file(cases_dir.join("case_clear_then_add.toml")).unwrap();
+        std::fs::write(
+            cases_dir.join("case_external.toml"),
+            format!(
+                "args = [\"a\"]\n[env.add]\nPATH = {}\n",
+                toml_path(&outside)
+            ),
+        )
+        .unwrap();
+        let parent_scripts = std::env::join_paths([repo.join("scripts")]).unwrap();
+        let single_run: Vec<String> = [wrap_arg, "python3", "scripts/app.py"]
+            .map(String::from)
+            .to_vec();
+        {
+            let hidden = HiddenOriginal::hide_with_path(
+                &repo,
+                &single_run,
+                Some(&[wrap_arg.into()]),
+                Some(parent_scripts.as_os_str()),
+            )
+            .unwrap();
+            assert_eq!(hidden.names(&repo), ["scripts"]);
+        }
+
+        // 3. Unix negative control: when every case removes `PATH` or sets `inherit = false`
+        // without re-adding `PATH`, parent `PATH` is not used on Unix.
+        #[cfg(not(windows))]
+        {
+            std::fs::remove_file(cases_dir.join("case_external.toml")).unwrap();
+            std::fs::write(
+                cases_dir.join("case_removed.toml"),
+                "args = [\"a\"]\n[env]\nremove = [\"PATH\"]\n",
+            )
+            .unwrap();
+            std::fs::write(
+                cases_dir.join("case_no_inherit.toml"),
+                "args = [\"b\"]\n[env]\ninherit = false\n",
+            )
+            .unwrap();
+            let hidden = HiddenOriginal::hide_with_path(
+                &repo,
+                &single_run,
+                Some(&[wrap_arg.into()]),
+                Some(parent_scripts.as_os_str()),
+            )
+            .unwrap();
+            assert_eq!(hidden.names(&repo), ["scripts"]);
+        }
+
+        // 4. Windows fallback: `std::process::Command` still searches `parent_path` after
+        // `child_path` and native dirs, both for bare names (`.exe` before `.cmd`/`.bat`) and
+        // explicit extensions (`.cmd` / `.exe`).
+        #[cfg(windows)]
+        {
+            let empty_outside = outside.join("empty");
+            std::fs::create_dir_all(&empty_outside).unwrap();
+            std::fs::write(
+                cases_dir.join("case_external.toml"),
+                format!(
+                    "args = [\"a\"]\n[env.add]\nPATH = {}\n",
+                    toml_path(&empty_outside)
+                ),
+            )
+            .unwrap();
+            let tools_exe = repo.join("tools/my-wrap.exe");
+            std::fs::write(&tools_exe, "exe\n").unwrap();
+            let expected_helper = PathBuf::from("tools")
+                .join("helper.py")
+                .to_string_lossy()
+                .into_owned();
+            let bare_tools_run: Vec<String> = ["my-wrap", "python3", "tools/helper.py"]
+                .map(String::from)
+                .to_vec();
+            {
+                let hidden = HiddenOriginal::hide_with_path(
+                    &repo,
+                    &bare_tools_run,
+                    Some(&["my-wrap".into()]),
+                    Some(parent_tools.as_os_str()),
+                )
+                .unwrap();
+                assert_eq!(hidden.names(&repo), [expected_helper.as_str()]);
+                assert!(tools_exe.is_file());
+            }
+            for ext_wrap in ["my-wrap.cmd", "my-wrap.exe"] {
+                let ext_run: Vec<String> = [ext_wrap, "python3", "tools/helper.py"]
+                    .map(String::from)
+                    .to_vec();
+                let hidden = HiddenOriginal::hide_with_path(
+                    &repo,
+                    &ext_run,
+                    Some(&[ext_wrap.into()]),
+                    Some(parent_tools.as_os_str()),
+                )
+                .unwrap();
+                assert_eq!(hidden.names(&repo), [expected_helper.as_str()]);
+                assert!(repo.join("tools").join(ext_wrap).is_file());
+            }
+
+            // Mixed-case `PATH` and `Path` in `env.add`: `Path` wins in `BTreeMap` / `Command::envs`
+            // order, so wrapper protection protects `scripts/my-wrap.cmd` when `Path = scripts` and
+            // hides all of `scripts/` when `Path = outside`.
+            std::fs::remove_file(cases_dir.join("case_external.toml")).unwrap();
+            std::fs::write(
+                cases_dir.join("case_mixed_case.toml"),
+                format!(
+                    "args = [\"a\"]\n[env.add]\nPATH = {}\nPath = {}\n",
+                    toml_path(&outside),
+                    toml_path(&repo.join("scripts")),
+                ),
+            )
+            .unwrap();
+            {
+                let hidden = HiddenOriginal::hide_with_path(
+                    &repo,
+                    &single_run,
+                    Some(&["my-wrap".into()]),
+                    Some(outside.as_os_str()),
+                )
+                .unwrap();
+                assert_eq!(
+                    hidden.names(&repo),
+                    [PathBuf::from("scripts")
+                        .join("app.py")
+                        .to_string_lossy()
+                        .into_owned()]
+                );
+                assert!(scripts_wrap.is_file());
+            }
+            std::fs::write(
+                cases_dir.join("case_mixed_case.toml"),
+                format!(
+                    "args = [\"a\"]\n[env.add]\nPATH = {}\nPath = {}\n",
+                    toml_path(&repo.join("scripts")),
+                    toml_path(&outside),
+                ),
+            )
+            .unwrap();
+            {
+                let hidden = HiddenOriginal::hide_with_path(
+                    &repo,
+                    &single_run,
+                    Some(&["my-wrap".into()]),
+                    Some(parent_scripts.as_os_str()),
+                )
+                .unwrap();
+                assert_eq!(hidden.names(&repo), ["scripts"]);
+            }
+        }
+
+        std::fs::remove_dir_all(&outside).unwrap();
+        std::fs::remove_dir_all(&repo).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn hidden_original_preserves_path_order_for_http_replay_cwd() {
+        let repo = crate::app::temp_dir("lift-hide-http-cwd").unwrap();
+        let outside = crate::app::temp_dir("lift-hide-http-cwd-out").unwrap();
+        let repo = repo.canonical().unwrap();
+        let outside = outside.canonical().unwrap();
+        let cases_dir = repo.join(crate::app::CASES_DIR);
+        std::fs::create_dir_all(&cases_dir).unwrap();
+        std::fs::create_dir_all(repo.join("bin")).unwrap();
+        std::fs::create_dir_all(repo.join("alt_bin")).unwrap();
+
+        let repo_wrap = repo.join("bin/wrap");
+        let alt_wrap = repo.join("alt_bin/wrap");
+        let outside_wrap = outside.join("wrap");
+        std::fs::write(&repo_wrap, "#!/bin/sh\n").unwrap();
+        std::fs::write(&alt_wrap, "#!/bin/sh\n").unwrap();
+        std::fs::write(&outside_wrap, "#!/bin/sh\n").unwrap();
+        set_exec_mode(&repo_wrap, 0o755);
+        set_exec_mode(&alt_wrap, 0o755);
+        set_exec_mode(&outside_wrap, 0o755);
+        std::fs::write(repo.join("bin/app.py"), "print(1)\n").unwrap();
+        std::fs::write(repo.join("alt_bin/app.py"), "print(2)\n").unwrap();
+
+        // 1. Positive: HTTP replay without `--fresh` runs with `cwd = repo`, so `PATH=bin:/outside`
+        // launches `/repo/bin/wrap` before `/outside/wrap` and must keep `/repo/bin/wrap` in place.
+        std::fs::write(
+            cases_dir.join(crate::app::CONFIG_FILE),
+            r#"{"schema":"s","name":"srv","run":["wrap","python3","bin/app.py"],"http":{}}"#,
+        )
+        .unwrap();
+        let rel_first = std::env::join_paths([PathBuf::from("bin"), outside.clone()]).unwrap();
+        let run: Vec<String> = ["wrap", "python3", "bin/app.py"].map(String::from).to_vec();
+        {
+            let hidden = HiddenOriginal::hide_with_path(
+                &repo,
+                &run,
+                Some(&["wrap".into()]),
+                Some(rel_first.as_os_str()),
+            )
+            .unwrap();
+            assert_eq!(hidden.names(&repo), ["bin/app.py"]);
+            assert!(repo_wrap.is_file());
+        }
+
+        // 2. Negative control: reversing to `PATH=/outside:bin` resolves `/outside/wrap` first,
+        // so all of `bin/` is hidden.
+        let abs_first = std::env::join_paths([outside.clone(), PathBuf::from("bin")]).unwrap();
+        {
+            let hidden = HiddenOriginal::hide_with_path(
+                &repo,
+                &run,
+                Some(&["wrap".into()]),
+                Some(abs_first.as_os_str()),
+            )
+            .unwrap();
+            assert_eq!(hidden.names(&repo), ["bin"]);
+        }
+
+        // 3. Negative control: HTTP replay WITH `--fresh` runs in a sandbox `cwd` (not `repo`), so
+        // relative `bin` must not shadow an absolute in-repo `alt_bin` entry, nor protect `bin/`
+        // when `/outside` follows it.
+        std::fs::write(
+            cases_dir.join(crate::app::CONFIG_FILE),
+            r#"{"schema":"s","name":"srv","run":["wrap","python3","alt_bin/app.py"],"http":{"fresh":["data"]}}"#,
+        )
+        .unwrap();
+        let fresh_path =
+            std::env::join_paths([PathBuf::from("bin"), repo.join("alt_bin")]).unwrap();
+        let alt_run: Vec<String> = ["wrap", "python3", "alt_bin/app.py"]
+            .map(String::from)
+            .to_vec();
+        {
+            let hidden = HiddenOriginal::hide_with_path(
+                &repo,
+                &alt_run,
+                Some(&["wrap".into()]),
+                Some(fresh_path.as_os_str()),
+            )
+            .unwrap();
+            assert_eq!(hidden.names(&repo), ["alt_bin/app.py"]);
+            assert!(alt_wrap.is_file());
+        }
+        {
+            let hidden = HiddenOriginal::hide_with_path(
+                &repo,
+                &run,
+                Some(&["wrap".into()]),
+                Some(rel_first.as_os_str()),
+            )
+            .unwrap();
+            assert_eq!(hidden.names(&repo), ["bin"]);
+        }
+
+        std::fs::remove_dir_all(&outside).unwrap();
+        std::fs::remove_dir_all(&repo).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unknown_case_cwd_skips_non_executable_relative_candidates() {
+        let dir = crate::app::temp_dir("lift-relative-candidate").unwrap();
+        let wrapper = dir.join("wrap");
+        std::fs::write(&wrapper, "#!/bin/sh\n").unwrap();
+        set_exec_mode(&wrapper, 0o644);
+        let relative = Path::new("../..").join(dir.file_name().unwrap());
+        let resolve = || {
+            resolve_path_executables(
+                "wrap",
+                None,
+                Some(relative.as_os_str()),
+                &app::CasePath::Inherit,
+            )
+        };
+        assert!(resolve().is_empty());
+        set_exec_mode(&wrapper, 0o755);
+        assert_eq!(resolve(), vec![wrapper]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn hidden_original_skips_non_executable_unix_path_candidates() {
+        use std::os::unix::fs::symlink;
+
+        let repo = crate::app::temp_dir("lift-hide-unix-exec").unwrap();
+        let outside = crate::app::temp_dir("lift-hide-unix-exec-out").unwrap();
+        let repo = repo.canonical().unwrap();
+        let outside = outside.canonical().unwrap();
+        std::fs::create_dir_all(repo.join("bin")).unwrap();
+        std::fs::create_dir_all(repo.join("links")).unwrap();
+        std::fs::create_dir_all(repo.join("targets")).unwrap();
+        std::fs::create_dir_all(outside.join("bad_links")).unwrap();
+
+        let non_exec = outside.join("wrap");
+        std::fs::write(&non_exec, "#!/bin/sh\n").unwrap();
+        set_exec_mode(&non_exec, 0o644);
+
+        let repo_wrap = repo.join("bin/wrap");
+        std::fs::write(&repo_wrap, "#!/bin/sh\n").unwrap();
+        set_exec_mode(&repo_wrap, 0o755);
+        std::fs::write(repo.join("bin/app.py"), "print(1)\n").unwrap();
+
+        // 1. Positive: non-executable file earlier on `PATH` is skipped so executable
+        // `/repo/bin/wrap` stays protected.
+        let path_env = std::env::join_paths([&outside, &repo.join("bin")]).unwrap();
+        let run: Vec<String> = ["wrap", "python3", "bin/app.py"].map(String::from).to_vec();
+        {
+            let hidden = HiddenOriginal::hide_with_path(
+                &repo,
+                &run,
+                Some(&["wrap".into()]),
+                Some(path_env.as_os_str()),
+            )
+            .unwrap();
+            assert_eq!(hidden.names(&repo), ["bin/app.py"]);
+            assert!(repo_wrap.is_file());
+        }
+
+        // 2. Positive: symlink to non-executable target is skipped, while symlink to executable
+        // target is matched via `fs::metadata` and protects every in-repo hop.
+        symlink(&non_exec, outside.join("bad_links/wrap")).unwrap();
+        let exec_target = repo.join("targets/exec-wrap");
+        std::fs::write(&exec_target, "#!/bin/sh\n").unwrap();
+        set_exec_mode(&exec_target, 0o755);
+        symlink("../targets/exec-wrap", repo.join("links/wrap")).unwrap();
+        std::fs::write(repo.join("links/app.py"), "print(1)\n").unwrap();
+        std::fs::write(repo.join("targets/other.py"), "print(2)\n").unwrap();
+        let link_path =
+            std::env::join_paths([outside.join("bad_links"), repo.join("links")]).unwrap();
+        let link_run: Vec<String> = ["wrap", "python3", "links/app.py", "targets/other.py"]
+            .map(String::from)
+            .to_vec();
+        {
+            let hidden = HiddenOriginal::hide_with_path(
+                &repo,
+                &link_run,
+                Some(&["wrap".into()]),
+                Some(link_path.as_os_str()),
+            )
+            .unwrap();
+            assert_eq!(hidden.names(&repo), ["links/app.py", "targets/other.py"]);
+            assert!(repo.join("links/wrap").symlink_metadata().is_ok());
+            assert!(exec_target.is_file());
+        }
+
+        // 3. Positive (non-root): a file whose owner lacks execute permission (`0o611`, execute
+        // only for group/other) fails `Command::spawn` with `EACCES`, so it must be skipped in
+        // favor of `/repo/bin/wrap`.
+        if !rustix::process::geteuid().is_root() {
+            set_exec_mode(&non_exec, 0o611);
+            let hidden = HiddenOriginal::hide_with_path(
+                &repo,
+                &run,
+                Some(&["wrap".into()]),
+                Some(path_env.as_os_str()),
+            )
+            .unwrap();
+            assert_eq!(hidden.names(&repo), ["bin/app.py"]);
+            assert!(repo_wrap.is_file());
+        }
+
+        // 4. Negative control: once the earlier external candidate is executable, it shadows
+        // `/repo/bin/wrap` and all of `bin/` is hidden.
+        set_exec_mode(&non_exec, 0o755);
+        {
+            let hidden = HiddenOriginal::hide_with_path(
+                &repo,
+                &run,
+                Some(&["wrap".into()]),
+                Some(path_env.as_os_str()),
+            )
+            .unwrap();
+            assert_eq!(hidden.names(&repo), ["bin"]);
+        }
+
+        std::fs::remove_dir_all(&outside).unwrap();
+        std::fs::remove_dir_all(&repo).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn hidden_original_skips_unix_shebang_with_missing_or_non_executable_interpreter() {
+        let repo = crate::app::temp_dir("lift-hide-unix-shebang").unwrap();
+        let outside = crate::app::temp_dir("lift-hide-unix-shebang-out").unwrap();
+        let repo = repo.canonical().unwrap();
+        let outside = outside.canonical().unwrap();
+        let cases_dir = repo.join(crate::app::CASES_DIR);
+        std::fs::create_dir_all(&cases_dir).unwrap();
+        std::fs::create_dir_all(repo.join("bin")).unwrap();
+        std::fs::create_dir_all(repo.join("rel")).unwrap();
+        std::fs::create_dir_all(outside.join("interp_dir")).unwrap();
+
+        let decoy = outside.join("wrap");
+        let repo_wrap = repo.join("bin/wrap");
+        let install_script = |target: &std::path::Path, text: &str| {
+            let source = outside.join("source.txt");
+            std::fs::write(&source, text).unwrap();
+            if target.exists() {
+                std::fs::remove_file(target).unwrap();
+            }
+            assert!(
+                std::process::Command::new("cp")
+                    .arg(source)
+                    .arg(target)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        };
+        install_script(&repo_wrap, "#!/bin/sh\necho repo-wrap\n");
+        set_exec_mode(&repo_wrap, 0o755);
+        std::fs::write(repo.join("bin/app.py"), "print(1)\n").unwrap();
+
+        let noexec_interp = outside.join("noexec-interp");
+        std::fs::write(&noexec_interp, "#!/bin/sh\n").unwrap();
+        set_exec_mode(&noexec_interp, 0o644);
+
+        let path_env = std::env::join_paths([&outside, &repo.join("bin")]).unwrap();
+        let run: Vec<String> = ["wrap", "python3", "bin/app.py"].map(String::from).to_vec();
+
+        let relative = std::path::Path::new("../..")
+            .join(repo.file_name().unwrap())
+            .join("bin");
+        {
+            let hidden = HiddenOriginal::hide_with_path(
+                &repo,
+                &run,
+                Some(&["wrap".into()]),
+                Some(relative.as_os_str()),
+            )
+            .unwrap();
+            assert_eq!(hidden.names(&repo), ["bin/app.py"]);
+            assert!(repo_wrap.is_file());
+        }
+
+        // 1. Positive: decoy scripts whose shebang interpreter is missing, non-executable, a
+        // directory, or has a CRLF line ending fail `execve` with `ENOENT`/`EACCES`, so `Command`
+        // skips them and runs `/repo/bin/wrap` — which must stay protected.
+        let broken_shebangs = [
+            #[cfg(target_os = "linux")]
+            format!("#!/no/such/interpreter {}\n", "x".repeat(400)),
+            format!("#!{}/missing-interp\necho decoy\n", outside.display()),
+            format!("#!{}\necho decoy\n", noexec_interp.display()),
+            format!("#!{}/interp_dir\necho decoy\n", outside.display()),
+            "#!/bin/sh\r\necho decoy\n".to_string(),
+        ];
+        for shebang in &broken_shebangs {
+            install_script(&decoy, shebang);
+            set_exec_mode(&decoy, 0o755);
+            let hidden = HiddenOriginal::hide_with_path(
+                &repo,
+                &run,
+                Some(&["wrap".into()]),
+                Some(path_env.as_os_str()),
+            )
+            .unwrap();
+            assert_eq!(
+                hidden.names(&repo),
+                ["bin/app.py"],
+                "failed for shebang {shebang:?}"
+            );
+            assert!(repo_wrap.is_file());
+            let out = std::process::Command::new("wrap")
+                .env("PATH", &path_env)
+                .output()
+                .unwrap();
+            assert!(out.status.success());
+            assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "repo-wrap");
+        }
+
+        // 2. Negative controls: a decoy with a valid shebang (including spaces + arg) or an empty
+        // shebang (terminal `ENOEXEC` / `/bin/sh` stop) prevents `Command` from falling through to
+        // `repo-wrap`, so `bin/` is hidden.
+        for (runnable, expect_decoy_stdout) in [
+            ("#! \t /bin/sh -e\necho decoy\n", true),
+            ("#!\necho decoy\n", false),
+        ] {
+            install_script(&decoy, runnable);
+            set_exec_mode(&decoy, 0o755);
+            let hidden = HiddenOriginal::hide_with_path(
+                &repo,
+                &run,
+                Some(&["wrap".into()]),
+                Some(path_env.as_os_str()),
+            )
+            .unwrap();
+            assert_eq!(
+                hidden.names(&repo),
+                ["bin"],
+                "decoy should shadow repo/bin/wrap for {runnable:?}"
+            );
+            let out = std::process::Command::new("wrap")
+                .env("PATH", &path_env)
+                .output();
+            if expect_decoy_stdout {
+                let out = out.unwrap();
+                assert!(out.status.success());
+                assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "decoy");
+            } else if let Ok(out) = out {
+                assert_ne!(String::from_utf8_lossy(&out.stdout).trim(), "repo-wrap");
+            }
+        }
+
+        // 2b. Execute-only (`0o111`) decoy cannot be opened to inspect a shebang; conservatively
+        // treat it as a match (just as `Command` stops there for ELF/Mach-O or unreadable scripts).
+        if !rustix::process::geteuid().is_root() {
+            std::fs::write(&decoy, "#!/bin/sh\necho decoy\n").unwrap();
+            set_exec_mode(&decoy, 0o111);
+            let hidden = HiddenOriginal::hide_with_path(
+                &repo,
+                &run,
+                Some(&["wrap".into()]),
+                Some(path_env.as_os_str()),
+            )
+            .unwrap();
+            assert_eq!(hidden.names(&repo), ["bin"]);
+            set_exec_mode(&decoy, 0o755);
+        }
+
+        // 3. Relative shebang with unknown CLI sandbox `cwd`: protect uncertain candidate AND keep
+        // scanning for the fallback wrapper so neither is lost.
+        let rel_wrap = repo.join("rel/wrap");
+        std::fs::write(&rel_wrap, "#!./maybe-local-interp\necho rel\n").unwrap();
+        set_exec_mode(&rel_wrap, 0o755);
+        std::fs::write(repo.join("rel/helper.py"), "print(2)\n").unwrap();
+        let rel_then_bin = std::env::join_paths([repo.join("rel"), repo.join("bin")]).unwrap();
+        let both_run: Vec<String> = ["wrap", "python3", "rel/helper.py", "bin/app.py"]
+            .map(String::from)
+            .to_vec();
+        {
+            let hidden = HiddenOriginal::hide_with_path(
+                &repo,
+                &both_run,
+                Some(&["wrap".into()]),
+                Some(rel_then_bin.as_os_str()),
+            )
+            .unwrap();
+            assert_eq!(hidden.names(&repo), ["rel/helper.py", "bin/app.py"]);
+            assert!(rel_wrap.is_file());
+            assert!(repo_wrap.is_file());
+        }
+
+        // 4. Relative shebang with known HTTP `cwd = repo` (no `--fresh`): resolve against `repo`,
+        // and protect an in-repo interpreter referenced by the selected wrapper.
+        std::fs::write(
+            cases_dir.join(crate::app::CONFIG_FILE),
+            r#"{"schema":"s","name":"srv","run":["wrap","python3","bin/app.py"],"http":{}}"#,
+        )
+        .unwrap();
+        std::fs::write(&decoy, "#!./tools/local-interp\necho decoy\n").unwrap();
+        set_exec_mode(&decoy, 0o755);
+        {
+            let hidden = HiddenOriginal::hide_with_path(
+                &repo,
+                &run,
+                Some(&["wrap".into()]),
+                Some(path_env.as_os_str()),
+            )
+            .unwrap();
+            assert_eq!(hidden.names(&repo), ["bin/app.py"]);
+            assert!(repo_wrap.is_file());
+        }
+        std::fs::create_dir_all(repo.join("tools")).unwrap();
+        let local_interp = repo.join("tools/local-interp");
+        std::fs::write(&local_interp, "#!/bin/sh\n").unwrap();
+        set_exec_mode(&local_interp, 0o755);
+        std::fs::write(repo.join("tools/original.py"), "print(3)\n").unwrap();
+        let interp_run: Vec<String> = ["wrap", "python3", "bin/app.py", "tools/original.py"]
+            .map(String::from)
+            .to_vec();
+        {
+            let hidden = HiddenOriginal::hide_with_path(
+                &repo,
+                &interp_run,
+                Some(&["wrap".into()]),
+                Some(path_env.as_os_str()),
+            )
+            .unwrap();
+            assert_eq!(hidden.names(&repo), ["bin", "tools/original.py"]);
+            assert!(local_interp.is_file());
         }
 
         std::fs::remove_dir_all(&outside).unwrap();
