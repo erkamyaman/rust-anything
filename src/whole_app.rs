@@ -103,7 +103,7 @@ fn framework_pattern(lang: Lang) -> Option<&'static str> {
             r"\bNestFactory\.create(?:Microservice)?(?:<[^(]*>)?\(|(?:=>?|\breturn|\bdefault)\s*(?:await\s+)?[Ff]astify(?:<[^(]*>)?\(|\bHapi\.server\(|(?:=>?|\breturn|\bdefault)\s*polka\(|\bnew Polka\(|(?:=>?|\breturn|\bdefault)\s*(?:await\s+)?feathers\(|\bsails\.lift\(|\bnew ApolloServer(?:<[^(]*>)?\(|\bnew RestApplication\(|\bextends\s+(?:\w+\(\s*)*RestApplication\b"
         }
         Lang::Go => {
-            r"\b(?:gin\.(?:Default|New)|echo\.New|fiber\.New|iris\.(?:Default|New)|grpc\.NewServer|chi\.New(?:Router|Mux)|mux\.NewRouter|rest\.MustNewServer|buffalo\.New|martini\.(?:Classic|New)|httprouter\.New|macaron\.(?:Classic|New)|kratos\.New|beego\.Run)\("
+            r"\b(?:gin\.(?:Default|New)|echo\.New|fiber\.New|iris\.(?:Default|New)|grpc\.NewServer|chi\.New(?:Router|Mux)|mux\.NewRouter|rest\.MustNewServer|buffalo\.New|martini\.(?:Classic|New)|httprouter\.New|macaron\.(?:Classic|New)|kratos\.New|beego\.Run\s*)\("
         }
         Lang::Python => {
             r"\b(?:Starlette|Litestar|Quart|Sanic|falcon\.(?:asgi\.)?App|falcon\.API)\(|\bBottle\(\)|\bNinjaAPI\(|\bweb\.Application\(|\bcherrypy\.quickstart\(|\.make_wsgi_app\(|\bdash\.Dash\(|\bDash\(\s*__name__\b|@hug\.(?:get|post|put|patch|delete|get_post|http|call)\(|\bhug\.API\([^()]*\)\.http\b"
@@ -2096,6 +2096,22 @@ extra = { callable = "demo.extra:main", extras = ["x"] }
     }
 
     #[test]
+    fn a_beego_app_is_a_server() {
+        for (call, shape) in [
+            ("beego.Run ()", "server"),
+            ("beego.Run()", "server"),
+            ("other.Run()", "cli"),
+        ] {
+            let main = format!("package main\n\nfunc main() {{\n\t{call}\n}}\n");
+            let dir = repo(&[("main.go", &main)]);
+            let report = crate::analyze::analyze_lang(&dir, Lang::Go).unwrap();
+            let plan = whole_app(&dir, &report);
+            std::fs::remove_dir_all(&dir).unwrap();
+            assert_eq!(plan.shape, shape, "{call}: {:?}", plan.entry_points);
+        }
+    }
+
+    #[test]
     fn a_quarkus_app_is_a_server() {
         for (start, shape) in [
             ("Quarkus.run(args);", "server"),
@@ -2810,18 +2826,6 @@ extra = { callable = "demo.extra:main", extras = ["x"] }
             let plan = whole_app(&dir, &report);
             std::fs::remove_dir_all(&dir).unwrap();
             assert_eq!(plan.shape, shape, "{code}: {:?}", plan.entry_points);
-        }
-    }
-
-    #[test]
-    fn a_beego_app_is_a_server() {
-        for (call, shape) in [("beego.Run()", "server"), ("other.Run()", "cli")] {
-            let main = format!("package main\n\nfunc main() {{\n\t{call}\n}}\n");
-            let dir = repo(&[("main.go", &main)]);
-            let report = crate::analyze::analyze_lang(&dir, Lang::Go).unwrap();
-            let plan = whole_app(&dir, &report);
-            std::fs::remove_dir_all(&dir).unwrap();
-            assert_eq!(plan.shape, shape, "{call}: {:?}", plan.entry_points);
         }
     }
 
