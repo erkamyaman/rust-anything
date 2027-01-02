@@ -4798,6 +4798,13 @@ fn go_import_bindings(root: Node, source: &str) -> HashMap<String, String> {
     out
 }
 
+pub(crate) fn beego_web_binding(source: &str) -> Option<String> {
+    let tree = syntax::parse(&language(), source)?;
+    go_import_bindings(tree.root_node(), source)
+        .into_iter()
+        .find_map(|(name, path)| (path == "github.com/beego/beego/v2/server/web").then_some(name))
+}
+
 fn record_import_spec(spec: Node, source: &str, out: &mut HashMap<String, String>) {
     let Some(path_node) = spec.child_by_field_name("path") else {
         return;

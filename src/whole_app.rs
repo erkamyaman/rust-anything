@@ -693,6 +693,19 @@ fn code_entries(root: &Path, report: &Report) -> Vec<EntryPoint> {
         // reject a regex match that starts in a blanked region. The raw text still supplies the
         // match, so patterns that name a string literal (`if __name__ == "__main__"`) still work.
         let code = crate::lang::effects::blank(report.language, &text);
+        let beego_web = if report.language == Lang::Go && code.contains("Run") {
+            crate::lang::go::beego_web_binding(&text).and_then(|web| {
+                let other = framework.as_ref()?.as_str();
+                Regex::new(&format!(
+                    r"{other}|\b{}\s*\.\s*Run\s*\(",
+                    regex::escape(&web)
+                ))
+                .ok()
+            })
+        } else {
+            None
+        };
+        let framework = beego_web.as_ref().or(framework.as_ref());
         let line_of = |at: usize| text[..at].matches('\n').count() + 1;
         if report.language == Lang::Go && !code.contains("package main") {
             continue;
@@ -2096,10 +2109,35 @@ extra = { callable = "demo.extra:main", extras = ["x"] }
     }
 
     #[test]
+    fn beego_v2_web_respects_imports() {
+        for (import, call, shape) in [
+            (
+                "\"github.com/beego/beego/v2/server/web\"",
+                "web.Run()",
+                "server",
+            ),
+            (
+                "site \"github.com/beego/beego/v2/server/web\"",
+                "site.Run()",
+                "server",
+            ),
+            ("\"example.org/web\"", "web.Run()", "cli"),
+        ] {
+            let main = format!("package main\nimport {import}\nfunc main() {{ {call} }}\n");
+            let dir = repo(&[("main.go", &main)]);
+            let report = crate::analyze::analyze_lang(&dir, Lang::Go).unwrap();
+            let plan = whole_app(&dir, &report);
+            std::fs::remove_dir_all(&dir).unwrap();
+            assert_eq!(plan.shape, shape, "{main}: {:?}", plan.entry_points);
+        }
+    }
+
+    #[test]
     fn a_beego_app_is_a_server() {
         for (call, shape) in [
             ("beego.Run ()", "server"),
             ("beego.Run()", "server"),
+            ("web.Run()", "cli"),
             ("other.Run()", "cli"),
         ] {
             let main = format!("package main\n\nfunc main() {{\n\t{call}\n}}\n");
