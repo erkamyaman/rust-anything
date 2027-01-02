@@ -953,13 +953,13 @@ fn run_in(
             Ok(sinks)
         })
         .transpose()?;
-    let before: BTreeMap<PathBuf, FileStamp> = walk_files(&work)
-        .into_iter()
-        .filter_map(|path| {
-            let stamp = FileStamp::of(&path)?;
-            Some((path.strip_prefix(&work).ok()?.to_path_buf(), stamp))
-        })
-        .collect();
+    // A same-size edit can keep the modification time, even on a filesystem with
+    // fine timestamps. Stream the contents so large snapshots need not stay in memory.
+    let mut before = BTreeMap::new();
+    for path in walk_files(&work) {
+        let rel = path.strip_prefix(&work)?.to_path_buf();
+        before.insert(rel, crate::built_from::digest(&path)?);
+    }
     let dumped = effects.map_or(&[][..], |e| e.dumped.as_slice());
     let held = effects
         .filter(|e| e.probe_dump)
@@ -1077,16 +1077,16 @@ fn run_in(
         }
     };
     let mut files = BTreeMap::new();
-    let mut present = BTreeSet::new();
     for path in walk_files(&work) {
-        let rel = path.strip_prefix(&work).unwrap_or(&path).to_path_buf();
-        present.insert(rel.clone());
-        let stamp = before.get(&rel);
-        if stamp.is_some() && stamp == FileStamp::of(&path).as_ref() {
+        let rel = path.strip_prefix(&work)?.to_path_buf();
+        let previous = before.remove(&rel);
+        if let Some(digest) = &previous
+            && *digest == crate::built_from::digest(&path)?
+        {
             continue;
         }
-        let bytes = std::fs::read(&path).unwrap_or_default();
-        if stamp.is_some()
+        let bytes = std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
+        if previous.is_some()
             && !case.files.contains_key(&rel)
             && let Some(base) = base
             && std::fs::read(base.join(&rel)).is_ok_and(|b| b == bytes)
@@ -1095,11 +1095,7 @@ fn run_in(
         }
         files.insert(rel, redact(bytes));
     }
-    let mut removed = before
-        .keys()
-        .filter(|rel| !present.contains(*rel))
-        .cloned()
-        .collect();
+    let mut removed = before.into_keys().collect();
     let fallback = std::fs::metadata(&log).ok().map(|m| m.len() > 0);
     crate::dumped::fold(&work, dumped, &mut files, &mut removed);
     let mut dump_probes = Vec::new();
@@ -1133,22 +1129,6 @@ fn run_in(
         effects,
         dump_probes,
     })
-}
-
-#[derive(PartialEq, Eq)]
-struct FileStamp {
-    len: u64,
-    modified: Option<std::time::SystemTime>,
-}
-
-impl FileStamp {
-    fn of(path: &Path) -> Option<Self> {
-        let meta = std::fs::metadata(path).ok()?;
-        Some(FileStamp {
-            len: meta.len(),
-            modified: meta.modified().ok(),
-        })
-    }
 }
 
 fn walk_files(root: &Path) -> Vec<PathBuf> {

@@ -126,6 +126,63 @@ fn cli_cases_start_from_the_fresh_snapshot() {
 }
 
 #[test]
+fn same_size_edits_that_preserve_mtime_are_recorded_and_compared() {
+    let Some(python) = common::python() else {
+        return;
+    };
+    let repo = repo();
+    std::fs::write(
+        repo.join("inputs.jsonl"),
+        r#"{"name":"edit","args":[],"files":{"extra.txt":"same\n"}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        repo.join("edit.py"),
+        r#"import os
+from pathlib import Path
+
+for name in ("keep.txt", "extra.txt"):
+    path = Path(name)
+    before = path.stat()
+    path.write_bytes(b"diff\n")
+    os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+"#,
+    )
+    .unwrap();
+    let out = common::cli()
+        .current_dir(&repo)
+        .args([
+            "app",
+            "record",
+            ".",
+            "--no-traps",
+            "--fresh",
+            "fixtures/project/",
+        ])
+        .args(["--inputs", "inputs.jsonl", "--", python, "edit.py"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let dir = app::cases_dir(&repo).join("edit.out");
+    for name in ["keep.txt", "extra.txt"] {
+        assert_eq!(
+            std::fs::read(dir.join(name)).ok().as_deref(),
+            Some(&b"diff\n"[..]),
+            "{name}"
+        );
+    }
+    let good = replay(&repo, &format!("{python} edit.py"));
+    assert_eq!((good.passed, good.total), (1, 1), "{good:?}");
+    let bad = replay(&repo, &format!("{python} -c pass"));
+    assert_eq!((bad.passed, bad.total), (0, 1), "{bad:?}");
+    let _ = std::fs::remove_dir_all(&repo);
+}
+
+#[test]
 fn a_failed_record_keeps_the_last_snapshot() {
     let repo = repo();
     record(&repo);

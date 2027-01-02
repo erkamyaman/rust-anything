@@ -245,6 +245,9 @@ rust-anything app replay . --build "target/release/mytool"
   `--fresh data` (a file or folder, repeatable) is snapshotted into `files/` and copied into a new
   working directory before every case, so a case that writes `data/x.json` starts from the snapshot,
   not from the previous case's leftovers; the paths it removed are compared like the files it wrote.
+  For both snapshot files and files supplied by a case, recording and replay compare the contents
+  before and after the command. An edit counts even if the size and modification time stay the same.
+  Touching a file without changing its contents does not count as a write.
   Name the folder without a trailing slash: `--fresh data/` puts the folder's *contents* at the root
   of the working directory (`x.json`, not `data/x.json`), so a CLI that opens `data/x.json` does not
   find it. `--no-fresh` clears the list and removes the snapshot, unless a case that stays reads it
