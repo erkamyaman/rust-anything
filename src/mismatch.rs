@@ -582,6 +582,13 @@ pub(crate) fn is_js_panic(step: &Value) -> bool {
         .is_some_and(|text| text.starts_with("Rust panic:"))
 }
 
+/// Go's driver rejects a Rust panic even if its message matches the recording.
+pub(crate) fn is_go_rust_panic(step: &Value) -> bool {
+    step.get("panic")
+        .and_then(Value::as_str)
+        .is_some_and(|text| text.contains("Rust panic:"))
+}
+
 // The values have already compared equal apart from object key order.
 pub(crate) fn same_object_order(expected: &Value, actual: &Value) -> bool {
     match (expected, actual) {
@@ -670,7 +677,7 @@ pub fn locate_value(expected: &Value, actual: &Value) -> At {
     }
 }
 
-fn comparison_values(mismatch: &Value) -> (&Value, &Value) {
+pub(crate) fn comparison_values(mismatch: &Value) -> (&Value, &Value) {
     (
         mismatch
             .get("compare_expected")
@@ -690,6 +697,26 @@ pub fn hit_engine_limit(expected: &Value) -> bool {
     }
 }
 
+/// The first failing step, or the end of the shorter scenario if all shared steps agree.
+pub(crate) fn locate_call(e: &[Value], a: &[Value], i: usize) -> At {
+    let channel = format!("call {i}");
+    if let (Some(want), Some(got)) = (e.get(i), a.get(i)) {
+        let mut at = locate_value(want, got);
+        at.channel = channel;
+        if is_go_rust_panic(got) {
+            at.cause = Some("Rust panic".into());
+        }
+        at
+    } else {
+        At {
+            channel,
+            expected_len: Some(e.len()),
+            actual_len: Some(a.len()),
+            ..At::new("length")
+        }
+    }
+}
+
 fn locate_result(expected: &Value, actual: &Value) -> At {
     if let (Value::Array(e), Value::Array(a)) = (expected, actual) {
         let differs = |i: &usize| e[*i] != a[*i];
@@ -700,23 +727,12 @@ fn locate_result(expected: &Value, actual: &Value) -> At {
             .or_else(|| {
                 // Identical steps can still fail when the port panics.
                 if e.len() == a.len() {
-                    a.iter().position(is_js_panic)
+                    a.iter().position(|s| is_js_panic(s) || is_go_rust_panic(s))
                 } else {
                     None
                 }
             });
-        return match step {
-            Some(i) => At {
-                channel: format!("call {i}"),
-                ..locate_value(&e[i], &a[i])
-            },
-            None => At {
-                channel: format!("call {n}"),
-                expected_len: Some(e.len()),
-                actual_len: Some(a.len()),
-                ..At::new("length")
-            },
-        };
+        return locate_call(e, a, step.unwrap_or(n));
     }
     let (e_ok, a_ok) = (expected.get("ok"), actual.get("ok"));
     let (e_err, a_err) = (expected.get("error"), actual.get("error"));

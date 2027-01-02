@@ -279,45 +279,47 @@ pub(crate) fn apply_go(
     ignore_key_order: bool,
     any_error_text: bool,
 ) -> crate::harness::DiffOutcome {
-    apply_with_mismatch(outcome, |mismatch| {
-        let expected = mismatch
-            .get("compare_expected")
-            .unwrap_or(&mismatch["expected"]);
-        let actual = mismatch
-            .get("compare_actual")
-            .unwrap_or(&mismatch["actual"]);
+    let step_matches = |expected: &Value, actual: &Value| {
+        let close = |got: &Value| {
+            values_close_with_order(expected, got, tolerance, ignore_key_order, false)
+        };
+        if crate::mismatch::is_go_rust_panic(actual) {
+            return false;
+        }
         if any_error_text
             && let (Some(want), Some(got)) = (expected.get("error"), actual.get("error"))
             && !got.as_str().is_some_and(|t| t.contains("Rust panic:"))
         {
             let mut comparable = actual.clone();
             comparable["error"] = want.clone();
-            return values_close_with_order(
-                expected,
-                &comparable,
-                tolerance,
-                ignore_key_order,
-                false,
-            );
+            return close(&comparable);
         }
-        if let Some(panic) = actual.get("panic").and_then(Value::as_str) {
-            // Go's driver matches panics at the Go boundary without comparing the message.
-            if panic.contains("Rust panic:") {
-                return false;
-            }
-            if let Some(message) = expected.get("panic").filter(|value| value.is_string()) {
-                let mut comparable = actual.clone();
-                comparable["panic"] = message.clone();
-                return values_close_with_order(
-                    expected,
-                    &comparable,
-                    tolerance,
-                    ignore_key_order,
-                    false,
-                );
-            }
+        // Go's driver matches panics at the Go boundary without comparing the message.
+        if actual.get("panic").is_some_and(Value::is_string)
+            && let Some(message) = expected.get("panic").filter(|value| value.is_string())
+        {
+            let mut comparable = actual.clone();
+            comparable["panic"] = message.clone();
+            return close(&comparable);
         }
-        values_close_with_order(expected, actual, tolerance, ignore_key_order, false)
+        close(actual)
+    };
+    apply_with_mismatch(outcome, |mismatch| {
+        let (expected, actual) = crate::mismatch::comparison_values(mismatch);
+        // diffScenario compares the constructor and each method as separate Go results.
+        // An array inside an `ok` value is ordinary user data.
+        let (Value::Array(e), Value::Array(a)) = (expected, actual) else {
+            return step_matches(expected, actual);
+        };
+        let step = e.iter().zip(a).position(|(x, y)| !step_matches(x, y));
+        let i = match step {
+            Some(i) => i,
+            None if e.len() == a.len() => return true,
+            None => e.len().min(a.len()),
+        };
+        let at = crate::mismatch::locate_call(e, a, i);
+        mismatch["at"] = serde_json::json!(at);
+        false
     })
 }
 
@@ -591,6 +593,61 @@ mod tests {
         assert_eq!(out.mismatches[0]["actual"]["panic"], "port");
         assert_eq!(out.mismatches[1]["actual"]["panic"], "Rust panic: port");
         assert_eq!(out.mismatches[2]["actual"]["stdout"], "");
+    }
+
+    #[test]
+    fn go_class_tolerance_reports_the_panicking_call_after_a_rounded_result() {
+        let panic = json!({"panic": "Rust panic: meter failed"});
+        let steps = json!([{"ok": true}, panic]);
+        assert_eq!(
+            crate::mismatch::locate_value(&steps, &steps).channel,
+            "call 1"
+        );
+        let outcome = crate::harness::DiffOutcome {
+            total: 2,
+            failed: 2,
+            mismatches: vec![
+                json!({"expected": [{"ok": true}, {"ok": 1.25}, panic],
+                       "actual": [{"ok": true}, {"ok": 1.2500000001}, panic]}),
+                json!({"expected": [panic], "actual": [panic]}),
+            ],
+            ..Default::default()
+        };
+        let mut out = apply_go(outcome, 1e-9, true, true);
+        assert_eq!((out.passed, out.failed), (0, 2));
+        crate::mismatch::annotate(&mut out);
+        assert_eq!(out.mismatches[0]["at"]["channel"], "call 2");
+        assert_eq!(out.mismatches[0]["at"]["cause"], "Rust panic");
+        assert_eq!(out.mismatches[1]["at"]["channel"], "call 0");
+    }
+
+    #[test]
+    fn go_class_tolerance_keeps_error_rules_and_checks_all_steps() {
+        let outcome = || crate::harness::DiffOutcome {
+            total: 5,
+            failed: 5,
+            mismatches: vec![
+                json!({"expected": [{"ok": true}, {"ok": 1.25}, {"panic": "first"}],
+                       "actual": [{"ok": true}, {"ok": 1.2500000001}, {"panic": "second"}]}),
+                json!({"expected": [{"ok": true}, {"error": "first", "args_after": [1.25]}],
+                       "actual": [{"ok": true}, {"error": "second", "args_after": [1.2500000001]}]}),
+                json!({"expected": [{"ok": true}, {"error": "first", "sentinel": "ErrA"}],
+                       "actual": [{"ok": true}, {"error": "second", "sentinel": "ErrB"}]}),
+                json!({"expected": [{"ok": true}, {"ok": {"panic": "first"}}],
+                       "actual": [{"ok": true}, {"ok": {"panic": "second"}}]}),
+                json!({"expected": [{"ok": true}, {"ok": 1.25}, {"ok": 3}],
+                       "actual": [{"ok": true}, {"ok": 1.2500000001}]}),
+            ],
+            ..Default::default()
+        };
+        let strict = apply_go(outcome(), 1e-9, true, false);
+        assert_eq!((strict.passed, strict.failed), (1, 4));
+        let out = apply_go(outcome(), 1e-9, true, true);
+        assert_eq!((out.passed, out.failed), (2, 3));
+        assert_eq!(out.mismatches[0]["actual"][1]["sentinel"], "ErrB");
+        assert_eq!(out.mismatches[1]["actual"][1]["ok"]["panic"], "second");
+        assert_eq!(out.mismatches[2]["at"]["channel"], "call 2");
+        assert_eq!(out.mismatches[2]["at"]["kind"], "length");
     }
 
     #[test]

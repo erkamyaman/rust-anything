@@ -66,6 +66,8 @@
 
 - For TypeScript and JavaScript, `diff` and `gate` now reject a Rust panic even when the original threw the same message and `--float-tolerance` is set. When the recorded class steps look identical, `diff` identifies the call that panicked.
 
+- For Go types, `diff` and `gate` now apply the Go panic and error rules to each call with `--float-tolerance`. A Rust panic could previously pass if the original panicked with the same message. The report now points to the failing call even after a result that only differed by rounding.
+
 - Python: `diff`, custom batch checks and `shadow` now catch a changed or missing `OSError` filename, second filename or Windows error code without `--messages`. Python keeps those fields outside `args`.
 
 - `record --from-tests` now stores relative TS/JS test paths on Windows and decodes file URLs. A space or parenthesis in a path could leave an escaped or truncated filename in `cases.jsonl`.

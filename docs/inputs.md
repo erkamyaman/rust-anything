@@ -148,6 +148,9 @@ recorded errors were checked that way. With it, the message must match too, in `
   error's text is its enum case. There `record --no-messages` is the way out when no caller reads
   the text: a Go error then matches any error for the same case (a recorded sentinel still has to
   be the same one), a Swift error matches on its type and enum case.
+- For a Go type, `diff` checks the constructor (call 0) and each method in order. With
+  `--float-tolerance`, a rounding difference in one call can pass while a Rust panic in the
+  next still fails, even if the original panicked with the same text.
 
 ## How values are encoded
 
