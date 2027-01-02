@@ -112,7 +112,7 @@ fn framework_pattern(lang: Lang) -> Option<&'static str> {
             r#"(?m)^require\s+["']sinatra["']|Grape::API|^\s*class\s+[\w:]+\s*<\s*Roda\s*(?:$|[;#])|Hanami::Application|^\s*class\s+[\w:]+\s*<\s*Hanami::App\s*(?:$|[;#])"#
         }
         Lang::Java | Lang::Kotlin => {
-            r"\b(?:Javalin\.create\(|Micronaut\.run\(|Quarkus\.(?:run\(\s*(?:\*?\w+\s*)?\)|waitForExit\()|Jooby\.runApp\(|\bextends Jooby\b|spark\.Spark\b|\bSpark\.(?:get|post|put|delete|port)\(|RatpackServer\.(?:start|of)\(|WebServer\.builder\(|Vertx\.vertx\(|Undertow\.builder\()|\bnew Tomcat\("
+            r"\b(?:Javalin\.create\(|Micronaut\.run\(|Quarkus\.(?:run\(\s*(?:\*?\w+\s*)?\)|waitForExit\()|Jooby\.runApp\(|\bextends Jooby\b|spark\.Spark\b|\bSpark\.(?:get|post|put|delete|port)\(|RatpackServer\.(?:start|of)\(|WebServer\.builder\(|Vertx\.vertx\(|Undertow\.builder\()|\bnew\s+(?:org\.apache\.catalina\.startup\.)?Tomcat\s*\(|\bTomcat\s*\(\s*\)\s*\.start\s*\("
         }
         Lang::Php => r"Swoole\\Http\\Server|\bAppFactory::create(?:FromContainer)?\(",
         _ => return None,
@@ -2149,6 +2149,30 @@ extra = { callable = "demo.extra:main", extras = ["x"] }
     }
 
     #[test]
+    fn an_embedded_tomcat_is_a_server() {
+        for (start, shape) in [
+            (
+                "public class App { public static void main(String[] args) { new org.apache.catalina.startup.Tomcat(); } }",
+                "server",
+            ),
+            (
+                "import org.apache.catalina.startup.Tomcat;\npublic class App {\n  public static void main(String[] args) {\n    Tomcat tomcat = new Tomcat();\n    tomcat.start();\n  }\n}\n",
+                "server",
+            ),
+            (
+                "public class App {\n  public static void main(String[] args) {\n    System.out.println(\"ok\");\n  }\n}\n",
+                "cli",
+            ),
+        ] {
+            let dir = repo(&[("src/main/java/App.java", start)]);
+            let report = crate::analyze::analyze_lang(&dir, Lang::Java).unwrap();
+            let plan = whole_app(&dir, &report);
+            std::fs::remove_dir_all(&dir).unwrap();
+            assert_eq!(plan.shape, shape, "{start}: {:?}", plan.entry_points);
+        }
+    }
+
+    #[test]
     fn a_hapi_app_is_a_server() {
         for (start, shape) in [
             (
@@ -2810,26 +2834,6 @@ extra = { callable = "demo.extra:main", extras = ["x"] }
             let plan = whole_app(&dir, &report);
             std::fs::remove_dir_all(&dir).unwrap();
             assert_eq!(plan.shape, shape, "{code}: {:?}", plan.entry_points);
-        }
-    }
-
-    #[test]
-    fn an_embedded_tomcat_is_a_server() {
-        for (start, shape) in [
-            (
-                "import org.apache.catalina.startup.Tomcat;\npublic class App {\n  public static void main(String[] args) {\n    Tomcat tomcat = new Tomcat();\n    tomcat.start();\n  }\n}\n",
-                "server",
-            ),
-            (
-                "public class App {\n  public static void main(String[] args) {\n    System.out.println(\"ok\");\n  }\n}\n",
-                "cli",
-            ),
-        ] {
-            let dir = repo(&[("src/main/java/App.java", start)]);
-            let report = crate::analyze::analyze_lang(&dir, Lang::Java).unwrap();
-            let plan = whole_app(&dir, &report);
-            std::fs::remove_dir_all(&dir).unwrap();
-            assert_eq!(plan.shape, shape, "{start}: {:?}", plan.entry_points);
         }
     }
 
